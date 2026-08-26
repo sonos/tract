@@ -1,0 +1,23 @@
+version 1.0;
+
+# Matmuls with a unit m or n axis, squeezed before or after a full-shape bias:
+# the store takes the squeezed shape, the bias operand keeps its own axes. Each
+# matmul has its own weights, so that none is shared and all can fuse.
+graph matmul_squeeze_unit_mn(row, col, w0, w1, w2, w3, row_bias, col_bias, flat_bias) ->
+    (row_then_bias, col_then_bias, row_bias_then, col_bias_then)
+{
+    row = external<scalar>(shape = [1, 8]);
+    col = external<scalar>(shape = [8, 1]);
+    w0 = external<scalar>(shape = [8, 24]);
+    w1 = external<scalar>(shape = [24, 8]);
+    w2 = external<scalar>(shape = [8, 24]);
+    w3 = external<scalar>(shape = [24, 8]);
+    row_bias = external<scalar>(shape = [1, 24]);
+    col_bias = external<scalar>(shape = [24, 1]);
+    flat_bias = external<scalar>(shape = [24]);
+
+    row_then_bias = squeeze(matmul(row, w0), axes = [0]) + flat_bias;
+    col_then_bias = squeeze(matmul(w1, col), axes = [1]) + flat_bias;
+    row_bias_then = squeeze(matmul(row, w2) + row_bias, axes = [0]) * 2.0;
+    col_bias_then = squeeze(matmul(w3, col) + col_bias, axes = [1]) * 2.0;
+}
