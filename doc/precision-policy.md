@@ -260,7 +260,11 @@ L5 measured on VoxCPM2 (f32 export, relative max error against PyTorch, flash at
 f16 / decomposed SDPA in f32): LM `dit_mu` 2.4e-5 / 1e-7 with the stop logits unchanged, local
 encoder 6.9e-5 / 1.5e-7, DiT 3.6e-4 / 3.9e-7, 10-step CFM 1.8e-3 / 4.6e-6. A degradation, not a
 failure. The decomposed path costs 2–3 % on these short sequences; f32 LLMs at long context are
-unmeasured.
+unmeasured. Over the full autoregressive generation (23 patches, same text and CFM noise as
+PyTorch) the per-step error is amplified: with f16 attention the latents drift to O(1) relative
+error and the audio to 0.71, against 3e-4 and 6.4e-4 with f32 attention. The f16 run is a
+different realisation of the same utterance, like another noise seed: same length, and an ASR
+transcribes all of them to the same text.
 
 Compliant under the proposal, no change:
 - Metal fast math (after B4 and the approximation check);
