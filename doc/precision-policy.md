@@ -149,6 +149,10 @@ type, optionally restricted to some nodes.
 
 - **It is a permission, not a command.** A backend with no faster kernel ignores it.
   Where it is granted, the backend should take the fastest permitted path.
+- **The same key is also a preference at the floor.** A backend may default above
+  the declared compute type; wgpu, for instance, accumulates f16 matmuls and convs in
+  f32. Its f16-accumulation path is then fair game but not taken unless asked.
+  `mm.acc=f16` on an op whose declared compute type is already f16 asks for it.
 - **It is read at transform, codegen or prepare time, never at eval.** Optimised
   models bake the decision in.
 - **One declaration gives two names:** a scopable knob (`TRACT_TOLERATE_MM_ACC`) and
@@ -255,6 +259,7 @@ Classes:
 | L5 | flash attention casts Q, K, V and the mask to f16, f32 models included | CUDA `convert_sdpa_to_cuda_flash_attn` | LEGACY | f32 flash path or decomposed SDPA; f32 models opt in with `attn.*.act=f16` |
 | P1 | `TRACT_CUDA_ALLOW_TF32` (global, read at eval) | CUDA cuDNN conv | PORT | `mm.{w,act}=tf32`, decided at lowering as a per-op math type (cuDNN descriptor, cuBLASLt compute type, not per-handle math mode) |
 | P2 | `TRACT_AMX_BF16` (global, read in linalg) | x86 AMX | PORT | `mm.{w,act}=bf16`, passed through the kernel-selection query |
+| P3 | `TRACT_WGPU_ALLOW_F16_ACCUMULATION` (PR #3316: scopable, read when the op is lowered, stored on the op, kept through epilogue fusion) | wgpu f16 conv / matmul kernels | PORT | `mm.{acc,epi}=f16`. Not a deviation: the default stays f32, above the floor; the knob asks for the floor (3.3). |
 
 L5 measured on VoxCPM2 (f32 export, relative max error against PyTorch, flash attention cast to
 f16 / decomposed SDPA in f32): LM `dit_mu` 2.4e-5 / 1e-7 with the stop logits unchanged, local
@@ -291,7 +296,7 @@ It admits exactly the marked kernels, and the CI-checked list may only shrink.
   - B1–B4, one PR each.
   - The Metal approximation check.
 - **P1, 0.23.12–13: consistency.**
-  - F1–F6 and P1–P2, one PR each, with before/after numbers.
+  - F1–F6 and P1–P3, one PR each, with before/after numbers.
   - I4 lands before F6.
   - Strict paths for L1–L5; each drops its marker.
   - Benches run strict alongside legacy (per-bench `knobs`).
