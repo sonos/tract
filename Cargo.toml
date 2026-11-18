@@ -48,6 +48,7 @@ members = [
     "examples/voxtral-realtime",
     "examples/nemotron-voicechat",
     "examples/tyger-voicechat",
+    "examples/nemotron-omni",
     "examples/qwen3-asr",
     "examples/cohere-transcribe",
     "examples/cohere-transcribe/web",
