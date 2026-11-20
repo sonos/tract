@@ -7,7 +7,7 @@ Writes, under <assets>:
   vision/model.nnef.tgz turns one image's patches into its embeddings, audio/model.nnef.tgz one
   clip's log-mel frames into theirs; multimodal.json describes how they plug together.
 - mel.nnef.tgz: the audio feature extractor, 16 kHz samples [1, N] to normalized log-mel frames
-  [1, N / 160, 128], as transformers' ParakeetFeatureExtractor computes them for one clip.
+  [1, N / 160 + 1, 128], as transformers' ParakeetFeatureExtractor computes them for one clip.
 - tokenizer.json.
 
 Usage: python export.py <assets> [--only mel|model] [--checkpoint DIR]
@@ -106,7 +106,9 @@ def export_model(view, out):
 
 class Mel(nn.Module):
     """ParakeetFeatureExtractor on one clip: preemphasis, centered zero-padded STFT, power,
-    Slaney mel, log, then per-bin normalization over the clip's frames."""
+    Slaney mel, log, then per-bin normalization over the clip's frames. The last frame is
+    outside the extractor's mask, so it is zeroed and left out of the normalization; the
+    audio graph masks it too, as NVIDIA's model does."""
 
     def __init__(self):
         super().__init__()
@@ -134,10 +136,14 @@ class Mel(nn.Module):
         x = F.pad(x, (N_FFT // 2, N_FFT // 2))
         re, im = F.conv1d(x[:, None], self.basis, stride=HOP).chunk(2, dim=1)
         power = re * re + im * im
-        mel = torch.log(torch.matmul(self.fb, power[:, :, :frames]) + GUARD)
-        mean = mel.mean(dim=2, keepdim=True)
-        var = ((mel - mean) ** 2).sum(dim=2, keepdim=True) / (frames - 1)
-        return ((mel - mean) / (var.sqrt() + EPSILON)).transpose(1, 2)
+        mel = torch.log(torch.matmul(self.fb, power) + GUARD)
+        valid = mel[:, :, :frames]
+        mean = valid.mean(dim=2, keepdim=True)
+        var = ((valid - mean) ** 2).sum(dim=2, keepdim=True) / (frames - 1)
+        valid = (valid - mean) / (var.sqrt() + EPSILON)
+        # the extractor's last frame is outside its mask, and zeroed
+        mel = torch.cat([valid, torch.zeros_like(mel[:, :, frames:])], dim=2)
+        return mel.transpose(1, 2)
 
 
 def export_mel(out):
