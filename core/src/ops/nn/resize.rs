@@ -13,10 +13,23 @@ pub enum CoordTransformer {
     TfHalfPixelForNn,
 }
 
+/// `x / scale`. When `scale` is the `len_out / len_in` ratio rounded to `f32`, as
+/// it is whenever the output size drives the resize, the ratio is taken exactly so
+/// that source coordinates landing on a tie between two pixels stay on it.
+fn unscale(x: f32, scale: f32, len_in: usize, len_out: usize) -> f32 {
+    if scale == len_out as f32 / len_in as f32 {
+        (x as f64 * len_in as f64 / len_out as f64) as f32
+    } else {
+        x / scale
+    }
+}
+
 impl CoordTransformer {
     pub fn transform(&self, x_out: usize, scale: f32, len_in: usize, len_out: usize) -> f32 {
         match self {
-            CoordTransformer::HalfPixel => (x_out as f32 + 0.5) / scale - 0.5,
+            CoordTransformer::HalfPixel => {
+                unscale(x_out as f32 + 0.5, scale, len_in, len_out) - 0.5
+            }
             CoordTransformer::AlignCorners => {
                 if len_out == 1 {
                     0.0
@@ -24,10 +37,10 @@ impl CoordTransformer {
                     (x_out as f32 * (len_in as f32 - 1.0)) / (len_out as f32 - 1.0)
                 }
             }
-            CoordTransformer::Asymmetric => (x_out as f32) / scale,
+            CoordTransformer::Asymmetric => unscale(x_out as f32, scale, len_in, len_out),
             CoordTransformer::PytorchHalfPixel => {
                 if len_out > 1 {
-                    (x_out as f32 + 0.5) / scale - 0.5
+                    unscale(x_out as f32 + 0.5, scale, len_in, len_out) - 0.5
                 } else {
                     0.0
                 }
@@ -985,6 +998,42 @@ mod tests {
             optional_sizes_input: None,
         };
         is_pixel_replication(&op.plan_axis(scale as f32, 4, 4 * scale), scale)
+    }
+
+    fn nearest_indices(
+        coord_transformer: CoordTransformer,
+        nearest: Nearest,
+        len_in: usize,
+        len_out: usize,
+    ) -> Vec<usize> {
+        let op = Resize {
+            coord_transformer,
+            interpolator: Interpolator::Nearest,
+            nearest,
+            optional_scales_input: None,
+            optional_sizes_input: Some(1),
+        };
+        let plan = op.plan_axis(len_out as f32 / len_in as f32, len_in, len_out);
+        plan.indices
+            .iter()
+            .zip(&plan.weights)
+            .filter(|(_, w)| **w == 1.0)
+            .map(|(i, _)| *i)
+            .collect()
+    }
+
+    #[test]
+    fn nearest_from_sizes_keeps_exact_ties() {
+        assert_eq!(
+            nearest_indices(CoordTransformer::Asymmetric, Nearest::RoundPreferCeil, 7, 2),
+            [0, 4]
+        );
+        assert_eq!(
+            nearest_indices(CoordTransformer::HalfPixel, Nearest::RoundPreferCeil, 14, 1),
+            [7]
+        );
+        assert_eq!(nearest_indices(CoordTransformer::Asymmetric, Nearest::Floor, 14, 2), [0, 7]);
+        assert_eq!(nearest_indices(CoordTransformer::Asymmetric, Nearest::Floor, 224, 256)[8], 7);
     }
 
     #[test]
