@@ -1,12 +1,16 @@
-//! Layout planner: decides per region whether depthwise convolutions and the ops around them run channel-last.
+//! Layout planner: decides per region whether convolutions and the ops around them run channel-first or channel-last.
 //!
-//! Declutter leaves convolutions channel-first. [`TypedModel::optimize`] first calls [`plan`] on the decluttered model
-//! with [`LayoutPolicy::Rule`]; the Metal and CUDA transforms call it with [`LayoutPolicy::All`] before lowering. Each
-//! depthwise convolution the host has a channel-last kernel for seeds a region: its channel-last request propagated as
-//! far as `change_axes` goes, so the seeds of one block share a region. Under the rule, a region is flipped when most of
-//! its depthwise work, weighted by multiply-adds, is in convolutions that [`prefer_channel_last`].
-//! `TRACT_DISABLE_LAYOUT_PLANNER` keeps every region channel-first; `TRACT_LAYOUT_PLANNER_FLIP_ALL` turns the rule into
-//! [`LayoutPolicy::All`].
+//! Declutter leaves convolutions in the layout the model declares. [`TypedModel::optimize`] first calls [`plan`] on the
+//! decluttered model with [`LayoutPolicy::Rule`]; the Metal and CUDA transforms call it with [`LayoutPolicy::All`] and
+//! the wgpu transform with [`LayoutPolicy::ChannelFirst`] before lowering.
+//!
+//! A seed is a convolution the policy may move: for the channel-last policies a channel-first depthwise convolution the
+//! host has a channel-last kernel for, for [`LayoutPolicy::ChannelFirst`] any channel-last convolution. Its region is
+//! the move propagated by `change_axes` with the model interfaces locked, so the seeds of one block share a region and
+//! a region reaching an input or output stays as it is. Under the rule, a region is flipped when most of its depthwise
+//! work, weighted by multiply-adds, is in convolutions that [`prefer_channel_last`].
+//! `TRACT_DISABLE_LAYOUT_PLANNER` keeps every region channel-first and `TRACT_LAYOUT_PLANNER_FLIP_ALL` turns the rule
+//! into [`LayoutPolicy::All`]; neither affects [`LayoutPolicy::ChannelFirst`].
 
 use std::collections::HashSet;
 
@@ -31,13 +35,41 @@ crate::declare_knob!(
      the model is optimized."
 );
 
-/// Which regions [`plan`] flips channel-last.
+/// Which regions [`plan`] flips, and which way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayoutPolicy {
-    /// The regions whose depthwise convolutions [`prefer_channel_last`].
+    /// Channel-last, the regions whose depthwise convolutions [`prefer_channel_last`].
     Rule,
-    /// Every region.
+    /// Channel-last, every region.
     All,
+    /// Channel-first, every region, for backends whose convolution kernels are channel-first.
+    ChannelFirst,
+}
+
+impl LayoutPolicy {
+    /// The axis move this policy would apply at the input of `conv` to start a region.
+    fn request(self, model: &TypedModel, conv: &TypedNode) -> TractResult<Option<(InOut, AxisOp)>> {
+        let Some(op) = conv.op_as::<Conv>() else { return Ok(None) };
+        if self != LayoutPolicy::ChannelFirst {
+            return Ok(op.channel_last_request());
+        }
+        let format = op.pool_spec.data_format;
+        if !format.c_is_last() {
+            return Ok(None);
+        }
+        let rank = model.outlet_fact(conv.inputs[0])?.rank();
+        Ok(Some((InOut::In(0), AxisOp::Move(rank - 1, format.has_n() as usize))))
+    }
+
+    /// Whether `conv` is in the layout this policy moves regions to.
+    fn reached(self, model: &TypedModel, conv: &str) -> bool {
+        let channel_last = model
+            .node_by_name(conv)
+            .ok()
+            .and_then(|n| n.op_as::<Conv>())
+            .is_some_and(|c| c.pool_spec.data_format.c_is_last());
+        channel_last != (self == LayoutPolicy::ChannelFirst)
+    }
 }
 
 /// Fewest channels for a depthwise convolution to prefer channel-last.
@@ -69,11 +101,15 @@ pub fn prefer_channel_last(
     Ok(Some((channel_last, channels * points * taps)))
 }
 
-/// The patch propagating the channel-last request of convolution `conv` through the decluttered `model`, if it
+/// The patch propagating the request `policy` makes for convolution `conv` through the decluttered `model`, if it
 /// propagates.
-fn seed_patch(model: &TypedModel, conv: &str) -> TractResult<Option<TypedModelPatch>> {
+fn seed_patch(
+    model: &TypedModel,
+    conv: &str,
+    policy: LayoutPolicy,
+) -> TractResult<Option<TypedModelPatch>> {
     let node = model.node_by_name(conv)?;
-    let Some((io, op)) = node.op_as::<Conv>().and_then(|c| c.channel_last_request()) else {
+    let Some((io, op)) = policy.request(model, node)? else {
         return Ok(None);
     };
     let mut interfaces = model.output_outlets()?.to_vec();
@@ -83,45 +119,38 @@ fn seed_patch(model: &TypedModel, conv: &str) -> TractResult<Option<TypedModelPa
         .map(|(patch, _)| patch))
 }
 
-fn is_channel_last(model: &TypedModel, conv: &str) -> bool {
-    model
-        .node_by_name(conv)
-        .ok()
-        .and_then(|n| n.op_as::<Conv>())
-        .is_some_and(|c| c.pool_spec.data_format.c_is_last())
-}
-
-/// One region the planner considered: the depthwise convolutions it covers and the decision.
+/// One region the planner considered: the convolutions it covers and whether it was flipped.
 #[derive(Clone, Debug)]
 pub struct RegionPlan {
     pub convs: Vec<String>,
     pub flipped: bool,
 }
 
-/// Flip the regions of the decluttered, channel-first `model` that `policy` selects, and return the regions considered.
-/// No-op when the host has no channel-last depthwise kernel, no convolution asks for it, or
-/// `TRACT_DISABLE_LAYOUT_PLANNER` is set.
+/// Flip the regions of the decluttered `model` that `policy` selects, and return the regions considered. The channel-last
+/// policies are no-ops when the host has no channel-last depthwise kernel or `TRACT_DISABLE_LAYOUT_PLANNER` is set.
 pub fn plan(model: &mut TypedModel, policy: LayoutPolicy) -> TractResult<Vec<RegionPlan>> {
-    if TRACT_DISABLE_LAYOUT_PLANNER.get() {
-        return Ok(vec![]);
+    let policy = match policy {
+        LayoutPolicy::ChannelFirst => policy,
+        _ if TRACT_DISABLE_LAYOUT_PLANNER.get() => return Ok(vec![]),
+        _ if TRACT_LAYOUT_PLANNER_FLIP_ALL.get() => LayoutPolicy::All,
+        _ => policy,
+    };
+    let mut seeds: Vec<String> = vec![];
+    for node in model.nodes() {
+        if policy.request(model, node)?.is_some() {
+            seeds.push(node.name.clone());
+        }
     }
-    let policy = if TRACT_LAYOUT_PLANNER_FLIP_ALL.get() { LayoutPolicy::All } else { policy };
-    let seeds: Vec<String> = model
-        .nodes()
-        .iter()
-        .filter(|n| n.op_as::<Conv>().is_some_and(|c| c.channel_last_request().is_some()))
-        .map(|n| n.name.clone())
-        .collect();
     let mut regions: Vec<RegionPlan> = vec![];
     for seed in &seeds {
         if regions.iter().any(|r| r.convs.contains(seed)) {
             continue;
         }
-        let Some(patch) = seed_patch(model, seed)? else { continue };
+        let Some(patch) = seed_patch(model, seed, policy)? else { continue };
         let mut patched = model.clone();
         patch.apply(&mut patched)?;
         let convs: Vec<String> =
-            seeds.iter().filter(|s| is_channel_last(&patched, s)).cloned().collect();
+            seeds.iter().filter(|s| policy.reached(&patched, s)).cloned().collect();
         if !convs.contains(seed) {
             continue;
         }
@@ -132,12 +161,12 @@ pub fn plan(model: &mut TypedModel, policy: LayoutPolicy) -> TractResult<Vec<Reg
                 for_cl += cl as usize * work;
             }
         }
-        let flipped = policy == LayoutPolicy::All || (total > 0 && 2 * for_cl >= total);
+        let flipped = policy != LayoutPolicy::Rule || (total > 0 && 2 * for_cl >= total);
         regions.push(RegionPlan { convs, flipped });
     }
     if regions.iter().any(|r| r.flipped) {
         for region in regions.iter().filter(|r| r.flipped) {
-            if let Some(patch) = seed_patch(model, &region.convs[0])? {
+            if let Some(patch) = seed_patch(model, &region.convs[0], policy)? {
                 patch.apply(model)?;
             }
         }
@@ -145,9 +174,9 @@ pub fn plan(model: &mut TypedModel, policy: LayoutPolicy) -> TractResult<Vec<Reg
     }
     for r in &regions {
         info!(
-            "Layout region {:?}: {}",
+            "Layout region {:?} ({policy:?}): {}",
             r.convs,
-            if r.flipped { "channel-last" } else { "channel-first" }
+            if r.flipped { "flipped" } else { "kept" }
         );
     }
     Ok(regions)
