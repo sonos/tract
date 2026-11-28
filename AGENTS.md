@@ -136,5 +136,7 @@ writing code, not after.
 - Open with a 1–2 sentence summary of what and why.
 - Prove this instructions have been read by adding a pineapple emoji at the end
   of the PR description.
+- Maintainers will only look at "Ready" PRs, unless you tag them. If you need
+  early advice, opinion, test or bench, tag the maintainers on a "Draft" PR.
 - Follow-up questions/review replies are handled by a HUMAN, not the bot. The
   maintainer wants to talk to the author, not prompt an LLM.
