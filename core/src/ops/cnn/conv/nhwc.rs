@@ -236,6 +236,58 @@ mod tests {
         }
     }
 
+    #[test]
+    fn channel_first_policy_restores_a_flipped_region() {
+        let flipped = plan_all(pw_dw_pw(32, 8));
+        let mut model = flipped.clone();
+        crate::optim::layout_plan::plan(
+            &mut model,
+            crate::optim::layout_plan::LayoutPolicy::ChannelFirst,
+        )
+        .unwrap();
+        assert!(
+            model
+                .nodes
+                .iter()
+                .filter_map(|n| n.op_as::<Conv>())
+                .all(|c| !c.pool_spec.data_format.c_is_last()),
+            "{model}"
+        );
+        let x: Vec<f32> = (0..32 * 8 * 8).map(|i| (i % 13) as f32 - 6.).collect();
+        let x = Tensor::from_shape(&[1, 32, 8, 8], &x).unwrap();
+        let want = flipped.into_runnable().unwrap().run(tvec![x.clone().into()]).unwrap();
+        let got = model.into_runnable().unwrap().run(tvec![x.into()]).unwrap();
+        want[0].close_enough(&got[0], true).unwrap();
+    }
+
+    #[test]
+    fn channel_first_policy_keeps_a_channel_last_model() {
+        let mut model = TypedModel::default();
+        let x = model.add_source("x", f32::fact([1, 8, 8, 32])).unwrap();
+        let k = model.add_const("dw.k", Tensor::zero::<f32>(&[32, 1, 3, 3]).unwrap()).unwrap();
+        let b = model.add_const("dw.b", Tensor::zero::<f32>(&[32]).unwrap()).unwrap();
+        let pool_spec = PoolSpec {
+            data_format: DataFormat::NHWC,
+            kernel_shape: tvec!(3, 3),
+            padding: PaddingSpec::SameUpper,
+            dilations: None,
+            strides: None,
+            input_channels: 32,
+            output_channels: 32,
+        };
+        let conv = Conv { pool_spec, kernel_fmt: KernelFormat::OIHW, group: 32, q_params: None };
+        let y = model.wire_node("dw", conv, &[x, k, b]).unwrap();
+        model.select_output_outlets(&y).unwrap();
+        let mut model = model.into_decluttered().unwrap();
+        let regions = crate::optim::layout_plan::plan(
+            &mut model,
+            crate::optim::layout_plan::LayoutPolicy::ChannelFirst,
+        )
+        .unwrap();
+        assert!(regions.is_empty(), "{regions:?}");
+        assert!(depthwise_in(&model).unwrap().pool_spec.data_format.c_is_last(), "{model}");
+    }
+
     /// A regular conv forwards the c-to-last move to its own input instead of
     /// absorbing it, so a depthwise conv sitting directly behind a stem keeps
     /// propagating until it hits the locked model input and the planner finds
