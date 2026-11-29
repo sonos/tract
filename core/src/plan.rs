@@ -8,7 +8,9 @@ use crate::model::{Fact, Graph, OutletId};
 use crate::ops::konst::Const;
 use crate::runtime::RunOptions;
 
-use self::order::{build_flush_list, eval_order_for_nodes, eval_order_opt_ram_for_nodes};
+use self::order::{
+    build_flush_list, eval_order_for_nodes, eval_order_opt_ram_for_nodes, outputs_last,
+};
 
 /// Identifies one running state, so an op can key resources it manages itself
 /// per session and per node. Unique for the process; a state gets one at
@@ -456,7 +458,10 @@ where
         let mut all_deps = deps.to_vec();
         all_deps.extend(Self::symbol_deps(model.nodes(), &inputs, &outputs_nodes, deps)?);
         let mut order = if options.skip_order_opt_ram {
-            eval_order_for_nodes(model.nodes(), &inputs, &outputs_nodes, &all_deps)?
+            let mut order =
+                eval_order_for_nodes(model.nodes(), &inputs, &outputs_nodes, &all_deps)?;
+            outputs_last(model.nodes(), &mut order, &outputs_nodes, &all_deps);
+            order
         } else {
             eval_order_opt_ram_for_nodes(model.nodes(), &inputs, &outputs_nodes, &all_deps)?
         };

@@ -83,6 +83,32 @@ where
     Ok(order)
 }
 
+/// Moves the model outputs no other node of `order` consumes, directly or through `more_dependencies`, to the end of
+/// `order`, keeping their relative order. The result is still a valid evaluation order. A backend whose output reads
+/// wait for the work it has queued then waits once, after all of it, instead of once per output.
+pub fn outputs_last<F, O>(
+    nodes: &[Node<F, O>],
+    order: &mut Vec<usize>,
+    model_outputs: &[usize],
+    more_dependencies: &[(usize, usize)],
+) where
+    F: Fact + Clone + 'static,
+    O: Debug + Display + AsRef<dyn Op> + AsMut<dyn Op> + Clone + 'static,
+{
+    let mut consumed = BitSet::with_capacity(nodes.len());
+    for &node in order.iter() {
+        for input in &nodes[node].inputs {
+            consumed.insert(input.node);
+        }
+    }
+    for (_, up) in more_dependencies {
+        consumed.insert(*up);
+    }
+    let (rest, last): (Vec<usize>, Vec<usize>) =
+        order.iter().partition(|n| consumed.contains(**n) || !model_outputs.contains(n));
+    *order = rest.into_iter().chain(last).collect();
+}
+
 pub fn build_flush_list<F, O, Flushable>(
     model: &Graph<F, O>,
     order: &[usize],
@@ -311,6 +337,28 @@ mod tests {
             rx.send(model.eval_order_opt_ram()).unwrap();
         });
         assert!(tx.recv_timeout(std::time::Duration::from_secs(1)).unwrap().is_err());
+    }
+
+    #[test]
+    fn outputs_last_moves_unconsumed_outputs_after_every_other_node() -> TractResult<()> {
+        let mut model = TypedModel::default();
+        let a = model.add_source("a", f32::fact([1]))?;
+        let early = model.wire_node("early", math::add(), &[a, a])?[0];
+        let late = model.wire_node("late", math::add(), &[early, a])?[0];
+        let last = model.wire_node("last", math::add(), &[late, a])?[0];
+        model.select_output_outlets(&[early, last])?;
+        let mut order = model.eval_order()?;
+        assert_eq!(order, vec![a.node, early.node, late.node, last.node]);
+        super::outputs_last(model.nodes(), &mut order, &[early.node, last.node], &[]);
+        assert_eq!(order, vec![a.node, early.node, late.node, last.node]);
+
+        let side = model.wire_node("side", math::add(), &[a, a])?[0];
+        model.select_output_outlets(&[side, last])?;
+        let mut order = model.eval_order()?;
+        assert_eq!(order, vec![a.node, side.node, early.node, late.node, last.node]);
+        super::outputs_last(model.nodes(), &mut order, &[side.node, last.node], &[]);
+        assert_eq!(order, vec![a.node, early.node, late.node, side.node, last.node]);
+        Ok(())
     }
 
     #[test]
