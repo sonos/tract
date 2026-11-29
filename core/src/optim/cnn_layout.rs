@@ -2,12 +2,13 @@
 //! channel-last, with or without the batch axis).
 //!
 //! Declutter leaves convolutions in the layout the model declares. [`TypedModel::optimize`] first calls [`plan`] on the
-//! decluttered model with [`CnnLayout::Rule`]; the Metal and CUDA transforms call it with
-//! [`CnnLayout::Nhwc`] and the wgpu transform with [`CnnLayout::Nchw`] before lowering.
+//! decluttered model with [`CnnLayout::Rule`] when the CPU has an NHWC depthwise kernel, [`CnnLayout::Keep`] otherwise;
+//! before lowering, the CUDA transform calls it with [`CnnLayout::Rule`], the Metal transform with [`CnnLayout::Nhwc`]
+//! and the wgpu transform with [`CnnLayout::Nchw`]. The layouts themselves do not depend on the host.
 //! [`TRACT_CNN_LAYOUT`] overrides the layout every caller asks for.
 //!
-//! A seed is a convolution the requested layout may move: for [`CnnLayout::Rule`] and [`CnnLayout::Nhwc`] an NCHW depthwise
-//! convolution the host has an NHWC kernel for, for [`CnnLayout::Nchw`] any NHWC convolution. Its region is
+//! A seed is a convolution the requested layout may move: for [`CnnLayout::Rule`] and [`CnnLayout::Nhwc`] an NCHW
+//! depthwise convolution, for [`CnnLayout::Nchw`] an NHWC convolution. Its region is
 //! the move propagated by `change_axes` with the model interfaces locked, so the seeds of one block share a region and
 //! a region reaching an input or output stays as it is. Under the rule, a region is flipped when most of its depthwise
 //! work, weighted by multiply-adds, is in convolutions that [`prefer_nhwc`].
@@ -25,7 +26,8 @@ crate::declare_knob!(
     Option<CnnLayout>,
     None,
     "CNN layout the layout planner applies on every backend, overriding the one it is asked for: keep, rule, nhwc or \
-     nchw. Unset, the CPU uses rule, Metal and CUDA nhwc, wgpu nchw. Read when the model is optimized or lowered to a GPU."
+     nchw. Unset, the CPU uses rule (keep without an NHWC depthwise kernel), CUDA rule, Metal nhwc, wgpu nchw. Read when \
+     the model is optimized or lowered to a GPU."
 );
 
 /// Which regions [`plan`] flips, and which way. Named in [`TRACT_CNN_LAYOUT`] by the lowercase variant name.
@@ -138,8 +140,7 @@ pub struct RegionPlan {
 }
 
 /// Flip the regions of the decluttered `model` that `layout`, or [`TRACT_CNN_LAYOUT`] when set, selects, and return
-/// the regions considered. [`CnnLayout::Rule`] and [`CnnLayout::Nhwc`] are no-ops when the host has no NHWC
-/// depthwise kernel.
+/// the regions considered.
 pub fn plan(model: &mut TypedModel, layout: CnnLayout) -> TractResult<Vec<RegionPlan>> {
     let layout = TRACT_CNN_LAYOUT.get().unwrap_or(layout);
     let mut seeds: Vec<String> = vec![];
