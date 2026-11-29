@@ -97,7 +97,7 @@ impl KnobValue for CnnLayout {
 }
 
 /// Fewest channels for a depthwise convolution to prefer NHWC.
-pub const MIN_NHWC_CHANNELS: usize = 128;
+pub const MIN_NHWC_CHANNELS: usize = 64;
 
 /// Whether a depthwise convolution with `channels` channels and output rows `width` long prefers NHWC, and its
 /// multiply-adds. NHWC vectorizes and threads along the channels and NCHW along the rows, so it prefers the layout whose
