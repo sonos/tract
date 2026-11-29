@@ -18,6 +18,7 @@ use std::collections::HashSet;
 use crate::internal::*;
 use crate::ops::change_axes::AxisChange;
 use crate::ops::cnn::Conv;
+use crate::ops::nn::DataFormat;
 use crate::optim::change_axes::change_axes;
 use tract_data::knobs::KnobValue;
 
@@ -31,9 +32,10 @@ crate::declare_knob!(
 );
 
 /// Which regions [`plan`] flips, and which way. Named in [`TRACT_CNN_LAYOUT`] by the lowercase variant name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CnnLayout {
     /// No region: every convolution keeps its layout.
+    #[default]
     Keep,
     /// NHWC, the regions whose depthwise convolutions [`prefer_nhwc`].
     Rule,
@@ -114,22 +116,132 @@ pub fn prefer_nhwc(model: &TypedModel, conv: &TypedNode) -> TractResult<Option<(
     Ok(Some((channel_last, channels * points * taps)))
 }
 
-/// The patch propagating the request `layout` makes for convolution `conv` through the decluttered `model`, if it
-/// propagates.
-fn seed_patch(
-    model: &TypedModel,
-    conv: &str,
-    layout: CnnLayout,
-) -> TractResult<Option<TypedModelPatch>> {
+const WRAP_IN: &str = "cnn_layout_in";
+const WRAP_OUT: &str = "cnn_layout_out";
+
+/// The data format of `format` in the layout `layout` moves regions to, batch axis kept.
+fn target_format(layout: CnnLayout, format: DataFormat) -> DataFormat {
+    match (layout == CnnLayout::Nchw, format) {
+        (false, DataFormat::NCHW) => DataFormat::NHWC,
+        (false, DataFormat::CHW) => DataFormat::HWC,
+        (true, DataFormat::NHWC) => DataFormat::NCHW,
+        (true, DataFormat::HWC) => DataFormat::CHW,
+        (_, format) => format,
+    }
+}
+
+/// The patch running convolution `conv` in the layout `layout` moves regions to: its input moved to that layout, the
+/// convolution in it, and its output moved back. `None` when `layout` does not seed a region at `conv`.
+fn wrap(model: &TypedModel, conv: &str, layout: CnnLayout) -> TractResult<Option<TypedModelPatch>> {
     let node = model.node_by_name(conv)?;
-    let Some((io, op)) = layout.request(model, node)? else {
+    let Some((_, into)) = layout.request(model, node)? else { return Ok(None) };
+    let mut wrapped = node.op_as::<Conv>().unwrap().clone();
+    wrapped.pool_spec.data_format = target_format(layout, wrapped.pool_spec.data_format);
+    let mut patch = TypedModelPatch::default();
+    let mut inputs = patch.taps(model, &node.inputs)?;
+    inputs[0] = patch.wire_node(format!("{conv}.{WRAP_IN}"), into.clone(), &[inputs[0]])?[0];
+    let y = patch.wire_node(conv, wrapped, &inputs)?;
+    let y = patch.wire_node(format!("{conv}.{WRAP_OUT}"), into.recip(), &y)?;
+    patch.shunt_outside(model, node.id.into(), y[0])?;
+    Ok(Some(patch))
+}
+
+fn in_target_format(layout: CnnLayout, node: &TypedNode) -> bool {
+    node.op_as::<Conv>()
+        .is_some_and(|c| c.pool_spec.data_format.c_is_last() == (layout != CnnLayout::Nchw))
+}
+
+/// The move that takes the input of `conv`, a convolution in the target format of `layout`, from the other format.
+fn into_move(model: &TypedModel, conv: &TypedNode) -> TractResult<AxisOp> {
+    let format = conv.op_as::<Conv>().unwrap().pool_spec.data_format;
+    let last = model.outlet_fact(conv.inputs[0])?.rank() - 1;
+    let c_first = format.has_n() as usize;
+    Ok(if format.c_is_last() { AxisOp::Move(c_first, last) } else { AxisOp::Move(last, c_first) })
+}
+
+/// Cancels the moves around the convolutions in the target format of `layout`, as [`wrap`] or a backend's own rewrite
+/// leaves them: each move is propagated out into the graph by `change_axes`, with the model interfaces and those
+/// convolutions' own wires locked, so the output move of one convolution cancels the input move of the next. A move that
+/// reaches a locked wire or an op that cannot carry it stays where it is. The identity and axis ops the propagation
+/// leaves are decluttered locally; the rest of the model is not.
+pub fn cancel_wraps(model: &mut TypedModel, layout: CnnLayout) -> TractResult<()> {
+    Rewriter::<CnnLayout>::default()
+        .with_rule_for("cnn_layout_cancel", cancel_wrap)
+        .rewrite(&layout, model)?;
+    Rewriter::default()
+        .with_rule_for("declutter_identity", declutter_identity)
+        .with_rule_for("declutter_axis_op", declutter_axis_op)
+        .rewrite(&(), model)
+}
+
+fn cancel_wrap(
+    layout: &CnnLayout,
+    model: &TypedModel,
+    node: &TypedNode,
+    _name: &str,
+    op: &AxisOp,
+) -> TractResult<Option<TypedModelPatch>> {
+    let succs = &node.outputs[0].successors;
+    let into_conv = succs.len() == 1 && succs[0].slot == 0 && {
+        let conv = model.node(succs[0].node);
+        in_target_format(*layout, conv) && into_move(model, conv)? == *op
+    };
+    let producer = model.node(node.inputs[0].node);
+    let out_of_conv =
+        in_target_format(*layout, producer) && into_move(model, producer)?.recip() == *op;
+    let change = if into_conv {
+        AxisChange { outlet: node.inputs[0], op: op.clone() }
+    } else if out_of_conv {
+        AxisChange { outlet: node.id.into(), op: op.recip() }
+    } else {
         return Ok(None);
     };
-    let mut interfaces = model.output_outlets()?.to_vec();
-    interfaces.extend(model.input_outlets()?.iter());
-    let change = AxisChange { outlet: io.as_outlet(node), op };
-    Ok(change_axes(model, &change, &interfaces, &[], &mut HashSet::default())?
-        .map(|(patch, _)| patch))
+    let mut locked: TVec<OutletId> = model.input_outlets()?.into();
+    locked.extend(model.output_outlets()?.iter().copied());
+    for conv in model.nodes().iter().filter(|n| in_target_format(*layout, n)) {
+        locked.push(conv.inputs[0]);
+        locked.push(conv.id.into());
+    }
+    Ok(change_axes(model, &change, &locked, &[], &mut HashSet::default())?.map(|(patch, _)| patch))
+}
+
+fn declutter_identity(
+    _ctx: &(),
+    model: &TypedModel,
+    node: &TypedNode,
+    _name: &str,
+    op: &crate::ops::identity::Identity,
+) -> TractResult<Option<TypedModelPatch>> {
+    op.declutter(model, node)
+}
+
+fn declutter_axis_op(
+    _ctx: &(),
+    model: &TypedModel,
+    node: &TypedNode,
+    _name: &str,
+    op: &AxisOp,
+) -> TractResult<Option<TypedModelPatch>> {
+    op.declutter(model, node)
+}
+
+/// Copy of `model` with `convs` wrapped and the wraps cancelled, and whether a wrap move of theirs is left.
+fn wrapped(
+    model: &TypedModel,
+    convs: &[String],
+    layout: CnnLayout,
+) -> TractResult<(TypedModel, bool)> {
+    let mut model = model.clone();
+    for conv in convs {
+        if let Some(patch) = wrap(&model, conv, layout)? {
+            patch.apply(&mut model)?;
+        }
+    }
+    cancel_wraps(&mut model, layout)?;
+    let leftover = convs.iter().any(|c| {
+        [WRAP_IN, WRAP_OUT].iter().any(|w| model.node_by_name(format!("{c}.{w}")).is_ok())
+    });
+    Ok((model, leftover))
 }
 
 /// One region the planner considered: the convolutions it covers and whether it was flipped.
@@ -154,14 +266,12 @@ pub fn plan(model: &mut TypedModel, layout: CnnLayout) -> TractResult<Vec<Region
         if regions.iter().any(|r| r.convs.contains(seed)) {
             continue;
         }
-        let Some(patch) = seed_patch(model, seed, layout)? else { continue };
-        let mut patched = model.clone();
-        patch.apply(&mut patched)?;
-        let convs: Vec<String> =
-            seeds.iter().filter(|s| layout.reached(&patched, s)).cloned().collect();
-        if !convs.contains(seed) {
+        let (trial, leftover) = wrapped(model, std::slice::from_ref(seed), layout)?;
+        if leftover {
             continue;
         }
+        let convs: Vec<String> =
+            seeds.iter().filter(|s| layout.reached(&trial, s)).cloned().collect();
         let (mut for_cl, mut total) = (0, 0);
         for conv in &convs {
             if let Some((cl, work)) = prefer_nhwc(model, model.node_by_name(conv)?)? {
@@ -172,12 +282,10 @@ pub fn plan(model: &mut TypedModel, layout: CnnLayout) -> TractResult<Vec<Region
         let flipped = layout != CnnLayout::Rule || (total > 0 && 2 * for_cl >= total);
         regions.push(RegionPlan { convs, flipped });
     }
-    if regions.iter().any(|r| r.flipped) {
-        for region in regions.iter().filter(|r| r.flipped) {
-            if let Some(patch) = seed_patch(model, &region.convs[0], layout)? {
-                patch.apply(model)?;
-            }
-        }
+    let flipped: Vec<String> =
+        regions.iter().filter(|r| r.flipped).map(|r| r.convs[0].clone()).collect();
+    if !flipped.is_empty() {
+        *model = wrapped(model, &flipped, layout)?.0;
         model.declutter()?;
     }
     for r in &regions {
