@@ -28,8 +28,8 @@ crate::declare_knob!(
     scopable TRACT_CNN_LAYOUT,
     Option<CnnLayout>,
     None,
-    "CNN layout the layout planner applies on every backend, overriding the one it is asked for: keep, rule, nhwc or \
-     nchw. Unset, the CPU uses rule (keep without an NHWC depthwise kernel), CUDA rule, Metal nhwc, wgpu nchw. keep and \
+    "CNN layout the layout planner applies on every backend, overriding the one it is asked for: keep, rule, nhwc, \
+     nchw or mincut. Unset, the CPU uses rule (keep without an NHWC depthwise kernel), CUDA rule, Metal nhwc, wgpu nchw. keep and \
      nchw also keep Metal and CUDA dense convolutions NCHW. Read when the model is optimized or lowered to a GPU."
 );
 
@@ -45,21 +45,24 @@ pub enum CnnLayout {
     Nhwc,
     /// NCHW, every region, for backends whose convolution kernels are NCHW.
     Nchw,
+    /// The labelling of [`mincut`]: each tensor kept or flipped to minimise op and transpose costs.
+    Mincut,
 }
 
 impl CnnLayout {
-    const NAMES: [(&'static str, CnnLayout); 4] = [
+    const NAMES: [(&'static str, CnnLayout); 5] = [
         ("keep", CnnLayout::Keep),
         ("rule", CnnLayout::Rule),
         ("nhwc", CnnLayout::Nhwc),
         ("nchw", CnnLayout::Nchw),
+        ("mincut", CnnLayout::Mincut),
     ];
 
     /// The axis move at the input of `conv` that starts a region moving to this layout.
     fn request(self, model: &TypedModel, conv: &TypedNode) -> TractResult<Option<(InOut, AxisOp)>> {
         let Some(op) = conv.op_as::<Conv>() else { return Ok(None) };
         match self {
-            CnnLayout::Keep => return Ok(None),
+            CnnLayout::Keep | CnnLayout::Mincut => return Ok(None),
             CnnLayout::Rule | CnnLayout::Nhwc => return Ok(op.channel_last_request()),
             CnnLayout::Nchw => (),
         }
@@ -83,7 +86,7 @@ impl CnnLayout {
 }
 
 impl KnobValue for CnnLayout {
-    const TYPE_NAME: &'static str = "keep|rule|nhwc|nchw";
+    const TYPE_NAME: &'static str = "keep|rule|nhwc|nchw|mincut";
     fn parse_knob(s: &str) -> Option<Self> {
         let s = s.trim().to_ascii_lowercase();
         Self::NAMES.iter().find(|(name, _)| *name == s).map(|(_, p)| *p)
@@ -226,7 +229,7 @@ fn cancel_wrap(
     Ok(change_axes(model, &change, &locked, &[], &mut HashSet::default())?.map(|(patch, _)| patch))
 }
 
-fn declutter_identity(
+pub(super) fn declutter_identity(
     _ctx: &(),
     model: &TypedModel,
     node: &TypedNode,
@@ -236,7 +239,7 @@ fn declutter_identity(
     op.declutter(model, node)
 }
 
-fn declutter_axis_op(
+pub(super) fn declutter_axis_op(
     _ctx: &(),
     model: &TypedModel,
     node: &TypedNode,
@@ -330,6 +333,9 @@ pub struct RegionPlan {
 /// the regions considered.
 pub fn plan(model: &mut TypedModel, layout: CnnLayout) -> TractResult<Vec<RegionPlan>> {
     let layout = TRACT_CNN_LAYOUT.get().unwrap_or(layout);
+    if layout == CnnLayout::Mincut {
+        return mincut::plan(model, &mincut::LayoutCosts::CPU.or_knob()?);
+    }
     let mut seeds: Vec<String> = vec![];
     for node in model.nodes() {
         if layout.request(model, node)?.is_some() {
