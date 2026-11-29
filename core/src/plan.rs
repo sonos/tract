@@ -520,6 +520,16 @@ where
     session: SessionId,
 }
 
+/// Snapshot of a [`SimpleState`]'s `OpState` tensors, loadable into another
+/// session of the **same** plan (same `Arc`). Opaque to callers; plan mismatch
+/// is rejected on import. Used for FX SDK shadow-run / model-switch.
+#[derive(Clone, Debug)]
+pub struct StateBlob {
+    pub(crate) plan_key: usize,
+    /// `(node_id, tensors from OpState::save_to)`.
+    pub(crate) entries: Vec<(usize, Vec<TValue>)>,
+}
+
 /// A clone is a distinct session: it gets its own [`SessionId`], so whatever the
 /// ops key on `(session, node_id)` stays separate from the original's.
 impl<F, O> Clone for SimpleState<F, O>
@@ -633,6 +643,54 @@ where
             states[ix] = n.op().state(&turn_state.context(session, ix))?;
         }
         Ok(())
+    }
+
+    fn plan_key(&self) -> usize {
+        Arc::as_ptr(&self.plan) as usize
+    }
+
+    /// Collect every op's [`OpState::save_to`] tensors. Same-plan only.
+    pub fn export_state(&self) -> TractResult<StateBlob> {
+        let mut entries = Vec::new();
+        for (ix, st) in self.op_states.iter().enumerate() {
+            if let Some(s) = st {
+                let mut tensors = Vec::new();
+                s.save_to(&mut tensors)?;
+                if !tensors.is_empty() {
+                    entries.push((ix, tensors));
+                }
+            }
+        }
+        Ok(StateBlob { plan_key: self.plan_key(), entries })
+    }
+
+    /// Overlay a blob from [`export_state`] onto this session. The plan must
+    /// be the same `Arc` (spawned from the same runnable).
+    pub fn import_state(&mut self, blob: &StateBlob) -> TractResult<()> {
+        ensure!(
+            blob.plan_key == self.plan_key(),
+            "State blob is from a different plan (got key {:#x}, this session {:#x})",
+            blob.plan_key,
+            self.plan_key()
+        );
+        for (ix, tensors) in &blob.entries {
+            let st = self.op_states[*ix].as_mut().with_context(|| {
+                format!("State blob refers to node {ix} which has no OpState on this session")
+            })?;
+            let mut iter = tensors.clone().into_iter();
+            st.load_from(&mut self.turn_state, &mut iter)?;
+            ensure!(
+                iter.next().is_none(),
+                "State blob left unread tensors for node {ix}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Drop pulse / recurrent state as if the session were freshly spawned.
+    pub fn reset_state(&mut self) -> TractResult<()> {
+        self.reset_turn()?;
+        self.reset_op_states()
     }
 
     pub(crate) fn resolve_symbols_with_states(&mut self) -> TractResult<()> {

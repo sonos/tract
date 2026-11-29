@@ -138,4 +138,47 @@ mod test {
             );
         }
     }
+
+    #[test]
+    fn delay_export_import_matches_continuing_session() {
+        let pulse = 4usize;
+        let mut model = PulsedModel::default();
+        let stream_dim = model.symbols.sym("S").to_dim();
+        let fact1 = PulsedFact {
+            datum_type: u8::datum_type(),
+            shape: (&[pulse]).into(),
+            stream: Some(StreamInfo { axis: 0, dim: stream_dim, delay: 0 }),
+        };
+        let source = model.add_source("source", fact1.clone()).unwrap();
+        model
+            .wire_node(
+                "delay",
+                Delay::new_typed(&(&fact1).into(), fact1.stream.unwrap().axis, 2, 1),
+                &[source],
+            )
+            .unwrap();
+        model.auto_outputs().unwrap();
+        let plan = model.into_runnable().unwrap();
+        let mut a = plan.spawn().unwrap();
+        for i in 0..3 {
+            let input: Vec<u8> = (pulse * i..(pulse * (i + 1))).map(|a| a as u8).collect();
+            let _ = a.run(tvec!(tensor1(&input).into())).unwrap();
+        }
+        let blob = a.export_state().unwrap();
+        let hop = (pulse * 3..(pulse * 4)).map(|a| a as u8).collect::<Vec<_>>();
+        let after_a = a.run(tvec!(tensor1(&hop).into())).unwrap();
+
+        let mut b = plan.spawn().unwrap();
+        b.import_state(&blob).unwrap();
+        let after_b = b.run(tvec!(tensor1(&hop).into())).unwrap();
+        assert_eq!(after_a, after_b);
+
+        b.reset_state().unwrap();
+        let mut fresh = plan.spawn().unwrap();
+        let first = (0..pulse).map(|a| a as u8).collect::<Vec<_>>();
+        assert_eq!(
+            b.run(tvec!(tensor1(&first).into())).unwrap(),
+            fresh.run(tvec!(tensor1(&first).into())).unwrap()
+        );
+    }
 }

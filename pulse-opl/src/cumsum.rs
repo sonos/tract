@@ -113,6 +113,30 @@ impl OpState for PulsedCumSumState {
     fn reset_lanes(&mut self, _lanes: &[LaneId]) -> TractResult<()> {
         bail!("PulsedCumSum is not lane-aware: its running sum has no lane axis")
     }
+
+    fn save_to(&self, states: &mut Vec<TValue>) -> TractResult<()> {
+        if let Some(sum) = &self.sum {
+            states.push(sum.clone().into());
+            states.push(tensor0(self.pos as i64).into());
+        }
+        Ok(())
+    }
+
+    fn load_from(
+        &mut self,
+        _: &mut TurnState,
+        states: &mut dyn Iterator<Item = TValue>,
+    ) -> TractResult<()> {
+        if let Some(sum) = states.next() {
+            self.sum = Some(sum.into_tensor());
+            let pos = states.next().context("PulsedCumSum state: missing pos")?;
+            self.pos = pos.cast_to_scalar::<i64>()? as usize;
+        } else {
+            self.sum = None;
+            self.pos = 0;
+        }
+        Ok(())
+    }
 }
 
 impl Op for PulsedCumSum {
