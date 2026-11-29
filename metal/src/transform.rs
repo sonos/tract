@@ -278,7 +278,10 @@ impl MetalTransform {
             .with_rule_for("nearest_upsample_to_broadcast", rewrite_nearest_upsample_to_broadcast)
             .with_rule_for("float_gather_nd_indices", float_gather_nd_indices)
             .rewrite(&(), model)?;
-        tract_gpu::rewrite_rules::conv_nhwc::propagate_nhwc(model)?;
+        tract_core::optim::cnn_layout::cancel_wraps(
+            model,
+            tract_core::optim::cnn_layout::CnnLayout::Nhwc,
+        )?;
 
         if stop_at_phase == 1 {
             return Ok(());
