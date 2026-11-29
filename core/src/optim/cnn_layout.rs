@@ -277,6 +277,27 @@ pub fn flip_convs(
     Ok(convs.into_iter().collect())
 }
 
+/// Copy of `model` with the seed `conv` wrapped and its two wrap moves cancelled where they can be, and whether one is
+/// left. Only those two moves are tried, so the copy is not cleaned up: a cancelled move stays as an identity.
+fn trial(model: &TypedModel, conv: &str, layout: CnnLayout) -> TractResult<(TypedModel, bool)> {
+    let mut model = model.clone();
+    if let Some(patch) = wrap(&model, conv, layout)? {
+        patch.apply(&mut model)?;
+    }
+    for wrap_name in [WRAP_IN, WRAP_OUT] {
+        let name = format!("{conv}.{wrap_name}");
+        let node = model.node_by_name(&name)?;
+        let Some(op) = node.op_as::<AxisOp>() else { continue };
+        if let Some(patch) = cancel_wrap(&layout, &model, node, &name, op)? {
+            patch.apply(&mut model)?;
+        }
+    }
+    let leftover = [WRAP_IN, WRAP_OUT]
+        .iter()
+        .any(|w| model.node_by_name(format!("{conv}.{w}")).is_ok_and(|n| n.op_is::<AxisOp>()));
+    Ok((model, leftover))
+}
+
 /// Copy of `model` with `convs` wrapped and the wraps cancelled, and whether a wrap move of theirs is left.
 fn wrapped(
     model: &TypedModel,
@@ -318,12 +339,12 @@ pub fn plan(model: &mut TypedModel, layout: CnnLayout) -> TractResult<Vec<Region
         if regions.iter().any(|r| r.convs.contains(seed)) {
             continue;
         }
-        let (trial, leftover) = wrapped(model, std::slice::from_ref(seed), layout)?;
+        let (tried, leftover) = trial(model, seed, layout)?;
         if leftover {
             continue;
         }
         let convs: Vec<String> =
-            seeds.iter().filter(|s| layout.reached(&trial, s)).cloned().collect();
+            seeds.iter().filter(|s| layout.reached(&tried, s)).cloned().collect();
         let (mut for_cl, mut total) = (0, 0);
         for conv in &convs {
             if let Some((cl, work)) = prefer_nhwc(model, model.node_by_name(conv)?)? {
