@@ -100,7 +100,10 @@ impl CudaTransform {
     ) -> TractResult<()> {
         // Init CUDA Context if not done previously
         cuda_context();
-        tract_core::optim::cnn_layout::plan(model, tract_core::optim::cnn_layout::CnnLayout::Rule)?;
+        tract_core::optim::cnn_layout::plan(
+            model,
+            tract_core::optim::cnn_layout::CnnLayout::Mincut,
+        )?;
 
         rewire_sdpa_cuda(model)?;
         Rewriter::default()
