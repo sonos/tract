@@ -239,6 +239,16 @@ impl TypedOp for Pad {
                 change,
             )));
         }
+        if let AxisOp::Move(from, to) = change {
+            let pads = new_op.pads.remove(*from);
+            new_op.pads.insert(*to, pads);
+            return Ok(Some(AxisChangeConsequence::new(
+                model,
+                node,
+                Some(Box::new(new_op)),
+                change,
+            )));
+        }
         Ok(None)
     }
 
@@ -252,5 +262,30 @@ impl TypedOp for Pad {
         } else {
             Ok(None)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pad_carries_an_axis_move() -> TractResult<()> {
+        let mut model = TypedModel::default();
+        let x = model.add_source("x", f32::fact([1, 4, 5, 3]))?;
+        let x = model.wire_node("to_nchw", AxisOp::Move(3, 1), &[x])?;
+        let pad = Pad { pads: vec![(0, 0), (0, 2), (1, 0), (0, 1)], mode: PadMode::Edge };
+        let x = model.wire_node("pad", pad, &x)?;
+        let y = model.wire_node("to_nhwc", AxisOp::Move(1, 3), &x)?;
+        model.select_output_outlets(&y)?;
+        let decluttered = model.clone().into_decluttered()?;
+        assert!(decluttered.nodes.iter().all(|n| !n.op_is::<AxisOp>()), "{decluttered}");
+        let pad = decluttered.nodes.iter().find_map(|n| n.op_as::<Pad>()).unwrap();
+        assert_eq!(pad.pads, vec![(0, 0), (1, 0), (0, 1), (0, 2)]);
+        let input =
+            Tensor::from_shape(&[1, 4, 5, 3], &(0..60).map(|i| i as f32).collect::<Vec<_>>())?;
+        let expected = model.into_runnable()?.run(tvec![input.clone().into()])?;
+        let got = decluttered.into_runnable()?.run(tvec![input.into()])?;
+        expected[0].close_enough(&got[0], false)
     }
 }
