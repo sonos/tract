@@ -27,8 +27,8 @@ crate::declare_knob!(
     Option<CnnLayout>,
     None,
     "CNN layout the layout planner applies on every backend, overriding the one it is asked for: keep, rule, nhwc or \
-     nchw. Unset, the CPU uses rule (keep without an NHWC depthwise kernel), CUDA rule, Metal nhwc, wgpu nchw. Read when \
-     the model is optimized or lowered to a GPU."
+     nchw. Unset, the CPU uses rule (keep without an NHWC depthwise kernel), CUDA rule, Metal nhwc, wgpu nchw. keep and \
+     nchw also keep Metal and CUDA dense convolutions NCHW. Read when the model is optimized or lowered to a GPU."
 );
 
 /// Which regions [`plan`] flips, and which way. Named in [`TRACT_CNN_LAYOUT`] by the lowercase variant name.
@@ -247,12 +247,18 @@ fn declutter_axis_op(
 /// Moves every convolution of the decluttered `model` that `select` picks to the layout `layout` moves regions to,
 /// whatever is left: each is wrapped, and the wraps are cancelled as far as they go, a move that does not cancel staying
 /// in place. For backends whose kernels for some convolutions only exist in one layout, as GPU NHWC dense convolutions.
-/// Returns the names of the convolutions moved.
+/// Returns the names of the convolutions moved. Nothing moves when [`TRACT_CNN_LAYOUT`] is `keep` or targets the other
+/// layout.
 pub fn flip_convs(
     model: &mut TypedModel,
     layout: CnnLayout,
     select: impl Fn(&TypedModel, &TypedNode) -> TractResult<bool>,
 ) -> TractResult<HashSet<String>> {
+    if let Some(forced) = TRACT_CNN_LAYOUT.get()
+        && (forced == CnnLayout::Keep || (forced == CnnLayout::Nchw) != (layout == CnnLayout::Nchw))
+    {
+        return Ok(HashSet::default());
+    }
     let mut convs = vec![];
     for node in model.nodes() {
         if move_to_target(model, node, layout)?.is_some() && select(model, node)? {
