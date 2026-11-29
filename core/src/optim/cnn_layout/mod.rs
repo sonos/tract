@@ -22,6 +22,8 @@ use crate::ops::nn::DataFormat;
 use crate::optim::change_axes::change_axes;
 use tract_data::knobs::KnobValue;
 
+pub mod mincut;
+
 crate::declare_knob!(
     scopable TRACT_CNN_LAYOUT,
     Option<CnnLayout>,
