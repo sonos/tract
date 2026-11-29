@@ -291,11 +291,11 @@ impl TypedModel {
     }
 
     /// Translate the graph to locally optimized operators (LIR or MIR ops), after the layout planner has chosen which
-    /// regions run NHWC, by its rule when the CPU has an NHWC depthwise kernel.
+    /// regions run NHWC, by minimum cut when the CPU has an NHWC depthwise kernel.
     pub fn optimize(&mut self) -> TractResult<()> {
         use crate::optim::cnn_layout::CnnLayout;
         let layout = if tract_linalg::routines::depthwise_c_f32().is_some() {
-            CnnLayout::Rule
+            CnnLayout::Mincut
         } else {
             CnnLayout::Keep
         };
