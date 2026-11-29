@@ -52,7 +52,7 @@ pub struct Conv {
 impl Conv {
     /// The axis move that would put the channel axis of this convolution last, when it is a channel-first depthwise
     /// convolution with at least 16 channels the host has a channel-last kernel for: the seed of a layout planner
-    /// region (`crate::optim::layout_plan`).
+    /// region (`crate::optim::cnn_layout`).
     pub fn channel_last_request(&self) -> Option<(InOut, AxisOp)> {
         tract_linalg::routines::depthwise_c_f32()?;
         let fmt = self.pool_spec.data_format;

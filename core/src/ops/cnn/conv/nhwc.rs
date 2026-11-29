@@ -159,12 +159,12 @@ mod tests {
 
     #[test]
     fn depthwise_prefers_channel_last_when_channels_outnumber_row() {
-        use crate::optim::layout_plan::prefer_channel_last;
+        use crate::optim::cnn_layout::prefer_nhwc;
         for (channels, side, expected) in [(256, 8, true), (32, 8, false), (256, 512, false)] {
             let model = pw_dw_pw(channels, side);
             let dw = model.node_by_name("dw").unwrap();
             assert_eq!(
-                prefer_channel_last(&model, dw).unwrap().map(|p| p.0),
+                prefer_nhwc(&model, dw).unwrap().map(|p| p.0),
                 Some(expected),
                 "{channels} channels, rows of {side}"
             );
@@ -173,7 +173,7 @@ mod tests {
 
     fn plan_all(model: TypedModel) -> TypedModel {
         let mut model = model.into_decluttered().unwrap();
-        crate::optim::layout_plan::plan(&mut model, crate::optim::layout_plan::LayoutPolicy::All)
+        crate::optim::cnn_layout::plan(&mut model, crate::optim::cnn_layout::CnnLayout::Nhwc)
             .unwrap();
         model
     }
@@ -199,23 +199,38 @@ mod tests {
     }
 
     #[test]
-    fn depthwise_stays_channel_first_when_planner_disabled() {
-        let scope =
-            tract_data::knobs::KnobScope::new([("TRACT_DISABLE_LAYOUT_PLANNER", "true")]).unwrap();
+    fn depthwise_keeps_its_layout_under_keep() {
+        let scope = tract_data::knobs::KnobScope::new([("TRACT_CNN_LAYOUT", "keep")]).unwrap();
         let model = scope.enter(|| plan_all(pw_dw_pw(256, 8)));
         assert!(!depthwise_in(&model).unwrap().pool_spec.data_format.c_is_last(), "{model}");
     }
 
     #[test]
+    fn cnn_layout_knob_values_are_variant_names() {
+        use crate::optim::cnn_layout::CnnLayout;
+        use tract_data::knobs::KnobValue;
+        for (name, layout) in [
+            ("keep", CnnLayout::Keep),
+            ("rule", CnnLayout::Rule),
+            ("nhwc", CnnLayout::Nhwc),
+            ("nchw", CnnLayout::Nchw),
+        ] {
+            assert_eq!(CnnLayout::parse_knob(name), Some(layout));
+            assert_eq!(layout.render_knob(), name);
+        }
+        assert_eq!(CnnLayout::parse_knob("all"), None);
+    }
+
+    #[test]
     fn strided_depthwise_prefers_channel_last() {
-        use crate::optim::layout_plan::prefer_channel_last;
+        use crate::optim::cnn_layout::prefer_nhwc;
         let mut model = pw_dw_pw(32, 64);
         let dw = model.node_id_by_name("dw").unwrap();
         let conv = model.node_mut(dw).op_as_mut::<Conv>().unwrap();
         conv.pool_spec.strides = Some(tvec!(2, 2));
         model.refresh_output_facts().unwrap();
         let dw = model.node_by_name("dw").unwrap();
-        assert_eq!(prefer_channel_last(&model, dw).unwrap().map(|p| p.0), Some(true), "{model}");
+        assert_eq!(prefer_nhwc(&model, dw).unwrap().map(|p| p.0), Some(true), "{model}");
     }
 
     #[test]
@@ -225,9 +240,9 @@ mod tests {
         }
         for (channels, flipped) in [(256, true), (32, false)] {
             let mut model = pw_dw_pw(channels, 8).into_decluttered().unwrap();
-            let regions = crate::optim::layout_plan::plan(
+            let regions = crate::optim::cnn_layout::plan(
                 &mut model,
-                crate::optim::layout_plan::LayoutPolicy::Rule,
+                crate::optim::cnn_layout::CnnLayout::Rule,
             )
             .unwrap();
             assert_eq!(regions.len(), 1);
@@ -237,14 +252,11 @@ mod tests {
     }
 
     #[test]
-    fn channel_first_policy_restores_a_flipped_region() {
+    fn nchw_layout_restores_a_flipped_region() {
         let flipped = plan_all(pw_dw_pw(32, 8));
         let mut model = flipped.clone();
-        crate::optim::layout_plan::plan(
-            &mut model,
-            crate::optim::layout_plan::LayoutPolicy::ChannelFirst,
-        )
-        .unwrap();
+        crate::optim::cnn_layout::plan(&mut model, crate::optim::cnn_layout::CnnLayout::Nchw)
+            .unwrap();
         assert!(
             model
                 .nodes
@@ -261,7 +273,7 @@ mod tests {
     }
 
     #[test]
-    fn channel_first_policy_keeps_a_channel_last_model() {
+    fn nchw_layout_keeps_an_nhwc_model() {
         let mut model = TypedModel::default();
         let x = model.add_source("x", f32::fact([1, 8, 8, 32])).unwrap();
         let k = model.add_const("dw.k", Tensor::zero::<f32>(&[32, 1, 3, 3]).unwrap()).unwrap();
@@ -279,11 +291,9 @@ mod tests {
         let y = model.wire_node("dw", conv, &[x, k, b]).unwrap();
         model.select_output_outlets(&y).unwrap();
         let mut model = model.into_decluttered().unwrap();
-        let regions = crate::optim::layout_plan::plan(
-            &mut model,
-            crate::optim::layout_plan::LayoutPolicy::ChannelFirst,
-        )
-        .unwrap();
+        let regions =
+            crate::optim::cnn_layout::plan(&mut model, crate::optim::cnn_layout::CnnLayout::Nchw)
+                .unwrap();
         assert!(regions.is_empty(), "{regions:?}");
         assert!(depthwise_in(&model).unwrap().pool_spec.data_format.c_is_last(), "{model}");
     }
