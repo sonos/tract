@@ -1,0 +1,375 @@
+//! Layout assignment by minimum cut.
+//!
+//! Every tensor an axis move can reach from a convolution gets a label, kept in its current layout or flipped (channel
+//! axis moved between first and last), so that the cost of the ops in their layouts plus the transposes between
+//! tensors that disagree is minimal. With two labels and pairwise transpose costs this is an exact s-t minimum cut:
+//! a tensor's cost of being kept or flipped are its edges to the terminals, a transpose is an edge between two tensors.
+//!
+//! The graph is found by exploring `change_axes` from every convolution: an op that carries the move ties its input
+//! tensors to its output tensors (cutting that tie costs a transpose of the input), an `EinSum` accepts either layout on
+//! each side (a packing cost on its operands, no tie), and an op that refuses the move, a model input or a model output
+//! makes flipping the tensor next to it cost a transpose there. Costs come from a [`LayoutCosts`] of a few constants per
+//! runtime, in FMA units: transposes per byte, ops per multiply-add or per element.
+
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::collections::VecDeque;
+
+use super::prefer_nhwc;
+use crate::internal::*;
+use crate::ops::binary::TypedBinOp;
+use crate::ops::cnn::Conv;
+use crate::ops::einsum::EinSum;
+use crate::ops::konst::Const;
+
+/// The cost constants of a runtime, in FMA units.
+#[derive(Clone, Copy, Debug)]
+pub struct LayoutCosts {
+    /// Moving one byte in a transpose.
+    pub transpose_per_byte: f64,
+    /// Factor on the work of a depthwise convolution in the layout [`prefer_nhwc`] does not pick.
+    pub depthwise_other: f64,
+    /// Factor on the work of a dense (k x k) convolution run NHWC.
+    pub dense_nhwc: f64,
+    /// Extra cost per element of an `EinSum` operand that is NHWC.
+    pub pack_nhwc_per_element: f64,
+    /// Extra cost per output element of an elementwise op broadcasting a per-channel constant in NHWC.
+    pub broadcast_nhwc_per_element: f64,
+}
+
+impl LayoutCosts {
+    /// The CPU constants, from measurements on Cortex-A76 and Apple M4.
+    pub const CPU: LayoutCosts = LayoutCosts {
+        transpose_per_byte: 1.0,
+        depthwise_other: 2.5,
+        dense_nhwc: 1.75,
+        pack_nhwc_per_element: 2.0,
+        broadcast_nhwc_per_element: 0.8,
+    };
+}
+
+/// Byte count assumed for a tensor of unknown size: large enough that no transpose of it is ever chosen.
+const UNKNOWN_BYTES: f64 = 1e12;
+
+/// The tensors the exploration reached with the move that flips each, and how ops tie them.
+#[derive(Debug, Default)]
+pub struct Explored {
+    /// Reached tensors and the axis move flipping each.
+    pub flips: HashMap<OutletId, AxisOp>,
+    /// Ops carrying the move, with the reached tensors on each of their interfaces.
+    pub rigid: HashMap<usize, Vec<(InOut, OutletId)>>,
+    /// `EinSum` operands among the reached tensors.
+    pub absorbed: Vec<(usize, OutletId)>,
+    /// Reached tensors next to an op refusing the move or a model interface, once per such neighbour.
+    pub blocked: Vec<OutletId>,
+    /// Tensors reached with two different moves: they keep their layout.
+    pub conflicts: HashSet<OutletId>,
+}
+
+/// The move flipping the input of convolution `conv` between channel-first and channel-last.
+fn conv_flip(model: &TypedModel, conv: &TypedNode) -> TractResult<Option<AxisOp>> {
+    let Some(op) = conv.op_as::<Conv>() else { return Ok(None) };
+    if op.q_params.is_some() {
+        return Ok(None);
+    }
+    let format = op.pool_spec.data_format;
+    let last = model.outlet_fact(conv.inputs[0])?.rank() - 1;
+    let c_first = format.has_n() as usize;
+    Ok(Some(if format.c_is_last() {
+        AxisOp::Move(last, c_first)
+    } else {
+        AxisOp::Move(c_first, last)
+    }))
+}
+
+/// Explores `change_axes` from every convolution of `model`, without stopping at ops that refuse the move.
+pub fn explore(model: &TypedModel) -> TractResult<Explored> {
+    let mut ex = Explored::default();
+    let mut queue = VecDeque::new();
+    let interfaces: HashSet<OutletId> =
+        model.input_outlets()?.iter().chain(model.output_outlets()?.iter()).copied().collect();
+    let reach = |ex: &mut Explored, queue: &mut VecDeque<_>, outlet: OutletId, op: AxisOp| {
+        if model.node(outlet.node).op_is::<Const>() {
+            return;
+        }
+        match ex.flips.get(&outlet) {
+            None => {
+                ex.flips.insert(outlet, op.clone());
+                queue.push_back((outlet, op));
+            }
+            Some(previous) if *previous != op => {
+                ex.conflicts.insert(outlet);
+            }
+            _ => (),
+        }
+    };
+    for node in model.nodes() {
+        if let Some(op) = conv_flip(model, node)? {
+            reach(&mut ex, &mut queue, node.inputs[0], op);
+        }
+    }
+    let mut visited: HashSet<(usize, InOut)> = HashSet::new();
+    while let Some((outlet, op)) = queue.pop_front() {
+        if interfaces.contains(&outlet) {
+            ex.blocked.push(outlet);
+        }
+        let mut sides = vec![(outlet.node, InOut::Out(outlet.slot))];
+        sides.extend(model.outlet_successors(outlet).iter().map(|i| (i.node, InOut::In(i.slot))));
+        for (node_id, io) in sides {
+            if !visited.insert((node_id, io)) {
+                continue;
+            }
+            let node = model.node(node_id);
+            if node.op_is::<Const>() {
+                continue;
+            }
+            let Some(consequence) = node.op.change_axes(model, node, io, &op)? else {
+                ex.blocked.push(outlet);
+                continue;
+            };
+            if node.op_is::<EinSum>() {
+                if io.is_input() {
+                    ex.absorbed.push((node_id, outlet));
+                }
+                continue;
+            }
+            ex.rigid.entry(node_id).or_default().push((io, outlet));
+            for (wire, wire_op) in consequence.wire_changes {
+                let other = wire.as_outlet(node);
+                if other == outlet {
+                    continue;
+                }
+                ex.rigid.entry(node_id).or_default().push((wire, other));
+                reach(&mut ex, &mut queue, other, wire_op);
+            }
+        }
+    }
+    for list in ex.rigid.values_mut() {
+        list.sort_by_key(|(io, o)| (format!("{io:?}"), o.node, o.slot));
+        list.dedup();
+    }
+    Ok(ex)
+}
+
+fn bytes(model: &TypedModel, outlet: OutletId) -> TractResult<f64> {
+    let fact = model.outlet_fact(outlet)?;
+    Ok(fact
+        .shape
+        .as_concrete()
+        .map(|s| s.iter().product::<usize>() as f64 * fact.datum_type.size_of() as f64)
+        .unwrap_or(UNKNOWN_BYTES))
+}
+
+fn elements(model: &TypedModel, outlet: OutletId) -> TractResult<f64> {
+    Ok(model
+        .outlet_fact(outlet)?
+        .shape
+        .as_concrete()
+        .map(|s| s.iter().product::<usize>() as f64)
+        .unwrap_or(0.0))
+}
+
+fn fma(model: &TypedModel, node: &TypedNode) -> TractResult<f64> {
+    let inputs = model.node_input_facts(node.id)?;
+    Ok(node
+        .op
+        .cost(&inputs)?
+        .iter()
+        .filter(|(c, _)| matches!(c, Cost::FMA(_)))
+        .filter_map(|(_, d)| d.to_usize().ok())
+        .map(|v| v as f64)
+        .sum())
+}
+
+/// Whether flipping `outlet` with `flip` makes its channel axis last.
+fn flip_to_last(model: &TypedModel, outlet: OutletId, flip: &AxisOp) -> TractResult<bool> {
+    let last = model.outlet_fact(outlet)?.rank() - 1;
+    Ok(matches!(flip, AxisOp::Move(_, to) if *to == last))
+}
+
+/// The labelling of an explored model: the tensors to flip, and the cut's cost against keeping everything.
+#[derive(Debug, Default)]
+pub struct MinCut {
+    pub flipped: HashSet<OutletId>,
+    pub cost: f64,
+    pub keep_cost: f64,
+}
+
+/// Solves the minimum cut of `model` explored as `ex` with `costs`.
+pub fn solve(model: &TypedModel, ex: &Explored, costs: &LayoutCosts) -> TractResult<MinCut> {
+    let outlets: Vec<OutletId> = ex.flips.keys().copied().collect();
+    let index: HashMap<OutletId, usize> =
+        outlets.iter().enumerate().map(|(i, o)| (*o, i)).collect();
+    let n = outlets.len();
+    let (source, sink) = (n, n + 1);
+    let mut flip_cost = vec![0.0; n];
+    let mut keep_cost = vec![0.0; n];
+    let mut ties: Vec<(usize, usize, f64)> = vec![];
+    for (i, o) in outlets.iter().enumerate() {
+        if ex.conflicts.contains(o) {
+            flip_cost[i] += f64::INFINITY;
+        }
+    }
+    for o in &ex.blocked {
+        flip_cost[index[o]] += costs.transpose_per_byte * bytes(model, *o)?;
+    }
+    for (_, o) in &ex.absorbed {
+        let penalty = costs.pack_nhwc_per_element * elements(model, *o)?;
+        if flip_to_last(model, *o, &ex.flips[o])? {
+            flip_cost[index[o]] += penalty;
+        } else {
+            keep_cost[index[o]] += penalty;
+        }
+    }
+    for (&node_id, sides) in &ex.rigid {
+        let node = model.node(node_id);
+        let reached = |input: bool| -> Vec<OutletId> {
+            sides
+                .iter()
+                .filter(|(io, o)| io.is_input() == input && index.contains_key(o))
+                .map(|(_, o)| *o)
+                .collect()
+        };
+        let (inputs, outputs) = (reached(true), reached(false));
+        for i in &inputs {
+            for o in &outputs {
+                ties.push((index[i], index[o], costs.transpose_per_byte * bytes(model, *i)?));
+            }
+        }
+        for pair in outputs.windows(2) {
+            ties.push((index[&pair[0]], index[&pair[1]], f64::INFINITY));
+        }
+        let Some(&out) = outputs.first() else { continue };
+        let to_last = flip_to_last(model, out, &ex.flips[&out])?;
+        let (mut nhwc, mut nchw) = (0.0, 0.0);
+        if let Some(conv) = node.op_as::<Conv>() {
+            let work = fma(model, node)?;
+            let depthwise = conv.group > 1 && conv.group == conv.input_channels();
+            if depthwise {
+                if let Some((prefers_nhwc, _)) = prefer_nhwc(model, node)? {
+                    let other = work * costs.depthwise_other;
+                    (nhwc, nchw) = if prefers_nhwc { (work, other) } else { (other, work) };
+                }
+            } else if conv.pool_spec.kernel_shape.iter().any(|k| *k > 1) {
+                (nhwc, nchw) = (work * costs.dense_nhwc, work);
+            }
+        } else if node.op_is::<TypedBinOp>()
+            && node
+                .inputs
+                .iter()
+                .any(|i| model.node(i.node).op_as::<Const>().is_some_and(|c| c.val().volume() > 1))
+        {
+            nhwc = costs.broadcast_nhwc_per_element * elements(model, out)?;
+        }
+        let current_last = !to_last;
+        let (keep, flip) = if current_last { (nhwc, nchw) } else { (nchw, nhwc) };
+        keep_cost[index[&out]] += keep;
+        flip_cost[index[&out]] += flip;
+    }
+    let mut flow = Dinic::new(n + 2);
+    for i in 0..n {
+        flow.add(source, i, flip_cost[i]);
+        flow.add(i, sink, keep_cost[i]);
+    }
+    for (a, b, c) in ties {
+        flow.add(a, b, c);
+        flow.add(b, a, c);
+    }
+    let cost = flow.max_flow(source, sink);
+    let kept = flow.reachable(source);
+    let flipped = outlets.iter().enumerate().filter(|(i, _)| !kept[*i]).map(|(_, o)| *o).collect();
+    Ok(MinCut { flipped, cost, keep_cost: keep_cost.iter().sum() })
+}
+
+/// Dinic's maximum flow on a graph with `f64` capacities, infinity allowed.
+struct Dinic {
+    adjacency: Vec<Vec<usize>>,
+    to: Vec<usize>,
+    capacity: Vec<f64>,
+}
+
+impl Dinic {
+    fn new(n: usize) -> Dinic {
+        Dinic { adjacency: vec![vec![]; n], to: vec![], capacity: vec![] }
+    }
+
+    fn add(&mut self, a: usize, b: usize, capacity: f64) {
+        if capacity <= 0.0 {
+            return;
+        }
+        self.adjacency[a].push(self.to.len());
+        self.to.push(b);
+        self.capacity.push(capacity);
+        self.adjacency[b].push(self.to.len());
+        self.to.push(a);
+        self.capacity.push(0.0);
+    }
+
+    fn levels(&self, source: usize) -> Vec<Option<usize>> {
+        let mut level = vec![None; self.adjacency.len()];
+        level[source] = Some(0);
+        let mut queue = VecDeque::from([source]);
+        while let Some(v) = queue.pop_front() {
+            for &e in &self.adjacency[v] {
+                let w = self.to[e];
+                if self.capacity[e] > 1e-9 && level[w].is_none() {
+                    level[w] = Some(level[v].unwrap() + 1);
+                    queue.push_back(w);
+                }
+            }
+        }
+        level
+    }
+
+    fn push(
+        &mut self,
+        v: usize,
+        sink: usize,
+        limit: f64,
+        level: &[Option<usize>],
+        next: &mut [usize],
+    ) -> f64 {
+        if v == sink {
+            return limit;
+        }
+        while next[v] < self.adjacency[v].len() {
+            let e = self.adjacency[v][next[v]];
+            let w = self.to[e];
+            if self.capacity[e] > 1e-9 && level[w] == level[v].map(|l| l + 1) {
+                let pushed = self.push(w, sink, limit.min(self.capacity[e]), level, next);
+                if pushed > 0.0 {
+                    self.capacity[e] -= pushed;
+                    self.capacity[e ^ 1] += pushed;
+                    return pushed;
+                }
+            }
+            next[v] += 1;
+        }
+        0.0
+    }
+
+    fn max_flow(&mut self, source: usize, sink: usize) -> f64 {
+        let mut total = 0.0;
+        loop {
+            let level = self.levels(source);
+            if level[sink].is_none() {
+                return total;
+            }
+            let mut next = vec![0; self.adjacency.len()];
+            loop {
+                let pushed = self.push(source, sink, f64::INFINITY, &level, &mut next);
+                if pushed <= 0.0 {
+                    break;
+                }
+                total += pushed;
+                if !total.is_finite() {
+                    return total;
+                }
+            }
+        }
+    }
+
+    fn reachable(&self, source: usize) -> Vec<bool> {
+        self.levels(source).iter().map(|l| l.is_some()).collect()
+    }
+}
