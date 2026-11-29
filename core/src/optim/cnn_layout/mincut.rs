@@ -15,12 +15,17 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
 
+use super::RegionPlan;
+use super::declutter_axis_op;
+use super::declutter_identity;
 use super::prefer_nhwc;
 use crate::internal::*;
 use crate::ops::binary::TypedBinOp;
+use crate::ops::change_axes::AxisChange;
 use crate::ops::cnn::Conv;
 use crate::ops::einsum::EinSum;
 use crate::ops::konst::Const;
+use crate::optim::change_axes::change_axes;
 
 /// The cost constants of a runtime, in FMA units.
 #[derive(Clone, Copy, Debug)]
@@ -43,10 +48,46 @@ impl LayoutCosts {
         transpose_per_byte: 1.0,
         depthwise_other: 2.5,
         dense_nhwc: 1.75,
-        pack_nhwc_per_element: 2.0,
-        broadcast_nhwc_per_element: 0.8,
+        pack_nhwc_per_element: 0.5,
+        broadcast_nhwc_per_element: 0.2,
     };
+
+    /// `self`, or the five comma-separated constants of [`TRACT_CNN_LAYOUT_COSTS`] in field order when it is set.
+    pub fn or_knob(self) -> TractResult<LayoutCosts> {
+        let text = TRACT_CNN_LAYOUT_COSTS.get();
+        if text.is_empty() {
+            return Ok(self);
+        }
+        let values: Vec<f64> =
+            text.split(',').map(|v| v.trim().parse()).collect::<Result<_, _>>()?;
+        let [
+            transpose_per_byte,
+            depthwise_other,
+            dense_nhwc,
+            pack_nhwc_per_element,
+            broadcast_nhwc_per_element,
+        ] = values[..]
+        else {
+            bail!("TRACT_CNN_LAYOUT_COSTS takes five comma-separated numbers, got {text:?}");
+        };
+        Ok(LayoutCosts {
+            transpose_per_byte,
+            depthwise_other,
+            dense_nhwc,
+            pack_nhwc_per_element,
+            broadcast_nhwc_per_element,
+        })
+    }
 }
+
+crate::declare_knob!(
+    scopable TRACT_CNN_LAYOUT_COSTS,
+    String,
+    String::new(),
+    "Cost constants of the mincut CNN layout, replacing the runtime's: transpose per byte, depthwise in the other \
+     layout, dense NHWC, NHWC packing per element, NHWC per-channel broadcast per element, comma-separated. For \
+     experiments."
+);
 
 /// Byte count assumed for a tensor of unknown size: large enough that no transpose of it is ever chosen.
 const UNKNOWN_BYTES: f64 = 1e12;
@@ -120,7 +161,7 @@ pub fn explore(model: &TypedModel) -> TractResult<Explored> {
                 continue;
             }
             let node = model.node(node_id);
-            if node.op_is::<Const>() {
+            if node.op_is::<Const>() || node.op_is::<crate::ops::source::TypedSource>() {
                 continue;
             }
             let Some(consequence) = node.op.change_axes(model, node, io, &op)? else {
@@ -279,6 +320,129 @@ pub fn solve(model: &TypedModel, ex: &Explored, costs: &LayoutCosts) -> TractRes
     let kept = flow.reachable(source);
     let flipped = outlets.iter().enumerate().filter(|(i, _)| !kept[*i]).map(|(_, o)| *o).collect();
     Ok(MinCut { flipped, cost, keep_cost: keep_cost.iter().sum() })
+}
+
+/// The patch running the op `name` with the move `change` on its interface `io` applied: moves on its other
+/// interfaces as `change_axes` asks, the op in its changed form, and the moves back on its outputs.
+fn wrap_op(
+    model: &TypedModel,
+    name: &str,
+    io: InOut,
+    change: &AxisOp,
+) -> TractResult<Option<TypedModelPatch>> {
+    let node = model.node_by_name(name)?;
+    let Some(consequence) = node.op.change_axes(model, node, io, change)? else { return Ok(None) };
+    let mut changes: HashMap<InOut, AxisOp> = consequence.wire_changes.into_iter().collect();
+    changes.entry(io).or_insert_with(|| change.clone());
+    let op = consequence.substitute_op.unwrap_or_else(|| node.op.clone());
+    let mut patch = TypedModelPatch::default();
+    let mut inputs = patch.taps(model, &node.inputs)?;
+    let mut replaced = HashSet::new();
+    for (slot, value) in consequence.input_values {
+        inputs[slot] = patch.add_const(format!("{name}.cnn_layout_value.{slot}"), value)?;
+        replaced.insert(slot);
+    }
+    for (slot, input) in inputs.iter_mut().enumerate() {
+        if let Some(m) = changes.get(&InOut::In(slot)).filter(|_| !replaced.contains(&slot)) {
+            *input =
+                patch.wire_node(format!("{name}.cnn_layout_in.{slot}"), m.clone(), &[*input])?[0];
+        }
+    }
+    let outputs = patch.wire_node(name, op, &inputs)?;
+    for (slot, out) in outputs.iter().enumerate() {
+        let mut wire = *out;
+        if let Some(m) = changes.get(&InOut::Out(slot)) {
+            wire = patch.wire_node(format!("{name}.cnn_layout_out.{slot}"), m.recip(), &[wire])?[0];
+        }
+        patch.shunt_outside(model, OutletId::new(node.id, slot), wire)?;
+    }
+    Ok(Some(patch))
+}
+
+fn fold_inverse(
+    _ctx: &(),
+    model: &TypedModel,
+    node: &TypedNode,
+    _name: &str,
+    op: &AxisOp,
+) -> TractResult<Option<TypedModelPatch>> {
+    let previous = model.node(node.inputs[0].node);
+    rule_if_some!(previous_op = previous.op_as::<AxisOp>());
+    rule_if!(*previous_op == op.recip());
+    let mut patch = TypedModelPatch::default();
+    let source = patch.tap_model(model, previous.inputs[0])?;
+    patch.shunt_outside(model, node.id.into(), source)?;
+    Ok(Some(patch))
+}
+
+fn absorb_into_einsum(
+    _ctx: &(),
+    model: &TypedModel,
+    node: &TypedNode,
+    _name: &str,
+    op: &AxisOp,
+) -> TractResult<Option<TypedModelPatch>> {
+    let succs = &node.outputs[0].successors;
+    let change = if succs.len() == 1 && model.node(succs[0].node).op_is::<EinSum>() {
+        AxisChange { outlet: node.id.into(), op: op.recip() }
+    } else if model.node(node.inputs[0].node).op_is::<EinSum>() {
+        AxisChange { outlet: node.inputs[0], op: op.clone() }
+    } else {
+        return Ok(None);
+    };
+    let mut locked: TVec<OutletId> = model.input_outlets()?.into();
+    locked.extend(model.output_outlets()?.iter().copied());
+    Ok(change_axes(model, &change, &locked, &[], &mut HashSet::default())?.map(|(patch, _)| patch))
+}
+
+/// Rewrites `model` to the labelling `cut` of its exploration `ex`: every op with a flipped output runs flipped with
+/// moves on its interfaces, the moves between two flipped ops fold, and a move next to an `EinSum` is absorbed in it,
+/// so the moves left are the transposes on the cut. Returns the names of the convolutions flipped.
+pub fn apply(model: &mut TypedModel, ex: &Explored, cut: &MinCut) -> TractResult<Vec<String>> {
+    let mut flipped_ops = vec![];
+    for (&node_id, sides) in &ex.rigid {
+        if let Some((io, outlet)) =
+            sides.iter().find(|(io, o)| !io.is_input() && cut.flipped.contains(o))
+        {
+            flipped_ops.push((model.node(node_id).name.clone(), *io, ex.flips[outlet].clone()));
+        }
+    }
+    flipped_ops.sort_by(|a, b| a.0.cmp(&b.0));
+    let convs = flipped_ops
+        .iter()
+        .filter(|(name, _, _)| model.node_by_name(name).is_ok_and(|n| n.op_is::<Conv>()))
+        .map(|(name, _, _)| name.clone())
+        .collect();
+    for (name, io, change) in &flipped_ops {
+        if let Some(patch) = wrap_op(model, name, *io, change)? {
+            patch.apply(model)?;
+        }
+    }
+    Rewriter::default().with_rule_for("cnn_layout_fold", fold_inverse).rewrite(&(), model)?;
+    Rewriter::default()
+        .with_rule_for("cnn_layout_absorb", absorb_into_einsum)
+        .rewrite(&(), model)?;
+    Rewriter::default()
+        .with_rule_for("declutter_identity", declutter_identity)
+        .with_rule_for("declutter_axis_op", declutter_axis_op)
+        .rewrite(&(), model)?;
+    Ok(convs)
+}
+
+/// Explores, solves and applies the minimum cut of the decluttered `model` with `costs`.
+pub fn plan(model: &mut TypedModel, costs: &LayoutCosts) -> TractResult<Vec<RegionPlan>> {
+    let ex = explore(model)?;
+    let cut = solve(model, &ex, costs)?;
+    let convs = apply(model, &ex, &cut)?;
+    info!(
+        "Layout mincut: {} of {} tensors flipped, cost {:.0} vs {:.0} keeping all, convs {:?}",
+        cut.flipped.len(),
+        ex.flips.len(),
+        cut.cost,
+        cut.keep_cost,
+        convs
+    );
+    Ok(convs.into_iter().map(|c| RegionPlan { convs: vec![c], flipped: true }).collect())
 }
 
 /// Dinic's maximum flow on a graph with `f64` capacities, infinity allowed.
