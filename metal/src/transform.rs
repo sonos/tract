@@ -237,6 +237,10 @@ impl MetalTransform {
     ) -> TractResult<()> {
         // Init Metal Context if not done previously
         metal_context();
+        tract_core::optim::layout_plan::plan(
+            model,
+            tract_core::optim::layout_plan::LayoutPolicy::All,
+        )?;
 
         rewire_sdpa_metal(model)?;
         Rewriter::default()

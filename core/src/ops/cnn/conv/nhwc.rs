@@ -147,18 +147,49 @@ mod tests {
             .find(|c| c.group > 1 && c.group == c.input_channels())
     }
 
+    fn pw_dw_pw(channels: usize, side: usize) -> TypedModel {
+        let mut model = TypedModel::default();
+        let x = model.add_source("x", f32::fact([1, channels, side, side])).unwrap();
+        let x = conv_op(&mut model, "pw1", x, channels, channels, 1, 1);
+        let x = conv_op(&mut model, "dw", x, channels, channels, channels, 3);
+        let x = conv_op(&mut model, "pw2", x, channels, channels, 1, 1);
+        model.select_output_outlets(&[x]).unwrap();
+        model
+    }
+
+    #[test]
+    fn depthwise_prefers_channel_last_when_channels_outnumber_row() {
+        use crate::optim::layout_plan::prefer_channel_last;
+        for (channels, side, expected) in [(256, 8, true), (32, 8, false), (256, 512, false)] {
+            let model = pw_dw_pw(channels, side);
+            let dw = model.node_by_name("dw").unwrap();
+            assert_eq!(
+                prefer_channel_last(&model, dw).unwrap().map(|p| p.0),
+                Some(expected),
+                "{channels} channels, rows of {side}"
+            );
+        }
+    }
+
+    fn plan_all(model: TypedModel) -> TypedModel {
+        let mut model = model.into_decluttered().unwrap();
+        crate::optim::layout_plan::plan(&mut model, crate::optim::layout_plan::LayoutPolicy::All)
+            .unwrap();
+        model
+    }
+
+    #[test]
+    fn declutter_leaves_depthwise_channel_first() {
+        let model = pw_dw_pw(256, 8).into_decluttered().unwrap();
+        assert!(!depthwise_in(&model).unwrap().pool_spec.data_format.c_is_last(), "{model}");
+    }
+
     #[test]
     fn depthwise_flips_channel_last_in_chain() {
         if tract_linalg::routines::depthwise_c_f32().is_none() {
             return;
         }
-        let mut model = TypedModel::default();
-        let x = model.add_source("x", f32::fact([1, 32, 8, 8])).unwrap();
-        let x = conv_op(&mut model, "pw1", x, 32, 32, 1, 1);
-        let x = conv_op(&mut model, "dw", x, 32, 32, 32, 3);
-        let x = conv_op(&mut model, "pw2", x, 32, 32, 1, 1);
-        model.select_output_outlets(&[x]).unwrap();
-        let model = model.into_decluttered().unwrap();
+        let model = plan_all(pw_dw_pw(32, 8));
         let dw = depthwise_in(&model).expect("depthwise conv was lowered too early");
         assert!(dw.pool_spec.data_format.c_is_last(), "{model}");
         assert!(
@@ -168,28 +199,47 @@ mod tests {
     }
 
     #[test]
-    fn depthwise_stays_channel_first_when_disabled() {
+    fn depthwise_stays_channel_first_when_planner_disabled() {
+        let scope =
+            tract_data::knobs::KnobScope::new([("TRACT_DISABLE_LAYOUT_PLANNER", "true")]).unwrap();
+        let model = scope.enter(|| plan_all(pw_dw_pw(256, 8)));
+        assert!(!depthwise_in(&model).unwrap().pool_spec.data_format.c_is_last(), "{model}");
+    }
+
+    #[test]
+    fn strided_depthwise_prefers_channel_last() {
+        use crate::optim::layout_plan::prefer_channel_last;
+        let mut model = pw_dw_pw(32, 64);
+        let dw = model.node_id_by_name("dw").unwrap();
+        let conv = model.node_mut(dw).op_as_mut::<Conv>().unwrap();
+        conv.pool_spec.strides = Some(tvec!(2, 2));
+        model.refresh_output_facts().unwrap();
+        let dw = model.node_by_name("dw").unwrap();
+        assert_eq!(prefer_channel_last(&model, dw).unwrap().map(|p| p.0), Some(true), "{model}");
+    }
+
+    #[test]
+    fn layout_planner_flips_only_preferred_regions() {
         if tract_linalg::routines::depthwise_c_f32().is_none() {
             return;
         }
-        let mut model = TypedModel::default();
-        let x = model.add_source("x", f32::fact([1, 32, 8, 8])).unwrap();
-        let x = conv_op(&mut model, "pw1", x, 32, 32, 1, 1);
-        let x = conv_op(&mut model, "dw", x, 32, 32, 32, 3);
-        let x = conv_op(&mut model, "pw2", x, 32, 32, 1, 1);
-        model.select_output_outlets(&[x]).unwrap();
-        let scope =
-            tract_data::knobs::KnobScope::new([("TRACT_DISABLE_DEPTHWISE_CHANNEL_LAST", "true")])
-                .unwrap();
-        let model = scope.enter(|| model.into_decluttered()).unwrap();
-        let dw = depthwise_in(&model).expect("depthwise conv was lowered too early");
-        assert!(!dw.pool_spec.data_format.c_is_last(), "{model}");
+        for (channels, flipped) in [(256, true), (32, false)] {
+            let mut model = pw_dw_pw(channels, 8).into_decluttered().unwrap();
+            let regions = crate::optim::layout_plan::plan(
+                &mut model,
+                crate::optim::layout_plan::LayoutPolicy::Rule,
+            )
+            .unwrap();
+            assert_eq!(regions.len(), 1);
+            assert_eq!(regions[0].flipped, flipped);
+            assert_eq!(depthwise_in(&model).unwrap().pool_spec.data_format.c_is_last(), flipped);
+        }
     }
 
     /// A regular conv forwards the c-to-last move to its own input instead of
     /// absorbing it, so a depthwise conv sitting directly behind a stem keeps
-    /// propagating until it hits the locked model input and the suggestion is
-    /// rejected: the depthwise conv stays NCHW.
+    /// propagating until it hits the locked model input and the planner finds
+    /// no region: the depthwise conv stays NCHW.
     #[test]
     fn depthwise_behind_regular_stem_stays_nchw() {
         let mut model = TypedModel::default();
@@ -197,7 +247,7 @@ mod tests {
         let x = conv_op(&mut model, "stem", x, 3, 32, 1, 3);
         let x = conv_op(&mut model, "dw", x, 32, 32, 32, 3);
         model.select_output_outlets(&[x]).unwrap();
-        let model = model.into_decluttered().unwrap();
+        let model = plan_all(model);
         let dw = depthwise_in(&model).expect("depthwise conv was lowered too early");
         assert!(!dw.pool_spec.data_format.c_is_last(), "{model}");
     }
@@ -218,7 +268,7 @@ mod tests {
         let x = conv_op(&mut model, "dw", x, 32, 32, 32, 3);
         let x = conv_op(&mut model, "pw2", x, 32, 32, 1, 1);
         model.select_output_outlets(&[x]).unwrap();
-        let model = model.into_decluttered().unwrap();
+        let model = plan_all(model);
         let dw = depthwise_in(&model).expect("depthwise conv was lowered too early");
         assert!(dw.pool_spec.data_format.c_is_last(), "{model}");
         let stem = model
@@ -236,7 +286,7 @@ mod tests {
         let x = model.add_source("x", f32::fact([1, 8, 8, 8])).unwrap();
         let x = conv_op(&mut model, "dw", x, 8, 8, 8, 3);
         model.select_output_outlets(&[x]).unwrap();
-        let model = model.into_decluttered().unwrap();
+        let model = plan_all(model);
         let dw = depthwise_in(&model).expect("depthwise conv was lowered too early");
         assert!(!dw.pool_spec.data_format.c_is_last(), "{model}");
     }
