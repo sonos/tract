@@ -27,14 +27,6 @@ use crate::ops::matmul::pack::{OptMatMulPack, OptSimpleMatMulPack};
 use crate::ops::matmul::quant::wire_ensure_q8_flavour;
 use crate::ops::nn::Reduce;
 
-crate::declare_knob!(
-    scopable TRACT_DISABLE_DEPTHWISE_CHANNEL_LAST,
-    bool,
-    false,
-    "Stop depthwise convolutions from asking declutter to move their channel axis last on hosts with a \
-     channel-last depthwise kernel. Read at declutter time."
-);
-
 use super::depth_wise::DepthWise;
 use super::im2col::Im2Col;
 use crate::ops::cnn::conv::KernelFormat;
@@ -58,6 +50,23 @@ pub struct Conv {
 }
 
 impl Conv {
+    /// The axis move that would put the channel axis of this convolution last, when it is a channel-first depthwise
+    /// convolution with at least 16 channels the host has a channel-last kernel for: the seed of a layout planner
+    /// region (`crate::optim::layout_plan`).
+    pub fn channel_last_request(&self) -> Option<(InOut, AxisOp)> {
+        tract_linalg::routines::depthwise_c_f32()?;
+        let fmt = self.pool_spec.data_format;
+        let depthwise = self.group > 1
+            && self.group == self.input_channels()
+            && self.group == self.output_channels();
+        if !depthwise || self.q_params.is_some() || self.input_channels() < 16 || fmt.c_is_last() {
+            return None;
+        }
+        let rank = self.pool_spec.rank() + 1 + fmt.has_n() as usize;
+        let c_axis = if fmt.has_n() { 1 } else { 0 };
+        Some((InOut::In(0), AxisOp::Move(c_axis, rank - 1)))
+    }
+
     pub fn input_channels(&self) -> usize {
         self.pool_spec.input_channels
     }
@@ -1291,34 +1300,6 @@ impl TypedOp for Conv {
                 * kernel_surface
                 / self.group
         )))
-    }
-
-    /// Depthwise convs run faster channel-last (channel-inner vectorised path),
-    /// so they advertise a c-to-last axis move on their input. `ChangeAxes`
-    /// applies it only if the whole graph can carry the layout — the format
-    /// swap is absorbed by `Conv::change_axes` and moves fold into neighbours;
-    /// when propagation is blocked (locked interfaces, ops without
-    /// `change_axes`), nothing changes. Below 16 channels the channel-inner
-    /// path cannot fill a vector, so W-inner stays the better default. Hosts
-    /// without a `depthwise_c_f32` kernel get no suggestion: their channel-last
-    /// path is scalar. `TRACT_DISABLE_DEPTHWISE_CHANNEL_LAST` turns the suggestion off.
-    fn suggested_axis_changes(&self) -> TractResult<TVec<(InOut, AxisOp)>> {
-        if tract_linalg::routines::depthwise_c_f32().is_none() {
-            return Ok(tvec!());
-        }
-        let fmt = self.pool_spec.data_format;
-        let depthwise = self.group > 1
-            && self.group == self.input_channels()
-            && self.group == self.output_channels();
-        if !depthwise || self.q_params.is_some() || self.input_channels() < 16 || fmt.c_is_last() {
-            return Ok(tvec!());
-        }
-        if TRACT_DISABLE_DEPTHWISE_CHANNEL_LAST.get() {
-            return Ok(tvec!());
-        }
-        let rank = self.pool_spec.rank() + 1 + fmt.has_n() as usize;
-        let c_axis = if fmt.has_n() { 1 } else { 0 };
-        Ok(tvec!((InOut::In(0), AxisOp::Move(c_axis, rank - 1))))
     }
 
     fn change_axes(
