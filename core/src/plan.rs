@@ -616,6 +616,9 @@ where
     /// the body resolve its symbols once and skip the per-iteration re-resolution
     /// the full `reset_turn` + `run` cycle would otherwise force.
     pub(crate) fn reset_turn_keep_symbols(&mut self) {
+        if self.turn_state.values.is_empty() {
+            return;
+        }
         for node in &self.plan.order {
             self.turn_state.values[*node] = None;
         }
@@ -732,6 +735,17 @@ where
 
     pub fn run(&mut self, inputs: TVec<TValue>) -> TractResult<TVec<TValue>> {
         self.run_plan_with_eval(inputs, self::eval)
+    }
+
+    /// Like [`run`], but drains `inputs`, leaving the caller's buffer empty with
+    /// its capacity intact. Starts a new turn as `run` does, then leaves the
+    /// outputs in place, readable through [`Self::output`] until the next turn
+    /// or [`Self::reset_turn`].
+    pub fn run_reuse(&mut self, inputs: &mut TVec<TValue>) -> TractResult<()> {
+        self.reset_turn()?;
+        self.set_inputs_drain(inputs)?;
+        self.resolve_symbols_with_states()?;
+        self.exec()
     }
 
     pub fn exec(&mut self) -> TractResult<()> {
@@ -1198,6 +1212,49 @@ mod test {
     #[test]
     fn type_state_is_send() {
         is_send::<TypedSimpleState>();
+    }
+
+    #[test]
+    fn run_reuse_drains_the_caller_buffer_turn_after_turn() -> TractResult<()> {
+        let mut model = TypedModel::default();
+        let n = model.symbols.sym("N");
+        let a = model.add_source("a", f32::fact([n.to_dim()]))?;
+        model.select_output_outlets(&[a])?;
+        let plan = model.into_runnable()?;
+        let mut state = SimpleState::new(&plan)?;
+        let mut inputs: TVec<TValue> = tvec!();
+        let cap = inputs.capacity();
+        for len in [2, 3, 2] {
+            let input: Vec<f32> = (0..len).map(|i| i as f32).collect();
+            inputs.push(tensor1(&input).into_tvalue());
+            state.run_reuse(&mut inputs)?;
+            assert!(inputs.is_empty());
+            assert_eq!(inputs.capacity(), cap);
+            assert_eq!(*state.output(0)?, tensor1(&input).into());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn run_reuse_keeps_a_spilled_input_buffer() -> TractResult<()> {
+        let mut model = TypedModel::default();
+        let mut outlets = Vec::new();
+        for i in 0..5 {
+            outlets.push(model.add_source(format!("a{i}"), f32::fact([1]))?);
+        }
+        model.select_output_outlets(&outlets)?;
+        let plan = model.into_runnable()?;
+        let mut state = SimpleState::new(&plan)?;
+        let mut inputs: TVec<TValue> = (0..5).map(|i| tensor1(&[i as f32]).into_tvalue()).collect();
+        assert!(inputs.spilled(), "five inputs must leave the inline buffer");
+        let cap = inputs.capacity();
+        state.run_reuse(&mut inputs)?;
+        assert!(inputs.is_empty());
+        assert_eq!(inputs.capacity(), cap);
+        for i in 0..5 {
+            assert_eq!(*state.output(i)?, tensor1(&[i as f32]).into());
+        }
+        Ok(())
     }
 
     // A runtime symbol (here: the length of a dynamic Range) can be consumed by
