@@ -7,15 +7,16 @@ use tract_hir::ops::binary::Nary;
 
 mod clip;
 mod gemm;
+mod legacy_broadcast;
 mod mat_mul_integer;
 mod pow;
 mod rem;
 
 pub fn register_all_ops(reg: &mut OnnxOpRegister) {
-    reg.insert("Add", |_, _| Ok((ops::math::Add.into_hir(), vec![])));
-    reg.insert("Sub", |_, _| Ok((ops::math::Sub.into_hir(), vec![])));
-    reg.insert("Mul", |_, _| Ok((ops::math::Mul.into_hir(), vec![])));
-    reg.insert("Div", |_, _| Ok((ops::math::Div.into_hir(), vec![])));
+    reg.insert("Add", |ctx, node| legacy_broadcast::arithmetic(ctx, node, ops::math::Add));
+    reg.insert("Sub", |ctx, node| legacy_broadcast::arithmetic(ctx, node, ops::math::Sub));
+    reg.insert("Mul", |ctx, node| legacy_broadcast::arithmetic(ctx, node, ops::math::Mul));
+    reg.insert("Div", |ctx, node| legacy_broadcast::arithmetic(ctx, node, ops::math::Div));
     reg.insert("Mod", rem::rem);
 
     reg.insert("BitShift", bitshift);
