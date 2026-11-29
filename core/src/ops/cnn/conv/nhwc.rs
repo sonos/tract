@@ -186,9 +186,6 @@ mod tests {
 
     #[test]
     fn depthwise_flips_channel_last_in_chain() {
-        if tract_linalg::routines::depthwise_c_f32().is_none() {
-            return;
-        }
         let model = plan_all(pw_dw_pw(32, 8));
         let dw = depthwise_in(&model).expect("depthwise conv was lowered too early");
         assert!(dw.pool_spec.data_format.c_is_last(), "{model}");
@@ -235,9 +232,6 @@ mod tests {
 
     #[test]
     fn layout_planner_flips_only_preferred_regions() {
-        if tract_linalg::routines::depthwise_c_f32().is_none() {
-            return;
-        }
         for (channels, flipped) in [(256, true), (32, false)] {
             let mut model = pw_dw_pw(channels, 8).into_decluttered().unwrap();
             let regions = crate::optim::cnn_layout::plan(
@@ -320,9 +314,6 @@ mod tests {
     /// never reaches the locked model input (the stem stays NCHW).
     #[test]
     fn depthwise_flips_channel_last_between_pointwise() {
-        if tract_linalg::routines::depthwise_c_f32().is_none() {
-            return;
-        }
         let mut model = TypedModel::default();
         let x = model.add_source("x", f32::fact([1, 3, 16, 16])).unwrap();
         let x = conv_op(&mut model, "stem", x, 3, 32, 1, 3);

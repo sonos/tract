@@ -50,11 +50,10 @@ pub struct Conv {
 }
 
 impl Conv {
-    /// The axis move that would put the channel axis of this convolution last, when it is a channel-first depthwise
-    /// convolution with at least 16 channels the host has a channel-last kernel for: the seed of a layout planner
-    /// region (`crate::optim::cnn_layout`).
+    /// The axis move that would put the channel axis of this convolution last, when it is a non-quantized channel-first
+    /// depthwise convolution with at least 16 channels: the seed of a layout planner region
+    /// (`crate::optim::cnn_layout`). Whether some backend has a channel-last kernel for it is the planner's concern.
     pub fn channel_last_request(&self) -> Option<(InOut, AxisOp)> {
-        tract_linalg::routines::depthwise_c_f32()?;
         let fmt = self.pool_spec.data_format;
         let depthwise = self.group > 1
             && self.group == self.input_channels()
