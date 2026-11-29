@@ -74,10 +74,7 @@ impl ModelTransform for WgpuTransform {
     fn transform(&self, model: &mut TypedModel) -> TractResult<()> {
         crate::kernels::pool::link_translators();
         let shader_f16 = wgpu_context().shader_f16();
-        tract_core::optim::layout_plan::plan(
-            model,
-            tract_core::optim::layout_plan::LayoutPolicy::ChannelFirst,
-        )?;
+        tract_core::optim::cnn_layout::plan(model, tract_core::optim::cnn_layout::CnnLayout::Nchw)?;
         Rewriter::default()
             .with_rule_for("flatten_unfused_sdpa", flatten_unfused_sdpa)
             .rewrite(&(), model)?;

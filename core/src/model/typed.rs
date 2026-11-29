@@ -291,9 +291,9 @@ impl TypedModel {
     }
 
     /// Translate the graph to locally optimized operators (LIR or MIR ops), after the layout planner has chosen which
-    /// regions run channel-last.
+    /// regions run NHWC.
     pub fn optimize(&mut self) -> TractResult<()> {
-        crate::optim::layout_plan::plan(self, crate::optim::layout_plan::LayoutPolicy::Rule)?;
+        crate::optim::cnn_layout::plan(self, crate::optim::cnn_layout::CnnLayout::Rule)?;
         self.optimize_with_session(&mut crate::optim::Optimizer::codegen().session())
     }
 
