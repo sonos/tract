@@ -338,7 +338,6 @@ pub fn plan(model: &mut TypedModel, layout: CnnLayout) -> TractResult<Vec<Region
         regions.iter().filter(|r| r.flipped).map(|r| r.convs[0].clone()).collect();
     if !flipped.is_empty() {
         *model = wrapped(model, &flipped, layout)?.0;
-        model.declutter()?;
     }
     for r in &regions {
         info!(
