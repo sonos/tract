@@ -5716,10 +5716,13 @@ dependencies = [
 name = "tract-pulse"
 version = "0.23.12-pre"
 dependencies = [
+ "approx",
  "downcast-rs",
  "erased-serde",
  "lazy_static",
  "log",
+ "num-complex",
+ "rustfft",
  "serde",
  "tract-pulse-opl",
  "tract-transformers",
