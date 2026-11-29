@@ -3,8 +3,9 @@
 //!
 //! Declutter leaves convolutions in the layout the model declares. [`TypedModel::optimize`] first calls [`plan`] on the
 //! decluttered model with [`CnnLayout::Mincut`] when the CPU has an NHWC depthwise kernel, [`CnnLayout::Keep`] otherwise;
-//! before lowering, the CUDA transform calls it with [`CnnLayout::Mincut`], the Metal transform with
-//! [`CnnLayout::Nhwc`] and the wgpu transform with [`CnnLayout::Nchw`]. The layouts themselves do not depend on the host.
+//! before lowering, the CUDA and Metal transforms call [`plan_with`] with [`CnnLayout::Mincut`] and their own
+//! [`mincut::LayoutCosts`], the wgpu transform calls [`plan`] with [`CnnLayout::Nchw`]. The layouts themselves do not
+//! depend on the host.
 //! [`TRACT_CNN_LAYOUT`] overrides the layout every caller asks for.
 //!
 //! For [`CnnLayout::Nhwc`] and [`CnnLayout::Nchw`], a seed is a convolution the layout may move: an NCHW depthwise
@@ -28,7 +29,7 @@ crate::declare_knob!(
     Option<CnnLayout>,
     None,
     "CNN layout the layout planner applies on every backend, overriding the one it is asked for: keep, nhwc, nchw \
-     or mincut. Unset, the CPU uses mincut (keep without an NHWC depthwise kernel), CUDA mincut, Metal nhwc, wgpu nchw. keep and \
+     or mincut. Unset, the CPU uses mincut (keep without an NHWC depthwise kernel), CUDA and Metal mincut, wgpu nchw. keep and \
      nchw also keep Metal and CUDA dense convolutions NCHW. Read when the model is optimized or lowered to a GPU."
 );
 
@@ -315,9 +316,18 @@ fn wrapped(
 
 /// Move the decluttered `model` to `layout`, or to [`TRACT_CNN_LAYOUT`] when set.
 pub fn plan(model: &mut TypedModel, layout: CnnLayout) -> TractResult<()> {
+    plan_with(model, layout, &mincut::LayoutCosts::CPU)
+}
+
+/// [`plan`], with the cost constants `costs` for [`CnnLayout::Mincut`].
+pub fn plan_with(
+    model: &mut TypedModel,
+    layout: CnnLayout,
+    costs: &mincut::LayoutCosts,
+) -> TractResult<()> {
     let layout = TRACT_CNN_LAYOUT.get().unwrap_or(layout);
     if layout == CnnLayout::Mincut {
-        return mincut::plan(model, &mincut::LayoutCosts::CPU.or_knob()?);
+        return mincut::plan(model, &costs.or_knob()?);
     }
     let mut seeds: Vec<String> = vec![];
     for node in model.nodes() {
@@ -518,6 +528,23 @@ mod tests {
             assert!(
                 model.nodes.iter().all(|n| !matches!(n.op_as::<AxisOp>(), Some(AxisOp::Move(..)))),
                 "{model}"
+            );
+        }
+    }
+
+    #[test]
+    fn mincut_depthwise_threshold_overrides_the_shape_rule() {
+        use crate::optim::cnn_layout::mincut::DepthwisePreference;
+        use crate::optim::cnn_layout::mincut::LayoutCosts;
+        let costs =
+            LayoutCosts { depthwise: DepthwisePreference::NhwcFrom(16), ..LayoutCosts::CPU };
+        for (channels, flipped) in [(32, true), (8, false)] {
+            let mut model = pw_dw_pw(channels, 8).into_decluttered().unwrap();
+            crate::optim::cnn_layout::plan_with(&mut model, CnnLayout::Mincut, &costs).unwrap();
+            assert_eq!(
+                depthwise_in(&model).unwrap().pool_spec.data_format.c_is_last(),
+                flipped,
+                "{channels} channels: {model}"
             );
         }
     }
