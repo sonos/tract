@@ -43,13 +43,14 @@ pub struct LayoutCosts {
 }
 
 impl LayoutCosts {
-    /// The CPU constants, from measurements on Cortex-A76 and Apple M4.
+    /// The CPU constants, from measurements on Cortex-A76 and Apple M4: only depthwise convolutions have a layout
+    /// preference worth a transpose; dense convolutions, `EinSum` operands and per-channel broadcasts are neutral.
     pub const CPU: LayoutCosts = LayoutCosts {
         transpose_per_byte: 1.0,
         depthwise_other: 2.5,
-        dense_nhwc: 1.75,
-        pack_nhwc_per_element: 0.5,
-        broadcast_nhwc_per_element: 0.2,
+        dense_nhwc: 1.0,
+        pack_nhwc_per_element: 0.0,
+        broadcast_nhwc_per_element: 0.0,
     };
 
     /// `self`, or the five comma-separated constants of [`TRACT_CNN_LAYOUT_COSTS`] in field order when it is set.
@@ -317,8 +318,9 @@ pub fn solve(model: &TypedModel, ex: &Explored, costs: &LayoutCosts) -> TractRes
         flow.add(b, a, c);
     }
     let cost = flow.max_flow(source, sink);
-    let kept = flow.reachable(source);
-    let flipped = outlets.iter().enumerate().filter(|(i, _)| !kept[*i]).map(|(_, o)| *o).collect();
+    let to_sink = flow.reaching(sink);
+    let flipped =
+        outlets.iter().enumerate().filter(|(i, _)| to_sink[*i]).map(|(_, o)| *o).collect();
     Ok(MinCut { flipped, cost, keep_cost: keep_cost.iter().sum() })
 }
 
@@ -359,6 +361,11 @@ fn wrap_op(
     Ok(Some(patch))
 }
 
+/// Whether `node` is a move [`wrap_op`] inserted.
+fn is_wrap(node: &TypedNode) -> bool {
+    node.name.contains(".cnn_layout_in.") || node.name.contains(".cnn_layout_out.")
+}
+
 fn fold_inverse(
     _ctx: &(),
     model: &TypedModel,
@@ -367,6 +374,7 @@ fn fold_inverse(
     op: &AxisOp,
 ) -> TractResult<Option<TypedModelPatch>> {
     let previous = model.node(node.inputs[0].node);
+    rule_if!(is_wrap(node) && is_wrap(previous));
     rule_if_some!(previous_op = previous.op_as::<AxisOp>());
     rule_if!(*previous_op == op.recip());
     let mut patch = TypedModelPatch::default();
@@ -382,6 +390,7 @@ fn absorb_into_einsum(
     _name: &str,
     op: &AxisOp,
 ) -> TractResult<Option<TypedModelPatch>> {
+    rule_if!(is_wrap(node));
     let succs = &node.outputs[0].successors;
     let change = if succs.len() == 1 && model.node(succs[0].node).op_is::<EinSum>() {
         AxisChange { outlet: node.id.into(), op: op.recip() }
@@ -408,6 +417,9 @@ pub fn apply(model: &mut TypedModel, ex: &Explored, cut: &MinCut) -> TractResult
         }
     }
     flipped_ops.sort_by(|a, b| a.0.cmp(&b.0));
+    if flipped_ops.is_empty() {
+        return Ok(vec![]);
+    }
     let convs = flipped_ops
         .iter()
         .filter(|(name, _, _)| model.node_by_name(name).is_ok_and(|n| n.op_is::<Conv>()))
@@ -533,7 +545,21 @@ impl Dinic {
         }
     }
 
-    fn reachable(&self, source: usize) -> Vec<bool> {
-        self.levels(source).iter().map(|l| l.is_some()).collect()
+    /// The nodes that can still reach `sink` in the residual graph: the sink side of the smallest minimum cut, so a node
+    /// with no cost either way stays on the source side.
+    fn reaching(&self, sink: usize) -> Vec<bool> {
+        let mut reach = vec![false; self.adjacency.len()];
+        reach[sink] = true;
+        let mut queue = VecDeque::from([sink]);
+        while let Some(v) = queue.pop_front() {
+            for &e in &self.adjacency[v] {
+                let u = self.to[e];
+                if self.capacity[e ^ 1] > 1e-9 && !reach[u] {
+                    reach[u] = true;
+                    queue.push_back(u);
+                }
+            }
+        }
+        reach
     }
 }
