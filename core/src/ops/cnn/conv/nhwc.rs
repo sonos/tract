@@ -203,6 +203,29 @@ mod tests {
     }
 
     #[test]
+    fn flip_convs_moves_selected_convs_unless_forced_to_keep() {
+        use crate::optim::cnn_layout::CnnLayout;
+        use crate::optim::cnn_layout::flip_convs;
+        let dense_pair = || {
+            let mut model = TypedModel::default();
+            let x = model.add_source("x", f32::fact([1, 8, 8, 8])).unwrap();
+            let x = conv_op(&mut model, "c1", x, 8, 8, 1, 3);
+            let x = conv_op(&mut model, "c2", x, 8, 8, 1, 3);
+            model.select_output_outlets(&[x]).unwrap();
+            model.into_decluttered().unwrap()
+        };
+        let dense =
+            |_: &TypedModel, n: &TypedNode| Ok(n.op_as::<Conv>().is_some_and(|c| c.group == 1));
+        let mut model = dense_pair();
+        let moved = flip_convs(&mut model, CnnLayout::Nhwc, dense).unwrap();
+        assert_eq!(moved.len(), 2, "{moved:?} {model}");
+        let scope = tract_data::knobs::KnobScope::new([("TRACT_CNN_LAYOUT", "keep")]).unwrap();
+        let mut model = dense_pair();
+        let moved = scope.enter(|| flip_convs(&mut model, CnnLayout::Nhwc, dense)).unwrap();
+        assert!(moved.is_empty(), "{moved:?}");
+    }
+
+    #[test]
     fn cnn_layout_knob_values_are_variant_names() {
         use crate::optim::cnn_layout::CnnLayout;
         use tract_data::knobs::KnobValue;
