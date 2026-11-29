@@ -1,9 +1,9 @@
 use crate::fact::StreamInfo;
 use crate::internal::*;
-use tract_core::ops::fft::Stft;
+use tract_core::ops::fft::{Istft, Stft};
 use tract_pulse_opl::ops::Delay;
 
-register_all!(Stft: stft_pulsify);
+register_all!(Stft: stft_pulsify, Istft: istft_pulsify);
 
 // `Fft` needs no dedicated pulsifier. Its `axes_mapping` declares the
 // FFT axis and the trailing complex axis as input-only / output-only
@@ -68,6 +68,53 @@ impl PulsedOp for Stft {
                 axis: self.axis,
                 dim: (stream.dim.clone() - self.frame) / self.stride + 1,
                 delay: stream.delay / self.stride,
+            }),
+        }))
+    }
+
+    as_op!();
+    pulsed_op_to_typed_op!();
+}
+
+/// Pulsify ISTFT when a *batch* axis streams (not the frames axis). The frames
+/// axis still needs an OpState OLA path; that lands with the AudioWorklet ABI.
+fn istft_pulsify(
+    op: &Istft,
+    _source: &TypedModel,
+    node: &TypedNode,
+    target: &mut PulsedModel,
+    mapping: &HashMap<OutletId, OutletId>,
+    _symbol: &Symbol,
+    _pulse: &TDim,
+) -> TractResult<Option<TVec<OutletId>>> {
+    let wire = mapping[&node.inputs[0]];
+    let input_fact = target.outlet_fact(wire)?.clone();
+    let stream = match &input_fact.stream {
+        Some(s) => s.clone(),
+        None => return Ok(None),
+    };
+    // Refuse to stream the frames axis until the stateful OLA path exists.
+    rule_if!(stream.axis != op.axis && stream.axis != op.axis + 1);
+    Ok(Some(target.wire_node(&node.name, op.clone(), &[wire])?))
+}
+
+impl PulsedOp for Istft {
+    fn pulsed_output_facts(&self, inputs: &[&PulsedFact]) -> TractResult<TVec<PulsedFact>> {
+        let input = inputs[0];
+        let stream = input.stream.as_ref().context("Istft pulse needs a stream")?;
+        let mut shape = input.shape.to_tvec();
+        let frames = shape[self.axis].clone();
+        let time = (frames - 1) * self.stride + self.frame;
+        shape.remove(self.axis + 1);
+        shape[self.axis] = time;
+        let out_axis = if stream.axis <= self.axis { stream.axis } else { stream.axis - 1 };
+        Ok(tvec!(PulsedFact {
+            datum_type: input.datum_type,
+            shape: shape.into(),
+            stream: Some(StreamInfo {
+                axis: out_axis,
+                dim: stream.dim.clone(),
+                delay: stream.delay,
             }),
         }))
     }
