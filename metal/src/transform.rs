@@ -229,6 +229,16 @@ impl FromStr for MetalTransform {
     }
 }
 
+/// Layout costs on Metal: dense convolutions and depthwise convolutions of 16 channels or more run several times
+/// faster NHWC, depthwise convolutions of fewer channels NCHW.
+const METAL_LAYOUT_COSTS: tract_core::optim::cnn_layout::mincut::LayoutCosts =
+    tract_core::optim::cnn_layout::mincut::LayoutCosts {
+        depthwise: tract_core::optim::cnn_layout::mincut::DepthwisePreference::NhwcFrom(16),
+        depthwise_other: 4.0,
+        dense_nhwc: 0.25,
+        ..tract_core::optim::cnn_layout::mincut::LayoutCosts::CPU
+    };
+
 impl MetalTransform {
     pub fn transform_up_to_phase(
         &self,
@@ -237,7 +247,11 @@ impl MetalTransform {
     ) -> TractResult<()> {
         // Init Metal Context if not done previously
         metal_context();
-        tract_core::optim::cnn_layout::plan(model, tract_core::optim::cnn_layout::CnnLayout::Nhwc)?;
+        tract_core::optim::cnn_layout::plan_with(
+            model,
+            tract_core::optim::cnn_layout::CnnLayout::Mincut,
+            &METAL_LAYOUT_COSTS,
+        )?;
 
         rewire_sdpa_metal(model)?;
         Rewriter::default()

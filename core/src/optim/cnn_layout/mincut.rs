@@ -26,12 +26,23 @@ use crate::ops::einsum::EinSum;
 use crate::ops::konst::Const;
 use crate::optim::change_axes::change_axes;
 
+/// Which layout a depthwise convolution prefers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DepthwisePreference {
+    /// The layout [`prefer_nhwc`] picks from its shape.
+    Rule,
+    /// NHWC from this many channels, NCHW below.
+    NhwcFrom(usize),
+}
+
 /// The cost constants of a runtime, in FMA units.
 #[derive(Clone, Copy, Debug)]
 pub struct LayoutCosts {
+    /// The layout depthwise convolutions prefer.
+    pub depthwise: DepthwisePreference,
     /// Moving one byte in a transpose.
     pub transpose_per_byte: f64,
-    /// Factor on the work of a depthwise convolution in the layout [`prefer_nhwc`] does not pick.
+    /// Factor on the work of a depthwise convolution in the layout it does not prefer.
     pub depthwise_other: f64,
     /// Factor on the work of a dense (k x k) convolution run NHWC.
     pub dense_nhwc: f64,
@@ -45,6 +56,7 @@ impl LayoutCosts {
     /// The CPU constants, from measurements on Cortex-A76 and Apple M4: only depthwise convolutions have a layout
     /// preference worth a transpose; dense convolutions, `EinSum` operands and per-channel broadcasts are neutral.
     pub const CPU: LayoutCosts = LayoutCosts {
+        depthwise: DepthwisePreference::Rule,
         transpose_per_byte: 1.0,
         depthwise_other: 2.5,
         dense_nhwc: 1.0,
@@ -71,6 +83,7 @@ impl LayoutCosts {
             bail!("TRACT_CNN_LAYOUT_COSTS takes five comma-separated numbers, got {text:?}");
         };
         Ok(LayoutCosts {
+            depthwise: self.depthwise,
             transpose_per_byte,
             depthwise_other,
             dense_nhwc,
@@ -287,7 +300,13 @@ pub fn solve(model: &TypedModel, ex: &Explored, costs: &LayoutCosts) -> TractRes
             let work = fma(model, node)?;
             let depthwise = conv.group > 1 && conv.group == conv.input_channels();
             if depthwise {
-                if let Some(prefers_nhwc) = prefer_nhwc(model, node)? {
+                let preference = match costs.depthwise {
+                    DepthwisePreference::Rule => prefer_nhwc(model, node)?,
+                    DepthwisePreference::NhwcFrom(channels) => {
+                        Some(conv.input_channels() >= channels)
+                    }
+                };
+                if let Some(prefers_nhwc) = preference {
                     let other = work * costs.depthwise_other;
                     (nhwc, nchw) = if prefers_nhwc { (work, other) } else { (other, work) };
                 }
