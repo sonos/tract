@@ -1,5 +1,6 @@
 {
   "path": "bezier-piano/",
+  "query": "?backend=wgpu",
   "timeout": 300,
   "media": {
     "portrait": {
