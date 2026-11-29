@@ -292,6 +292,51 @@ impl OpState for State {
     fn reset_lanes(&mut self, _lanes: &[LaneId]) -> TractResult<()> {
         bail!("Scan is not lane-aware: its body is a nested state")
     }
+
+    fn save_to(&self, states: &mut Vec<TValue>) -> TractResult<()> {
+        states.push(tensor0(self.position as i64).into());
+        states.push(tensor0(self.hidden_state.len() as i64).into());
+        states.extend(self.hidden_state.iter().cloned());
+        let body = self.model_state.save_op_states()?;
+        states.push(tensor0(body.len() as i64).into());
+        for (nid, tvs) in body {
+            states.push(tensor0(nid as i64).into());
+            states.push(tensor0(tvs.len() as i64).into());
+            states.extend(tvs);
+        }
+        Ok(())
+    }
+
+    /// The body state is the op's own spawn of its body plan, shared by every
+    /// session of the outer plan, so its entries load without a plan check.
+    fn load_from(
+        &mut self,
+        _: &mut TurnState,
+        states: &mut dyn Iterator<Item = TValue>,
+    ) -> TractResult<()> {
+        let position = states.next().context("Scan state: missing position")?;
+        self.position = position.cast_to_scalar::<i64>()? as usize;
+        let n_hidden = states.next().context("Scan state: missing hidden count")?;
+        let n_hidden = n_hidden.cast_to_scalar::<i64>()? as usize;
+        self.hidden_state.clear();
+        for _ in 0..n_hidden {
+            self.hidden_state.push(states.next().context("Scan state: missing hidden tensor")?);
+        }
+        let n_entries = states.next().context("Scan state: missing inner entry count")?;
+        let n_entries = n_entries.cast_to_scalar::<i64>()? as usize;
+        let mut entries = Vec::with_capacity(n_entries);
+        for _ in 0..n_entries {
+            let nid = states.next().context("Scan state: missing node id")?;
+            let n_t = states.next().context("Scan state: missing tensor count")?;
+            let n_t = n_t.cast_to_scalar::<i64>()? as usize;
+            let mut tvs = Vec::with_capacity(n_t);
+            for _ in 0..n_t {
+                tvs.push(states.next().context("Scan state: missing inner tensor")?);
+            }
+            entries.push((nid.cast_to_scalar::<i64>()? as usize, tvs));
+        }
+        self.model_state.load_op_states(&entries)
+    }
 }
 
 impl TypedOp for OptScan {

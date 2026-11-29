@@ -114,6 +114,26 @@ impl OpState for GruSeqState {
         op.eval_with(&mut self.h, &mut self.packed_r, inputs)
     }
 
+    fn save_to(&self, states: &mut Vec<TValue>) -> TractResult<()> {
+        if let Some(h) = &self.h {
+            states.push(h.clone().into());
+        }
+        Ok(())
+    }
+
+    fn load_from(
+        &mut self,
+        _: &mut TurnState,
+        states: &mut dyn Iterator<Item = TValue>,
+    ) -> TractResult<()> {
+        if let Some(h) = states.next() {
+            self.h = Some(h.into_tensor());
+        } else {
+            self.h = None;
+        }
+        Ok(())
+    }
+
     /// GruSeq carries a single hidden state, not one per lane, so it cannot
     /// be split across lanes -- same stance as the `Scan` it replaces.
     fn reset_lanes(&mut self, _lanes: &[LaneId]) -> TractResult<()> {
@@ -729,5 +749,37 @@ mod tests {
                 .close_enough(&want_h.into_tensor(), Approximation::Approximate)
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn export_import_state_matches_continuing_session() {
+        let (model, x, _) = optimized_gru(false);
+        let plan = model.into_runnable().unwrap();
+        let mut a = plan.spawn().unwrap();
+        let _ = a.run(tvec!(x.clone())).unwrap();
+        let blob = a.export_state().unwrap();
+        let after_a = a.run(tvec!(x.clone())).unwrap();
+
+        let mut b = plan.spawn().unwrap();
+        b.import_state(&blob).unwrap();
+        let after_b = b.run(tvec!(x.clone())).unwrap();
+        assert_eq!(after_a, after_b);
+
+        b.reset_state().unwrap();
+        let mut fresh = plan.spawn().unwrap();
+        assert_eq!(b.run(tvec!(x.clone())).unwrap(), fresh.run(tvec!(x.clone())).unwrap());
+    }
+
+    #[test]
+    fn import_rejects_a_blob_from_another_plan() {
+        let (m1, x, _) = optimized_gru(false);
+        let (m2, _, _) = optimized_gru(false);
+        let p1 = m1.into_runnable().unwrap();
+        let p2 = m2.into_runnable().unwrap();
+        let mut a = p1.spawn().unwrap();
+        let _ = a.run(tvec!(x.clone())).unwrap();
+        let blob = a.export_state().unwrap();
+        let mut b = p2.spawn().unwrap();
+        assert!(b.import_state(&blob).is_err());
     }
 }

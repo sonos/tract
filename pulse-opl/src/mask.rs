@@ -59,6 +59,21 @@ impl OpState for PulseMaskOpState {
     fn reset_lanes(&mut self, _lanes: &[LaneId]) -> TractResult<()> {
         bail!("PulseMask is not lane-aware: current_pos has no lane axis")
     }
+
+    fn save_to(&self, states: &mut Vec<TValue>) -> TractResult<()> {
+        states.push(tensor0(self.current_pos as i64).into());
+        Ok(())
+    }
+
+    fn load_from(
+        &mut self,
+        _: &mut TurnState,
+        states: &mut dyn Iterator<Item = TValue>,
+    ) -> TractResult<()> {
+        let pos = states.next().context("PulseMask state: missing current_pos")?;
+        self.current_pos = pos.cast_to_scalar::<i64>()? as usize;
+        Ok(())
+    }
 }
 
 impl PulseMaskOpState {

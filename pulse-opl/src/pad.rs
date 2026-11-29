@@ -187,6 +187,41 @@ impl OpState for PulsePadOpState {
         }
         Ok(())
     }
+
+    /// `limits` is a cache revalidated against the turn's symbols, so it does
+    /// not travel.
+    fn save_to(&self, states: &mut Vec<TValue>) -> TractResult<()> {
+        if self.lanes > 0 {
+            states.push(tensor0(self.lanes as i64).into());
+            let positions: Vec<i64> = self.current_pos.iter().map(|&p| p as i64).collect();
+            states.push(tensor1(&positions).into());
+            if let Some(frames) = &self.last_valid_frame {
+                states.push(frames.clone().into());
+            }
+        }
+        Ok(())
+    }
+
+    fn load_from(
+        &mut self,
+        _: &mut TurnState,
+        states: &mut dyn Iterator<Item = TValue>,
+    ) -> TractResult<()> {
+        *self = PulsePadOpState::default();
+        if let Some(lanes) = states.next() {
+            self.lanes = lanes.cast_to_scalar::<i64>()? as usize;
+            let positions = states.next().context("PulsePad state: missing current_pos")?;
+            self.current_pos = positions
+                .cast_to::<i64>()?
+                .try_as_plain_ram()?
+                .as_slice::<i64>()?
+                .iter()
+                .map(|&p| p as usize)
+                .collect();
+            self.last_valid_frame = states.next().map(|t| t.into_tensor());
+        }
+        Ok(())
+    }
 }
 
 impl PulsePadOpState {

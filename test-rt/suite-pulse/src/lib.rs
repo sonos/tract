@@ -78,11 +78,57 @@ pub fn pulse_and_compare(
     let empty_output_shape: TVec<usize> =
         empty_output_shape.iter().map(|d| Ok(d.to_usize()?)).collect::<TractResult<_>>()?;
 
-    let mut state = runtime.prepare(pulsed.into_typed()?)?.spawn()?;
-    let mut got: ArrayD<f32> = ArrayD::zeros(&*empty_output_shape);
+    let runnable = runtime.prepare(pulsed.into_typed()?)?;
+    let pulsed_output =
+        stream_pulses(&*runnable, &input, axis, pulse, &s, &stream, &empty_output_shape, false)?;
+    pulsed_output.close_enough(&reference[0], approx).with_context(|| {
+        format!("pulsed {pulsed_output:?} against reference {:?}", reference[0])
+    })?;
+    if runnable.spawn()?.downcast_ref::<TypedSimpleState>().is_some() {
+        let handed_off =
+            stream_pulses(&*runnable, &input, axis, pulse, &s, &stream, &empty_output_shape, true)?;
+        handed_off
+            .close_enough(&pulsed_output, Approximation::Exact)
+            .context("session handed off at every pulse diverged from the continuous one")?;
+    }
+    Ok(())
+}
+
+/// Streams `input` through a session of `runnable` pulse by pulse and returns
+/// the valid output frames. With `handoff`, every pulse after the first runs in
+/// a fresh session that imported the previous one's state.
+#[allow(clippy::too_many_arguments)]
+fn stream_pulses(
+    runnable: &dyn Runnable,
+    input: &ArrayD<f32>,
+    axis: usize,
+    pulse: usize,
+    s: &Symbol,
+    stream: &tract_pulse::fact::StreamInfo,
+    empty_output_shape: &[usize],
+    handoff: bool,
+) -> TractResult<Tensor> {
+    let len = input.shape()[axis];
+    let mut state = runnable.spawn()?;
+    let mut got: ArrayD<f32> = ArrayD::zeros(empty_output_shape);
     let mut output_len = None;
+    let mut ended_at = None;
     let mut written = 0;
     loop {
+        if handoff && written > 0 {
+            let blob = state
+                .downcast_ref::<TypedSimpleState>()
+                .context("handoff needs a TypedSimpleState")?
+                .export_state()?;
+            state = runnable.spawn()?;
+            state
+                .downcast_mut::<TypedSimpleState>()
+                .context("handoff needs a TypedSimpleState")?
+                .import_state(&blob)?;
+            if let Some(ended_at) = ended_at {
+                state.resolve_symbol(s, ended_at)?;
+            }
+        }
         let live = pulse.min(len.saturating_sub(written));
         let mut chunk = input.slice_axis(Axis(axis), (written..written + live).into()).to_owned();
         written += live;
@@ -95,8 +141,9 @@ pub fn pulse_and_compare(
                 Axis(axis),
                 &[chunk.view(), ArrayD::from_elem(filler_shape, f32::NAN).view()],
             )?;
-            state.resolve_symbol(&s, written as i64)?;
-            let ends_at = SymbolValues::default().with(&s, written as i64);
+            state.resolve_symbol(s, written as i64)?;
+            ended_at = Some(written as i64);
+            let ends_at = SymbolValues::default().with(s, written as i64);
             output_len = stream.dim.eval(&ends_at).to_isize().ok().map(|n| n.max(0) as usize);
         }
         let mut outputs = state.run(tvec!(chunk.into_tensor().into_tvalue()))?;
@@ -112,13 +159,10 @@ pub fn pulse_and_compare(
     }
 
     let output_len = output_len.context("Stream never ended")?;
-    let pulsed_output = got
+    Ok(got
         .slice_axis(Axis(stream.axis), (stream.delay..stream.delay + output_len).into())
         .to_owned()
-        .into_tensor();
-    pulsed_output
-        .close_enough(&reference[0], approx)
-        .with_context(|| format!("pulsed {pulsed_output:?} against reference {:?}", reference[0]))
+        .into_tensor())
 }
 
 /// A strategy for `len` small float values, the input material every family

@@ -76,6 +76,25 @@ impl OpState for DeconvDelayState {
     fn reset_lanes(&mut self, _lanes: &[LaneId]) -> TractResult<()> {
         bail!("DeconvDelay is not lane-aware: buffer has no lane axis")
     }
+
+    fn save_to(&self, states: &mut Vec<TValue>) -> TractResult<()> {
+        states.push(tensor0(self.valid_inputed as i64).into());
+        if let Some(buffer) = &self.buffer {
+            states.push(buffer.clone().into());
+        }
+        Ok(())
+    }
+
+    fn load_from(
+        &mut self,
+        _: &mut TurnState,
+        states: &mut dyn Iterator<Item = TValue>,
+    ) -> TractResult<()> {
+        let valid = states.next().context("DeconvDelay state: missing valid_inputed")?;
+        self.valid_inputed = valid.cast_to_scalar::<i64>()? as isize;
+        self.buffer = states.next().map(|t| t.into_tensor());
+        Ok(())
+    }
 }
 
 impl DeconvDelayState {
