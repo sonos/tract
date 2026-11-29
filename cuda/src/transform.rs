@@ -138,13 +138,17 @@ impl CudaTransform {
             .with_rule_for("fuse_scaled_rms_norm_out_cast", fuse_scaled_rms_norm_out_cast)
             .with_rule_for("split_multi_axis_reduce", split_multi_axis_reduce)
             .rewrite(&(), model)?;
-        Rewriter::default()
-            .with_rule_for("rewrite_conv_to_nhwc", rewrite_rules::rewrite_conv_to_nhwc)
-            .rewrite(&(), model)?;
-        tract_core::optim::cnn_layout::cancel_wraps(
+        let flipped = tract_core::optim::cnn_layout::flip_convs(
             model,
             tract_core::optim::cnn_layout::CnnLayout::Nhwc,
+            rewrite_rules::nhwc_conv,
         )?;
+        Rewriter::default()
+            .with_rule_for(
+                "rewrite_nhwc_kernel_to_ohwi",
+                tract_gpu::rewrite_rules::conv_nhwc::rewrite_nhwc_kernel_to_ohwi,
+            )
+            .rewrite(&flipped, model)?;
 
         if stop_at_phase == 1 {
             return Ok(());

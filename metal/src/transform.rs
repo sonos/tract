@@ -260,7 +260,6 @@ impl MetalTransform {
         Rewriter::default()
             .with_rule_for("rewrite_conv_kernel_metal", rewrite_conv_kernel_metal)
             .with_rule_for("rewrite_conv_1d_for_nhwc", rewrite_rules::rewrite_conv_1d_for_nhwc)
-            .with_rule_for("rewrite_conv_to_nhwc", rewrite_rules::rewrite_conv_to_nhwc)
             .with_rule_for("rewrite_conv_with_n_axis", rewrite_conv_with_n_axis)
             .with_rule_for("rewrite_kernel_deconv_in_oihw", rewrite_kernel_deconv_in_oihw)
             .with_rule_for(
@@ -278,10 +277,14 @@ impl MetalTransform {
             .with_rule_for("nearest_upsample_to_broadcast", rewrite_nearest_upsample_to_broadcast)
             .with_rule_for("float_gather_nd_indices", float_gather_nd_indices)
             .rewrite(&(), model)?;
-        tract_core::optim::cnn_layout::cancel_wraps(
+        tract_core::optim::cnn_layout::flip_convs(
             model,
             tract_core::optim::cnn_layout::CnnLayout::Nhwc,
+            rewrite_rules::nhwc_conv,
         )?;
+        Rewriter::default()
+            .with_rule_for("rewrite_conv_kernel_metal", rewrite_conv_kernel_metal)
+            .rewrite(&(), model)?;
 
         if stop_at_phase == 1 {
             return Ok(());

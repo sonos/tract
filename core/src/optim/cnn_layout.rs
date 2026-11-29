@@ -130,11 +130,30 @@ fn target_format(layout: CnnLayout, format: DataFormat) -> DataFormat {
     }
 }
 
+/// The move taking the input of convolution `conv` to the format `layout` moves regions to, `None` if it is in it.
+fn move_to_target(
+    model: &TypedModel,
+    conv: &TypedNode,
+    layout: CnnLayout,
+) -> TractResult<Option<AxisOp>> {
+    let Some(op) = conv.op_as::<Conv>() else { return Ok(None) };
+    if layout == CnnLayout::Keep || in_target_format(layout, conv) {
+        return Ok(None);
+    }
+    let last = model.outlet_fact(conv.inputs[0])?.rank() - 1;
+    let c_first = op.pool_spec.data_format.has_n() as usize;
+    Ok(Some(if layout == CnnLayout::Nchw {
+        AxisOp::Move(last, c_first)
+    } else {
+        AxisOp::Move(c_first, last)
+    }))
+}
+
 /// The patch running convolution `conv` in the layout `layout` moves regions to: its input moved to that layout, the
-/// convolution in it, and its output moved back. `None` when `layout` does not seed a region at `conv`.
+/// convolution in it, and its output moved back. `None` when `conv` is in that layout already.
 fn wrap(model: &TypedModel, conv: &str, layout: CnnLayout) -> TractResult<Option<TypedModelPatch>> {
     let node = model.node_by_name(conv)?;
-    let Some((_, into)) = layout.request(model, node)? else { return Ok(None) };
+    let Some(into) = move_to_target(model, node, layout)? else { return Ok(None) };
     let mut wrapped = node.op_as::<Conv>().unwrap().clone();
     wrapped.pool_spec.data_format = target_format(layout, wrapped.pool_spec.data_format);
     let mut patch = TypedModelPatch::default();
@@ -223,6 +242,33 @@ fn declutter_axis_op(
     op: &AxisOp,
 ) -> TractResult<Option<TypedModelPatch>> {
     op.declutter(model, node)
+}
+
+/// Moves every convolution of the decluttered `model` that `select` picks to the layout `layout` moves regions to,
+/// whatever is left: each is wrapped, and the wraps are cancelled as far as they go, a move that does not cancel staying
+/// in place. For backends whose kernels for some convolutions only exist in one layout, as GPU NHWC dense convolutions.
+/// Returns the names of the convolutions moved.
+pub fn flip_convs(
+    model: &mut TypedModel,
+    layout: CnnLayout,
+    select: impl Fn(&TypedModel, &TypedNode) -> TractResult<bool>,
+) -> TractResult<HashSet<String>> {
+    let mut convs = vec![];
+    for node in model.nodes() {
+        if move_to_target(model, node, layout)?.is_some() && select(model, node)? {
+            convs.push(node.name.clone());
+        }
+    }
+    if convs.is_empty() {
+        return Ok(HashSet::default());
+    }
+    for conv in &convs {
+        if let Some(patch) = wrap(model, conv, layout)? {
+            patch.apply(model)?;
+        }
+    }
+    cancel_wraps(model, layout)?;
+    Ok(convs.into_iter().collect())
 }
 
 /// Copy of `model` with `convs` wrapped and the wraps cancelled, and whether a wrap move of theirs is left.
