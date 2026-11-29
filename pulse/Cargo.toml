@@ -19,7 +19,12 @@ downcast-rs.workspace = true
 erased-serde.workspace = true
 lazy_static.workspace = true
 log.workspace = true
+num-complex.workspace = true
+rustfft.workspace = true
 serde.workspace = true
 tract-pulse-opl.workspace = true
 tract-transformers.workspace = true
+
+[dev-dependencies]
+approx.workspace = true
 
