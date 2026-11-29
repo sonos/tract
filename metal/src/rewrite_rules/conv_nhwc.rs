@@ -1,28 +1,23 @@
 use tract_core::internal::*;
 use tract_core::ops::cnn::Conv;
-use tract_gpu::rewrite_rules::conv_nhwc::conv_to_nhwc;
+use tract_gpu::rewrite_rules::conv_nhwc::nhwc_capable;
 use tract_gpu::rule_ensure;
 
-/// Run a 2D f16 or f32 NCHW conv as an NHWC conv between two transposes, so it reaches the
-/// MLX implicit-GEMM kernel, which only takes NHWC, instead of the direct kernel.
-pub fn rewrite_conv_to_nhwc(
-    _ctx: &(),
-    model: &TypedModel,
-    node: &TypedNode,
-    name: &str,
-    conv: &Conv,
-) -> TractResult<Option<TypedModelPatch>> {
+/// Whether to run a 2D f16 or f32 NCHW conv as NHWC, so it reaches the MLX implicit-GEMM kernel, which only takes NHWC,
+/// instead of the direct kernel. The transform moves the selected convs with `cnn_layout::flip_convs`.
+pub fn nhwc_conv(model: &TypedModel, node: &TypedNode) -> TractResult<bool> {
+    let Some(conv) = node.op_as::<Conv>() else { return Ok(false) };
     let dt = model.outlet_fact(node.inputs[0])?.datum_type;
-    rule_ensure!(matches!(dt, DatumType::F16 | DatumType::F32));
-    rule_ensure!(model.outlet_fact(node.inputs[1])?.datum_type == dt);
-    conv_to_nhwc(model, node, name, conv)
+    Ok(matches!(dt, DatumType::F16 | DatumType::F32)
+        && model.outlet_fact(node.inputs[1])?.datum_type == dt
+        && nhwc_capable(model, node, conv)?)
 }
 
-/// Run a 1D f16 or f32 conv as a 2D one, so `rewrite_conv_to_nhwc` takes it to the MLX
-/// implicit-GEMM kernel. Only for the convs that rule then accepts (a single group and a
+/// Run a 1D f16 or f32 conv as a 2D one, so `nhwc_conv` selects it for the MLX
+/// implicit-GEMM kernel. Only for the convs it then accepts (a single group and a
 /// constant kernel): any other 1D conv keeps the direct kernel's 1D path. The kernel gets its
 /// unit axis as a new constant, not a wired axis op: the metal transform does not declutter
-/// afterwards, so the op would stay and hide the constant from `rewrite_conv_to_nhwc`.
+/// afterwards, so the op would stay and hide the constant from `nhwc_conv`.
 pub fn rewrite_conv_1d_for_nhwc(
     _ctx: &(),
     model: &TypedModel,
