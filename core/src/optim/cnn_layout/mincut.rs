@@ -15,7 +15,6 @@ use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
 
-use super::RegionPlan;
 use super::declutter_axis_op;
 use super::declutter_identity;
 use super::prefer_nhwc;
@@ -288,7 +287,7 @@ pub fn solve(model: &TypedModel, ex: &Explored, costs: &LayoutCosts) -> TractRes
             let work = fma(model, node)?;
             let depthwise = conv.group > 1 && conv.group == conv.input_channels();
             if depthwise {
-                if let Some((prefers_nhwc, _)) = prefer_nhwc(model, node)? {
+                if let Some(prefers_nhwc) = prefer_nhwc(model, node)? {
                     let other = work * costs.depthwise_other;
                     (nhwc, nchw) = if prefers_nhwc { (work, other) } else { (other, work) };
                 }
@@ -442,7 +441,7 @@ pub fn apply(model: &mut TypedModel, ex: &Explored, cut: &MinCut) -> TractResult
 }
 
 /// Explores, solves and applies the minimum cut of the decluttered `model` with `costs`.
-pub fn plan(model: &mut TypedModel, costs: &LayoutCosts) -> TractResult<Vec<RegionPlan>> {
+pub fn plan(model: &mut TypedModel, costs: &LayoutCosts) -> TractResult<()> {
     let ex = explore(model)?;
     let cut = solve(model, &ex, costs)?;
     let convs = apply(model, &ex, &cut)?;
@@ -454,7 +453,7 @@ pub fn plan(model: &mut TypedModel, costs: &LayoutCosts) -> TractResult<Vec<Regi
         cut.keep_cost,
         convs
     );
-    Ok(convs.into_iter().map(|c| RegionPlan { convs: vec![c], flipped: true }).collect())
+    Ok(())
 }
 
 /// Dinic's maximum flow on a graph with `f64` capacities, infinity allowed.

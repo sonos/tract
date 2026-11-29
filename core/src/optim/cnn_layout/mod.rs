@@ -7,11 +7,10 @@
 //! [`CnnLayout::Nhwc`] and the wgpu transform with [`CnnLayout::Nchw`]. The layouts themselves do not depend on the host.
 //! [`TRACT_CNN_LAYOUT`] overrides the layout every caller asks for.
 //!
-//! A seed is a convolution the requested layout may move: for [`CnnLayout::Rule`] and [`CnnLayout::Nhwc`] an NCHW
-//! depthwise convolution, for [`CnnLayout::Nchw`] an NHWC convolution. Its region is
-//! the move propagated by `change_axes` with the model interfaces locked, so the seeds of one block share a region and
-//! a region reaching an input or output stays as it is. Under the rule, a region is flipped when most of its depthwise
-//! work, weighted by multiply-adds, is in convolutions that [`prefer_nhwc`].
+//! For [`CnnLayout::Nhwc`] and [`CnnLayout::Nchw`], a seed is a convolution the layout may move: an NCHW depthwise
+//! convolution for the former, an NHWC convolution for the latter. Its region is the move propagated by `change_axes`
+//! with the model interfaces locked, so the seeds of one block share a region and a region reaching an input or output
+//! stays as it is.
 
 use std::collections::HashSet;
 
@@ -28,8 +27,8 @@ crate::declare_knob!(
     scopable TRACT_CNN_LAYOUT,
     Option<CnnLayout>,
     None,
-    "CNN layout the layout planner applies on every backend, overriding the one it is asked for: keep, rule, nhwc, \
-     nchw or mincut. Unset, the CPU uses mincut (keep without an NHWC depthwise kernel), CUDA rule, Metal nhwc, wgpu nchw. keep and \
+    "CNN layout the layout planner applies on every backend, overriding the one it is asked for: keep, nhwc, nchw \
+     or mincut. Unset, the CPU uses mincut (keep without an NHWC depthwise kernel), CUDA mincut, Metal nhwc, wgpu nchw. keep and \
      nchw also keep Metal and CUDA dense convolutions NCHW. Read when the model is optimized or lowered to a GPU."
 );
 
@@ -39,8 +38,6 @@ pub enum CnnLayout {
     /// No region: every convolution keeps its layout.
     #[default]
     Keep,
-    /// NHWC, the regions whose depthwise convolutions [`prefer_nhwc`].
-    Rule,
     /// NHWC, every region.
     Nhwc,
     /// NCHW, every region, for backends whose convolution kernels are NCHW.
@@ -50,9 +47,8 @@ pub enum CnnLayout {
 }
 
 impl CnnLayout {
-    const NAMES: [(&'static str, CnnLayout); 5] = [
+    const NAMES: [(&'static str, CnnLayout); 4] = [
         ("keep", CnnLayout::Keep),
-        ("rule", CnnLayout::Rule),
         ("nhwc", CnnLayout::Nhwc),
         ("nchw", CnnLayout::Nchw),
         ("mincut", CnnLayout::Mincut),
@@ -63,7 +59,7 @@ impl CnnLayout {
         let Some(op) = conv.op_as::<Conv>() else { return Ok(None) };
         match self {
             CnnLayout::Keep | CnnLayout::Mincut => return Ok(None),
-            CnnLayout::Rule | CnnLayout::Nhwc => return Ok(op.channel_last_request()),
+            CnnLayout::Nhwc => return Ok(op.channel_last_request()),
             CnnLayout::Nchw => (),
         }
         let format = op.pool_spec.data_format;
@@ -86,7 +82,7 @@ impl CnnLayout {
 }
 
 impl KnobValue for CnnLayout {
-    const TYPE_NAME: &'static str = "keep|rule|nhwc|nchw|mincut";
+    const TYPE_NAME: &'static str = "keep|nhwc|nchw|mincut";
     fn parse_knob(s: &str) -> Option<Self> {
         let s = s.trim().to_ascii_lowercase();
         Self::NAMES.iter().find(|(name, _)| *name == s).map(|(_, p)| *p)
@@ -99,26 +95,21 @@ impl KnobValue for CnnLayout {
 /// Fewest channels for a depthwise convolution to prefer NHWC.
 pub const MIN_NHWC_CHANNELS: usize = 64;
 
-/// Whether a depthwise convolution with `channels` channels and output rows `width` long prefers NHWC, and its
-/// multiply-adds. NHWC vectorizes and threads along the channels and NCHW along the rows, so it prefers the layout whose
+/// Whether a depthwise convolution with `channels` channels and output rows `width` long prefers NHWC. NHWC vectorizes and threads along the channels and NCHW along the rows, so it prefers the layout whose
 /// innermost axis is longer, with at least [`MIN_NHWC_CHANNELS`] channels to fill vector lanes and cores. A strided
 /// convolution always prefers NHWC: NCHW reads its rows with a stride, NHWC still reads contiguous channels.
-pub fn prefer_nhwc(model: &TypedModel, conv: &TypedNode) -> TractResult<Option<(bool, usize)>> {
+pub fn prefer_nhwc(model: &TypedModel, conv: &TypedNode) -> TractResult<Option<bool>> {
     let Some(op) = conv.op_as::<Conv>() else { return Ok(None) };
     let input =
         op.pool_spec.data_format.shape(model.outlet_fact(conv.inputs[0])?.shape.to_tvec())?;
     let output = op.pool_spec.data_format.shape(conv.outputs[0].fact.shape.to_tvec())?;
-    let (Ok(channels), Some(Ok(width)), Ok(points)) = (
-        input.c().to_usize(),
-        output.hw_dims().last().map(|w| w.to_usize()),
-        output.hw_dims().iter().product::<TDim>().to_usize(),
-    ) else {
+    let (Ok(channels), Some(Ok(width))) =
+        (input.c().to_usize(), output.hw_dims().last().map(|w| w.to_usize()))
+    else {
         return Ok(None);
     };
-    let taps: usize = op.pool_spec.kernel_shape.iter().product();
     let strided = op.pool_spec.strides().iter().any(|s| *s > 1);
-    let channel_last = strided || channels >= MIN_NHWC_CHANNELS.max(width);
-    Ok(Some((channel_last, channels * points * taps)))
+    Ok(Some(strided || channels >= MIN_NHWC_CHANNELS.max(width)))
 }
 
 const WRAP_IN: &str = "cnn_layout_in";
@@ -322,16 +313,8 @@ fn wrapped(
     Ok((model, leftover))
 }
 
-/// One region the planner considered: the convolutions it covers and whether it was flipped.
-#[derive(Clone, Debug)]
-pub struct RegionPlan {
-    pub convs: Vec<String>,
-    pub flipped: bool,
-}
-
-/// Flip the regions of the decluttered `model` that `layout`, or [`TRACT_CNN_LAYOUT`] when set, selects, and return
-/// the regions considered.
-pub fn plan(model: &mut TypedModel, layout: CnnLayout) -> TractResult<Vec<RegionPlan>> {
+/// Move the decluttered `model` to `layout`, or to [`TRACT_CNN_LAYOUT`] when set.
+pub fn plan(model: &mut TypedModel, layout: CnnLayout) -> TractResult<()> {
     let layout = TRACT_CNN_LAYOUT.get().unwrap_or(layout);
     if layout == CnnLayout::Mincut {
         return mincut::plan(model, &mincut::LayoutCosts::CPU.or_knob()?);
@@ -342,9 +325,9 @@ pub fn plan(model: &mut TypedModel, layout: CnnLayout) -> TractResult<Vec<Region
             seeds.push(node.name.clone());
         }
     }
-    let mut regions: Vec<RegionPlan> = vec![];
+    let mut regions: Vec<Vec<String>> = vec![];
     for seed in &seeds {
-        if regions.iter().any(|r| r.convs.contains(seed)) {
+        if regions.iter().any(|r| r.contains(seed)) {
             continue;
         }
         let (tried, leftover) = trial(model, seed, layout)?;
@@ -353,29 +336,14 @@ pub fn plan(model: &mut TypedModel, layout: CnnLayout) -> TractResult<Vec<Region
         }
         let convs: Vec<String> =
             seeds.iter().filter(|s| layout.reached(&tried, s)).cloned().collect();
-        let (mut for_cl, mut total) = (0, 0);
-        for conv in &convs {
-            if let Some((cl, work)) = prefer_nhwc(model, model.node_by_name(conv)?)? {
-                total += work;
-                for_cl += cl as usize * work;
-            }
-        }
-        let flipped = layout != CnnLayout::Rule || (total > 0 && 2 * for_cl >= total);
-        regions.push(RegionPlan { convs, flipped });
+        info!("Layout region {convs:?} ({layout:?}): flipped");
+        regions.push(convs);
     }
-    let flipped: Vec<String> =
-        regions.iter().filter(|r| r.flipped).map(|r| r.convs[0].clone()).collect();
+    let flipped: Vec<String> = regions.iter().map(|r| r[0].clone()).collect();
     if !flipped.is_empty() {
         *model = wrapped(model, &flipped, layout)?.0;
     }
-    for r in &regions {
-        info!(
-            "Layout region {:?} ({layout:?}): {}",
-            r.convs,
-            if r.flipped { "flipped" } else { "kept" }
-        );
-    }
-    Ok(regions)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -446,7 +414,7 @@ mod tests {
             let model = pw_dw_pw(channels, side);
             let dw = model.node_by_name("dw").unwrap();
             assert_eq!(
-                prefer_nhwc(&model, dw).unwrap().map(|p| p.0),
+                prefer_nhwc(&model, dw).unwrap(),
                 Some(expected),
                 "{channels} channels, rows of {side}"
             );
@@ -513,14 +481,14 @@ mod tests {
         use tract_data::knobs::KnobValue;
         for (name, layout) in [
             ("keep", CnnLayout::Keep),
-            ("rule", CnnLayout::Rule),
             ("nhwc", CnnLayout::Nhwc),
             ("nchw", CnnLayout::Nchw),
+            ("mincut", CnnLayout::Mincut),
         ] {
             assert_eq!(CnnLayout::parse_knob(name), Some(layout));
             assert_eq!(layout.render_knob(), name);
         }
-        assert_eq!(CnnLayout::parse_knob("all"), None);
+        assert_eq!(CnnLayout::parse_knob("rule"), None);
     }
 
     #[test]
@@ -532,7 +500,7 @@ mod tests {
         conv.pool_spec.strides = Some(tvec!(2, 2));
         model.refresh_output_facts().unwrap();
         let dw = model.node_by_name("dw").unwrap();
-        assert_eq!(prefer_nhwc(&model, dw).unwrap().map(|p| p.0), Some(true), "{model}");
+        assert_eq!(prefer_nhwc(&model, dw).unwrap(), Some(true), "{model}");
     }
 
     #[test]
@@ -551,21 +519,6 @@ mod tests {
                 model.nodes.iter().all(|n| !matches!(n.op_as::<AxisOp>(), Some(AxisOp::Move(..)))),
                 "{model}"
             );
-        }
-    }
-
-    #[test]
-    fn layout_planner_flips_only_preferred_regions() {
-        for (channels, flipped) in [(256, true), (32, false)] {
-            let mut model = pw_dw_pw(channels, 8).into_decluttered().unwrap();
-            let regions = crate::optim::cnn_layout::plan(
-                &mut model,
-                crate::optim::cnn_layout::CnnLayout::Rule,
-            )
-            .unwrap();
-            assert_eq!(regions.len(), 1);
-            assert_eq!(regions[0].flipped, flipped);
-            assert_eq!(depthwise_in(&model).unwrap().pool_spec.data_format.c_is_last(), flipped);
         }
     }
 
@@ -609,10 +562,8 @@ mod tests {
         let y = model.wire_node("dw", conv, &[x, k, b]).unwrap();
         model.select_output_outlets(&y).unwrap();
         let mut model = model.into_decluttered().unwrap();
-        let regions =
-            crate::optim::cnn_layout::plan(&mut model, crate::optim::cnn_layout::CnnLayout::Nchw)
-                .unwrap();
-        assert!(regions.is_empty(), "{regions:?}");
+        crate::optim::cnn_layout::plan(&mut model, crate::optim::cnn_layout::CnnLayout::Nchw)
+            .unwrap();
         assert!(depthwise_in(&model).unwrap().pool_spec.data_format.c_is_last(), "{model}");
     }
 
