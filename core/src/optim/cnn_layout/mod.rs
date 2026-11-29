@@ -2,7 +2,7 @@
 //! channel-last, with or without the batch axis).
 //!
 //! Declutter leaves convolutions in the layout the model declares. [`TypedModel::optimize`] first calls [`plan`] on the
-//! decluttered model with [`CnnLayout::Rule`] when the CPU has an NHWC depthwise kernel, [`CnnLayout::Keep`] otherwise;
+//! decluttered model with [`CnnLayout::Mincut`] when the CPU has an NHWC depthwise kernel, [`CnnLayout::Keep`] otherwise;
 //! before lowering, the CUDA transform calls it with [`CnnLayout::Rule`], the Metal transform with [`CnnLayout::Nhwc`]
 //! and the wgpu transform with [`CnnLayout::Nchw`]. The layouts themselves do not depend on the host.
 //! [`TRACT_CNN_LAYOUT`] overrides the layout every caller asks for.
@@ -29,7 +29,7 @@ crate::declare_knob!(
     Option<CnnLayout>,
     None,
     "CNN layout the layout planner applies on every backend, overriding the one it is asked for: keep, rule, nhwc, \
-     nchw or mincut. Unset, the CPU uses rule (keep without an NHWC depthwise kernel), CUDA rule, Metal nhwc, wgpu nchw. keep and \
+     nchw or mincut. Unset, the CPU uses mincut (keep without an NHWC depthwise kernel), CUDA rule, Metal nhwc, wgpu nchw. keep and \
      nchw also keep Metal and CUDA dense convolutions NCHW. Read when the model is optimized or lowered to a GPU."
 );
 
@@ -533,6 +533,25 @@ mod tests {
         model.refresh_output_facts().unwrap();
         let dw = model.node_by_name("dw").unwrap();
         assert_eq!(prefer_nhwc(&model, dw).unwrap().map(|p| p.0), Some(true), "{model}");
+    }
+
+    #[test]
+    fn mincut_flips_only_depthwise_convs_that_prefer_nhwc() {
+        for (channels, flipped) in [(256, true), (32, false)] {
+            let mut model = pw_dw_pw(channels, 8).into_decluttered().unwrap();
+            crate::optim::cnn_layout::plan(&mut model, crate::optim::cnn_layout::CnnLayout::Mincut)
+                .unwrap();
+            let dw = depthwise_in(&model).unwrap();
+            assert_eq!(
+                dw.pool_spec.data_format.c_is_last(),
+                flipped,
+                "{channels} channels: {model}"
+            );
+            assert!(
+                model.nodes.iter().all(|n| !matches!(n.op_as::<AxisOp>(), Some(AxisOp::Move(..)))),
+                "{model}"
+            );
+        }
     }
 
     #[test]
