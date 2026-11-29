@@ -119,6 +119,32 @@ impl OpState for PulsedSameAxisConcatState {
         }
         Ok(())
     }
+
+    fn save_to(&self, states: &mut Vec<TValue>) -> TractResult<()> {
+        if !self.positions.is_empty() {
+            let positions: Vec<i64> = self.positions.iter().map(|&p| p as i64).collect();
+            states.push(tensor1(&positions).into());
+        }
+        Ok(())
+    }
+
+    fn load_from(
+        &mut self,
+        _: &mut TurnState,
+        states: &mut dyn Iterator<Item = TValue>,
+    ) -> TractResult<()> {
+        self.positions = match states.next() {
+            Some(positions) => positions
+                .cast_to::<i64>()?
+                .try_as_plain_ram()?
+                .as_slice::<i64>()?
+                .iter()
+                .map(|&p| p as usize)
+                .collect(),
+            None => tvec!(),
+        };
+        Ok(())
+    }
 }
 
 /// Overwrite, in the seat's own sub-tensor, whatever of `pulse_data` the

@@ -122,7 +122,7 @@ pub mod internal {
     pub use crate::ops::element_wise::ElementWiseMiniOp;
     pub use crate::ops::{Cost, EvalOp, Op, OpState, Validation};
     pub use crate::plan::{
-        EvalContext, LaneId, Seating, SessionId, SessionReaper, SimplePlan, SimpleState,
+        EvalContext, LaneId, Seating, SessionId, SessionReaper, SimplePlan, SimpleState, StateBlob,
         TurnShared, TurnState, TurnStateHandler,
     };
     pub use crate::prelude::*;

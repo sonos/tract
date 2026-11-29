@@ -161,6 +161,37 @@ impl OpState for DelayState {
         }
         Ok(())
     }
+
+    fn save_to(&self, states: &mut Vec<TValue>) -> TractResult<()> {
+        if let Some(buffer) = &self.buffer {
+            states.push(buffer.clone().into());
+            let heads: Vec<i64> = self.heads.iter().map(|&h| h as i64).collect();
+            states.push(tensor1(&heads).into());
+            states.push(tensor0(self.lanes as i64).into());
+        }
+        Ok(())
+    }
+
+    fn load_from(
+        &mut self,
+        _: &mut TurnState,
+        states: &mut dyn Iterator<Item = TValue>,
+    ) -> TractResult<()> {
+        if let Some(buffer) = states.next() {
+            self.buffer = Some(buffer.into_tensor());
+            let heads = states.next().context("Delay state: missing heads")?;
+            let heads_t = heads.into_tensor();
+            let plain = heads_t.try_as_plain_ram()?;
+            self.heads = plain.as_slice::<i64>()?.iter().map(|&h| h as usize).collect();
+            let lanes = states.next().context("Delay state: missing lanes")?;
+            self.lanes = lanes.cast_to_scalar::<i64>()? as usize;
+        } else {
+            self.buffer = None;
+            self.heads.clear();
+            self.lanes = 0;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

@@ -525,6 +525,20 @@ where
     session: SessionId,
 }
 
+/// Each stateful node's id with the tensors its [`OpState::save_to`] wrote.
+pub(crate) type OpStateEntries = Vec<(usize, Vec<TValue>)>;
+
+/// Snapshot of a [`SimpleState`]'s op states, taken by
+/// [`SimpleState::export_state`] and loadable by [`SimpleState::import_state`]
+/// into any session spawned from the same plan `Arc`. The blob holds a weak
+/// reference to that plan, so a plan dropped and reallocated at the same
+/// address is still told apart. Only what each op's `save_to` writes travels.
+#[derive(Clone, Debug)]
+pub struct StateBlob {
+    plan: std::sync::Weak<dyn std::any::Any + Send + Sync>,
+    entries: OpStateEntries,
+}
+
 /// A clone is a distinct session: it gets its own [`SessionId`], so whatever the
 /// ops key on `(session, node_id)` stays separate from the original's.
 impl<F, O> Clone for SimpleState<F, O>
@@ -638,6 +652,70 @@ where
             states[ix] = n.op().state(&turn_state.context(session, ix))?;
         }
         Ok(())
+    }
+
+    pub(crate) fn save_op_states(&self) -> TractResult<OpStateEntries> {
+        let mut entries = Vec::new();
+        for (ix, state) in self.op_states.iter().enumerate() {
+            if let Some(state) = state {
+                let mut tensors = Vec::new();
+                state.save_to(&mut tensors)?;
+                if !tensors.is_empty() {
+                    entries.push((ix, tensors));
+                }
+            }
+        }
+        Ok(entries)
+    }
+
+    /// Rebuilds every op state as a fresh spawn would, then loads `entries`
+    /// into it. The caller vouches that `entries` come from a session of this
+    /// same plan.
+    pub(crate) fn load_op_states(&mut self, entries: &OpStateEntries) -> TractResult<()> {
+        self.reset_op_states()?;
+        for (ix, tensors) in entries {
+            let state =
+                self.op_states.get_mut(*ix).and_then(|s| s.as_mut()).with_context(|| {
+                    format!("State blob refers to node {ix}, which has no state")
+                })?;
+            let mut tensors = tensors.clone().into_iter();
+            state.load_from(&mut self.turn_state, &mut tensors)?;
+            ensure!(tensors.next().is_none(), "State blob left unread tensors for node {ix}");
+        }
+        Ok(())
+    }
+
+    /// Snapshots every op state through [`OpState::save_to`]. An op whose
+    /// `save_to` writes nothing is restored as freshly spawned on import.
+    pub fn export_state(&self) -> TractResult<StateBlob>
+    where
+        SimplePlan<F, O>: Send + Sync,
+    {
+        let plan: Arc<dyn std::any::Any + Send + Sync> = self.plan.clone();
+        Ok(StateBlob { plan: Arc::downgrade(&plan), entries: self.save_op_states()? })
+    }
+
+    /// Replaces this session's op states with the ones `blob` carries, every
+    /// other op state starting afresh. Fails unless `blob` was exported from a
+    /// session of this very plan `Arc`. The turn (values, resolved symbols) is
+    /// left as is.
+    pub fn import_state(&mut self, blob: &StateBlob) -> TractResult<()>
+    where
+        SimplePlan<F, O>: Send + Sync,
+    {
+        let plan: Arc<dyn std::any::Any + Send + Sync> = self.plan.clone();
+        ensure!(
+            std::sync::Weak::ptr_eq(&blob.plan, &Arc::downgrade(&plan)),
+            "State blob was exported from a session of another plan"
+        );
+        self.load_op_states(&blob.entries)
+    }
+
+    /// Resets the turn and every op state, as if the session were freshly
+    /// spawned.
+    pub fn reset_state(&mut self) -> TractResult<()> {
+        self.reset_turn()?;
+        self.reset_op_states()
     }
 
     pub(crate) fn resolve_symbols_with_states(&mut self) -> TractResult<()> {

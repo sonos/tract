@@ -93,6 +93,21 @@ impl OpState for PulsedRangeState {
     fn reset_lanes(&mut self, _lanes: &[LaneId]) -> TractResult<()> {
         bail!("PulsedRange is not lane-aware: current_pos counts the state's turns, not a stream's")
     }
+
+    fn save_to(&self, states: &mut Vec<TValue>) -> TractResult<()> {
+        states.push(tensor0(self.current_pos as i64).into());
+        Ok(())
+    }
+
+    fn load_from(
+        &mut self,
+        _: &mut TurnState,
+        states: &mut dyn Iterator<Item = TValue>,
+    ) -> TractResult<()> {
+        let pos = states.next().context("PulsedRange state: missing current_pos")?;
+        self.current_pos = pos.cast_to_scalar::<i64>()? as usize;
+        Ok(())
+    }
 }
 
 fn make_pulse<T>(start: &Tensor, step: &Tensor, base: usize, pulse: usize) -> TractResult<Tensor>

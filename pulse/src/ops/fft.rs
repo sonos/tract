@@ -274,6 +274,8 @@ impl OpState for PulsedIstftState {
     fn save_to(&self, states: &mut Vec<TValue>) -> TractResult<()> {
         if let Some(acc) = &self.acc {
             states.push(acc.clone().into_tvalue());
+            states.push(tensor0(self.outer as i64).into_tvalue());
+            states.push(tensor0(self.overlap as i64).into_tvalue());
             if let Some(w) = &self.wacc {
                 states.push(w.clone().into_tvalue());
             }
@@ -286,11 +288,14 @@ impl OpState for PulsedIstftState {
         _: &mut TurnState,
         states: &mut dyn Iterator<Item = TValue>,
     ) -> TractResult<()> {
+        *self = PulsedIstftState::default();
         if let Some(acc) = states.next() {
             self.acc = Some(acc.into_tensor());
-            if let Some(w) = states.next() {
-                self.wacc = Some(w.into_tensor());
-            }
+            let outer = states.next().context("PulsedIstft state: missing outer")?;
+            self.outer = outer.cast_to_scalar::<i64>()? as usize;
+            let overlap = states.next().context("PulsedIstft state: missing overlap")?;
+            self.overlap = overlap.cast_to_scalar::<i64>()? as usize;
+            self.wacc = states.next().map(|w| w.into_tensor());
         }
         Ok(())
     }
@@ -563,6 +568,34 @@ mod tests {
         let start = frame * 2;
         for i in 0..compare {
             assert_relative_eq!(emitted[start + i], off[start + i], epsilon = 2e-4);
+        }
+    }
+
+    #[test]
+    fn pulsed_istft_state_round_trips() {
+        let (spec, _) = sine_frames(6, 32, 16);
+        let op = PulsedIstft {
+            axis: 0,
+            frame: 32,
+            stride: 16,
+            window: IstftWindow::HannPeriodic,
+            onesided: false,
+            norm: IstftNorm::WindowProduct,
+        };
+        let hop = |state: &mut PulsedIstftState, f: usize| {
+            let slice = spec.slice(0, f, f + 1).unwrap().into_tvalue();
+            state.eval(&EvalContext::out_of_plan(), &op, tvec!(slice)).unwrap().remove(0)
+        };
+        let mut a = PulsedIstftState::default();
+        for f in 0..3 {
+            hop(&mut a, f);
+        }
+        let mut saved = vec![];
+        a.save_to(&mut saved).unwrap();
+        let mut b = PulsedIstftState::default();
+        b.load_from(&mut TurnState::default(), &mut saved.into_iter()).unwrap();
+        for f in 3..6 {
+            assert_eq!(hop(&mut a, f), hop(&mut b, f));
         }
     }
 
