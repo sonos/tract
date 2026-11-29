@@ -11,6 +11,7 @@ Each SPEC is a demo's `web/e2e.json`:
     {
       "path": "sd15/",              page under --base, as deployed on demo.tract.rs
       "name": "landing",            in the results, when not the path
+      "query": "?backend=wgpu",     appended to the page's URL
       "build_json": false,          the page has no build.json for --commit to check
       "timeout": 1800,              seconds for the whole demo
       "media": {                    files fetched once into --media, checked against their hash
@@ -248,7 +249,7 @@ def fetch_media(spec, media_dir):
 def run_demo(chrome, base, spec_path, out, media_dir, commit):
     spec = json.load(open(spec_path))
     name = spec.get("name") or spec["path"].strip("/")
-    url = base.rstrip("/") + "/" + spec["path"]
+    url = base.rstrip("/") + "/" + spec["path"] + spec.get("query", "")
     deadline = time.time() + spec.get("timeout", 600)
     result = {"demo": name, "url": url, "ok": False, "reason": None, "seconds": None}
     t0 = time.time()
