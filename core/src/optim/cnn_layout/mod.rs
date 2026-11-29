@@ -3,8 +3,8 @@
 //!
 //! Declutter leaves convolutions in the layout the model declares. [`TypedModel::optimize`] first calls [`plan`] on the
 //! decluttered model with [`CnnLayout::Mincut`] when the CPU has an NHWC depthwise kernel, [`CnnLayout::Keep`] otherwise;
-//! before lowering, the CUDA transform calls it with [`CnnLayout::Rule`], the Metal transform with [`CnnLayout::Nhwc`]
-//! and the wgpu transform with [`CnnLayout::Nchw`]. The layouts themselves do not depend on the host.
+//! before lowering, the CUDA transform calls it with [`CnnLayout::Mincut`], the Metal transform with
+//! [`CnnLayout::Nhwc`] and the wgpu transform with [`CnnLayout::Nchw`]. The layouts themselves do not depend on the host.
 //! [`TRACT_CNN_LAYOUT`] overrides the layout every caller asks for.
 //!
 //! A seed is a convolution the requested layout may move: for [`CnnLayout::Rule`] and [`CnnLayout::Nhwc`] an NCHW
