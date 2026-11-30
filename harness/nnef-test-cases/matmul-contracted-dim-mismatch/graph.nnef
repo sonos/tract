@@ -1,0 +1,16 @@
+version 1.0;
+
+extension tract_symbol M;
+extension tract_symbol S;
+extension tract_symbol T;
+extension tract_symbol N;
+
+# The contracted dims are two unrelated symbols, so nothing ties them together
+# before the inputs arrive.
+
+graph matmul_contracted_dim_mismatch(a, b) -> (y)
+{
+    a = external<scalar>(shape = [M, S]);
+    b = external<scalar>(shape = [T, N]);
+    y = matmul(a, b);
+}
