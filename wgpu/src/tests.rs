@@ -197,6 +197,25 @@ fn channels_last_per_channel_chain_matches_cpu() -> TractResult<()> {
     gpu_vs_cpu(model, Tensor::from_shape(&shape, &fill(5, len))?)
 }
 
+/// A lone binary with a per-channel constant of a channels-last tensor stays a
+/// binop and reads the constant along the last axis, four values a thread.
+#[test]
+fn channels_last_per_channel_binop_matches_cpu() -> TractResult<()> {
+    use tract_core::ops::math::sub;
+    use tract_gpu::ops::binary::GpuBinOp;
+    let shape = [1usize, 8, 8, 16];
+    let len: usize = shape.iter().product();
+    let mut model = TypedModel::default();
+    let x = model.add_source("x", f32::fact(shape))?;
+    let bias = model.add_const("bias", Tensor::from_shape(&[1, 1, 1, 16], &fill(13, 16))?)?;
+    let y = model.wire_node("sub", sub(), &[x, bias])?[0];
+    model.select_output_outlets(&[y])?;
+    let fused = transformed(model.clone())?;
+    let binops = fused.nodes().iter().filter(|n| n.op_is::<GpuBinOp>()).count();
+    ensure!(binops == 1, "the sub should stay a GpuBinOp, got {binops}");
+    gpu_vs_cpu(model, Tensor::from_shape(&shape, &fill(5, len))?)
+}
+
 /// Without a successor to grow into, the same binary stays a plain binop.
 #[test]
 fn scalar_minus_tensor_alone_stays_a_binop() -> TractResult<()> {

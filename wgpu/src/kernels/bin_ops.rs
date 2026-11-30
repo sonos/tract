@@ -14,7 +14,7 @@ pub fn all_pipeline_keys(shader_f16: bool) -> Vec<PipelineKey> {
     let mut keys = Vec::new();
     for dt in dtypes(shader_f16) {
         for name in BINARY_OPS {
-            for width in [Width::Scalar, Width::Vec4, Width::Vec4Splat] {
+            for width in [Width::Scalar, Width::Vec4, Width::Vec4Splat, Width::Vec4Row] {
                 keys.push(PipelineKey {
                     module: ModuleKey { kind: ModuleKind::Binary, dtype: *dt },
                     entry: EntryPoint::wide(name, width, *dt),
@@ -26,7 +26,9 @@ pub fn all_pipeline_keys(shader_f16: bool) -> Vec<PipelineKey> {
 }
 
 /// A wider thread only pays when the left operand runs with the output and the
-/// right one either does too or is constant across the four values.
+/// right one either does too, is constant across the four values, or spans only
+/// the last axis (a channels-last per-channel constant) and holds them next to
+/// each other.
 fn width_for(lhs: &DeviceTensor, rhs: &DeviceTensor, output: &DeviceTensor) -> Width {
     let out_shape = output.shape();
     let last = *out_shape.last().unwrap_or(&1);
@@ -42,6 +44,12 @@ fn width_for(lhs: &DeviceTensor, rhs: &DeviceTensor, output: &DeviceTensor) -> W
         Width::Vec4
     } else if rhs.rank() == out_shape.len() && rhs.shape().last() == Some(&1) && last != 1 {
         Width::Vec4Splat
+    } else if rhs.rank() == out_shape.len()
+        && rhs.shape().last() == Some(&last)
+        && rhs.strides().last() == Some(&1)
+        && rhs.shape()[..rhs.rank() - 1].iter().all(|d| *d == 1)
+    {
+        Width::Vec4Row
     } else {
         Width::Scalar
     }
@@ -191,8 +199,9 @@ fn {name}_{suf}(@builtin(global_invocation_id) gid: vec3<u32>) {{
 
 /// The four-wide binary entries. `_v4` is both operands element for element
 /// with the output; `_v4s` is a right operand that broadcasts over the last
-/// axis, so one value covers the four a thread handles. Anything else gathers
-/// per element and gains nothing from a wider thread.
+/// axis, so one value covers the four a thread handles; `_v4r` is a right
+/// operand spanning only the last axis, read at the four positions along it.
+/// Anything else gathers per element and gains nothing from a wider thread.
 fn binary_vec4_entries(t: &str, suf: &str) -> String {
     let mut s = String::new();
     s.push_str(&format!(
@@ -232,6 +241,15 @@ fn {name}_v4s_{suf}(@builtin(global_invocation_id) gid: vec3<u32>) {{
     let i = gid.y * {GRID_LIMIT}u * {WORKGROUP}u + gid.x;
     if (i * 4u >= params.len) {{ return; }}
     let r = vec4<{t}>(rhs[params.off_rhs + gather_idx(i * 4u, false)]);
+    store4(i, op_{name}_v(lhs4(i), r));
+}}
+
+@compute @workgroup_size({WORKGROUP})
+fn {name}_v4r_{suf}(@builtin(global_invocation_id) gid: vec3<u32>) {{
+    let i = gid.y * {GRID_LIMIT}u * {WORKGROUP}u + gid.x;
+    if (i * 4u >= params.len) {{ return; }}
+    let b = params.off_rhs + (i * 4u) % at8(params.out_sh0, params.out_sh1, params.rank - 1u);
+    let r = vec4<{t}>(rhs[b], rhs[b + 1u], rhs[b + 2u], rhs[b + 3u]);
     store4(i, op_{name}_v(lhs4(i), r));
 }}
 "#

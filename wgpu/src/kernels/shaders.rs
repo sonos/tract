@@ -292,6 +292,7 @@ pub enum Width {
     Scalar,
     Vec4,
     Vec4Splat,
+    Vec4Row,
 }
 
 impl Width {
@@ -300,6 +301,7 @@ impl Width {
             Self::Scalar => "",
             Self::Vec4 => "_v4",
             Self::Vec4Splat => "_v4s",
+            Self::Vec4Row => "_v4r",
         }
     }
 }
