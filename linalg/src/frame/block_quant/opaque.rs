@@ -28,10 +28,15 @@ pub(super) fn pack(
     scales_at_end: bool,
 ) -> TractResult<EagerPackedInput> {
     ensure!(zip == 0, "{bq} packing does not interleave rows");
-    ensure!(k > 0 && k % bq.block_len() == 0, "K {k} is not a multiple of {bq} blocks");
+    ensure!(k % bq.block_len() == 0, "K {k} is not a multiple of {bq} blocks");
     let row_bytes = row_bytes(bq, k);
-    ensure!(input.len() % row_bytes == 0);
-    let m = input.len() / row_bytes;
+    let m = if row_bytes == 0 {
+        ensure!(input.is_empty());
+        0
+    } else {
+        ensure!(input.len() % row_bytes == 0);
+        input.len() / row_bytes
+    };
     let panel_bytes = row_bytes * r;
     let mut blob =
         unsafe { Blob::for_layout(Layout::from_size_align(panel_bytes * m.div_ceil(r), 128)?) };
