@@ -33,9 +33,14 @@ pub enum DepthwisePreference {
     Rule,
     /// NHWC from this many channels, NCHW below.
     NhwcFrom(usize),
+    /// Always NHWC.
+    Nhwc,
     /// Always NCHW.
     Nchw,
 }
+
+/// A cost factor large enough to decide a layout whatever the transposes it takes.
+const FORCED: f64 = 1e6;
 
 /// Whether a convolution must run NHWC, for the convolutions a runtime only has a fast kernel for in NHWC.
 pub type NhwcPin = fn(&TypedModel, &TypedNode) -> TractResult<bool>;
@@ -70,6 +75,22 @@ impl LayoutCosts {
         dense_nhwc: 1.0,
         pack_nhwc_per_element: 0.0,
         broadcast_nhwc_per_element: 0.0,
+    };
+
+    /// Every depthwise convolution NHWC, the rest left to the CPU constants: the `nhwc` value of
+    /// [`super::TRACT_CNN_LAYOUT`].
+    pub const NHWC: LayoutCosts = LayoutCosts {
+        depthwise: DepthwisePreference::Nhwc,
+        depthwise_other: FORCED,
+        ..LayoutCosts::CPU
+    };
+
+    /// Every depthwise and dense convolution NCHW: the `nchw` value of [`super::TRACT_CNN_LAYOUT`].
+    pub const NCHW: LayoutCosts = LayoutCosts {
+        depthwise: DepthwisePreference::Nchw,
+        depthwise_other: FORCED,
+        dense_nhwc: FORCED,
+        ..LayoutCosts::CPU
     };
 
     /// `self`, or the five comma-separated constants of [`TRACT_CNN_LAYOUT_COSTS`] in field order when it is set.
@@ -314,6 +335,7 @@ pub fn solve(model: &TypedModel, ex: &Explored, costs: &LayoutCosts) -> TractRes
                     DepthwisePreference::NhwcFrom(channels) => {
                         Some(conv.input_channels() >= channels)
                     }
+                    DepthwisePreference::Nhwc => Some(true),
                     DepthwisePreference::Nchw => Some(false),
                 };
                 if let Some(prefers_nhwc) = preference {
