@@ -39,11 +39,38 @@ fn deser(op: &mut DeserOp, ew: ElementWiseOp) -> TractResult<TVec<OutletId>> {
     op.ctx.target.wire_node(op.prefix, ew, op.inputs)
 }
 
-fn deser_with_output_type(op: &mut DeserOp, ew: ElementWiseOp) -> TractResult<TVec<OutletId>> {
+tract_core::element_wise!(relu6_f32, Relu6F32,
+    [f32] => |_, xs| { xs.iter_mut().for_each(|x| *x=x.clamp(0.0,6.0)); Ok(()) }
+);
+
+pub(super) fn deser_with_output_type(
+    op: &mut DeserOp,
+    ew: ElementWiseOp,
+) -> TractResult<TVec<OutletId>> {
+    use tract_core::ops::cast::wire_cast;
+    use tract_core::ops::quant::{quantize_linear_i8, quantize_linear_u8, DequantizeLinearF32};
+    let input_dt = op.ctx.target.outlet_fact(op.inputs[0])?.datum_type;
     let output_dt = op.output_facts[0].datum_type;
-    let input = tract_core::ops::cast::wire_cast(op.prefix, op.ctx.target, op.inputs, f32::datum_type())?;
-    let output = op.ctx.target.wire_node(op.prefix, ew, &input)?;
-    tract_core::ops::cast::wire_cast(op.prefix, op.ctx.target, &output, output_dt)
+    if !input_dt.is_quantized() {
+        return deser(op, ew);
+    }
+    let (zero_point, scale) = input_dt.zp_scale();
+    let target = &mut op.ctx.target;
+    let raw = wire_cast(op.prefix, target, op.inputs, input_dt.unquantized())?;
+    let x = target.wire_node(
+        format!("{}.dequant", op.prefix),
+        DequantizeLinearF32 { scale, zero_point },
+        &raw,
+    )?;
+    let y = target.wire_node(op.prefix, ew, &x)?;
+    let (zp, scale) = output_dt.zp_scale();
+    let quant = match output_dt {
+        DatumType::QI8(_) => quantize_linear_i8(scale.recip(), zp.try_into()?),
+        DatumType::QU8(_) => quantize_linear_u8(scale.recip(), zp.try_into()?),
+        _ => bail!("Unsupported activation output type {output_dt:?}"),
+    };
+    let y = target.wire_node(format!("{}.quant", op.prefix), quant, &y)?;
+    wire_cast(op.prefix, target, &y, output_dt)
 }
 
 fn de_cast(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
@@ -141,5 +168,34 @@ fn ser(
         builder.write_op(&[input], &[output], 73, 1, BuiltinOperator::LOG)
     } else {
         todo!("Serialization of ElementWise op {:?}", op)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quantized_activations() -> TractResult<()> {
+        for (bytes, expected) in [
+            (include_bytes!("../../testdata/relu.tflite").as_slice(), [-8, -8, 0, 24]),
+            (include_bytes!("../../testdata/relu6.tflite").as_slice(), [-8, -8, 0, 16]),
+            (include_bytes!("../../testdata/tanh.tflite").as_slice(), [-123, 0, 123, 127]),
+            (include_bytes!("../../testdata/logistic.tflite").as_slice(), [-97, 0, 97, 127]),
+        ] {
+            let model = crate::tflite().model_for_read(&mut &*bytes)?;
+            let x = tensor1(&[-4i8, 0, 4, 16])
+                .cast_to_dt(model.input_fact(0)?.datum_type)?
+                .into_owned();
+            let optimized = model.clone().into_optimized()?;
+            assert!(optimized.nodes.iter().any(|node| node
+                .op_as::<ElementWiseOp>()
+                .is_some_and(|op| op.0.is::<tract_core::ops::quant::LookupTable>())));
+            for model in [model, optimized] {
+                let output = model.into_runnable()?.run(tvec!(x.clone().into_tvalue()))?;
+                assert_eq!(output[0].try_as_plain_ram()?.as_slice::<i8>()?, &expected);
+            }
+        }
+        Ok(())
     }
 }
