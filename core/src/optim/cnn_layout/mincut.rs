@@ -20,11 +20,9 @@ use super::declutter_identity;
 use super::prefer_nhwc;
 use crate::internal::*;
 use crate::ops::binary::TypedBinOp;
-use crate::ops::change_axes::AxisChange;
 use crate::ops::cnn::Conv;
 use crate::ops::einsum::EinSum;
 use crate::ops::konst::Const;
-use crate::optim::change_axes::change_axes;
 
 /// Which layout a depthwise convolution prefers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,6 +142,8 @@ pub struct Explored {
     pub rigid: HashMap<usize, Vec<(InOut, OutletId)>>,
     /// `EinSum` operands among the reached tensors.
     pub absorbed: Vec<(usize, OutletId)>,
+    /// `EinSum`s next to reached tensors, with the reached tensor on each of their interfaces.
+    pub einsums: HashMap<usize, Vec<(InOut, OutletId)>>,
     /// Reached tensors next to an op refusing the move or a model interface, once per such neighbour.
     pub blocked: Vec<OutletId>,
     /// Tensors reached with two different moves: they keep their layout.
@@ -215,6 +215,7 @@ pub fn explore(model: &TypedModel) -> TractResult<Explored> {
                 if io.is_input() {
                     ex.absorbed.push((node_id, outlet));
                 }
+                ex.einsums.entry(node_id).or_default().push((io, outlet));
                 continue;
             }
             ex.rigid.entry(node_id).or_default().push((io, outlet));
@@ -438,30 +439,9 @@ fn fold_inverse(
     Ok(Some(patch))
 }
 
-fn absorb_into_einsum(
-    _ctx: &(),
-    model: &TypedModel,
-    node: &TypedNode,
-    _name: &str,
-    op: &AxisOp,
-) -> TractResult<Option<TypedModelPatch>> {
-    rule_if!(is_wrap(node));
-    let succs = &node.outputs[0].successors;
-    let change = if succs.len() == 1 && model.node(succs[0].node).op_is::<EinSum>() {
-        AxisChange { outlet: node.id.into(), op: op.recip() }
-    } else if model.node(node.inputs[0].node).op_is::<EinSum>() {
-        AxisChange { outlet: node.inputs[0], op: op.clone() }
-    } else {
-        return Ok(None);
-    };
-    let mut locked: TVec<OutletId> = model.input_outlets()?.into();
-    locked.extend(model.output_outlets()?.iter().copied());
-    Ok(change_axes(model, &change, &locked, &[], &mut HashSet::default())?.map(|(patch, _)| patch))
-}
-
-/// Rewrites `model` to the labelling `cut` of its exploration `ex`: every op with a flipped output runs flipped with
-/// moves on its interfaces, the moves between two flipped ops fold, and a move next to an `EinSum` is absorbed in it,
-/// so the moves left are the transposes on the cut. Returns the names of the convolutions flipped.
+/// Rewrites `model` to the labelling `cut` of its exploration `ex`: every op with a flipped output, and every `EinSum`
+/// interface with a flipped tensor, runs flipped with moves on its interfaces, and the moves between two flipped
+/// interfaces fold, so the moves left are the transposes on the cut. Returns the names of the convolutions flipped.
 pub fn apply(model: &mut TypedModel, ex: &Explored, cut: &MinCut) -> TractResult<Vec<String>> {
     let mut flipped_ops = vec![];
     for (&node_id, sides) in &ex.rigid {
@@ -485,10 +465,21 @@ pub fn apply(model: &mut TypedModel, ex: &Explored, cut: &MinCut) -> TractResult
             patch.apply(model)?;
         }
     }
+    let mut einsum_sides: Vec<(String, InOut, AxisOp)> = vec![];
+    for (&node_id, sides) in &ex.einsums {
+        for (io, o) in sides {
+            if cut.flipped.contains(o) {
+                einsum_sides.push((model.node(node_id).name.clone(), *io, ex.flips[o].clone()));
+            }
+        }
+    }
+    einsum_sides.sort_by(|a, b| (&a.0, format!("{:?}", a.1)).cmp(&(&b.0, format!("{:?}", b.1))));
+    for (name, io, change) in &einsum_sides {
+        if let Some(patch) = wrap_op(model, name, *io, change)? {
+            patch.apply(model)?;
+        }
+    }
     Rewriter::default().with_rule_for("cnn_layout_fold", fold_inverse).rewrite(&(), model)?;
-    Rewriter::default()
-        .with_rule_for("cnn_layout_absorb", absorb_into_einsum)
-        .rewrite(&(), model)?;
     Rewriter::default()
         .with_rule_for("declutter_identity", declutter_identity)
         .with_rule_for("declutter_axis_op", declutter_axis_op)
