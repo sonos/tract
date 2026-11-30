@@ -158,6 +158,8 @@ macro_rules! dispatch_copy_by_size {
             DatumType::QU8(_)  => $($path)::*::<u8>($($args),*),
             DatumType::QI32(_)  => $($path)::*::<i32>($($args),*),
             #[cfg(feature = "complex")]
+            DatumType::ComplexI16 => $($path)::*::<Complex<i16>>($($args),*),
+            #[cfg(feature = "complex")]
             DatumType::ComplexI32 => $($path)::*::<Complex<i32>>($($args),*),
             #[cfg(feature = "complex")]
             DatumType::ComplexI64 => $($path)::*::<Complex<i64>>($($args),*),
@@ -216,6 +218,8 @@ macro_rules! dispatch_zerolike {
             DatumType::QI8(_)  => $($path)::*::<i8>($($args),*),
             DatumType::QU8(_)  => $($path)::*::<u8>($($args),*),
             DatumType::QI32(_)  => $($path)::*::<i32>($($args),*),
+            #[cfg(feature = "complex")]
+            DatumType::ComplexI16 => $($path)::*::<Complex<i16>>($($args),*),
             #[cfg(feature = "complex")]
             DatumType::ComplexI32 => $($path)::*::<Complex<i32>>($($args),*),
             #[cfg(feature = "complex")]
