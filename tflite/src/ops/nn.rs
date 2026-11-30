@@ -111,10 +111,12 @@ fn de_fully_connected(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
         }
         wires
     } else {
-        if let Some(encoded) = &bias.konst {
-            let values = encoded.try_as_plain_ram()?.as_slice::<i32>()?;
-            let raw = Tensor::from_shape(encoded.shape(), values)?;
-            inputs[2] = op.ctx.target.add_const(format!("{}.raw_bias", op.prefix), raw)?;
+        if bias.datum_type.is_quantized() {
+            inputs[2] = op.ctx.target.wire_node(
+                op.ctx.target.unique_name(format!("{}.bias", op.prefix)),
+                core::cast::cast(bias.datum_type.unquantized()),
+                &[inputs[2]],
+            )?[0];
         }
         let qp = super::linearops_quantization_suport(op, &input, &mut inputs)?;
         let axes = "BI,OI,O,,,,,,->BO".parse()?;
@@ -730,5 +732,32 @@ mod reduce {
         let input = tensor2(&[[1f32, 2., 3.], [4., 5., 9.]]);
         let output = model.run(tvec!(input.into()))?;
         output[0].close_enough(&tensor1(&[2f32, 6.]), Approximation::Exact)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quantized_fully_connected_bias() -> TractResult<()> {
+        for (bytes, dynamic) in [
+            (include_bytes!("../../testdata/fc_constant.tflite").as_slice(), false),
+            (include_bytes!("../../testdata/fc_dynamic.tflite").as_slice(), true),
+        ] {
+            let model = crate::tflite().model_for_read(&mut &*bytes)?;
+            let x = tensor2(&[[3i8]]).cast_to_dt(model.input_fact(0)?.datum_type)?.into_owned();
+            let bias_dt = if dynamic { Some(model.input_fact(1)?.datum_type) } else { None };
+            let plan = model.into_optimized()?.into_runnable()?;
+            for bias in if dynamic { &[8i32, -4][..] } else { &[8][..] } {
+                let mut inputs = tvec!(x.clone().into_tvalue());
+                if let Some(dt) = bias_dt {
+                    inputs.push(tensor1(&[*bias]).cast_to_dt(dt)?.into_owned().into_tvalue());
+                }
+                let output = plan.run(inputs)?;
+                assert_eq!(output[0].try_as_plain_ram()?.as_slice::<i8>()?, &[(6 + bias) as i8]);
+            }
+        }
+        Ok(())
     }
 }
