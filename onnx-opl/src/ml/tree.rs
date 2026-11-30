@@ -290,12 +290,51 @@ pub struct TreeEnsemble {
 }
 
 impl TreeEnsemble {
+    /// Builds an ensemble after checking what its unchecked evaluation relies on:
+    /// `data` holds `u32` tables shaped `[trees]`, `[nodes, 5]` and `[leaves, 2]`,
+    /// every leaf votes for a class below `n_classes`, and no branch reads a
+    /// feature beyond `max_used_feature`.
     pub fn build(
         data: TreeEnsembleData,
         max_used_feature: usize,
         n_classes: usize,
         aggregate_fn: Aggregate,
     ) -> TractResult<Self> {
+        let u32_dt = u32::datum_type();
+        ensure!(
+            data.trees.datum_type() == u32_dt && data.trees.rank() == 1,
+            "Tree ensemble trees must be u32 [_], got {:?}",
+            data.trees
+        );
+        ensure!(
+            data.nodes.datum_type() == u32_dt && data.nodes.shape() == [data.nodes.len() / 5, 5],
+            "Tree ensemble nodes must be u32 [_, 5], got {:?}",
+            data.nodes
+        );
+        ensure!(
+            data.leaves.datum_type() == u32_dt && data.leaves.shape() == [data.leaves.len() / 2, 2],
+            "Tree ensemble leaves must be u32 [_, 2], got {:?}",
+            data.leaves
+        );
+        let nodes = data.nodes.try_as_plain_ram()?;
+        for row in nodes.as_slice::<u32>()?.as_chunks::<5>().0 {
+            let is_branch = Cmp::try_from((row[4] & 0xFF) as u8).is_ok();
+            ensure!(
+                !is_branch || row[0] as usize <= max_used_feature,
+                "Tree ensemble branch reads feature #{}, beyond the declared #{}",
+                row[0],
+                max_used_feature
+            );
+        }
+        let leaves = data.leaves.try_as_plain_ram()?;
+        for leaf in leaves.as_slice::<u32>()?.as_chunks::<2>().0 {
+            ensure!(
+                (leaf[0] as usize) < n_classes,
+                "Tree ensemble leaf votes for class id {}, but there are {} classes",
+                leaf[0],
+                n_classes
+            );
+        }
         Ok(Self { data, max_used_feature, n_classes, aggregate_fn })
     }
 
