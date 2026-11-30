@@ -203,7 +203,10 @@ impl OpState for State {
                 shape[info.axis] = scanning_dim;
                 let t = if one_shot {
                     Tensor::default()
+                } else if fact.datum_type.is_copy() {
+                    Tensor::zero_dt(fact.datum_type, &shape)?
                 } else {
+                    // default-initialized for non-Copy datum types
                     unsafe { Tensor::uninitialized_dt(fact.datum_type, &shape)? }
                 };
                 outputs.push((slot, t));
