@@ -290,6 +290,35 @@ mod tests {
         assert_eq!(prefer_nhwc(&model, dw).unwrap(), Some(true), "{model}");
     }
 
+    /// A flipped depthwise convolution feeding several pointwise convolutions has its output move folded into each
+    /// of them, so no transpose is left.
+    #[test]
+    fn mincut_absorbs_a_move_into_every_einsum_consumer() {
+        let mut model = TypedModel::default();
+        let x = model.add_source("x", f32::fact([1, 256, 8, 8])).unwrap();
+        let x = conv_op(&mut model, "pw1", x, 256, 256, 1, 1);
+        let x = conv_op(&mut model, "dw", x, 256, 256, 256, 3);
+        let a = conv_op(&mut model, "pw2a", x, 256, 64, 1, 1);
+        let b = conv_op(&mut model, "pw2b", x, 256, 32, 1, 1);
+        model.select_output_outlets(&[a, b]).unwrap();
+        let reference = model.into_decluttered().unwrap();
+        let mut model = reference.clone();
+        crate::optim::cnn_layout::plan(&mut model, crate::optim::cnn_layout::CnnLayout::Mincut)
+            .unwrap();
+        assert!(depthwise_in(&model).unwrap().pool_spec.data_format.c_is_last(), "{model}");
+        assert!(
+            model.nodes.iter().all(|n| !matches!(n.op_as::<AxisOp>(), Some(AxisOp::Move(..)))),
+            "{model}"
+        );
+        let x: Vec<f32> = (0..256 * 8 * 8).map(|i| (i % 13) as f32 - 6.).collect();
+        let x = Tensor::from_shape(&[1, 256, 8, 8], &x).unwrap();
+        let want = reference.into_runnable().unwrap().run(tvec![x.clone().into()]).unwrap();
+        let got = model.into_runnable().unwrap().run(tvec![x.into()]).unwrap();
+        for (w, g) in want.iter().zip(got.iter()) {
+            w.close_enough(g, true).unwrap();
+        }
+    }
+
     #[test]
     fn mincut_flips_only_depthwise_convs_that_prefer_nhwc() {
         for (channels, flipped) in [(256, true), (32, false)] {
