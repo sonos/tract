@@ -37,11 +37,16 @@ pub enum DepthwisePreference {
     Nchw,
 }
 
+/// Whether a convolution must run NHWC, for the convolutions a runtime only has a fast kernel for in NHWC.
+pub type NhwcPin = fn(&TypedModel, &TypedNode) -> TractResult<bool>;
+
 /// The cost constants of a runtime, in FMA units.
 #[derive(Clone, Copy, Debug)]
 pub struct LayoutCosts {
     /// The layout depthwise convolutions prefer.
     pub depthwise: DepthwisePreference,
+    /// The convolutions that must run NHWC, whatever the transposes around them cost.
+    pub nhwc_pin: Option<NhwcPin>,
     /// Moving one byte in a transpose.
     pub transpose_per_byte: f64,
     /// Factor on the work of a depthwise convolution in the layout it does not prefer.
@@ -59,6 +64,7 @@ impl LayoutCosts {
     /// preference worth a transpose; dense convolutions, `EinSum` operands and per-channel broadcasts are neutral.
     pub const CPU: LayoutCosts = LayoutCosts {
         depthwise: DepthwisePreference::Rule,
+        nhwc_pin: None,
         transpose_per_byte: 1.0,
         depthwise_other: 2.5,
         dense_nhwc: 1.0,
@@ -86,6 +92,7 @@ impl LayoutCosts {
         };
         Ok(LayoutCosts {
             depthwise: self.depthwise,
+            nhwc_pin: self.nhwc_pin,
             transpose_per_byte,
             depthwise_other,
             dense_nhwc,
@@ -315,6 +322,11 @@ pub fn solve(model: &TypedModel, ex: &Explored, costs: &LayoutCosts) -> TractRes
                 }
             } else if conv.pool_spec.kernel_shape.iter().any(|k| *k > 1) {
                 (nhwc, nchw) = (work * costs.dense_nhwc, work);
+            }
+            if let Some(pin) = costs.nhwc_pin
+                && pin(model, node)?
+            {
+                nchw = f64::INFINITY;
             }
         } else if node.op_is::<TypedBinOp>()
             && node

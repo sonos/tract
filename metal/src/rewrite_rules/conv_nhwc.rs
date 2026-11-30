@@ -3,8 +3,8 @@ use tract_core::ops::cnn::Conv;
 use tract_gpu::rewrite_rules::conv_nhwc::nhwc_capable;
 use tract_gpu::rule_ensure;
 
-/// Whether to run a 2D f16 or f32 NCHW conv as NHWC, so it reaches the MLX implicit-GEMM kernel, which only takes NHWC,
-/// instead of the direct kernel. The transform moves the selected convs with `cnn_layout::flip_convs`.
+/// Whether a 2D f16 or f32 conv must run NHWC, so it reaches the MLX implicit-GEMM kernel, which only takes NHWC, instead
+/// of the direct kernel. The transform pins the selected convs to NHWC in the layout planner's costs.
 pub fn nhwc_conv(model: &TypedModel, node: &TypedNode) -> TractResult<bool> {
     let Some(conv) = node.op_as::<Conv>() else { return Ok(false) };
     let dt = model.outlet_fact(node.inputs[0])?.datum_type;
