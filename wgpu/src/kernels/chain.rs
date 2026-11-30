@@ -39,8 +39,10 @@ pub fn wgpu_chain_dispatch(
         // Four values a thread: the kernel is bandwidth-bound, so a wider load
         // is the whole win. The four sit next to each other along the last
         // axis, so an operand that broadcasts over that axis is one value for
-        // all of them and can be splatted; anything else still has to gather,
-        // and then a wider thread buys nothing.
+        // all of them and can be splatted, and one that only spans that axis
+        // (a channels-last per-channel constant) holds them next to each other;
+        // anything else still has to gather, and then a wider thread buys
+        // nothing. The head is read as whole `vec4`s, so it must be contiguous.
         let last = *out_shape.last().unwrap_or(&1);
         let kinds: Option<Vec<ChainOperand>> = (output.len().is_multiple_of(4)
             && last.is_multiple_of(4))
@@ -48,7 +50,8 @@ pub fn wgpu_chain_dispatch(
             inputs
                 .iter()
                 .zip(contiguous.iter())
-                .map(|(t, c)| {
+                .enumerate()
+                .map(|(i, (t, c))| {
                     if *c {
                         Some(ChainOperand::Contiguous)
                     } else if t.rank() == out_shape.len()
@@ -56,6 +59,13 @@ pub fn wgpu_chain_dispatch(
                         && out_shape.last() != Some(&1)
                     {
                         Some(ChainOperand::Splat)
+                    } else if i > 0
+                        && t.rank() == out_shape.len()
+                        && t.shape().last() == out_shape.last()
+                        && t.strides().last() == Some(&1)
+                        && t.shape()[..t.rank() - 1].iter().all(|d| *d == 1)
+                    {
+                        Some(ChainOperand::Row)
                     } else {
                         None
                     }
@@ -94,18 +104,21 @@ pub fn wgpu_chain_dispatch(
 /// Names the generated program, and so keys its pipeline. `contiguous` says
 /// which inputs share the output's layout and can skip index arithmetic.
 /// How a chain operand is read: element for element with the output, one value
-/// splatted across the four a thread handles, or gathered through its strides.
+/// splatted across the four a thread handles, the four next to each other along
+/// the last axis it alone spans, or gathered through its strides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ChainOperand {
     Contiguous,
     Splat,
+    Row,
     Gather,
 }
 
 /// The chain over `vec4`s: a thread takes four values at a time, which is
 /// where the win is on a bandwidth-bound kernel. The four are adjacent along
 /// the last axis, so an operand broadcasting over that axis is read once and
-/// splatted.
+/// splatted, and an operand spanning only that axis is read at the four
+/// positions along it.
 fn chain_vec4_wgsl(
     dt: ShaderDtype,
     steps: &[ChainStep],
@@ -138,7 +151,7 @@ fn chain_vec4_wgsl(
     s.push_str(&unary_ops_vec4_wgsl(t));
     s.push_str(&binary_ops_vec4_wgsl(t));
     for (i, kind) in kinds.iter().enumerate() {
-        if *kind == ChainOperand::Contiguous {
+        if matches!(kind, ChainOperand::Contiguous | ChainOperand::Row) {
             continue;
         }
         if scalar_mask & (1 << i) != 0 {
@@ -179,6 +192,9 @@ fn chain(@builtin(global_invocation_id) gid: vec3<u32>) {{
                 match kinds[*rhs] {
                     ChainOperand::Contiguous => s.push_str(&format!(
                         "    let b{rhs} = in{rhs}[params.off_in[{rhs}u] / 4u + i];\n"
+                    )),
+                    ChainOperand::Row => s.push_str(&format!(
+                        "    let r{rhs} = params.off_in[{rhs}u] + base % at8(params.out_sh0, params.out_sh1, params.rank - 1u);\n    let b{rhs} = vec4<{t}>(in{rhs}[r{rhs}], in{rhs}[r{rhs} + 1u], in{rhs}[r{rhs} + 2u], in{rhs}[r{rhs} + 3u]);\n"
                     )),
                     _ => s.push_str(&format!(
                         "    let b{rhs} = vec4<{t}>(in{rhs}[params.off_in[{rhs}u] + gather{rhs}(base)]);\n"
