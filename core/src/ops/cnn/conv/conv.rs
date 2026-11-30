@@ -50,22 +50,6 @@ pub struct Conv {
 }
 
 impl Conv {
-    /// The axis move that would put the channel axis of this convolution last, when it is a non-quantized channel-first
-    /// depthwise convolution with at least 16 channels: the seed of a layout planner region
-    /// (`crate::optim::cnn_layout`). Whether some backend has a channel-last kernel for it is the planner's concern.
-    pub fn channel_last_request(&self) -> Option<(InOut, AxisOp)> {
-        let fmt = self.pool_spec.data_format;
-        let depthwise = self.group > 1
-            && self.group == self.input_channels()
-            && self.group == self.output_channels();
-        if !depthwise || self.q_params.is_some() || self.input_channels() < 16 || fmt.c_is_last() {
-            return None;
-        }
-        let rank = self.pool_spec.rank() + 1 + fmt.has_n() as usize;
-        let c_axis = if fmt.has_n() { 1 } else { 0 };
-        Some((InOut::In(0), AxisOp::Move(c_axis, rank - 1)))
-    }
-
     pub fn input_channels(&self) -> usize {
         self.pool_spec.input_channels
     }

@@ -1,24 +1,14 @@
-//! Layout planner: decides per region whether convolutions and the ops around them run NCHW or NHWC (channel-first or
-//! channel-last, with or without the batch axis).
+//! Layout planner: decides whether convolutions and the ops around them run NCHW or NHWC (channel-first or
+//! channel-last, with or without the batch axis), by the minimum cut of [`mincut`].
 //!
 //! Declutter leaves convolutions in the layout the model declares. [`TypedModel::optimize`] first calls [`plan`] on the
 //! decluttered model with [`CnnLayout::Mincut`] when the CPU has an NHWC depthwise kernel, [`CnnLayout::Keep`] otherwise;
 //! before lowering, the CUDA, Metal and wgpu transforms call [`plan_with`] with [`CnnLayout::Mincut`] and their own
 //! [`mincut::LayoutCosts`]. The layouts themselves do not depend on the host.
 //! [`TRACT_CNN_LAYOUT`] overrides the layout every caller asks for.
-//!
-//! For [`CnnLayout::Nhwc`] and [`CnnLayout::Nchw`], a seed is a convolution the layout may move: an NCHW depthwise
-//! convolution for the former, an NHWC convolution for the latter. Its region is the move propagated by `change_axes`
-//! with the model interfaces locked, so the seeds of one block share a region and a region reaching an input or output
-//! stays as it is.
-
-use std::collections::HashSet;
 
 use crate::internal::*;
-use crate::ops::change_axes::AxisChange;
 use crate::ops::cnn::Conv;
-use crate::ops::nn::DataFormat;
-use crate::optim::change_axes::change_axes;
 use tract_data::knobs::KnobValue;
 
 pub mod mincut;
@@ -35,12 +25,12 @@ crate::declare_knob!(
 /// Which regions [`plan`] flips, and which way. Named in [`TRACT_CNN_LAYOUT`] by the lowercase variant name.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CnnLayout {
-    /// No region: every convolution keeps its layout.
+    /// Every convolution keeps its layout.
     #[default]
     Keep,
-    /// NHWC, every region.
+    /// Every depthwise convolution NHWC, whatever the transposes cost: the minimum cut with [`mincut::LayoutCosts::NHWC`].
     Nhwc,
-    /// NCHW, every region, for backends whose convolution kernels are NCHW.
+    /// Every convolution NCHW, whatever the transposes cost: the minimum cut with [`mincut::LayoutCosts::NCHW`].
     Nchw,
     /// The labelling of [`mincut`]: each tensor kept or flipped to minimise op and transpose costs.
     Mincut,
@@ -53,32 +43,6 @@ impl CnnLayout {
         ("nchw", CnnLayout::Nchw),
         ("mincut", CnnLayout::Mincut),
     ];
-
-    /// The axis move at the input of `conv` that starts a region moving to this layout.
-    fn request(self, model: &TypedModel, conv: &TypedNode) -> TractResult<Option<(InOut, AxisOp)>> {
-        let Some(op) = conv.op_as::<Conv>() else { return Ok(None) };
-        match self {
-            CnnLayout::Keep | CnnLayout::Mincut => return Ok(None),
-            CnnLayout::Nhwc => return Ok(op.channel_last_request()),
-            CnnLayout::Nchw => (),
-        }
-        let format = op.pool_spec.data_format;
-        if !format.c_is_last() {
-            return Ok(None);
-        }
-        let rank = model.outlet_fact(conv.inputs[0])?.rank();
-        Ok(Some((InOut::In(0), AxisOp::Move(rank - 1, format.has_n() as usize))))
-    }
-
-    /// Whether `conv` is in this layout.
-    fn reached(self, model: &TypedModel, conv: &str) -> bool {
-        let channel_last = model
-            .node_by_name(conv)
-            .ok()
-            .and_then(|n| n.op_as::<Conv>())
-            .is_some_and(|c| c.pool_spec.data_format.c_is_last());
-        channel_last != (self == CnnLayout::Nchw)
-    }
 }
 
 impl KnobValue for CnnLayout {
@@ -112,114 +76,6 @@ pub fn prefer_nhwc(model: &TypedModel, conv: &TypedNode) -> TractResult<Option<b
     Ok(Some(strided || channels >= MIN_NHWC_CHANNELS.max(width)))
 }
 
-const WRAP_IN: &str = "cnn_layout_in";
-const WRAP_OUT: &str = "cnn_layout_out";
-
-/// The data format of `format` in the layout `layout` moves regions to, batch axis kept.
-fn target_format(layout: CnnLayout, format: DataFormat) -> DataFormat {
-    match (layout == CnnLayout::Nchw, format) {
-        (false, DataFormat::NCHW) => DataFormat::NHWC,
-        (false, DataFormat::CHW) => DataFormat::HWC,
-        (true, DataFormat::NHWC) => DataFormat::NCHW,
-        (true, DataFormat::HWC) => DataFormat::CHW,
-        (_, format) => format,
-    }
-}
-
-/// The move taking the input of convolution `conv` to the format `layout` moves regions to, `None` if it is in it.
-fn move_to_target(
-    model: &TypedModel,
-    conv: &TypedNode,
-    layout: CnnLayout,
-) -> TractResult<Option<AxisOp>> {
-    let Some(op) = conv.op_as::<Conv>() else { return Ok(None) };
-    if layout == CnnLayout::Keep || in_target_format(layout, conv) {
-        return Ok(None);
-    }
-    let last = model.outlet_fact(conv.inputs[0])?.rank() - 1;
-    let c_first = op.pool_spec.data_format.has_n() as usize;
-    Ok(Some(if layout == CnnLayout::Nchw {
-        AxisOp::Move(last, c_first)
-    } else {
-        AxisOp::Move(c_first, last)
-    }))
-}
-
-/// The patch running convolution `conv` in the layout `layout` moves regions to: its input moved to that layout, the
-/// convolution in it, and its output moved back. `None` when `conv` is in that layout already.
-fn wrap(model: &TypedModel, conv: &str, layout: CnnLayout) -> TractResult<Option<TypedModelPatch>> {
-    let node = model.node_by_name(conv)?;
-    let Some(into) = move_to_target(model, node, layout)? else { return Ok(None) };
-    let mut wrapped = node.op_as::<Conv>().unwrap().clone();
-    wrapped.pool_spec.data_format = target_format(layout, wrapped.pool_spec.data_format);
-    let mut patch = TypedModelPatch::default();
-    let mut inputs = patch.taps(model, &node.inputs)?;
-    inputs[0] = patch.wire_node(format!("{conv}.{WRAP_IN}"), into.clone(), &[inputs[0]])?[0];
-    let y = patch.wire_node(conv, wrapped, &inputs)?;
-    let y = patch.wire_node(format!("{conv}.{WRAP_OUT}"), into.recip(), &y)?;
-    patch.shunt_outside(model, node.id.into(), y[0])?;
-    Ok(Some(patch))
-}
-
-fn in_target_format(layout: CnnLayout, node: &TypedNode) -> bool {
-    node.op_as::<Conv>()
-        .is_some_and(|c| c.pool_spec.data_format.c_is_last() == (layout != CnnLayout::Nchw))
-}
-
-/// The move that takes the input of `conv`, a convolution in the target format of `layout`, from the other format.
-fn into_move(model: &TypedModel, conv: &TypedNode) -> TractResult<AxisOp> {
-    let format = conv.op_as::<Conv>().unwrap().pool_spec.data_format;
-    let last = model.outlet_fact(conv.inputs[0])?.rank() - 1;
-    let c_first = format.has_n() as usize;
-    Ok(if format.c_is_last() { AxisOp::Move(c_first, last) } else { AxisOp::Move(last, c_first) })
-}
-
-/// Cancels the moves around the convolutions in the target format of `layout`, as [`wrap`] or a backend's own rewrite
-/// leaves them: each move is propagated out into the graph by `change_axes`, with the model interfaces and those
-/// convolutions' own wires locked, so the output move of one convolution cancels the input move of the next. A move that
-/// reaches a locked wire or an op that cannot carry it stays where it is. The identity and axis ops the propagation
-/// leaves are decluttered locally; the rest of the model is not.
-pub fn cancel_wraps(model: &mut TypedModel, layout: CnnLayout) -> TractResult<()> {
-    Rewriter::<CnnLayout>::default()
-        .with_rule_for("cnn_layout_cancel", cancel_wrap)
-        .rewrite(&layout, model)?;
-    Rewriter::default()
-        .with_rule_for("declutter_identity", declutter_identity)
-        .with_rule_for("declutter_axis_op", declutter_axis_op)
-        .rewrite(&(), model)
-}
-
-fn cancel_wrap(
-    layout: &CnnLayout,
-    model: &TypedModel,
-    node: &TypedNode,
-    _name: &str,
-    op: &AxisOp,
-) -> TractResult<Option<TypedModelPatch>> {
-    let succs = &node.outputs[0].successors;
-    let into_conv = succs.len() == 1 && succs[0].slot == 0 && {
-        let conv = model.node(succs[0].node);
-        in_target_format(*layout, conv) && into_move(model, conv)? == *op
-    };
-    let producer = model.node(node.inputs[0].node);
-    let out_of_conv =
-        in_target_format(*layout, producer) && into_move(model, producer)?.recip() == *op;
-    let change = if into_conv {
-        AxisChange { outlet: node.inputs[0], op: op.clone() }
-    } else if out_of_conv {
-        AxisChange { outlet: node.id.into(), op: op.recip() }
-    } else {
-        return Ok(None);
-    };
-    let mut locked: TVec<OutletId> = model.input_outlets()?.into();
-    locked.extend(model.output_outlets()?.iter().copied());
-    for conv in model.nodes().iter().filter(|n| in_target_format(*layout, n)) {
-        locked.push(conv.inputs[0]);
-        locked.push(conv.id.into());
-    }
-    Ok(change_axes(model, &change, &locked, &[], &mut HashSet::default())?.map(|(patch, _)| patch))
-}
-
 pub(super) fn declutter_identity(
     _ctx: &(),
     model: &TypedModel,
@@ -240,86 +96,24 @@ pub(super) fn declutter_axis_op(
     op.declutter(model, node)
 }
 
-/// Copy of `model` with the seed `conv` wrapped and its two wrap moves cancelled where they can be, and whether one is
-/// left. Only those two moves are tried, so the copy is not cleaned up: a cancelled move stays as an identity.
-fn trial(model: &TypedModel, conv: &str, layout: CnnLayout) -> TractResult<(TypedModel, bool)> {
-    let mut model = model.clone();
-    if let Some(patch) = wrap(&model, conv, layout)? {
-        patch.apply(&mut model)?;
-    }
-    for wrap_name in [WRAP_IN, WRAP_OUT] {
-        let name = format!("{conv}.{wrap_name}");
-        let node = model.node_by_name(&name)?;
-        let Some(op) = node.op_as::<AxisOp>() else { continue };
-        if let Some(patch) = cancel_wrap(&layout, &model, node, &name, op)? {
-            patch.apply(&mut model)?;
-        }
-    }
-    let leftover = [WRAP_IN, WRAP_OUT]
-        .iter()
-        .any(|w| model.node_by_name(format!("{conv}.{w}")).is_ok_and(|n| n.op_is::<AxisOp>()));
-    Ok((model, leftover))
-}
-
-/// Copy of `model` with `convs` wrapped and the wraps cancelled, and whether a wrap move of theirs is left.
-fn wrapped(
-    model: &TypedModel,
-    convs: &[String],
-    layout: CnnLayout,
-) -> TractResult<(TypedModel, bool)> {
-    let mut model = model.clone();
-    for conv in convs {
-        if let Some(patch) = wrap(&model, conv, layout)? {
-            patch.apply(&mut model)?;
-        }
-    }
-    cancel_wraps(&mut model, layout)?;
-    let leftover = convs.iter().any(|c| {
-        [WRAP_IN, WRAP_OUT].iter().any(|w| model.node_by_name(format!("{c}.{w}")).is_ok())
-    });
-    Ok((model, leftover))
-}
-
 /// Move the decluttered `model` to `layout`, or to [`TRACT_CNN_LAYOUT`] when set.
 pub fn plan(model: &mut TypedModel, layout: CnnLayout) -> TractResult<()> {
     plan_with(model, layout, &mincut::LayoutCosts::CPU)
 }
 
-/// [`plan`], with the cost constants `costs` for [`CnnLayout::Mincut`].
+/// [`plan`], with the cost constants `costs` for [`CnnLayout::Mincut`]. The other layouts ignore them.
 pub fn plan_with(
     model: &mut TypedModel,
     layout: CnnLayout,
     costs: &mincut::LayoutCosts,
 ) -> TractResult<()> {
-    let layout = TRACT_CNN_LAYOUT.get().unwrap_or(layout);
-    if layout == CnnLayout::Mincut {
-        return mincut::plan(model, &costs.or_knob()?);
-    }
-    let mut seeds: Vec<String> = vec![];
-    for node in model.nodes() {
-        if layout.request(model, node)?.is_some() {
-            seeds.push(node.name.clone());
-        }
-    }
-    let mut regions: Vec<Vec<String>> = vec![];
-    for seed in &seeds {
-        if regions.iter().any(|r| r.contains(seed)) {
-            continue;
-        }
-        let (tried, leftover) = trial(model, seed, layout)?;
-        if leftover {
-            continue;
-        }
-        let convs: Vec<String> =
-            seeds.iter().filter(|s| layout.reached(&tried, s)).cloned().collect();
-        info!("Layout region {convs:?} ({layout:?}): flipped");
-        regions.push(convs);
-    }
-    let flipped: Vec<String> = regions.iter().map(|r| r[0].clone()).collect();
-    if !flipped.is_empty() {
-        *model = wrapped(model, &flipped, layout)?.0;
-    }
-    Ok(())
+    let costs = match TRACT_CNN_LAYOUT.get().unwrap_or(layout) {
+        CnnLayout::Keep => return Ok(()),
+        CnnLayout::Nhwc => mincut::LayoutCosts::NHWC,
+        CnnLayout::Nchw => mincut::LayoutCosts::NCHW,
+        CnnLayout::Mincut => costs.or_knob()?,
+    };
+    mincut::plan(model, &costs)
 }
 
 #[cfg(test)]
@@ -328,6 +122,7 @@ mod tests {
     use crate::ops::cnn::PaddingSpec;
     use crate::ops::cnn::PoolSpec;
     use crate::ops::cnn::conv::KernelFormat;
+    use crate::ops::nn::DataFormat;
 
     fn conv_op(
         model: &mut TypedModel,
@@ -556,7 +351,7 @@ mod tests {
     }
 
     #[test]
-    fn nchw_layout_keeps_an_nhwc_model() {
+    fn nchw_layout_moves_an_nhwc_model() {
         let mut model = TypedModel::default();
         let x = model.add_source("x", f32::fact([1, 8, 8, 32])).unwrap();
         let k = model.add_const("dw.k", Tensor::zero::<f32>(&[32, 1, 3, 3]).unwrap()).unwrap();
@@ -576,23 +371,7 @@ mod tests {
         let mut model = model.into_decluttered().unwrap();
         crate::optim::cnn_layout::plan(&mut model, crate::optim::cnn_layout::CnnLayout::Nchw)
             .unwrap();
-        assert!(depthwise_in(&model).unwrap().pool_spec.data_format.c_is_last(), "{model}");
-    }
-
-    /// A regular conv forwards the c-to-last move to its own input instead of
-    /// absorbing it, so a depthwise conv sitting directly behind a stem keeps
-    /// propagating until it hits the locked model input and the planner finds
-    /// no region: the depthwise conv stays NCHW.
-    #[test]
-    fn depthwise_behind_regular_stem_stays_nchw() {
-        let mut model = TypedModel::default();
-        let x = model.add_source("x", f32::fact([1, 3, 16, 16])).unwrap();
-        let x = conv_op(&mut model, "stem", x, 3, 32, 1, 3);
-        let x = conv_op(&mut model, "dw", x, 32, 32, 32, 3);
-        model.select_output_outlets(&[x]).unwrap();
-        let model = plan_all(model);
-        let dw = depthwise_in(&model).expect("depthwise conv was lowered too early");
-        assert!(!dw.pool_spec.data_format.c_is_last(), "{model}");
+        assert!(!depthwise_in(&model).unwrap().pool_spec.data_format.c_is_last(), "{model}");
     }
 
     /// A depthwise conv bounded by pointwise convs flips even when the chain
@@ -618,17 +397,6 @@ mod tests {
             .find(|c| c.group == 1)
             .expect("stem conv was lowered");
         assert!(!stem.pool_spec.data_format.c_is_last(), "{model}");
-    }
-
-    #[test]
-    fn depthwise_below_16_channels_stays_nchw() {
-        let mut model = TypedModel::default();
-        let x = model.add_source("x", f32::fact([1, 8, 8, 8])).unwrap();
-        let x = conv_op(&mut model, "dw", x, 8, 8, 8, 3);
-        model.select_output_outlets(&[x]).unwrap();
-        let model = plan_all(model);
-        let dw = depthwise_in(&model).expect("depthwise conv was lowered too early");
-        assert!(!dw.pool_spec.data_format.c_is_last(), "{model}");
     }
 
     #[test]
