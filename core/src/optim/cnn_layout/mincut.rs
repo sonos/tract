@@ -33,6 +33,8 @@ pub enum DepthwisePreference {
     Rule,
     /// NHWC from this many channels, NCHW below.
     NhwcFrom(usize),
+    /// Always NCHW.
+    Nchw,
 }
 
 /// The cost constants of a runtime, in FMA units.
@@ -305,6 +307,7 @@ pub fn solve(model: &TypedModel, ex: &Explored, costs: &LayoutCosts) -> TractRes
                     DepthwisePreference::NhwcFrom(channels) => {
                         Some(conv.input_channels() >= channels)
                     }
+                    DepthwisePreference::Nchw => Some(false),
                 };
                 if let Some(prefers_nhwc) = preference {
                     let other = work * costs.depthwise_other;

@@ -3,9 +3,8 @@
 //!
 //! Declutter leaves convolutions in the layout the model declares. [`TypedModel::optimize`] first calls [`plan`] on the
 //! decluttered model with [`CnnLayout::Mincut`] when the CPU has an NHWC depthwise kernel, [`CnnLayout::Keep`] otherwise;
-//! before lowering, the CUDA and Metal transforms call [`plan_with`] with [`CnnLayout::Mincut`] and their own
-//! [`mincut::LayoutCosts`], the wgpu transform calls [`plan`] with [`CnnLayout::Nchw`]. The layouts themselves do not
-//! depend on the host.
+//! before lowering, the CUDA, Metal and wgpu transforms call [`plan_with`] with [`CnnLayout::Mincut`] and their own
+//! [`mincut::LayoutCosts`]. The layouts themselves do not depend on the host.
 //! [`TRACT_CNN_LAYOUT`] overrides the layout every caller asks for.
 //!
 //! For [`CnnLayout::Nhwc`] and [`CnnLayout::Nchw`], a seed is a convolution the layout may move: an NCHW depthwise
@@ -29,7 +28,7 @@ crate::declare_knob!(
     Option<CnnLayout>,
     None,
     "CNN layout the layout planner applies on every backend, overriding the one it is asked for: keep, nhwc, nchw \
-     or mincut. Unset, the CPU uses mincut (keep without an NHWC depthwise kernel), CUDA and Metal mincut, wgpu nchw. keep and \
+     or mincut. Unset, the CPU uses mincut (keep without an NHWC depthwise kernel), CUDA, Metal and wgpu mincut. keep and \
      nchw also keep Metal and CUDA dense convolutions NCHW. Read when the model is optimized or lowered to a GPU."
 );
 
@@ -533,12 +532,15 @@ mod tests {
     }
 
     #[test]
-    fn mincut_depthwise_threshold_overrides_the_shape_rule() {
+    fn mincut_depthwise_preference_overrides_the_shape_rule() {
         use crate::optim::cnn_layout::mincut::DepthwisePreference;
         use crate::optim::cnn_layout::mincut::LayoutCosts;
-        let costs =
-            LayoutCosts { depthwise: DepthwisePreference::NhwcFrom(16), ..LayoutCosts::CPU };
-        for (channels, flipped) in [(32, true), (8, false)] {
+        for (depthwise, channels, flipped) in [
+            (DepthwisePreference::NhwcFrom(16), 32, true),
+            (DepthwisePreference::NhwcFrom(16), 8, false),
+            (DepthwisePreference::Nchw, 256, false),
+        ] {
+            let costs = LayoutCosts { depthwise, ..LayoutCosts::CPU };
             let mut model = pw_dw_pw(channels, 8).into_decluttered().unwrap();
             crate::optim::cnn_layout::plan_with(&mut model, CnnLayout::Mincut, &costs).unwrap();
             assert_eq!(

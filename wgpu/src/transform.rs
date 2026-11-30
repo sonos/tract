@@ -66,6 +66,14 @@ macro_rules! register_wgpu_op {
 #[derive(Debug, Default)]
 pub struct WgpuTransform;
 
+/// Layout costs on wgpu: depthwise convolutions run several times faster NCHW.
+const WGPU_LAYOUT_COSTS: tract_core::optim::cnn_layout::mincut::LayoutCosts =
+    tract_core::optim::cnn_layout::mincut::LayoutCosts {
+        depthwise: tract_core::optim::cnn_layout::mincut::DepthwisePreference::Nchw,
+        depthwise_other: 4.0,
+        ..tract_core::optim::cnn_layout::mincut::LayoutCosts::CPU
+    };
+
 impl ModelTransform for WgpuTransform {
     fn name(&self) -> StaticName {
         "wgpu-transform".into()
@@ -74,7 +82,11 @@ impl ModelTransform for WgpuTransform {
     fn transform(&self, model: &mut TypedModel) -> TractResult<()> {
         crate::kernels::pool::link_translators();
         let shader_f16 = wgpu_context().shader_f16();
-        tract_core::optim::cnn_layout::plan(model, tract_core::optim::cnn_layout::CnnLayout::Nchw)?;
+        tract_core::optim::cnn_layout::plan_with(
+            model,
+            tract_core::optim::cnn_layout::CnnLayout::Mincut,
+            &WGPU_LAYOUT_COSTS,
+        )?;
         Rewriter::default()
             .with_rule_for("flatten_unfused_sdpa", flatten_unfused_sdpa)
             .rewrite(&(), model)?;
