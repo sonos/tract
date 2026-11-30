@@ -59,6 +59,12 @@ impl TypedOp for Softmax {
                 "Quantized softmax should have a quantized output type (got {:?})",
                 self.quant_output_dt
             );
+            ensure!(
+                dt.size_of() == 1 && self.quant_output_dt.is_some_and(|q| q.size_of() == 1),
+                "Quantized softmax computes on 8-bit types, got {:?} to {:?}",
+                dt,
+                self.quant_output_dt
+            );
         } else {
             bail!(
                 "Unsupported datum type in softmax: input type {:?}, output type {:?}",
