@@ -171,6 +171,32 @@ fn scalar_minus_tensor_starts_a_chain() -> TractResult<()> {
     gpu_vs_cpu(model, Tensor::from_shape(&shape, &fill(5, len))?)
 }
 
+/// Per-channel constants of a channels-last tensor span only its last axis: the
+/// chain reads them along that axis, four values a thread.
+#[test]
+fn channels_last_per_channel_chain_matches_cpu() -> TractResult<()> {
+    use tract_core::ops::math::add;
+    use tract_core::ops::nn::sigmoid;
+    let shape = [1usize, 8, 8, 16];
+    let len: usize = shape.iter().product();
+    let mut model = TypedModel::default();
+    let x = model.add_source("x", f32::fact(shape))?;
+    let scale = model.add_const("scale", Tensor::from_shape(&[1, 1, 1, 16], &fill(7, 16))?)?;
+    let bias = model.add_const("bias", Tensor::from_shape(&[1, 1, 1, 16], &fill(13, 16))?)?;
+    let m = model.wire_node("mul", mul(), &[x, scale])?[0];
+    let a = model.wire_node("add", add(), &[m, bias])?[0];
+    let y = model.wire_node("sigmoid", sigmoid(), &[a])?[0];
+    model.select_output_outlets(&[y])?;
+    let fused = transformed(model.clone())?;
+    let chains = fused
+        .nodes()
+        .iter()
+        .filter_map(|n| n.op_as::<crate::ops::chain::WgpuElementWiseChain>())
+        .count();
+    ensure!(chains == 1, "the run should leave one chain, got {chains}");
+    gpu_vs_cpu(model, Tensor::from_shape(&shape, &fill(5, len))?)
+}
+
 /// Without a successor to grow into, the same binary stays a plain binop.
 #[test]
 fn scalar_minus_tensor_alone_stays_a_binop() -> TractResult<()> {
