@@ -638,11 +638,15 @@ mod test {
                     q_datum::<u8>((0.008f32..0.1).boxed()),
                     q_datum::<i8>((0.008f32..0.1).boxed())
                 ],
+                any::<u8>(),
                 vec(any::<i8>(), 1..10),
             )
-                .prop_map(|(in_qp, out_qp, data)| InnerSoftmaxProblem {
+                .prop_map(|(in_qp, out_qp, output_zero_point, data)| InnerSoftmaxProblem {
                     in_qp: in_qp.qparams().unwrap(),
-                    out_qp: out_qp.qparams().unwrap(),
+                    out_qp: ZpScale {
+                        zero_point: i32::from(output_zero_point),
+                        scale: out_qp.zp_scale().1,
+                    },
                     data,
                 })
                 .boxed()
