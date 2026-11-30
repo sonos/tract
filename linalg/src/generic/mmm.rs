@@ -6,7 +6,8 @@ use tract_data::prelude::*;
 
 use super::*;
 use crate::frame::block_quant::{
-    BlockQuant, CrumbReader, NibbleReader, PackedBlockQuantFormat, Q2_0_T, Q4_0,
+    BlockQuant, CrumbReader, IQ2_S, NibbleReader, PackedBlockQuantFormat, Q2_0_T, Q4_0, Q4_K, Q5_K,
+    Q6_K, Q8_0,
 };
 use crate::frame::mmm::*;
 use crate::{LADatum, has_fp16};
@@ -135,6 +136,61 @@ unsafe fn add_mat_mul_pq40_scales_at_end<const MR: usize, const NR: usize, TB, T
             }
         }
     }
+}
+
+/// Opaque ggml panel: `MR` rows of `k / block_len` native blocks each, as packed by
+/// `PackedBlockQuantFormat` for formats that keep ggml block order. Dequantizes one
+/// block of all `MR` rows at a time, then accumulates it like a plain panel.
+unsafe fn add_mat_mul_ggml<const MR: usize, const NR: usize, TB, TI>(
+    bq: &dyn BlockQuant,
+    pa: *const u8,
+    pb: *const u8,
+    k: usize,
+    ab: &mut [[TI; NR]; MR],
+) where
+    TI: LADatum,
+    TB: AsPrimitive<TI>,
+    f32: AsPrimitive<TI>,
+{
+    unsafe {
+        let bl = bq.block_len();
+        let bb = bq.block_bytes();
+        assert!(bl <= 256);
+        assert!(k % bl == 0);
+        let row_bytes = k / bl * bb;
+        let b = pb as *const TB;
+        let mut a = [[0f32; 256]; MR];
+        for bk in 0..k / bl {
+            for (row, a) in a.iter_mut().enumerate() {
+                let q = std::slice::from_raw_parts(pa.add(row * row_bytes + bk * bb), bb);
+                bq.dequant_block_f32(q, &mut a[..bl]);
+            }
+            for ik in 0..bl {
+                let b = std::slice::from_raw_parts(b.add(NR * (bk * bl + ik)), NR);
+                for i in 0..MR {
+                    let a: TI = a[i][ik].as_();
+                    for j in 0..NR {
+                        ab[i][j] += a * b[j].as_();
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn ggml_format(packing: usize) -> &'static dyn BlockQuant {
+    match packing {
+        10 | 11 => &Q8_0,
+        12 | 13 => &Q4_K,
+        14 | 15 => &Q5_K,
+        16 | 17 => &Q6_K,
+        18 | 19 => &IQ2_S,
+        _ => unreachable!(),
+    }
+}
+
+fn ggml_r4(bq: &dyn BlockQuant) -> PackedBlockQuantFormat {
+    PackedBlockQuantFormat::new(bq, 4, 0, false)
 }
 
 // Ternary (Q2_0_T) analog of add_mat_mul_pq40: per 32-block, read MR f16 scales then 32
@@ -343,6 +399,20 @@ where
                             7 => add_mat_mul_pq40::<MR, NR, f32, TI>(pa, pb, k, &mut ab),
                             8 => add_mat_mul_pq20t::<MR, NR, f16, TI>(pa, pb, k, &mut ab),
                             9 => add_mat_mul_pq20t::<MR, NR, f32, TI>(pa, pb, k, &mut ab),
+                            10 | 12 | 14 | 16 | 18 => add_mat_mul_ggml::<MR, NR, f16, TI>(
+                                ggml_format(packing),
+                                pa,
+                                pb,
+                                k,
+                                &mut ab,
+                            ),
+                            11 | 13 | 15 | 17 | 19 => add_mat_mul_ggml::<MR, NR, f32, TI>(
+                                ggml_format(packing),
+                                pa,
+                                pb,
+                                k,
+                                &mut ab,
+                            ),
                             _ => unreachable!(),
                         }
                     } else if TI::datum_type() == i32::datum_type() {
@@ -407,6 +477,16 @@ MMMRustKernel!(generic; kernel::<f16, 4, 4> => generic_f16_4x4<f16>(4,4)
     packing[7] = q40f32 => |k| k.with_packing(pq40_r4(), f32::packing(4));
     packing[8] = q20tf16 => |k| k.with_packing(pq20t_r4(), f16::packing(4));
     packing[9] = q20tf32 => |k| k.with_packing(pq20t_r4(), f32::packing(4));
+    packing[10] = q80f16 => |k| k.with_packing(ggml_r4(&Q8_0), f16::packing(4));
+    packing[11] = q80f32 => |k| k.with_packing(ggml_r4(&Q8_0), f32::packing(4));
+    packing[12] = q4kf16 => |k| k.with_packing(ggml_r4(&Q4_K), f16::packing(4));
+    packing[13] = q4kf32 => |k| k.with_packing(ggml_r4(&Q4_K), f32::packing(4));
+    packing[14] = q5kf16 => |k| k.with_packing(ggml_r4(&Q5_K), f16::packing(4));
+    packing[15] = q5kf32 => |k| k.with_packing(ggml_r4(&Q5_K), f32::packing(4));
+    packing[16] = q6kf16 => |k| k.with_packing(ggml_r4(&Q6_K), f16::packing(4));
+    packing[17] = q6kf32 => |k| k.with_packing(ggml_r4(&Q6_K), f32::packing(4));
+    packing[18] = iq2sf16 => |k| k.with_packing(ggml_r4(&IQ2_S), f16::packing(4));
+    packing[19] = iq2sf32 => |k| k.with_packing(ggml_r4(&IQ2_S), f32::packing(4));
     emulated(|| !has_fp16())
     store(f32, f64)
 );
@@ -421,6 +501,16 @@ MMMRustKernel! { generic; kernel::<f16, 4, 1> => generic_f16_4x1<f16>(4,1)
     packing[7] = q40f32 => |k| k.with_packing(pq40_r4(), f32::packing(1));
     packing[8] = q20tf16 => |k| k.with_packing(pq20t_r4(), f16::packing(1));
     packing[9] = q20tf32 => |k| k.with_packing(pq20t_r4(), f32::packing(1));
+    packing[10] = q80f16 => |k| k.with_packing(ggml_r4(&Q8_0), f16::packing(1));
+    packing[11] = q80f32 => |k| k.with_packing(ggml_r4(&Q8_0), f32::packing(1));
+    packing[12] = q4kf16 => |k| k.with_packing(ggml_r4(&Q4_K), f16::packing(1));
+    packing[13] = q4kf32 => |k| k.with_packing(ggml_r4(&Q4_K), f32::packing(1));
+    packing[14] = q5kf16 => |k| k.with_packing(ggml_r4(&Q5_K), f16::packing(1));
+    packing[15] = q5kf32 => |k| k.with_packing(ggml_r4(&Q5_K), f32::packing(1));
+    packing[16] = q6kf16 => |k| k.with_packing(ggml_r4(&Q6_K), f16::packing(1));
+    packing[17] = q6kf32 => |k| k.with_packing(ggml_r4(&Q6_K), f32::packing(1));
+    packing[18] = iq2sf16 => |k| k.with_packing(ggml_r4(&IQ2_S), f16::packing(1));
+    packing[19] = iq2sf32 => |k| k.with_packing(ggml_r4(&IQ2_S), f32::packing(1));
     emulated(|| !has_fp16())
     store(f32, f64)
 }
@@ -436,6 +526,16 @@ MMMRustKernel!(generic; kernel::<f32, 4, 4> => generic_f32_4x4<f32>(4,4)
     packing[7] = q40f32 => |k| k.with_packing(pq40_r4(), f32::packing(4));
     packing[8] = q20tf16 => |k| k.with_packing(pq20t_r4(), f16::packing(4));
     packing[9] = q20tf32 => |k| k.with_packing(pq20t_r4(), f32::packing(4));
+    packing[10] = q80f16 => |k| k.with_packing(ggml_r4(&Q8_0), f16::packing(4));
+    packing[11] = q80f32 => |k| k.with_packing(ggml_r4(&Q8_0), f32::packing(4));
+    packing[12] = q4kf16 => |k| k.with_packing(ggml_r4(&Q4_K), f16::packing(4));
+    packing[13] = q4kf32 => |k| k.with_packing(ggml_r4(&Q4_K), f32::packing(4));
+    packing[14] = q5kf16 => |k| k.with_packing(ggml_r4(&Q5_K), f16::packing(4));
+    packing[15] = q5kf32 => |k| k.with_packing(ggml_r4(&Q5_K), f32::packing(4));
+    packing[16] = q6kf16 => |k| k.with_packing(ggml_r4(&Q6_K), f16::packing(4));
+    packing[17] = q6kf32 => |k| k.with_packing(ggml_r4(&Q6_K), f32::packing(4));
+    packing[18] = iq2sf16 => |k| k.with_packing(ggml_r4(&IQ2_S), f16::packing(4));
+    packing[19] = iq2sf32 => |k| k.with_packing(ggml_r4(&IQ2_S), f32::packing(4));
     store(f16, f64)
 );
 MMMRustKernel! { generic; kernel::<f32, 4, 1> => generic_f32_4x1<f32>(4,1)
@@ -448,6 +548,16 @@ MMMRustKernel! { generic; kernel::<f32, 4, 1> => generic_f32_4x1<f32>(4,1)
     packing[7] = q40f32 => |k| k.with_packing(pq40_r4(), f32::packing(1));
     packing[8] = q20tf16 => |k| k.with_packing(pq20t_r4(), f16::packing(1));
     packing[9] = q20tf32 => |k| k.with_packing(pq20t_r4(), f32::packing(1));
+    packing[10] = q80f16 => |k| k.with_packing(ggml_r4(&Q8_0), f16::packing(1));
+    packing[11] = q80f32 => |k| k.with_packing(ggml_r4(&Q8_0), f32::packing(1));
+    packing[12] = q4kf16 => |k| k.with_packing(ggml_r4(&Q4_K), f16::packing(1));
+    packing[13] = q4kf32 => |k| k.with_packing(ggml_r4(&Q4_K), f32::packing(1));
+    packing[14] = q5kf16 => |k| k.with_packing(ggml_r4(&Q5_K), f16::packing(1));
+    packing[15] = q5kf32 => |k| k.with_packing(ggml_r4(&Q5_K), f32::packing(1));
+    packing[16] = q6kf16 => |k| k.with_packing(ggml_r4(&Q6_K), f16::packing(1));
+    packing[17] = q6kf32 => |k| k.with_packing(ggml_r4(&Q6_K), f32::packing(1));
+    packing[18] = iq2sf16 => |k| k.with_packing(ggml_r4(&IQ2_S), f16::packing(1));
+    packing[19] = iq2sf32 => |k| k.with_packing(ggml_r4(&IQ2_S), f32::packing(1));
     store(f16, f64)
 }
 
