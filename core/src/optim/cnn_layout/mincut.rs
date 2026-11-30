@@ -22,6 +22,9 @@ use crate::internal::*;
 use crate::ops::binary::TypedBinOp;
 use crate::ops::cnn::Conv;
 use crate::ops::einsum::EinSum;
+use crate::ops::einsum::einsum_matmul::MatMulRoles;
+use crate::ops::einsum::einsum_matmul::matmul_roles;
+use crate::ops::einsum::prefix_matmul::transposed;
 use crate::ops::konst::Const;
 
 /// Which layout a depthwise convolution prefers.
@@ -63,6 +66,9 @@ pub struct LayoutCosts {
     pub pack_nhwc_per_element: f64,
     /// Extra cost per output element of an elementwise op broadcasting a per-channel constant in NHWC.
     pub broadcast_nhwc_per_element: f64,
+    /// Factor on the work of a matmul `EinSum` its translation to `PrefixMatMul` would not run with `transpose_a`,
+    /// `transpose_b` and `transpose_c` all set, the order channels-first pointwise convolutions give.
+    pub gemm_other: f64,
 }
 
 impl LayoutCosts {
@@ -77,6 +83,7 @@ impl LayoutCosts {
         dense_nhwc: 1.0,
         pack_nhwc_per_element: 0.0,
         broadcast_nhwc_per_element: 0.0,
+        gemm_other: 1.0,
     };
 
     /// Every depthwise convolution NHWC, the rest left to the CPU constants: the `nhwc` value of
@@ -103,16 +110,25 @@ impl LayoutCosts {
         }
         let values: Vec<f64> =
             text.split(',').map(|v| v.trim().parse()).collect::<Result<_, _>>()?;
-        let [
-            transpose_per_byte,
-            depthwise_other,
-            dense_nhwc,
-            pack_nhwc_per_element,
-            broadcast_nhwc_per_element,
-        ] = values[..]
-        else {
-            bail!("TRACT_CNN_LAYOUT_COSTS takes five comma-separated numbers, got {text:?}");
-        };
+        let (
+            [
+                transpose_per_byte,
+                depthwise_other,
+                dense_nhwc,
+                pack_nhwc_per_element,
+                broadcast_nhwc_per_element,
+            ],
+            gemm_other,
+        ) = (match values[..] {
+            [a, b, c, d, e] => Some(([a, b, c, d, e], self.gemm_other)),
+            [a, b, c, d, e, f] => Some(([a, b, c, d, e], f)),
+            _ => None,
+        })
+        .with_context(|| {
+            format!(
+                "TRACT_CNN_LAYOUT_COSTS takes five or six comma-separated numbers, got {text:?}"
+            )
+        })?;
         Ok(LayoutCosts {
             depthwise: self.depthwise,
             nhwc_pin: self.nhwc_pin,
@@ -122,6 +138,7 @@ impl LayoutCosts {
             dense_nhwc,
             pack_nhwc_per_element,
             broadcast_nhwc_per_element,
+            gemm_other,
         })
     }
 }
@@ -295,6 +312,7 @@ pub fn solve(model: &TypedModel, ex: &Explored, costs: &LayoutCosts) -> TractRes
     let mut flip_cost = vec![0.0; n];
     let mut keep_cost = vec![0.0; n];
     let mut ties: Vec<(usize, usize, f64)> = vec![];
+    let mut directed: Vec<(usize, usize, f64)> = vec![];
     for (i, o) in outlets.iter().enumerate() {
         if ex.conflicts.contains(o) {
             flip_cost[i] += f64::INFINITY;
@@ -309,6 +327,21 @@ pub fn solve(model: &TypedModel, ex: &Explored, costs: &LayoutCosts) -> TractRes
             flip_cost[index[o]] += penalty;
         } else {
             keep_cost[index[o]] += penalty;
+        }
+    }
+    if costs.gemm_other != 1.0 {
+        for (&node_id, sides) in &ex.einsums {
+            gemm_orientation(
+                model,
+                ex,
+                costs,
+                node_id,
+                sides,
+                &index,
+                &mut keep_cost,
+                &mut flip_cost,
+                &mut directed,
+            )?;
         }
     }
     for (&node_id, sides) in &ex.rigid {
@@ -383,11 +416,135 @@ pub fn solve(model: &TypedModel, ex: &Explored, costs: &LayoutCosts) -> TractRes
         flow.add(a, b, c);
         flow.add(b, a, c);
     }
+    for (a, b, c) in directed {
+        flow.add(a, b, c);
+    }
     let cost = flow.max_flow(source, sink);
     let to_sink = flow.reaching(sink);
     let flipped =
         outlets.iter().enumerate().filter(|(i, _)| to_sink[*i]).map(|(_, o)| *o).collect();
     Ok(MinCut { flipped, cost, keep_cost: keep_cost.iter().sum() })
+}
+
+/// Adds the cost of the order a matmul `EinSum` would run in, as a function of the labels of its reached interfaces:
+/// [`LayoutCosts::gemm_other`] times its work unless its translation sets every transpose flag, the flags read with
+/// the translation's own rule. Up to two labelled interfaces, the cost of two as one-label costs plus a directed edge
+/// from the first to the second, paid when only the second is flipped; skipped if that edge would be negative.
+#[allow(clippy::too_many_arguments)]
+fn gemm_orientation(
+    model: &TypedModel,
+    ex: &Explored,
+    costs: &LayoutCosts,
+    node_id: usize,
+    sides: &[(InOut, OutletId)],
+    index: &HashMap<OutletId, usize>,
+    keep_cost: &mut [f64],
+    flip_cost: &mut [f64],
+    directed: &mut Vec<(usize, usize, f64)>,
+) -> TractResult<()> {
+    let node = model.node(node_id);
+    let Some(op) = node.op_as::<EinSum>() else { return Ok(()) };
+    if node.inputs.len() != 2 {
+        return Ok(());
+    }
+    let input_facts = model.node_input_facts(node_id)?;
+    let input_shapes = op.actual_input_shapes_from_facts(&input_facts)?;
+    let output_shape = node.outputs[0].fact.shape.to_tvec();
+    let MatMulRoles::MatMul { m, k, n } = matmul_roles(op, &input_shapes, &output_shape) else {
+        return Ok(());
+    };
+    let (m, k, n) = (m.repr, k.repr, n.repr);
+    let Ok(k_len) = input_shapes[0][op.axes.axis(k)?.inputs[0][0]].to_usize() else {
+        return Ok(());
+    };
+    let work = elements(model, node_id.into())? * k_len as f64;
+    let role = |a: &Axis| -> Option<char> {
+        let (left, right, out) =
+            (!a.inputs[0].is_empty(), !a.inputs[1].is_empty(), !a.outputs[0].is_empty());
+        if [m, k, n].contains(&a.repr) {
+            return Some(a.repr);
+        }
+        let trivial = a.inputs[0].first().is_some_and(|p| input_shapes[0][*p].is_one())
+            || a.inputs[1].first().is_some_and(|p| input_shapes[1][*p].is_one());
+        if trivial {
+            return None;
+        }
+        match (left, right, out) {
+            (true, false, true) => Some(m),
+            (false, true, true) => Some(n),
+            (true, true, false) => Some(k),
+            _ => None,
+        }
+    };
+    let prefix: String =
+        op.axes.iter_all_axes().filter(|a| role(a).is_none()).map(|a| a.repr).collect();
+    let interfaces = [InOut::In(0), InOut::In(1), InOut::Out(0)];
+    let mut labelled: Vec<(usize, OutletId)> = vec![];
+    for (j, io) in interfaces.iter().enumerate() {
+        if let Some((_, o)) = sides.iter().find(|(side, o)| side == io && index.contains_key(o)) {
+            labelled.push((j, *o));
+        }
+    }
+    if labelled.is_empty() || labelled.len() > 2 {
+        return Ok(());
+    }
+    let cost = |flips: &[bool]| -> TractResult<Option<f64>> {
+        let mut orders: Vec<String> = vec![];
+        for (j, io) in interfaces.iter().enumerate() {
+            let mut order: Vec<char> =
+                op.axes.axes(*io).map(|a| role(a).unwrap_or(a.repr)).collect();
+            if let Some(pos) = labelled.iter().position(|(lj, _)| *lj == j)
+                && flips[pos]
+            {
+                let AxisOp::Move(from, to) = ex.flips[&labelled[pos].1] else { return Ok(None) };
+                let axis = order.remove(from);
+                order.insert(to, axis);
+            }
+            order.dedup();
+            if order.iter().any(|c| order.iter().filter(|o| *o == c).count() > 1) {
+                return Ok(None);
+            }
+            orders.push(order.into_iter().collect());
+        }
+        let (Ok(ta), Ok(tb), Ok(tc)) = (
+            transposed(&orders[0], &prefix, m, k, false),
+            transposed(&orders[1], &prefix, k, n, false),
+            transposed(&orders[2], &prefix, m, n, true),
+        ) else {
+            return Ok(None);
+        };
+        let all = ta && tb && tc;
+        Ok(Some(if all { 0.0 } else { (costs.gemm_other - 1.0) * work }))
+    };
+    let unary = |i: usize, delta: f64, keep_cost: &mut [f64], flip_cost: &mut [f64]| {
+        if delta >= 0.0 {
+            flip_cost[i] += delta;
+        } else {
+            keep_cost[i] -= delta;
+        }
+    };
+    if labelled.len() == 1 {
+        let (Some(c0), Some(c1)) = (cost(&[false])?, cost(&[true])?) else { return Ok(()) };
+        unary(index[&labelled[0].1], c1 - c0, keep_cost, flip_cost);
+        return Ok(());
+    }
+    let (Some(f00), Some(f01), Some(f10), Some(f11)) = (
+        cost(&[false, false])?,
+        cost(&[false, true])?,
+        cost(&[true, false])?,
+        cost(&[true, true])?,
+    ) else {
+        return Ok(());
+    };
+    let edge = f01 + f10 - f00 - f11;
+    if edge < 0.0 {
+        return Ok(());
+    }
+    let (x, y) = (index[&labelled[0].1], index[&labelled[1].1]);
+    unary(x, f10 - f00, keep_cost, flip_cost);
+    unary(y, f11 - f10, keep_cost, flip_cost);
+    directed.push((x, y, edge));
+    Ok(())
 }
 
 /// The patch running the op `name` with the move `change` on its interface `io` applied: moves on its other

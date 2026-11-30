@@ -554,17 +554,24 @@ impl TypedOp for EinSumMatMul {
     as_op!();
 }
 
-pub(crate) fn detect_rule(
-    _ctx: &(),
-    model: &TypedModel,
-    node: &TypedNode,
-    _name: &str,
-    op: &EinSum,
-) -> TractResult<Option<TypedModelPatch>> {
-    rule_if!(node.inputs.len() == (2 + op.q_params.is_some() as usize * 7));
-    let input_facts = model.node_input_facts(node.id)?;
-    let input_shapes = op.actual_input_shapes_from_facts(&input_facts)?;
-    let output_shape = super::eval::output_shape(&op.axes, &input_shapes)?;
+/// What [`detect_rule`] makes of an `EinSum` with these input and output shapes: a matmul with its `m`, `k` and `n`
+/// axes, a matmul once its several `k` axes are regrouped or a missing `k`, `m` or `n` axis is injected, or not a
+/// matmul. Only reads the op, so the layout planner can ask it about an `EinSum` it does not rewrite.
+pub(crate) enum MatMulRoles<'a> {
+    MatMul { m: &'a Axis, k: &'a Axis, n: &'a Axis },
+    RegroupK(TVec<&'a Axis>),
+    InjectK,
+    InjectMOrN { n: bool },
+    NotAMatMul,
+}
+
+/// The [`MatMulRoles`] of `op` for these input and output shapes.
+pub(crate) fn matmul_roles<'a>(
+    op: &'a EinSum,
+    input_shapes: &[impl AsRef<[TDim]>],
+    output_shape: &[TDim],
+) -> MatMulRoles<'a> {
+    let input_shapes: Vec<&[TDim]> = input_shapes.iter().map(|s| s.as_ref()).collect();
     let k_axes: TVec<&Axis> = op
         .axes
         .iter_all_axes()
@@ -581,11 +588,11 @@ pub(crate) fn detect_rule(
         .collect::<TVec<_>>();
 
     let k_axis = if non_trivial_k_axis.len() > 1 {
-        return regroup_k_axes(op, model, node, non_trivial_k_axis);
+        return MatMulRoles::RegroupK(non_trivial_k_axis);
     } else {
         non_trivial_k_axis.first().or_else(|| k_axes.first()).copied()
     };
-    let Some(k_axis) = k_axis else { return inject_k_axis(op, model, node).map(Some) };
+    let Some(k_axis) = k_axis else { return MatMulRoles::InjectK };
 
     let mut possible_m_axes: Vec<_> = op
         .axes
@@ -607,9 +614,7 @@ pub(crate) fn detect_rule(
         .into_iter()
         .max_by_key(|a| input_shapes[0][a.inputs[0][0]].as_i64().unwrap_or(i64::MAX));
 
-    let Some(m_axis) = m_axis else {
-        return inject_m_or_n_axis(op, model, node, false).map(Some);
-    };
+    let Some(m_axis) = m_axis else { return MatMulRoles::InjectMOrN { n: false } };
 
     let n_axis = op
         .axes
@@ -621,9 +626,7 @@ pub(crate) fn detect_rule(
                 && *a != m_axis
         })
         .max_by_key(|a| input_shapes[1][a.inputs[1][0]].as_i64().unwrap_or(i64::MAX));
-    let Some(n_axis) = n_axis else {
-        return inject_m_or_n_axis(op, model, node, true).map(Some);
-    };
+    let Some(n_axis) = n_axis else { return MatMulRoles::InjectMOrN { n: true } };
     for axis in op.axes.iter_all_axes() {
         let one = TDim::one();
         let in_left =
@@ -632,13 +635,30 @@ pub(crate) fn detect_rule(
             axis.inputs[1].first().map(|pos| &input_shapes[1][*pos]).unwrap_or(&one) != &one;
         let in_out = axis.outputs[0].first().map(|pos| &output_shape[*pos]).unwrap_or(&one) != &one;
         if (in_left ^ in_right) && !in_out {
-            return Ok(None);
-            // return Ok(AxesOrPatch::NotAMatMul(
-            //     "non trivial single-side disappearing axis",
-            //     vec![axis],
-            // ));
+            return MatMulRoles::NotAMatMul;
         }
     }
+    MatMulRoles::MatMul { m: m_axis, k: k_axis, n: n_axis }
+}
+
+pub(crate) fn detect_rule(
+    _ctx: &(),
+    model: &TypedModel,
+    node: &TypedNode,
+    _name: &str,
+    op: &EinSum,
+) -> TractResult<Option<TypedModelPatch>> {
+    rule_if!(node.inputs.len() == (2 + op.q_params.is_some() as usize * 7));
+    let input_facts = model.node_input_facts(node.id)?;
+    let input_shapes = op.actual_input_shapes_from_facts(&input_facts)?;
+    let output_shape = super::eval::output_shape(&op.axes, &input_shapes)?;
+    let (m_axis, k_axis, n_axis) = match matmul_roles(op, &input_shapes, &output_shape) {
+        MatMulRoles::MatMul { m, k, n } => (m, k, n),
+        MatMulRoles::RegroupK(k_axes) => return regroup_k_axes(op, model, node, k_axes),
+        MatMulRoles::InjectK => return inject_k_axis(op, model, node).map(Some),
+        MatMulRoles::InjectMOrN { n } => return inject_m_or_n_axis(op, model, node, n).map(Some),
+        MatMulRoles::NotAMatMul => return Ok(None),
+    };
     let m = input_shapes[0][m_axis.inputs[0][0]].clone();
     let k = input_shapes[0][k_axis.inputs[0][0]].clone();
     let n = input_shapes[1][n_axis.inputs[1][0]].clone();
