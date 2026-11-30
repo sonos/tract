@@ -22,6 +22,24 @@ pub fn rewrite_einsum_to_prefix_matmul(
     Rewriter::default().with_rule_for("einsum-to-prefix-matmul", rule).rewrite(&ctx, model)
 }
 
+/// Whether the translation to [`PrefixMatMul`] sets the transpose flag of an interface whose axes are `order`: it
+/// reads the interface as `{prefix}{second}{first}` rather than `{prefix}{first}{second}` when that takes fewer axis
+/// ops. `output` is for the result, which the matmul produces rather than reads. Only reads its arguments, so the
+/// layout planner can ask it how an `EinSum` in a given layout would be translated.
+pub(crate) fn transposed(
+    order: &str,
+    prefix: &str,
+    first: char,
+    second: char,
+    output: bool,
+) -> TractResult<bool> {
+    let ops = |mm: String| -> TractResult<usize> {
+        let expr = if output { format!("{mm}->{order}") } else { format!("{order}->{mm}") };
+        Ok(expr.parse::<AxesMapping>()?.translate_to_axis_ops()?.len())
+    };
+    Ok(ops(format!("{prefix}{first}{second}"))? > ops(format!("{prefix}{second}{first}"))?)
+}
+
 fn rule(
     ctx: &EinSumToPrefixMatmulCtx,
     model: &TypedModel,
@@ -49,7 +67,7 @@ fn rule(
         format!("{a_order_es}->{a_order_mm}").parse::<AxesMapping>()?.translate_to_axis_ops()?;
     let a_transform_t =
         format!("{a_order_es}->{a_order_mm_t}").parse::<AxesMapping>()?.translate_to_axis_ops()?;
-    let transpose_a = a_transform.len() > a_transform_t.len();
+    let transpose_a = transposed(&a_order_es, &prefix, m, k, false)?;
     let a_transform = if transpose_a { a_transform_t } else { a_transform };
     let name = format!("{node_name}.fix_a");
     for op in a_transform {
@@ -63,7 +81,7 @@ fn rule(
         format!("{b_order_es}->{b_order_mm}").parse::<AxesMapping>()?.translate_to_axis_ops()?;
     let b_transform_t =
         format!("{b_order_es}->{b_order_mm_t}").parse::<AxesMapping>()?.translate_to_axis_ops()?;
-    let transpose_b = b_transform.len() > b_transform_t.len();
+    let transpose_b = transposed(&b_order_es, &prefix, k, n, false)?;
     let b_transform = if transpose_b { b_transform_t } else { b_transform };
     let name = format!("{node_name}.fix_b");
     for op in b_transform {
@@ -77,7 +95,7 @@ fn rule(
         format!("{c_order_mm}->{c_order_es}").parse::<AxesMapping>()?.translate_to_axis_ops()?;
     let c_transform_t =
         format!("{c_order_mm_t}->{c_order_es}").parse::<AxesMapping>()?.translate_to_axis_ops()?;
-    let transpose_c = c_transform.len() > c_transform_t.len();
+    let transpose_c = transposed(&c_order_es, &prefix, m, n, true)?;
     let c_transform = if transpose_c { c_transform_t } else { c_transform };
 
     let operating_dt = if ctx.ensure_strict_matmul_semantic {

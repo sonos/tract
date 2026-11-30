@@ -66,13 +66,15 @@ macro_rules! register_wgpu_op {
 #[derive(Debug, Default)]
 pub struct WgpuTransform;
 
-/// Layout costs on wgpu: depthwise convolutions run several times faster NCHW, and the convolutions Winograd takes are
-/// pinned there, since the rewrite only takes NCHW.
+/// Layout costs on wgpu: depthwise convolutions run several times faster NCHW, the convolutions Winograd takes are
+/// pinned there, since the rewrite only takes NCHW, and the matmul kernels run the order of channels-first pointwise
+/// convolutions faster.
 const WGPU_LAYOUT_COSTS: tract_core::optim::cnn_layout::mincut::LayoutCosts =
     tract_core::optim::cnn_layout::mincut::LayoutCosts {
         depthwise: tract_core::optim::cnn_layout::mincut::DepthwisePreference::Nchw,
         nchw_pin: Some(crate::rewrite_rules::winograd_conv),
         depthwise_other: 4.0,
+        gemm_other: 1.25,
         ..tract_core::optim::cnn_layout::mincut::LayoutCosts::CPU
     };
 

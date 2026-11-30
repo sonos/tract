@@ -133,6 +133,20 @@ mod tests {
         group: usize,
         kernel: usize,
     ) -> OutletId {
+        conv_op_in(model, name, input, c_in, c_out, group, kernel, DataFormat::NCHW)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn conv_op_in(
+        model: &mut TypedModel,
+        name: &str,
+        input: OutletId,
+        c_in: usize,
+        c_out: usize,
+        group: usize,
+        kernel: usize,
+        data_format: DataFormat,
+    ) -> OutletId {
         let k: Vec<f32> = (0..c_out * (c_in / group) * kernel * kernel)
             .map(|i| ((i as f32 * 0.091).cos()) * 0.3)
             .collect();
@@ -148,7 +162,7 @@ mod tests {
             .add_const(format!("{name}.b"), Tensor::from_shape(&[c_out], &b).unwrap())
             .unwrap();
         let pool_spec = PoolSpec {
-            data_format: DataFormat::NCHW,
+            data_format,
             kernel_shape: tvec!(kernel, kernel),
             padding: PaddingSpec::SameUpper,
             dilations: None,
@@ -333,6 +347,65 @@ mod tests {
         model.refresh_output_facts().unwrap();
         let dw = model.node_by_name("dw").unwrap();
         assert_eq!(prefer_nhwc(&model, dw).unwrap(), Some(true), "{model}");
+    }
+
+    /// A pointwise convolution between two dense ones in an NHWC model makes the minimum cut move the model to NCHW
+    /// when the matmul order of channels-first convolutions is cheaper, and leaves it NHWC when the order is neutral.
+    /// A squeeze-excitation projection, a matmul whose single-pixel spatial axes are summed away (`IHW,OI->O`), has a
+    /// size-one `m` axis that the orientation cost still reads, and the plan stays exact.
+    #[test]
+    fn mincut_gemm_orientation_cost_takes_single_pixel_matmuls() {
+        use crate::optim::cnn_layout::mincut::LayoutCosts;
+        let mut model = TypedModel::default();
+        let x = model.add_source("x", f32::fact([64, 1, 1])).unwrap();
+        let x = conv_op_in(&mut model, "c", x, 64, 64, 1, 3, DataFormat::CHW);
+        let w = model
+            .add_const("w", Tensor::from_shape(&[32, 64], &[0.01f32; 32 * 64]).unwrap())
+            .unwrap();
+        let einsum =
+            crate::ops::einsum::EinSum::new("IHW,OI->O".parse().unwrap(), f32::datum_type());
+        let x = model.wire_node("se", einsum, &[x, w]).unwrap()[0];
+        model.select_output_outlets(&[x]).unwrap();
+        let reference = model.into_decluttered().unwrap();
+        let mut model = reference.clone();
+        let costs = LayoutCosts { gemm_other: 4.0, ..LayoutCosts::CPU };
+        plan_with(&mut model, CnnLayout::Mincut, &costs).unwrap();
+        let x = Tensor::from_shape(&[64, 1, 1], &(0..64).map(|i| i as f32).collect::<Vec<_>>())
+            .unwrap();
+        let want = reference.into_runnable().unwrap().run(tvec![x.clone().into()]).unwrap();
+        let got = model.into_runnable().unwrap().run(tvec![x.into()]).unwrap();
+        want[0].close_enough(&got[0], true).unwrap();
+    }
+
+    #[test]
+    fn mincut_gemm_orientation_cost_moves_an_nhwc_model_to_nchw() {
+        use crate::optim::cnn_layout::mincut::LayoutCosts;
+        let mut model = TypedModel::default();
+        let x = model.add_source("x", f32::fact([1, 8, 8, 64])).unwrap();
+        let x = conv_op_in(&mut model, "c1", x, 64, 64, 1, 3, DataFormat::NHWC);
+        let x = conv_op_in(&mut model, "pw", x, 64, 64, 1, 1, DataFormat::NHWC);
+        let x = conv_op_in(&mut model, "c2", x, 64, 64, 1, 3, DataFormat::NHWC);
+        model.select_output_outlets(&[x]).unwrap();
+        let reference = model.into_decluttered().unwrap();
+        let channels_first_gemm = |model: &TypedModel| {
+            let node =
+                model.nodes.iter().find(|n| n.op_is::<crate::ops::einsum::EinSum>()).unwrap();
+            let shape = |o: OutletId| model.outlet_fact(o).unwrap().shape.to_tvec();
+            let channels = 64.to_dim();
+            shape(node.inputs[0])[1] == channels && shape(node.id.into())[1] == channels
+        };
+        for (gemm_other, expected) in [(1.0, false), (4.0, true)] {
+            let costs = LayoutCosts { gemm_other, ..LayoutCosts::CPU };
+            let mut model = reference.clone();
+            plan_with(&mut model, CnnLayout::Mincut, &costs).unwrap();
+            assert_eq!(channels_first_gemm(&model), expected, "gemm_other {gemm_other}: {model}");
+            let x: Vec<f32> = (0..64 * 8 * 8).map(|i| (i % 13) as f32 - 6.).collect();
+            let x = Tensor::from_shape(&[1, 8, 8, 64], &x).unwrap();
+            let want =
+                reference.clone().into_runnable().unwrap().run(tvec![x.clone().into()]).unwrap();
+            let got = model.into_runnable().unwrap().run(tvec![x.into()]).unwrap();
+            want[0].close_enough(&got[0], true).unwrap();
+        }
     }
 
     /// A flipped depthwise convolution feeding several pointwise convolutions has its output move folded into each
