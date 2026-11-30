@@ -1,20 +1,16 @@
-use std::collections::HashSet;
-
 use crate::rule_ensure;
 use tract_core::internal::*;
 use tract_core::ops::cnn::{Conv, KernelFormat};
 use tract_core::ops::nn::DataFormat;
 
-/// Whether GPU NHWC conv kernels (cuDNN tensor cores, MLX implicit GEMM) can run `conv`, a 2D NCHW conv, once moved to
-/// NHWC: a constant OIHW filter, a single group, no quantization and symmetric padding. Backends add their own gates
-/// (datum type) and move the selected convs with `tract_core::optim::cnn_layout::flip_convs`.
+/// Whether GPU NHWC conv kernels (cuDNN tensor cores, MLX implicit GEMM) can run `conv`, a 2D conv with or without a
+/// batch axis, in NHWC: a constant filter, a single group, no quantization and symmetric padding. Backends add their
+/// own gates (datum type) and pin the selected convs to NHWC in the layout planner's costs.
 pub fn nhwc_capable(model: &TypedModel, node: &TypedNode, conv: &Conv) -> TractResult<bool> {
     let input_fact = model.outlet_fact(node.inputs[0])?;
-    if conv.pool_spec.data_format != DataFormat::NCHW
-        || conv.kernel_fmt != KernelFormat::OIHW
+    if conv.pool_spec.rank() != 2
         || conv.group != 1
         || conv.q_params.is_some()
-        || input_fact.rank() != 4
         || model.outlet_fact(node.inputs[1])?.konst.is_none()
     {
         return Ok(false);
@@ -27,17 +23,17 @@ pub fn nhwc_capable(model: &TypedModel, node: &TypedNode, conv: &Conv) -> TractR
         .all(|p| p.pad_before == p.pad_after))
 }
 
-/// Reorders the constant OIHW filter of an NHWC conv named in `flipped` to OHWI, the order GPU NHWC conv kernels read,
-/// once, as a constant.
+/// Reorders the constant OIHW filter of an NHWC conv `pin` selects to OHWI, the order GPU NHWC conv kernels read, once,
+/// as a constant.
 pub fn rewrite_nhwc_kernel_to_ohwi(
-    flipped: &HashSet<String>,
+    pin: tract_core::optim::cnn_layout::mincut::NhwcPin,
     model: &TypedModel,
     node: &TypedNode,
     name: &str,
     conv: &Conv,
 ) -> TractResult<Option<TypedModelPatch>> {
-    rule_ensure!(flipped.contains(name));
     rule_ensure!(conv.pool_spec.data_format == DataFormat::NHWC);
+    rule_ensure!(pin(model, node)?);
     rule_ensure!(conv.kernel_fmt == KernelFormat::OIHW);
     rule_if_some!(kernel = &model.outlet_fact(node.inputs[1])?.konst);
     let mut patch = TypedModelPatch::default();

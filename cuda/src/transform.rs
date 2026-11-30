@@ -92,6 +92,13 @@ impl ModelTransform for CudaTransform {
     }
 }
 
+/// Layout costs on CUDA: the CPU constants, with the convolutions cuDNN only runs fast in NHWC pinned there.
+const CUDA_LAYOUT_COSTS: tract_core::optim::cnn_layout::mincut::LayoutCosts =
+    tract_core::optim::cnn_layout::mincut::LayoutCosts {
+        nhwc_pin: Some(rewrite_rules::nhwc_conv),
+        ..tract_core::optim::cnn_layout::mincut::LayoutCosts::CPU
+    };
+
 impl CudaTransform {
     pub fn transform_up_to_phase(
         &self,
@@ -100,9 +107,10 @@ impl CudaTransform {
     ) -> TractResult<()> {
         // Init CUDA Context if not done previously
         cuda_context();
-        tract_core::optim::cnn_layout::plan(
+        tract_core::optim::cnn_layout::plan_with(
             model,
             tract_core::optim::cnn_layout::CnnLayout::Mincut,
+            &CUDA_LAYOUT_COSTS,
         )?;
 
         rewire_sdpa_cuda(model)?;
@@ -141,17 +149,9 @@ impl CudaTransform {
             .with_rule_for("fuse_scaled_rms_norm_out_cast", fuse_scaled_rms_norm_out_cast)
             .with_rule_for("split_multi_axis_reduce", split_multi_axis_reduce)
             .rewrite(&(), model)?;
-        let flipped = tract_core::optim::cnn_layout::flip_convs(
-            model,
-            tract_core::optim::cnn_layout::CnnLayout::Nhwc,
-            rewrite_rules::nhwc_conv,
-        )?;
         Rewriter::default()
-            .with_rule_for(
-                "rewrite_nhwc_kernel_to_ohwi",
-                tract_gpu::rewrite_rules::conv_nhwc::rewrite_nhwc_kernel_to_ohwi,
-            )
-            .rewrite(&flipped, model)?;
+            .with_rule_for("rewrite_nhwc_kernel_to_ohwi", rewrite_rules::nhwc_kernel_to_ohwi)
+            .rewrite(&(), model)?;
 
         if stop_at_phase == 1 {
             return Ok(());

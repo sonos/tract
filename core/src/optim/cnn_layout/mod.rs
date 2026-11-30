@@ -28,8 +28,8 @@ crate::declare_knob!(
     Option<CnnLayout>,
     None,
     "CNN layout the layout planner applies on every backend, overriding the one it is asked for: keep, nhwc, nchw \
-     or mincut. Unset, the CPU uses mincut (keep without an NHWC depthwise kernel), CUDA, Metal and wgpu mincut. keep and \
-     nchw also keep Metal and CUDA dense convolutions NCHW. Read when the model is optimized or lowered to a GPU."
+     or mincut. Unset, the CPU uses mincut (keep without an NHWC depthwise kernel), CUDA, Metal and wgpu mincut. Only \
+     mincut applies the convolutions a runtime pins to NHWC. Read when the model is optimized or lowered to a GPU."
 );
 
 /// Which regions [`plan`] flips, and which way. Named in [`TRACT_CNN_LAYOUT`] by the lowercase variant name.
@@ -240,39 +240,6 @@ pub(super) fn declutter_axis_op(
     op.declutter(model, node)
 }
 
-/// Moves every convolution of the decluttered `model` that `select` picks to the layout `layout` moves regions to,
-/// whatever is left: each is wrapped, and the wraps are cancelled as far as they go, a move that does not cancel staying
-/// in place. For backends whose kernels for some convolutions only exist in one layout, as GPU NHWC dense convolutions.
-/// Returns the names of the convolutions moved. Nothing moves when [`TRACT_CNN_LAYOUT`] is `keep` or targets the other
-/// layout.
-pub fn flip_convs(
-    model: &mut TypedModel,
-    layout: CnnLayout,
-    select: impl Fn(&TypedModel, &TypedNode) -> TractResult<bool>,
-) -> TractResult<HashSet<String>> {
-    if let Some(forced) = TRACT_CNN_LAYOUT.get()
-        && (forced == CnnLayout::Keep || (forced == CnnLayout::Nchw) != (layout == CnnLayout::Nchw))
-    {
-        return Ok(HashSet::default());
-    }
-    let mut convs = vec![];
-    for node in model.nodes() {
-        if move_to_target(model, node, layout)?.is_some() && select(model, node)? {
-            convs.push(node.name.clone());
-        }
-    }
-    if convs.is_empty() {
-        return Ok(HashSet::default());
-    }
-    for conv in &convs {
-        if let Some(patch) = wrap(model, conv, layout)? {
-            patch.apply(model)?;
-        }
-    }
-    cancel_wraps(model, layout)?;
-    Ok(convs.into_iter().collect())
-}
-
 /// Copy of `model` with the seed `conv` wrapped and its two wrap moves cancelled where they can be, and whether one is
 /// left. Only those two moves are tried, so the copy is not cleaned up: a cancelled move stays as an identity.
 fn trial(model: &TypedModel, conv: &str, layout: CnnLayout) -> TractResult<(TypedModel, bool)> {
@@ -462,9 +429,11 @@ mod tests {
     }
 
     #[test]
-    fn flip_convs_moves_selected_convs_unless_forced_to_keep() {
-        use crate::optim::cnn_layout::CnnLayout;
-        use crate::optim::cnn_layout::flip_convs;
+    fn mincut_moves_pinned_convs_to_nhwc_unless_forced_to_keep() {
+        use crate::optim::cnn_layout::mincut::LayoutCosts;
+        fn dense(_: &TypedModel, n: &TypedNode) -> TractResult<bool> {
+            Ok(n.op_as::<Conv>().is_some_and(|c| c.group == 1))
+        }
         let dense_pair = || {
             let mut model = TypedModel::default();
             let x = model.add_source("x", f32::fact([1, 8, 8, 8])).unwrap();
@@ -473,15 +442,29 @@ mod tests {
             model.select_output_outlets(&[x]).unwrap();
             model.into_decluttered().unwrap()
         };
-        let dense =
-            |_: &TypedModel, n: &TypedNode| Ok(n.op_as::<Conv>().is_some_and(|c| c.group == 1));
-        let mut model = dense_pair();
-        let moved = flip_convs(&mut model, CnnLayout::Nhwc, dense).unwrap();
-        assert_eq!(moved.len(), 2, "{moved:?} {model}");
-        let scope = tract_data::knobs::KnobScope::new([("TRACT_CNN_LAYOUT", "keep")]).unwrap();
-        let mut model = dense_pair();
-        let moved = scope.enter(|| flip_convs(&mut model, CnnLayout::Nhwc, dense)).unwrap();
-        assert!(moved.is_empty(), "{moved:?}");
+        let nhwc_convs = |model: &TypedModel| {
+            model
+                .nodes
+                .iter()
+                .filter_map(|n| n.op_as::<Conv>())
+                .filter(|c| c.pool_spec.data_format.c_is_last())
+                .count()
+        };
+        for (pin, forced, expected) in
+            [(None, None, 0), (Some(dense as _), None, 2), (Some(dense as _), Some("keep"), 0)]
+        {
+            let costs = LayoutCosts { nhwc_pin: pin, ..LayoutCosts::CPU };
+            let mut model = dense_pair();
+            let scope =
+                tract_data::knobs::KnobScope::new(forced.map(|f| ("TRACT_CNN_LAYOUT", f))).unwrap();
+            scope.enter(|| plan_with(&mut model, CnnLayout::Mincut, &costs)).unwrap();
+            assert_eq!(
+                nhwc_convs(&model),
+                expected,
+                "pin {} forced {forced:?}: {model}",
+                pin.is_some()
+            );
+        }
     }
 
     #[test]
