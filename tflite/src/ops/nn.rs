@@ -376,6 +376,9 @@ fn de_resize(
 }
 
 pub fn de_relu(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
+    if op.ctx.target.outlet_fact(op.inputs[0])?.datum_type.is_quantized() {
+        return super::element_wise::deser_with_output_type(op, core::nn::leaky_relu(0.0));
+    }
     let input = op.inputs[0];
     let zero = op.ctx.target.add_const(format!("{}.zero", op.prefix), tensor0(0f32))?;
     let wires = wire_cast(
@@ -393,6 +396,9 @@ pub fn de_relu(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
 }
 
 pub fn de_relu6(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
+    if op.ctx.target.outlet_fact(op.inputs[0])?.datum_type.is_quantized() {
+        return super::element_wise::deser_with_output_type(op, super::element_wise::relu6_f32());
+    }
     let input = de_relu(op)?[0];
     let six = op.ctx.target.add_const(format!("{}.six", op.prefix), tensor0(6f32))?;
     let wires = wire_cast(
@@ -401,13 +407,12 @@ pub fn de_relu6(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
         &[input, six],
         op.ctx.target.outlet_fact(input)?.datum_type,
     )?;
-    let output = wire_with_rank_broadcast(
+    wire_with_rank_broadcast(
         format!("{}.relu6", op.prefix),
         op.ctx.target,
         core::math::min(),
         &wires,
-    )?;
-    wire_cast(op.prefix, op.ctx.target, &output, op.output_facts[0].datum_type)
+    )
 }
 
 /// `x` where `x >= 0`, `x * alpha` elsewhere. `alpha` is broadcast against `x` the way TFLite does.
