@@ -115,6 +115,12 @@ impl TypedOp for LstmEpilogue {
 
     fn output_facts(&self, inputs: &[&TypedFact]) -> TractResult<TVec<TypedFact>> {
         ensure!(inputs.len() == 2, "LstmEpilogue expects [preact, c_prev]");
+        ensure!(
+            inputs[0].datum_type == inputs[1].datum_type,
+            "LstmEpilogue gate and state datum types differ: {:?} and {:?}",
+            inputs[0].datum_type,
+            inputs[1].datum_type
+        );
         // Ht and Ct share c_prev's shape and dtype ([.., hidden]).
         let c_prev = inputs[1];
         let fact = c_prev.datum_type.fact(c_prev.shape.clone());

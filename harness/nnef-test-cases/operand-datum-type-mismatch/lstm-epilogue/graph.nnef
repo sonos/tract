@@ -1,0 +1,11 @@
+version 1.0;
+
+extension tract_registry tract_core;
+
+graph lstm_epilogue(preact, c) -> (ht, ct)
+{
+    preact = external<scalar>(shape = [1, 16]);
+    c = external<scalar>(shape = [1, 4]);
+    c_prev = tract_core_cast(c, to = "u8");
+    (ht, ct) = tract_core_lstm_epilogue(preact, c_prev, hidden = 4);
+}

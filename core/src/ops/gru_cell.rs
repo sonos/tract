@@ -148,9 +148,11 @@ impl TypedOp for GruEpilogue {
     fn output_facts(&self, inputs: &[&TypedFact]) -> TractResult<TVec<TypedFact>> {
         ensure!(inputs.len() == 3, "GruEpilogue expects [xh, rh, h_prev]");
         ensure!(
-            inputs[0].datum_type == inputs[2].datum_type,
-            "GruEpilogue gate and state datum types differ: {:?} and {:?}",
+            inputs[0].datum_type == inputs[2].datum_type
+                && inputs[1].datum_type == inputs[2].datum_type,
+            "GruEpilogue gate and state datum types differ: {:?}, {:?} and {:?}",
             inputs[0].datum_type,
+            inputs[1].datum_type,
             inputs[2].datum_type
         );
         let h_prev = inputs[2];

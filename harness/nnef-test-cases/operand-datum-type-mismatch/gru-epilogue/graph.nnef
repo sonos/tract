@@ -1,0 +1,12 @@
+version 1.0;
+
+extension tract_registry tract_core;
+
+graph gru_epilogue(xh, r, h_prev) -> (output)
+{
+    xh = external<scalar>(shape = [1, 12]);
+    r = external<scalar>(shape = [1, 12]);
+    h_prev = external<scalar>(shape = [1, 4]);
+    rh = tract_core_cast(r, to = "u8");
+    output = tract_core_gru_epilogue(xh, rh, h_prev, hidden = 4);
+}
