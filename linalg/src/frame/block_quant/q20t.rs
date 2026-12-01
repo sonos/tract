@@ -708,7 +708,7 @@ mod tests {
         let panels = m / 32;
         let mut scratch = vec![0f32; k * 32];
         let packer = PackedFormat::new(f32::datum_type(), 32, 32);
-        let simd = crate::x86_64::panel_extract::packed_32_q20t_to_f32.kernel;
+        let simd = &*crate::x86_64::panel_extract::packed_32_q20t_to_f32;
 
         let bytes = packed.packed.len() as f64;
         let iters = 50;
@@ -733,11 +733,7 @@ mod tests {
         for _ in 0..2 {
             for p in 0..panels {
                 unsafe {
-                    simd(
-                        packed.packed.as_ptr().add(p * packed.panel_bytes),
-                        scratch.as_mut_ptr() as *mut u8,
-                        k,
-                    );
+                    simd.extract(&packed, p, scratch.as_mut_ptr() as *mut u8)?;
                 }
             }
         }
@@ -745,11 +741,7 @@ mod tests {
         for _ in 0..iters {
             for p in 0..panels {
                 unsafe {
-                    simd(
-                        packed.packed.as_ptr().add(p * packed.panel_bytes),
-                        scratch.as_mut_ptr() as *mut u8,
-                        k,
-                    );
+                    simd.extract(&packed, p, scratch.as_mut_ptr() as *mut u8)?;
                 }
             }
         }
