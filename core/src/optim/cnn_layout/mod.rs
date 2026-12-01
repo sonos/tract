@@ -263,6 +263,51 @@ mod tests {
     }
 
     #[test]
+    fn mincut_moves_nchw_pinned_convs_back_from_nhwc() {
+        use crate::optim::cnn_layout::mincut::LayoutCosts;
+        fn dense(_: &TypedModel, n: &TypedNode) -> TractResult<bool> {
+            Ok(n.op_as::<Conv>().is_some_and(|c| c.group == 1))
+        }
+        let mut model = TypedModel::default();
+        let x = model.add_source("x", f32::fact([1, 8, 8, 8])).unwrap();
+        let x = conv_op(&mut model, "c1", x, 8, 8, 1, 3);
+        let x = conv_op(&mut model, "c2", x, 8, 8, 1, 3);
+        model.select_output_outlets(&[x]).unwrap();
+        let reference = model.into_decluttered().unwrap();
+        let mut model = reference.clone();
+        plan_with(
+            &mut model,
+            CnnLayout::Mincut,
+            &LayoutCosts { nhwc_pin: Some(dense), ..LayoutCosts::CPU },
+        )
+        .unwrap();
+        let convs = |model: &TypedModel| -> Vec<bool> {
+            model
+                .nodes
+                .iter()
+                .filter_map(|n| n.op_as::<Conv>())
+                .map(|c| c.pool_spec.data_format.c_is_last())
+                .collect()
+        };
+        assert_eq!(convs(&model), [true, true], "{model}");
+        plan_with(
+            &mut model,
+            CnnLayout::Mincut,
+            &LayoutCosts { nchw_pin: Some(dense), ..LayoutCosts::CPU },
+        )
+        .unwrap();
+        assert_eq!(convs(&model), [false, false], "{model}");
+        let x = Tensor::from_shape(
+            &[1, 8, 8, 8],
+            &(0..512).map(|i| (i % 7) as f32).collect::<Vec<_>>(),
+        )
+        .unwrap();
+        let want = reference.into_runnable().unwrap().run(tvec![x.clone().into()]).unwrap();
+        let got = model.into_runnable().unwrap().run(tvec![x.into()]).unwrap();
+        want[0].close_enough(&got[0], true).unwrap();
+    }
+
+    #[test]
     fn cnn_layout_knob_values_are_variant_names() {
         use crate::optim::cnn_layout::CnnLayout;
         use tract_data::knobs::KnobValue;

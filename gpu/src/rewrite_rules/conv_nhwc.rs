@@ -26,7 +26,7 @@ pub fn nhwc_capable(model: &TypedModel, node: &TypedNode, conv: &Conv) -> TractR
 /// Reorders the constant OIHW filter of an NHWC conv `pin` selects to OHWI, the order GPU NHWC conv kernels read, once,
 /// as a constant.
 pub fn rewrite_nhwc_kernel_to_ohwi(
-    pin: tract_core::optim::cnn_layout::mincut::NhwcPin,
+    pin: tract_core::optim::cnn_layout::mincut::ConvPin,
     model: &TypedModel,
     node: &TypedNode,
     name: &str,
