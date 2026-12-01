@@ -12,9 +12,13 @@ use tract_linalg::pack::{PackedFormat, PackingWriter};
 /// A padded convolution reads its unpadded input directly. `axis_tap_masks[ax][o]` then holds,
 /// bit `t` set, the kernel taps whose coordinate along spatial axis `ax` lands inside the input
 /// for output coordinate `o`, the output points `n` running row-major over those axes. A tap is
-/// inside for a point when it is inside along every axis, and row `k` is tap `k % taps`. A tap
-/// outside reads as zero and its offset is never dereferenced. An empty `axis_tap_masks` means
+/// inside for a point when it is inside along every axis, and row `k` is tap [`Self::tap_of`]. A
+/// tap outside reads as zero and its offset is never dereferenced. An empty `axis_tap_masks` means
 /// every tap of every point is inside, as for an unpadded input.
+///
+/// Rows run channel-major (`k = channel * taps + tap`) unless `channels_per_tap` is set: then they
+/// run tap-major (`k = tap * channels + channel`) over a channel-last input, the channels of a tap
+/// being consecutive elements.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct LazyIm2colParams {
     pub packer: PackedFormat,
@@ -24,9 +28,19 @@ pub struct LazyIm2colParams {
     pub axis_tap_masks: Vec<Vec<u64>>,
     /// Per spatial axis, the output coordinates whose every tap is inside along that axis.
     pub axis_interior: Vec<Range<usize>>,
+    /// Channels per tap when rows run tap-major over a channel-last input.
+    pub channels_per_tap: Option<usize>,
 }
 
 impl LazyIm2colParams {
+    /// The kernel tap of row `k`.
+    fn tap_of(&self, k: usize) -> usize {
+        match self.channels_per_tap {
+            Some(channels) => k / channels,
+            None => k % self.taps,
+        }
+    }
+
     /// Whether every tap of every point of `n_range` is inside the input, answered from the
     /// first point's coordinates when the range stays within one run of the last axis.
     fn interior(&self, n_range: Range<usize>) -> bool {
@@ -249,6 +263,102 @@ impl LazyIm2colInput {
         }
     }
 
+    /// The gather of `R` points over tap-major rows of `channels` consecutive elements: each
+    /// point's run of 8 channels is one load, and the `R x 8` block is transposed into 8 rows.
+    /// Rows outside such a run, at a tap's channel tail, gather one by one. With `masks`, one
+    /// per point, a point whose tap is outside the input reads a row of zeros instead.
+    fn input_transposed<T: Datum + Copy, const R: usize>(
+        &self,
+        writer: &mut impl PackingWriter<T>,
+        k_range: Range<isize>,
+        n: isize,
+        channels: usize,
+        masks: Option<&[u64]>,
+    ) {
+        let n_offsets: &[isize; R] =
+            self.im2col.n_byte_offsets[n as usize..][..R].try_into().unwrap();
+        let k_offsets = &self.im2col.k_byte_offsets;
+        let zeros = [T::default(); 8];
+        unsafe {
+            let base = self.tensor.as_ptr_unchecked::<u8>().offset(self.group_offset_bytes);
+            let mut k = k_range.start as usize;
+            let end = k_range.end as usize;
+            while k < end {
+                let ptr = base.wrapping_offset(k_offsets[k]);
+                let bit = 1u64 << self.im2col.tap_of(k);
+                let row = |j: usize| -> *const T {
+                    if masks.is_some_and(|m| m[j] & bit == 0) {
+                        zeros.as_ptr()
+                    } else {
+                        ptr.wrapping_offset(n_offsets[j]) as *const T
+                    }
+                };
+                if k % channels + 8 <= channels && k + 8 <= end {
+                    if R == 8 && size_of::<T>() == 2 {
+                        let rows: [*const u16; 8] = std::array::from_fn(|j| row(j) as *const u16);
+                        let mut block = [[T::default(); 8]; 8];
+                        tract_linalg::pack::transpose_rows_8x8_16(
+                            &rows,
+                            block.as_mut_ptr() as *mut u16,
+                        );
+                        for row in &block {
+                            writer.write_slice(row);
+                        }
+                    } else {
+                        let block: [[T; 8]; R] =
+                            std::array::from_fn(|j| (row(j) as *const [T; 8]).read_unaligned());
+                        for c in 0..8 {
+                            writer.write_slice(&std::array::from_fn::<T, R, _>(|j| block[j][c]));
+                        }
+                    }
+                    k += 8;
+                } else {
+                    for j in 0..R {
+                        writer.write(*row(j));
+                    }
+                    k += 1;
+                }
+            }
+        }
+    }
+
+    /// A whole 8-point panel of 16-bit values over tap-major rows whose channel count is a
+    /// multiple of 8, written straight into `dst` (`k` rows of 8): per tap, the 8 points' rows (a
+    /// row of zeros where the tap is outside the input), then one transposed 8x8 block per run of
+    /// 8 channels.
+    fn panel_transposed_x16(&self, dst: *mut u16, n: usize, channels: usize) {
+        let im2col = &*self.im2col;
+        let n_offsets: &[isize; 8] = im2col.n_byte_offsets[n..][..8].try_into().unwrap();
+        let mut masks = [u64::MAX; 8];
+        let border = !im2col.axis_tap_masks.is_empty()
+            && !im2col.interior(n..n + 8)
+            && point_tap_masks(&im2col.axis_tap_masks, im2col.taps, n..n + 8, &mut masks);
+        let zeros = [0u16; 8];
+        unsafe {
+            let base = self.tensor.as_ptr_unchecked::<u8>().offset(self.group_offset_bytes);
+            for tap in 0..im2col.taps {
+                let at = base.wrapping_offset(im2col.k_byte_offsets[tap * channels]);
+                let mut rows: [*const u16; 8] = std::array::from_fn(|j| {
+                    if border && masks[j] & (1 << tap) == 0 {
+                        zeros.as_ptr()
+                    } else {
+                        at.wrapping_offset(n_offsets[j]) as *const u16
+                    }
+                });
+                let mut out = dst.add(tap * channels * 8);
+                for _ in 0..channels / 8 {
+                    tract_linalg::pack::transpose_rows_8x8_16(&rows, out);
+                    out = out.add(64);
+                    for row in &mut rows {
+                        if *row != zeros.as_ptr() {
+                            *row = row.add(8);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn input_8n<T: Datum + Copy>(
         &self,
         writer: &mut impl PackingWriter<T>,
@@ -388,7 +498,70 @@ impl LazyIm2colInput {
             let masks = &mut masks[..n_range.len()];
             let points = n_range.start as usize..n_range.end as usize;
             if point_tap_masks(&self.im2col.axis_tap_masks, self.im2col.taps, points, masks) {
+                if let Some(channels) = self.im2col.channels_per_tap {
+                    let (n, masks) = (n_range.start, Some(&*masks));
+                    match n_range.len() {
+                        4 => {
+                            return self
+                                .input_transposed::<T, 4>(writer, k_range, n, channels, masks);
+                        }
+                        6 => {
+                            return self
+                                .input_transposed::<T, 6>(writer, k_range, n, channels, masks);
+                        }
+                        8 => {
+                            return self
+                                .input_transposed::<T, 8>(writer, k_range, n, channels, masks);
+                        }
+                        16 => {
+                            return self
+                                .input_transposed::<T, 16>(writer, k_range, n, channels, masks);
+                        }
+                        _ => (),
+                    }
+                }
                 return self.input_checked(writer, k_range, n_range, masks);
+            }
+        }
+        if let Some(channels) = self.im2col.channels_per_tap {
+            match n_range.len() {
+                4 => {
+                    return self.input_transposed::<T, 4>(
+                        writer,
+                        k_range,
+                        n_range.start,
+                        channels,
+                        None,
+                    );
+                }
+                6 => {
+                    return self.input_transposed::<T, 6>(
+                        writer,
+                        k_range,
+                        n_range.start,
+                        channels,
+                        None,
+                    );
+                }
+                8 => {
+                    return self.input_transposed::<T, 8>(
+                        writer,
+                        k_range,
+                        n_range.start,
+                        channels,
+                        None,
+                    );
+                }
+                16 => {
+                    return self.input_transposed::<T, 16>(
+                        writer,
+                        k_range,
+                        n_range.start,
+                        channels,
+                        None,
+                    );
+                }
+                _ => (),
             }
         }
         if self.is_run::<T>(&n_range) {
@@ -508,7 +681,7 @@ impl LazyIm2colInput {
         unsafe {
             let ptr = self.tensor.as_ptr_unchecked::<u8>().offset(self.group_offset_bytes);
             for k in k_range {
-                let t = k as usize % taps;
+                let t = self.im2col.tap_of(k as usize);
                 let ptr =
                     ptr.wrapping_offset(*self.im2col.k_byte_offsets.get_unchecked(k as usize));
                 if tap_inside[t] {
@@ -596,6 +769,16 @@ impl LazyIm2colInput {
         let mn_range = mn_start as isize..mn_end as isize;
         let k_range = 0..k as isize;
         let packed = buffer.unwrap();
+        if let Some(channels) = self.im2col.channels_per_tap
+            && r == 8
+            && size_of::<T>() == 2
+            && channels.is_multiple_of(8)
+            && mn_range.len() == r
+            && mn_start.is_multiple_of(r)
+        {
+            self.panel_transposed_x16(packed as *mut u16, mn_start, channels);
+            return packed;
+        }
         if mn_range.len() == r && mn_start.is_multiple_of(r) {
             let mut writer = self.im2col.packer.write_single_panel_with_k_outer(packed as *mut T);
             self.write(&mut writer, k_range, mn_range);
