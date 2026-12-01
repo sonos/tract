@@ -1,0 +1,2 @@
+"q": zero_point_linear_quantize(zero_point = 0, scale = 0.5, bits = 8, signed = false, symmetric = false);
+"y": zero_point_linear_quantize(zero_point = 0, scale = 0.00390625, bits = 32, signed = true, symmetric = false);

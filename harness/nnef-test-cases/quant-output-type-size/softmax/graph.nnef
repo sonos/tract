@@ -1,0 +1,8 @@
+version 1.0;
+
+graph softmax(x) -> (y)
+{
+    x = external<scalar>(shape = [1, 16]);
+    q = copy(x);
+    y = softmax(q, axes = [1]);
+}

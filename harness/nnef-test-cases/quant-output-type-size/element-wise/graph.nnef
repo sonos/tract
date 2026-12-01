@@ -1,0 +1,8 @@
+version 1.0;
+
+graph element_wise(x) -> (y)
+{
+    x = external<scalar>(shape = [1, 16]);
+    q = copy(x);
+    y = tanh(q);
+}
