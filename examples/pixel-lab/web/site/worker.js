@@ -25,7 +25,7 @@ let rvmSize = null;
 let shown = null;
 // The picture last counted on the output. Redrawing that same picture is not a new frame.
 let lastPresented = null;
-// P11: last mask / view / refine that were actually drawn to the canvas (Motion-off skip).
+// Last mask, view and refine actually drawn to the canvas, used to skip a repeat composite when Motion is off.
 let lastPresentedMaskId = -1;
 let lastDrawnRefine = null;
 let lastDrawnView = null;
@@ -81,7 +81,7 @@ function audit(runner) {
   return nodes.filter(node => gpu(node.op_name)).length;
 }
 
-// Pack RGBA mask → R8 on the tract device before CPU readback (P1a / R8).
+// Pack the RGBA mask to r8unorm on the tract device before CPU readback.
 const MASK_PACK_WGSL = `
 @vertex fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
   var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
@@ -102,7 +102,7 @@ const MASK_PACK_WGSL = `
 class MaskRelay {
   constructor(source, target, width, height) {
     Object.assign(this, {source, target, width, height, busy: false});
-    // R8 readback: one byte per texel; WebGPU requires bytesPerRow multiple of 256.
+    // r8unorm readback: one byte per texel; WebGPU requires bytesPerRow multiple of 256.
     this.bytesPerRow = Math.ceil(width / 256) * 256;
     this.staging = tractDevice.createBuffer({size: this.bytesPerRow * height, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
     this.packed = tractDevice.createTexture({
@@ -122,7 +122,7 @@ class MaskRelay {
     });
   }
 
-  // Run tract on the latest frame; resolves once the packed R8 mask is copied.
+  // Run tract on the latest frame; resolves once the packed r8unorm mask is copied.
   async infer() {
     this.busy = true;
     try {
@@ -352,7 +352,7 @@ async function command(type, payload) {
     } finally { bitmap.close(); }
     const hold = canHold && payload.hold;
     shown = {refine: payload.refine, view: payload.view, motion, hold};
-    // P11: with Motion off, skip redrawing an identical held picture; uploadFrame + infer still run.
+    // With Motion off, skip redrawing an identical held picture; uploadFrame and infer still run.
     if (canSkipRepeatComposite({refine: payload.refine, view: payload.view})) {
       return {gpuFrames, inferring: mask.busy, warped: false, held: true, synced: false, skippedRepeat: true};
     }
