@@ -2,9 +2,19 @@ use std::fmt::{Debug, Display};
 use tract_data::internal::*;
 
 use super::{EagerPackedInput, MMMInputFormat, MMMInputValue};
+use crate::frame::block_quant::PackedBlockQuantFormat;
 use crate::pack::PackedFormat;
 
 type Kernel = unsafe fn(input: *const u8, output: *mut u8, k: usize);
+
+/// How a [`PanelExtractor`] turns one packed panel into the kernel's panel.
+#[derive(Hash, Clone, Copy)]
+pub enum PanelExtractKernel {
+    /// A dedicated routine reading one source panel and writing one `to` panel.
+    Native(Kernel),
+    /// The `from` block-quant format's own portable dequantization into `to`.
+    BlockQuant,
+}
 
 #[allow(clippy::derived_hash_with_manual_eq)]
 #[derive(Hash, Clone)]
@@ -12,7 +22,7 @@ pub struct PanelExtractor {
     pub name: String,
     pub from: Box<dyn MMMInputFormat>,
     pub to: PackedFormat,
-    pub kernel: Kernel,
+    pub kernel: PanelExtractKernel,
     /// False when this build did not compile the extractor's body, its arch not being the one
     /// it was written for. The struct still exists, so it stays enumerable, but it is never
     /// runnable here and calling it bails.
@@ -45,6 +55,32 @@ impl PanelExtractor {
     pub fn runnable(&self) -> bool {
         self.built && self.isa.satisfied_by(crate::isa::native())
     }
+
+    /// Writes panel `panel` of `data`, packed in `from`, into `scratch` as one `to` panel.
+    ///
+    /// # Safety
+    ///
+    /// `scratch` must be valid for writes of one `to` panel of `data.k()` values.
+    pub unsafe fn extract(
+        &self,
+        data: &EagerPackedInput,
+        panel: usize,
+        scratch: *mut u8,
+    ) -> TractResult<()> {
+        match self.kernel {
+            PanelExtractKernel::Native(kernel) => unsafe {
+                kernel(data.packed.as_ptr().add(data.panel_bytes * panel), scratch, data.k());
+            },
+            PanelExtractKernel::BlockQuant => {
+                let from = self
+                    .from
+                    .downcast_ref::<PackedBlockQuantFormat>()
+                    .context("block-quant extractor from a non block-quant format")?;
+                unsafe { from.bq.extract_packed_panel(data, &self.to, panel, scratch)? };
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Hash, PartialEq, Eq)]
@@ -59,10 +95,7 @@ impl MMMInputValue for PanelExtractInput {
     }
     fn panel_bytes(&self, i: usize, buffer: Option<*mut u8>) -> TractResult<*const u8> {
         let scratch = buffer.unwrap();
-        unsafe {
-            let source = self.data.packed.as_ptr().add(self.data.panel_bytes * i);
-            (self.format.kernel)(source, scratch, self.data.k());
-        }
+        unsafe { self.format.extract(&self.data, i, scratch)? };
         Ok(scratch)
     }
     fn mn(&self) -> usize {
@@ -125,7 +158,7 @@ macro_rules! panel_extractor {
                         name: stringify!($id).to_string(),
                         from,
                         to,
-                        kernel: $func,
+                        kernel: $crate::mmm::PanelExtractKernel::Native($func),
                         built: cfg!($built),
                         isa: $crate::isa::IsaReq::ANY
                             $(.needing(&[$($crate::isa::Isa::$isa),+]))?,
@@ -231,11 +264,7 @@ pub mod test {
 
             let mut tested_panel = Tensor::zero_dt(to.dt, &[k, from.r])?;
             unsafe {
-                (extractor.kernel)(
-                    orig_panel.as_ptr(),
-                    tested_panel.as_bytes_mut().as_mut_ptr(),
-                    k,
-                );
+                extractor.extract(packed_orig, panel, tested_panel.as_bytes_mut().as_mut_ptr())?;
             }
             compare_panels(&tested_panel, &reference_panel, from.r, k);
         }
@@ -289,9 +318,11 @@ pub mod test {
                     reference_panel.as_bytes_mut().as_mut_ptr(),
                 )?;
 
-                let source =
-                    packed_block_quant.packed.as_ptr().add(packed_block_quant.panel_bytes * panel);
-                (extractor.kernel)(source, tested_panel.as_bytes_mut().as_mut_ptr(), k);
+                extractor.extract(
+                    &packed_block_quant,
+                    panel,
+                    tested_panel.as_bytes_mut().as_mut_ptr(),
+                )?;
             }
             compare_panels(&tested_panel, &reference_panel, from.r, k);
         }
