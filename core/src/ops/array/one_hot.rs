@@ -20,6 +20,14 @@ impl Op for OneHot {
 
 impl TypedOp for OneHot {
     fn output_facts(&self, inputs: &[&TypedFact]) -> TractResult<TVec<TypedFact>> {
+        ensure!(
+            self.on.datum_type() == self.off.datum_type()
+                && self.on.rank() == 0
+                && self.off.rank() == 0,
+            "OneHot expects on and off to be scalars of one datum type, got {:?} and {:?}",
+            self.on,
+            self.off
+        );
         let mut shape = inputs[0].shape.to_tvec();
         shape.insert(self.axis, self.dim.to_dim());
         Ok(tvec!(self.off.datum_type().fact(&*shape)))
