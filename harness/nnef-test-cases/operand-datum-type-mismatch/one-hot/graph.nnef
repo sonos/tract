@@ -1,0 +1,9 @@
+version 1.0;
+
+extension tract_registry tract_core;
+
+graph one_hot(x) -> (y)
+{
+    x = external<integer>(shape = [1]);
+    y = tract_core_one_hot(x, axis = 1, dim = 2, value_off = "a", value_on = 1.0);
+}
