@@ -1,0 +1,48 @@
+version 1.0;
+
+extension tract_registry tract_core;
+extension tract_symbol S;
+extension tract_assert S >= 1;
+
+fragment within_bound_index(
+    index: tensor<scalar>,
+    input_axis_size: tensor<scalar>
+) -> ( bounded_index: tensor<scalar> )
+{
+    cond = ge(index, 0);
+    offset = select(cond, 0, input_axis_size);
+    bounded_index = tract_core_cast(min(max(0, offset + index), input_axis_size), to="tdim");
+}
+
+fragment dyn_slice(
+    input: tensor<scalar>,
+    axis: tensor<scalar>,
+    begin: tensor<scalar>,
+    end: tensor<scalar>,
+    stride: tensor<scalar>
+) -> ( output: tensor<scalar> )
+{
+    input_shape = tract_core_shape_of(input);
+    input_dim = slice(input_shape, axes=[0], begin=[axis], end=[axis + 1], stride=[1]);
+    input_axis_size = squeeze(input_dim, axes=[0]);
+    output = slice(
+        input,
+        axes = [axis],
+        begin=[within_bound_index(begin, input_axis_size)],
+        end = [within_bound_index(end, input_axis_size)],
+        stride = [stride]
+    );
+}
+
+graph dyn_slice_scalar_bounds(x, pe, w) -> (output)
+{
+    x = external<scalar>(shape = [1, S, 4]);
+    pe = external<scalar>(shape = [1, 32, 4]);
+    w = external<scalar>(shape = [1, 4, 4]);
+    x_shape = tract_core_shape_of(x);
+    x_len = squeeze(slice(x_shape, axes = [0], begin = [1], end = [2], stride = [1]), axes = [0]);
+    begin = sub(16, x_len);
+    end = sub(add(16, x_len), 1);
+    emb = dyn_slice(pe, axis = 1, begin = begin, stride = 1, end = end);
+    output = linear(emb, w, 0.0);
+}
