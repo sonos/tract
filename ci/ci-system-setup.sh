@@ -113,21 +113,23 @@ else
     mkdir -p $MODELS
 fi
 
-if [ -z "$TRACT_RUN" ]
-then
-    TRACT_RUN="cargo run -p tract-cli $CARGO_EXTRA --profile opt-no-lto --no-default-features --features transformers,pulse,metal --"
-    export TRACT_RUN
-fi
-
 TRACT_RUNTIMES="-O"
 if [ "$(uname)" = "Darwin" ] && (system_profiler SPDisplaysDataType | grep -i "Metal")
 then 
     TRACT_RUNTIMES="$TRACT_RUNTIMES --metal"
 fi
 
+TRACT_CLI_FEATURES_DEFAULT=transformers,pulse,metal
 if which nvidia-smi
 then
     TRACT_RUNTIMES="$TRACT_RUNTIMES --cuda"
+    TRACT_CLI_FEATURES_DEFAULT=$TRACT_CLI_FEATURES_DEFAULT,cuda-13000
+fi
+
+if [ -z "$TRACT_RUN" ]
+then
+    TRACT_RUN="cargo run -p tract-cli $CARGO_EXTRA --profile opt-no-lto --no-default-features --features $TRACT_CLI_FEATURES_DEFAULT --"
+    export TRACT_RUN
 fi
 
 # Only over the NVIDIA Vulkan driver: elsewhere wgpu would settle for a CPU implementation.
