@@ -27,6 +27,7 @@ mod value;
 pub use ggml_k::{Q4_K, Q4KF, Q5_K, Q5KF, Q6_K, Q6KF};
 pub use helpers::{CrumbReader, CrumbWriter, NibbleReader, NibbleWriter};
 pub use iq2_s::{IQ2_S, IQ2SF};
+pub use opaque::{ggml_extractors, ggml_formats};
 pub use q4_0::Q4_0;
 pub use q8_0::{Q8_0, Q8_0F};
 pub use q8_1::Q8_1;
