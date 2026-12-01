@@ -500,14 +500,20 @@ impl Conv {
         // For grouped convs, k offsets cover one group's input slice (ci_per_group channels);
         // each group reads from a different base offset (group_stride_bytes apart).
         let ci_per_group = self.input_channels() / self.group;
-        let k_byte_offsets: Vec<isize> = (0..ci_per_group)
-            .flat_map(|ici| {
-                geo.patch
-                    .standard_layout_data_field
-                    .iter()
-                    .map(move |x| (x + (ici * c_stride) as isize) * size_of_b)
-            })
-            .collect();
+        let field = &geo.patch.standard_layout_data_field;
+        let tap_major = *c_stride == 1 && !model.outlet_fact(kernel)?.is_exotic();
+        let k_byte_offsets: Vec<isize> = if tap_major {
+            field
+                .iter()
+                .flat_map(|x| (0..ci_per_group).map(move |ici| (x + ici as isize) * size_of_b))
+                .collect()
+        } else {
+            (0..ci_per_group)
+                .flat_map(|ici| {
+                    field.iter().map(move |x| (x + (ici * c_stride) as isize) * size_of_b)
+                })
+                .collect()
+        };
         let group_stride_bytes = (ci_per_group * c_stride) as isize * size_of_b;
         let (mmm_output_shape, c_axis, h_axis) = self.mmm_output_shape(&geo.output_shape)?;
         let packer = mmm.packings()[packing]
@@ -537,6 +543,7 @@ impl Conv {
             taps,
             axis_tap_masks,
             axis_interior,
+            channels_per_tap: tap_major.then_some(ci_per_group),
         };
         let x = model.wire_node(
             format!("{name}.lazyIm2col"),
@@ -544,7 +551,20 @@ impl Conv {
             &[x],
         )?[0];
 
-        let kernel = self.wire_kernel_as_g_o_ihw(model, name, kernel)?[0];
+        let mut kernel = self.wire_kernel_as_g_o_ihw(model, name, kernel)?[0];
+        if tap_major {
+            let (i, hw) = (ci_per_group.to_dim(), taps.to_dim());
+            for (ix, op) in [
+                AxisOp::Reshape(2, tvec!(i.clone() * &hw), tvec!(i.clone(), hw.clone())),
+                AxisOp::Move(2, 3),
+                AxisOp::Reshape(2, tvec!(hw.clone(), i.clone()), tvec!(hw * i)),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                kernel = model.wire_node(format!("{name}.prep_kernel.hwi.{ix}"), op, &[kernel])?[0];
+            }
+        }
         let wire = self.wire_mm_weights_bias(
             model,
             name,
@@ -1712,6 +1732,24 @@ mod test {
     #[allow(clippy::too_many_arguments)]
     fn check_padded_lazy(
         unpadded: bool,
+        ic_hw: (usize, usize, usize),
+        oc: usize,
+        kernel_hw: (usize, usize),
+        padding: crate::ops::cnn::PaddingSpec,
+        stride: usize,
+        dilation: usize,
+        group: usize,
+    ) -> TractResult<()> {
+        check_lazy(NCHW, false, unpadded, ic_hw, oc, kernel_hw, padding, stride, dilation, group)
+    }
+
+    /// A lazy im2col conv on `fmt` data matches a scalar reference; `unpadded` asserts it reads
+    /// the input without a Pad.
+    #[allow(clippy::too_many_arguments)]
+    fn check_lazy(
+        fmt: DataFormat,
+        half: bool,
+        unpadded: bool,
         (ic, h, w): (usize, usize, usize),
         oc: usize,
         (kh, kw): (usize, usize),
@@ -1724,9 +1762,11 @@ mod test {
         let kernel = filled(&[oc, ic / group, kh, kw], |i| ((i * 5 % 13) as f32 - 6.0) * 0.1);
         let spatial = Some(tvec![stride, stride]);
         let dils = Some(tvec![dilation, dilation]);
+        let fed =
+            if fmt == NHWC { input.clone().permute_axes(&[0, 2, 3, 1])? } else { input.clone() };
         let (model, got) = run_lazy(
-            NCHW,
-            &input,
+            fmt,
+            &fed,
             &kernel,
             padding.clone(),
             spatial.clone(),
@@ -1735,6 +1775,7 @@ mod test {
             ic,
             oc,
             tvec![kh, kw],
+            half,
         )?;
         assert!(
             model.nodes().iter().any(|n| n.op_is::<LazyIm2Col>()),
@@ -1780,7 +1821,45 @@ mod test {
             }
         }
         let want = Tensor::from_shape(&[1, oc, oh, ow], &want)?;
-        got.close_enough(&want, Approximation::Approximate)
+        let got = if fmt == NHWC { got.permute_axes(&[0, 3, 1, 2])? } else { got };
+        got.close_enough(
+            &want,
+            if half { Approximation::VeryApproximate } else { Approximation::Approximate },
+        )
+    }
+
+    /// Channel-last lazy im2col runs its rows tap-major: runs of eight channels go through the
+    /// transposed gather, channel tails and border panels through the others.
+    #[test]
+    fn channel_last_lazy_im2col_matches_reference() -> TractResult<()> {
+        use crate::ops::cnn::PaddingSpec::*;
+        let pad1 = || Explicit(tvec![1, 1], tvec![1, 1]);
+        for (unpadded, ic_hw, oc, k, padding, stride, dilation, group) in [
+            (true, (16, 24, 256), 16, (3, 3), pad1(), 1, 1, 1),
+            (true, (32, 24, 513), 8, (3, 3), pad1(), 2, 1, 1),
+            (true, (12, 24, 256), 5, (3, 3), SameUpper, 1, 1, 1),
+            (true, (24, 20, 257), 6, (3, 3), pad1(), 1, 2, 1),
+            (true, (16, 24, 256), 8, (3, 3), pad1(), 1, 1, 2),
+            (false, (3, 20, 20), 16, (3, 3), pad1(), 2, 1, 1),
+            (false, (8, 15, 17), 6, (5, 3), Valid, 2, 1, 1),
+            (false, (40, 9, 9), 7, (3, 3), SameUpper, 1, 1, 1),
+        ] {
+            for half in [false, true] {
+                check_lazy(
+                    NHWC,
+                    half,
+                    unpadded,
+                    ic_hw,
+                    oc,
+                    k.clone(),
+                    padding.clone(),
+                    stride,
+                    dilation,
+                    group,
+                )?;
+            }
+        }
+        Ok(())
     }
 
     #[test]
@@ -1814,6 +1893,7 @@ mod test {
         ic: usize,
         oc: usize,
         kernel_shape: TVec<usize>,
+        half: bool,
     ) -> TractResult<(TypedModel, Tensor)> {
         let mut model = TypedModel::default();
         let wire = tvec!(model.add_source("input", f32::fact(input.shape().to_vec()))?);
@@ -1835,9 +1915,13 @@ mod test {
         };
         let wire = model.wire_node("conv", op, &[wire[0], k, bias])?;
         model.select_output_outlets(&wire)?;
+        if half {
+            crate::transform::get_transform("f32_to_f16")?.unwrap().transform(&mut model)?;
+        }
         let model = model.into_optimized()?;
-        let out = model.clone().into_runnable()?.run(tvec!(input.clone().into_tvalue()))?;
-        Ok((model, (*out[0]).clone()))
+        let input = if half { input.cast_to::<f16>()?.into_owned() } else { input.clone() };
+        let out = model.clone().into_runnable()?.run(tvec!(input.into_tvalue()))?;
+        Ok((model, out[0].cast_to::<f32>()?.into_owned()))
     }
 
     /// 1x1 NCHW is an einsum. When the SME 32x32 kernel runs it, the activation
@@ -1874,7 +1958,7 @@ mod test {
         let input = filled(&[1, ic, h, w], |i| (i % 7) as f32 + 1.0);
         let kernel = filled(&[oc, ic, 1, 1], |i| (i % 5) as f32 - 2.0);
         let (model, out) =
-            run_lazy(NCHW, &input, &kernel, Valid, None, None, 1, ic, oc, tvec![1, 1])?;
+            run_lazy(NCHW, &input, &kernel, Valid, None, None, 1, ic, oc, tvec![1, 1], false)?;
         let uses_sme = model.nodes().iter().any(|n| {
             n.op_as::<OptMatMul>()
                 .is_some_and(|op| op.mmm.iter().any(|m| m.name() == "sme_mmm_f32_32x32"))

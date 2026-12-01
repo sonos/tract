@@ -950,6 +950,52 @@ unsafe fn transpose_4x4<T: Copy>(src: *const T, src_stride: isize, dst: *mut T, 
     }
 }
 
+/// Gathers eight contiguous 16-bit values from each of the eight `rows` and writes them
+/// transposed to `dst`: `dst[8 * c + j] = rows[j][c]`. On aarch64 that is eight loads, an
+/// 8x8 transpose in three rounds of `trn`, and eight stores.
+///
+/// # Safety
+/// Each row must be readable for eight `u16`, and `dst` writable for 64.
+#[inline]
+pub unsafe fn transpose_rows_8x8_16(rows: &[*const u16; 8], dst: *mut u16) {
+    unsafe {
+        #[cfg(target_arch = "aarch64")]
+        {
+            transpose_rows_8x8_neon_16(rows, dst);
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        for (j, row) in rows.iter().enumerate() {
+            for c in 0..8 {
+                *dst.add(8 * c + j) = row.add(c).read_unaligned();
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon")]
+unsafe fn transpose_rows_8x8_neon_16(rows: &[*const u16; 8], dst: *mut u16) {
+    use std::arch::aarch64::*;
+    unsafe {
+        let r: [uint16x8_t; 8] = std::array::from_fn(|j| vld1q_u16(rows[j]));
+        let t: [uint32x4_t; 8] = std::array::from_fn(|i| {
+            let (a, b) = (r[i / 2 * 2], r[i / 2 * 2 + 1]);
+            vreinterpretq_u32_u16(if i % 2 == 0 { vtrn1q_u16(a, b) } else { vtrn2q_u16(a, b) })
+        });
+        // u[q] pairs t rows two apart: lanes of q hold rows 0-3 (q < 4) or 4-7 (q >= 4).
+        let u: [uint64x2_t; 8] = std::array::from_fn(|q| {
+            let base = q / 4 * 4 + q % 2;
+            let (a, b) = (t[base], t[base + 2]);
+            vreinterpretq_u64_u32(if q % 4 < 2 { vtrn1q_u32(a, b) } else { vtrn2q_u32(a, b) })
+        });
+        for c in 0..8 {
+            let (lo, hi) = (u[c % 4], u[c % 4 + 4]);
+            let row = if c < 4 { vtrn1q_u64(lo, hi) } else { vtrn2q_u64(lo, hi) };
+            vst1q_u16(dst.add(8 * c), vreinterpretq_u16_u64(row));
+        }
+    }
+}
+
 /// 4x4 transpose of 32-bit lanes: four `ld1`, eight `trn`, four `st1`.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
@@ -1353,6 +1399,20 @@ mod test {
     use tract_data::internal::tract_ndarray::Zip;
     use tract_data::internal::*;
     use tract_ndarray::prelude::*;
+
+    #[test]
+    fn transpose_rows_8x8_16_matches_reference() {
+        let data: Vec<u16> = (0..8 * 13).map(|i| i as u16 * 7 + 1).collect();
+        // rows at uneven offsets, so loads are unaligned
+        let rows: [*const u16; 8] = std::array::from_fn(|j| data[j * 13 + j % 3..].as_ptr());
+        let mut got = [0u16; 64];
+        unsafe { super::transpose_rows_8x8_16(&rows, got.as_mut_ptr()) };
+        for c in 0..8 {
+            for j in 0..8 {
+                assert_eq!(got[8 * c + j], data[j * 13 + j % 3 + c], "channel {c} row {j}");
+            }
+        }
+    }
 
     #[derive(Debug)]
     struct PackProblem {
