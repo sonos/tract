@@ -287,6 +287,23 @@ impl CausalLlmState {
         Ok(())
     }
 
+    /// Run all of `seq` but its last token through the model now, so the next
+    /// [`Self::generate_next_token`] only processes what is appended after it
+    /// (a fixed prompt prefix, ahead of the request that extends it).
+    pub fn prefill(&mut self) -> anyhow::Result<()> {
+        let end = self.seq.len().saturating_sub(1);
+        if end <= self.processed_tokens {
+            return Ok(());
+        }
+        let tokens: Vec<u32> = self.seq[self.processed_tokens..end].to_vec();
+        let chunk_size = self.config.prompt_chunk_size.unwrap_or(usize::MAX);
+        for chunk in tokens.chunks(chunk_size) {
+            self.forward(chunk)?;
+        }
+        self.processed_tokens = end;
+        Ok(())
+    }
+
     pub fn generate_next_token(&mut self) -> anyhow::Result<()> {
         let tokens: Vec<u32> = self.seq[self.processed_tokens..].to_vec();
         ensure!(!tokens.is_empty());
