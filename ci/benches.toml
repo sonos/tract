@@ -93,7 +93,7 @@ name = "mobilenet_v2_1"
 variant = "pass"
 model = "mobilenet_v2_1.4_224_frozen.pb"
 args = "-i 1,224,224,3,f32"
-runtimes = ["cpu", "wgpu"]
+runtimes = ["cpu", "metal", "cuda", "wgpu"]
 threads = [0]
 
 [[bench]]
@@ -295,7 +295,7 @@ name = "ppocrv6_tiny_det"
 variant = "640px"
 model = "ocr/ppocrv6/tiny_det.onnx"
 args = "--onnx-ignore-value-info --onnx-ignore-output-shapes -i 1,3,640,640,f32"
-runtimes = ["cpu", "wgpu"]
+runtimes = ["cpu", "metal", "cuda", "wgpu"]
 threads = [0]
 
 [[bench]]
@@ -304,7 +304,7 @@ name = "ppocrv6_tiny_rec"
 variant = "320px"
 model = "ocr/ppocrv6/tiny_rec.onnx"
 args = "--onnx-ignore-value-info --onnx-ignore-output-shapes --set DynamicDimension.0=1 --set DynamicDimension.1=320"
-runtimes = ["cpu", "wgpu"]
+runtimes = ["cpu", "metal", "cuda", "wgpu"]
 
 # --- LLM + transformer benches (per available runtime) ---
 
