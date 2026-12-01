@@ -71,25 +71,20 @@ impl TypedOp for DynSlice {
             .with_extra_input(2)
     }
 
+    /// The change goes to the sliced input and the output only: begin and end are scalars.
     fn change_axes(
         &self,
-        model: &TypedModel,
-        node: &TypedNode,
+        _model: &TypedModel,
+        _node: &TypedNode,
         io: InOut,
         change: &AxisOp,
     ) -> TractResult<Option<AxisChangeConsequence>> {
         rule_if!(io != InOut::In(1) && io != InOut::In(2));
         rule_if_some!(axis = change.transform_axis(self.axis));
-        if axis != self.axis {
-            Ok(Some(AxisChangeConsequence::new(
-                model,
-                node,
-                Some(Box::new(DynSlice { axis, ..self.clone() }) as _),
-                change,
-            )))
-        } else {
-            Ok(Some(AxisChangeConsequence::new(model, node, None, change)))
-        }
+        let op = (axis != self.axis).then(|| DynSlice { axis, ..self.clone() });
+        Ok(Some(
+            AxisChangeConsequence::default().maybe_op(op).wire_in(0, change).wire_out(0, change),
+        ))
     }
 
     fn declutter(
