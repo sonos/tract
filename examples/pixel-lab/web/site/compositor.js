@@ -277,8 +277,8 @@ export class Compositor {
     this.textureSerial=new WeakMap();
     this.nextTextureSerial=1;
     this.params=device.createBuffer({size:64,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
-    this.lastParamsBytes = null; // P6: skip writeBuffer when unchanged
-    this.blurViewCache = new WeakMap(); // P6: reuse texture views
+    this.lastParamsBytes = null; // Skip writeBuffer when the 64 bytes are unchanged.
+    this.blurViewCache = new WeakMap(); // Reuse blur and downsample texture views.
     this.outputView = null;
     this.outputTex = null;
     this.harmonize=false;
