@@ -174,11 +174,13 @@ impl EvalOp for LazyIm2Col {
         let tensor = args_1!(inputs);
         let dt = tensor.datum_type();
         let mut values: TVec<Box<dyn MMMInputValue>> = TVec::with_capacity(self.group);
+        let k_max = self.params.k_byte_offsets.iter().copied().max().unwrap_or(0);
         for g in 0..self.group {
             let group_offset_bytes = g as isize * self.group_stride_bytes;
             values.push(Box::new(LazyIm2colInput {
                 tensor: tensor.clone(),
                 im2col: self.params.clone(),
+                k_max,
                 group_offset_bytes,
             }));
         }
@@ -204,6 +206,8 @@ impl TypedOp for LazyIm2Col {
 struct LazyIm2colInput {
     tensor: TValue,
     im2col: Arc<LazyIm2colParams>,
+    /// The largest of `im2col.k_byte_offsets`.
+    k_max: isize,
     /// Per-group base byte offset added to every gather. For group g this is
     /// `g * ci_per_group * c_stride * size_of(input)`. Zero for ungrouped convs.
     group_offset_bytes: isize,
@@ -227,8 +231,20 @@ unsafe impl Sync for LazyIm2colInput {}
 impl LazyIm2colInput {
     /// Whether the points of `n_range` are read from consecutive elements of the input.
     fn is_run<T>(&self, n_range: &Range<isize>) -> bool {
+        self.run_step(n_range) == Some(size_of::<T>() as isize)
+    }
+
+    /// The byte step between the points of `n_range`, when it is the same all along.
+    fn run_step(&self, n_range: &Range<isize>) -> Option<isize> {
         let offsets = &self.im2col.n_byte_offsets[n_range.start as usize..n_range.end as usize];
-        offsets.windows(2).all(|pair| pair[1] - pair[0] == size_of::<T>() as isize)
+        let step = offsets.get(1)? - offsets[0];
+        offsets.windows(2).all(|pair| pair[1] - pair[0] == step).then_some(step)
+    }
+
+    /// Whether `len` bytes read from point `n` at the farthest row stay inside the input.
+    fn fits(&self, n: isize, len: usize) -> bool {
+        let start = self.group_offset_bytes + self.im2col.n_byte_offsets[n as usize] + self.k_max;
+        start >= 0 && start as usize + len <= self.tensor.len() * self.tensor.datum_type().size_of()
     }
 
     /// The gather of `R` consecutive elements, one vector load per row.
@@ -245,6 +261,28 @@ impl LazyIm2colInput {
             for k_offset in &self.im2col.k_byte_offsets[k_range] {
                 let row = ptr.wrapping_offset(*k_offset) as *const [T; R];
                 writer.write_slice(&row.read_unaligned());
+            }
+        }
+    }
+
+    /// The gather of 8 points of 16-bit values two elements apart: each row is the even half
+    /// of 16 consecutive elements. The caller checks the last, odd element of the farthest row
+    /// stays inside the input.
+    fn input_run_2_x16<T: Datum + Copy>(
+        &self,
+        writer: &mut impl PackingWriter<T>,
+        k_range: Range<isize>,
+        n: isize,
+    ) {
+        unsafe {
+            let ptr = self.tensor.as_ptr_unchecked::<u8>().offset(self.group_offset_bytes);
+            let ptr = ptr.wrapping_offset(self.im2col.n_byte_offsets[n as usize]);
+            let k_range = k_range.start as usize..k_range.end as usize;
+            for k_offset in &self.im2col.k_byte_offsets[k_range] {
+                let row = tract_linalg::pack::even_8_of_16_x16(
+                    ptr.wrapping_offset(*k_offset) as *const u16
+                );
+                writer.write_slice(&*(row.as_ptr() as *const [T; 8]));
             }
         }
     }
@@ -390,6 +428,13 @@ impl LazyIm2colInput {
             if point_tap_masks(&self.im2col.axis_tap_masks, self.im2col.taps, points, masks) {
                 return self.input_checked(writer, k_range, n_range, masks);
             }
+        }
+        if size_of::<T>() == 2
+            && n_range.len() == 8
+            && self.run_step(&n_range) == Some(4)
+            && self.fits(n_range.start, 32)
+        {
+            return self.input_run_2_x16(writer, k_range, n_range.start);
         }
         if self.is_run::<T>(&n_range) {
             match n_range.len() {

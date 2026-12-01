@@ -1711,6 +1711,7 @@ mod test {
     /// which holds for maps wide enough that border panels stay rare at any panel width.
     #[allow(clippy::too_many_arguments)]
     fn check_padded_lazy(
+        half: bool,
         unpadded: bool,
         (ic, h, w): (usize, usize, usize),
         oc: usize,
@@ -1735,6 +1736,7 @@ mod test {
             ic,
             oc,
             tvec![kh, kw],
+            half,
         )?;
         assert!(
             model.nodes().iter().any(|n| n.op_is::<LazyIm2Col>()),
@@ -1780,7 +1782,10 @@ mod test {
             }
         }
         let want = Tensor::from_shape(&[1, oc, oh, ow], &want)?;
-        got.close_enough(&want, Approximation::Approximate)
+        got.close_enough(
+            &want,
+            if half { Approximation::VeryApproximate } else { Approximation::Approximate },
+        )
     }
 
     #[test]
@@ -1789,17 +1794,19 @@ mod test {
         // Eight or more input channels keep the 3x3 cases off the direct spatial path.
         let pad1 = || Explicit(tvec![1, 1], tvec![1, 1]);
         let asym = || Explicit(tvec![2, 0], tvec![0, 1]);
-        check_padded_lazy(true, (8, 24, 256), 5, (3, 3), SameUpper, 1, 1, 1)?;
-        check_padded_lazy(true, (8, 24, 256), 4, (3, 3), pad1(), 2, 1, 1)?;
-        check_padded_lazy(true, (8, 33, 513), 4, (3, 3), pad1(), 2, 1, 1)?;
-        check_padded_lazy(true, (3, 64, 256), 3, (5, 5), SameUpper, 1, 2, 1)?;
-        check_padded_lazy(true, (4, 24, 256), 6, (3, 3), pad1(), 1, 1, 2)?;
-        check_padded_lazy(true, (8, 24, 256), 4, (3, 3), asym(), 1, 1, 1)?;
-        check_padded_lazy(true, (2, 64, 256), 3, (7, 7), SameUpper, 1, 1, 1)?;
-        check_padded_lazy(false, (5, 20, 20), 7, (3, 3), SameUpper, 1, 1, 1)?;
-        check_padded_lazy(false, (4, 15, 17), 6, (3, 3), pad1(), 2, 1, 1)?;
-        check_padded_lazy(false, (4, 12, 9), 6, (3, 3), pad1(), 1, 1, 2)?;
-        check_padded_lazy(false, (2, 20, 20), 3, (9, 9), SameUpper, 1, 1, 1)?;
+        for half in [false, true] {
+            check_padded_lazy(half, true, (8, 24, 256), 5, (3, 3), SameUpper, 1, 1, 1)?;
+            check_padded_lazy(half, true, (8, 24, 256), 4, (3, 3), pad1(), 2, 1, 1)?;
+            check_padded_lazy(half, true, (8, 33, 513), 4, (3, 3), pad1(), 2, 1, 1)?;
+            check_padded_lazy(half, true, (3, 64, 256), 3, (5, 5), SameUpper, 1, 2, 1)?;
+            check_padded_lazy(half, true, (4, 24, 256), 6, (3, 3), pad1(), 1, 1, 2)?;
+            check_padded_lazy(half, true, (8, 24, 256), 4, (3, 3), asym(), 1, 1, 1)?;
+            check_padded_lazy(half, true, (2, 64, 256), 3, (7, 7), SameUpper, 1, 1, 1)?;
+            check_padded_lazy(half, false, (5, 20, 20), 7, (3, 3), SameUpper, 1, 1, 1)?;
+            check_padded_lazy(half, false, (4, 15, 17), 6, (3, 3), pad1(), 2, 1, 1)?;
+            check_padded_lazy(half, false, (4, 12, 9), 6, (3, 3), pad1(), 1, 1, 2)?;
+            check_padded_lazy(half, false, (2, 20, 20), 3, (9, 9), SameUpper, 1, 1, 1)?;
+        }
         Ok(())
     }
 
@@ -1814,6 +1821,7 @@ mod test {
         ic: usize,
         oc: usize,
         kernel_shape: TVec<usize>,
+        half: bool,
     ) -> TractResult<(TypedModel, Tensor)> {
         let mut model = TypedModel::default();
         let wire = tvec!(model.add_source("input", f32::fact(input.shape().to_vec()))?);
@@ -1835,9 +1843,13 @@ mod test {
         };
         let wire = model.wire_node("conv", op, &[wire[0], k, bias])?;
         model.select_output_outlets(&wire)?;
+        if half {
+            crate::transform::get_transform("f32_to_f16")?.unwrap().transform(&mut model)?;
+        }
         let model = model.into_optimized()?;
-        let out = model.clone().into_runnable()?.run(tvec!(input.clone().into_tvalue()))?;
-        Ok((model, (*out[0]).clone()))
+        let input = if half { input.cast_to::<f16>()?.into_owned() } else { input.clone() };
+        let out = model.clone().into_runnable()?.run(tvec!(input.into_tvalue()))?;
+        Ok((model, out[0].cast_to::<f32>()?.into_owned()))
     }
 
     /// 1x1 NCHW is an einsum. When the SME 32x32 kernel runs it, the activation
@@ -1874,7 +1886,7 @@ mod test {
         let input = filled(&[1, ic, h, w], |i| (i % 7) as f32 + 1.0);
         let kernel = filled(&[oc, ic, 1, 1], |i| (i % 5) as f32 - 2.0);
         let (model, out) =
-            run_lazy(NCHW, &input, &kernel, Valid, None, None, 1, ic, oc, tvec![1, 1])?;
+            run_lazy(NCHW, &input, &kernel, Valid, None, None, 1, ic, oc, tvec![1, 1], false)?;
         let uses_sme = model.nodes().iter().any(|n| {
             n.op_as::<OptMatMul>()
                 .is_some_and(|op| op.mmm.iter().any(|m| m.name() == "sme_mmm_f32_32x32"))
