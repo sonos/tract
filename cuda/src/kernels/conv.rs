@@ -147,8 +147,9 @@ impl ConvKernel for ConvGeneric {
 }
 
 /// A 2D depthwise convolution (`group == input_channels == output_channels`) on contiguous channels-last data, NHWC or
-/// HWC, one thread per output element. Takes any padding, stride, dilation and filter format; the bias, if any, is
-/// fused.
+/// HWC. A thread computes two output pixels of a row for one channel, or for two consecutive channels with vector
+/// loads when the channel count and the data alignment allow it. Takes any padding, stride, dilation and filter
+/// format; the bias, if any, is fused.
 #[derive(Hash, Clone, Debug, PartialEq, Eq)]
 pub struct ConvDepthwiseNhwc;
 
@@ -183,11 +184,24 @@ impl ConvKernel for ConvDepthwiseNhwc {
         output: &DeviceTensor,
     ) -> TractResult<()> {
         const BLOCK: usize = 256;
+        const PIXELS_PER_THREAD: usize = 2;
+        const VEC: usize = 2;
         let input_shape = op.pool_spec.data_format.shape(input.shape())?;
         let output_shape = op.pool_spec.data_format.shape(output.shape())?;
         let dt = if input.datum_type() == DatumType::F16 { "f16" } else { "f32" };
-        let func = cuda_context()
-            .load_pipeline(crate::kernels::LibraryName::Cnn, format!("depthwise2d_nhwc_{dt}"))?;
+        let vector_bytes = VEC * input.datum_type().size_of();
+        let vec = if input_shape.c().is_multiple_of(VEC)
+            && input.buffer_offset::<usize>().is_multiple_of(vector_bytes)
+            && output.buffer_offset::<usize>().is_multiple_of(vector_bytes)
+        {
+            VEC
+        } else {
+            1
+        };
+        let func = cuda_context().load_pipeline(
+            crate::kernels::LibraryName::Cnn,
+            format!("depthwise2d_nhwc_{dt}_v{vec}_t{PIXELS_PER_THREAD}"),
+        )?;
         let null = stream.null::<u8>()?;
         let null_view = null.as_view();
         let input_view = get_cuda_view(input);
@@ -225,8 +239,10 @@ impl ConvKernel for ConvDepthwiseNhwc {
         launcher.push_i32(strides[h_axis]);
         launcher.push_i32(strides[h_axis + 1]);
 
+        let ow = output_shape.hw_dims()[1];
+        let threads = output.len() / ow * ow.div_ceil(PIXELS_PER_THREAD) / vec;
         launcher.launch(LaunchConfig {
-            grid_dim: (output.len().div_ceil(BLOCK) as u32, 1, 1),
+            grid_dim: (threads.div_ceil(BLOCK) as u32, 1, 1),
             block_dim: (BLOCK as u32, 1, 1),
             shared_mem_bytes: 0,
         })
