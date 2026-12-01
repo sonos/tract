@@ -950,6 +950,25 @@ unsafe fn transpose_4x4<T: Copy>(src: *const T, src_stride: isize, dst: *mut T, 
     }
 }
 
+/// The eight even-indexed of the sixteen 16-bit values at `src`: `[src[0], src[2], .., src[14]]`.
+/// One `ld2` on aarch64.
+///
+/// # Safety
+/// `src` must be readable for sixteen `u16`.
+#[inline]
+pub unsafe fn even_8_of_16_x16(src: *const u16) -> [u16; 8] {
+    unsafe {
+        #[cfg(target_arch = "aarch64")]
+        {
+            let mut out = [0u16; 8];
+            std::arch::aarch64::vst1q_u16(out.as_mut_ptr(), std::arch::aarch64::vld2q_u16(src).0);
+            out
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        std::array::from_fn(|i| src.add(2 * i).read_unaligned())
+    }
+}
+
 /// 4x4 transpose of 32-bit lanes: four `ld1`, eight `trn`, four `st1`.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
@@ -1353,6 +1372,17 @@ mod test {
     use tract_data::internal::tract_ndarray::Zip;
     use tract_data::internal::*;
     use tract_ndarray::prelude::*;
+
+    #[test]
+    fn even_8_of_16_x16_matches_reference() {
+        let data: Vec<u16> = (0..17).map(|i| i as u16 * 3 + 1).collect();
+        // from an odd offset too, so the load is unaligned
+        for start in [0, 1] {
+            let got = unsafe { super::even_8_of_16_x16(data[start..].as_ptr()) };
+            let want: [u16; 8] = std::array::from_fn(|i| data[start + 2 * i]);
+            assert_eq!(got, want);
+        }
+    }
 
     #[derive(Debug)]
     struct PackProblem {
