@@ -92,10 +92,13 @@ impl ModelTransform for CudaTransform {
     }
 }
 
-/// Layout costs on CUDA: the CPU constants, with the convolutions cuDNN only runs fast in NHWC pinned there.
+/// Layout costs on CUDA: the CPU constants, with the convolutions cuDNN only runs fast in NHWC pinned there, and
+/// depthwise convolutions preferring NHWC, where they run a dedicated kernel instead of cuDNN.
 const CUDA_LAYOUT_COSTS: tract_core::optim::cnn_layout::mincut::LayoutCosts =
     tract_core::optim::cnn_layout::mincut::LayoutCosts {
         nhwc_pin: Some(rewrite_rules::nhwc_conv),
+        depthwise: tract_core::optim::cnn_layout::mincut::DepthwisePreference::Nhwc,
+        depthwise_other: 4.0,
         ..tract_core::optim::cnn_layout::mincut::LayoutCosts::CPU
     };
 
