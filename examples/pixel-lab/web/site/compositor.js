@@ -242,6 +242,14 @@ function averageColour(source) {
   return [red * scale, green * scale, blue * scale];
 }
 
+function bytesEqual(a, b) {
+  const aa = a instanceof ArrayBuffer ? new Uint8Array(a) : new Uint8Array(a);
+  const bb = b instanceof ArrayBuffer ? new Uint8Array(b) : (b instanceof ArrayBuffer ? new Uint8Array(b) : new Uint8Array(b));
+  const x = aa, y = new Uint8Array(b);
+  if (x.byteLength !== y.byteLength) return false;
+  for (let i = 0; i < x.byteLength; i++) if (x[i] !== y[i]) return false;
+  return true;
+}
 export class Compositor {
   static async create(device,maskTexture,canvas) {
     const format=navigator.gpu.getPreferredCanvasFormat();
@@ -269,6 +277,10 @@ export class Compositor {
     this.textureSerial=new WeakMap();
     this.nextTextureSerial=1;
     this.params=device.createBuffer({size:64,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+    this.lastParamsBytes = null; // P6: skip writeBuffer when unchanged
+    this.blurViewCache = new WeakMap(); // P6: reuse texture views
+    this.outputView = null;
+    this.outputTex = null;
     this.harmonize=false;
     this.imageAmbient=[0.5,0.5,0.5];
     this.noFlow=device.createTexture({size:[1,1],format:'rgba8unorm',usage:GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST});
@@ -335,6 +347,8 @@ export class Compositor {
     if (!this.hold) {
       this.holdRead = null;
       this.smoothedMaskId = -1;
+      this.holdBindCache = new Map();
+      this.holdMaskView = null;
     }
   }
 
@@ -353,15 +367,23 @@ export class Compositor {
     this.holdHeight = height;
     this.holdRead = null;
     this.smoothedMaskId = -1;
+    this.holdBindCache = new Map();
+    this.holdMaskView = null;
   }
 
   drawHold(encoder, destination, previous, seed) {
     this.device.queue.writeBuffer(this.holdParams, 0, new Uint32Array([seed ? 1 : 0, 0, 0, 0]));
-    const group = this.device.createBindGroup({layout: this.holdPipeline.getBindGroupLayout(0), entries: [
-      {binding: 0, resource: this.maskTexture.createView()},
-      {binding: 1, resource: previous.createView()},
-      {binding: 2, resource: {buffer: this.holdParams}},
-    ]});
+    if (!this.holdMaskView) this.holdMaskView = this.maskTexture.createView();
+    const key = `${this.textureId(previous)}:${seed ? 1 : 0}`;
+    let group = this.holdBindCache.get(key);
+    if (!group) {
+      group = this.device.createBindGroup({layout: this.holdPipeline.getBindGroupLayout(0), entries: [
+        {binding: 0, resource: this.holdMaskView},
+        {binding: 1, resource: previous.createView()},
+        {binding: 2, resource: {buffer: this.holdParams}},
+      ]});
+      this.holdBindCache.set(key, group);
+    }
     const pass = encoder.beginRenderPass({colorAttachments: [{
       view: destination.createView(), loadOp: 'clear', storeOp: 'store',
     }]});
@@ -418,6 +440,7 @@ export class Compositor {
       const usage = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT;
       this.reduced = [0, 1].map(() => this.device.createTexture({size: [width, height], format: 'rgba8unorm', usage}));
       this.reducedCache = new WeakMap();
+      this.blurViewCache = new WeakMap();
       this.reducedScale = scale;
     }
     this.device.queue.writeBuffer(this.downWindow, 0, new Float32Array([this.width / width, this.height / height, 0, 0]));
@@ -529,24 +552,35 @@ export class Compositor {
     const replacement = this.harmonize && view !== 'mask' && (this.mode === 'colour' || this.mode === 'image');
     const ambient = this.mode === 'colour' ? this.colour : this.imageAmbient;
     new Float32Array(params,48,4).set([...ambient, replacement ? HARMONIZE_STRENGTH : 0]);
-    this.device.queue.writeBuffer(this.params,0,params);
+    const paramsBytes = new Uint8Array(params);
+    if (!this.lastParamsBytes || !bytesEqual(this.lastParamsBytes, paramsBytes)) {
+      this.device.queue.writeBuffer(this.params,0,params);
+      this.lastParamsBytes = paramsBytes.slice();
+    }
     const flow = warped ? this.motion.flowTexture : this.noFlow;
     const currentLuma = keyLuma ? this.motion.currentLuma : this.noFlow;
     const boundKey = keyLuma ?? this.noFlow;
     const boundFrame = keyFrame ?? source;
-    const pass=(attachment,pipeline,bind)=>{
-      const render=encoder.beginRenderPass({colorAttachments:[{view:attachment,loadOp:'clear',storeOp:'store',clearValue:[0,0,0,1]}]});
+    const viewOf = (tex) => {
+      let v = this.blurViewCache.get(tex);
+      if (!v) { v = tex.createView(); this.blurViewCache.set(tex, v); }
+      return v;
+    };
+    const pass=(attachmentView,pipeline,bind)=>{
+      const render=encoder.beginRenderPass({colorAttachments:[{view:attachmentView,loadOp:'clear',storeOp:'store',clearValue:[0,0,0,1]}]});
       render.setPipeline(pipeline);render.setBindGroup(0,bind);render.draw(3);render.end();
     };
     let blurTexture = this.noFlow;
     if(this.mode==='blur'&&view!=='mask') {
       const [shrunk, horizontal] = this.reduced;
-      pass(shrunk.createView(), this.downsample, this.downFrom(source));
-      pass(horizontal.createView(), this.activeBlur, this.reducedFrom(shrunk, 'h'));
-      pass(shrunk.createView(), this.activeBlur, this.reducedFrom(horizontal, 'v'));
+      pass(viewOf(shrunk), this.downsample, this.downFrom(source));
+      pass(viewOf(horizontal), this.activeBlur, this.reducedFrom(shrunk, 'h'));
+      pass(viewOf(shrunk), this.activeBlur, this.reducedFrom(horizontal, 'v'));
       blurTexture = shrunk;
     }
-    pass(this.context.getCurrentTexture().createView(),this.composite,this.compositeFrom(source, flow, currentLuma, boundKey, boundFrame, blurTexture, maskSource));
+    const outTex = this.context.getCurrentTexture();
+    if (this.outputTex !== outTex) { this.outputTex = outTex; this.outputView = outTex.createView(); }
+    pass(this.outputView,this.composite,this.compositeFrom(source, flow, currentLuma, boundKey, boundFrame, blurTexture, maskSource));
     this.device.queue.submit([encoder.finish()]);
     return {warped, held, synced, presented: presentationKey(picture)};
   }

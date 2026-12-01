@@ -25,6 +25,10 @@ let rvmSize = null;
 let shown = null;
 // The picture last counted on the output. Redrawing that same picture is not a new frame.
 let lastPresented = null;
+// P11: last mask / view / refine that were actually drawn to the canvas (Motion-off skip).
+let lastPresentedMaskId = -1;
+let lastDrawnRefine = null;
+let lastDrawnView = null;
 // Composited frames submitted and not finished yet. Past this a new frame is dropped rather than
 // queued, so latency stays bounded.
 const MAX_GPU_FRAMES = 3;
@@ -77,24 +81,67 @@ function audit(runner) {
   return nodes.filter(node => gpu(node.op_name)).length;
 }
 
+// Pack RGBA mask → R8 on the tract device before CPU readback (P1a / R8).
+const MASK_PACK_WGSL = `
+@vertex fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
+  var p = array<vec2f, 3>(vec2f(-1.0, -1.0), vec2f(3.0, -1.0), vec2f(-1.0, 3.0));
+  return vec4f(p[vi], 0.0, 1.0);
+}
+@group(0) @binding(0) var src: texture_2d<f32>;
+@fragment fn fs(@builtin(position) pos: vec4f) -> @location(0) vec4f {
+  let dims = vec2i(textureDimensions(src));
+  let coord = min(vec2i(pos.xy), dims - vec2i(1, 1));
+  let m = textureLoad(src, coord, 0).r;
+  return vec4f(m, 0.0, 0.0, 1.0);
+}
+`;
+
 // The compositor has a GPU device of its own. A device's queue runs in order, so on tract's device
 // every composite would wait behind the inference before it; here the camera is composited at its
 // own rate with the latest mask, and each finished mask is copied across, once per inference.
 class MaskRelay {
   constructor(source, target, width, height) {
     Object.assign(this, {source, target, width, height, busy: false});
-    this.bytesPerRow = Math.ceil(width * 4 / 256) * 256;
+    // R8 readback: one byte per texel; WebGPU requires bytesPerRow multiple of 256.
+    this.bytesPerRow = Math.ceil(width / 256) * 256;
     this.staging = tractDevice.createBuffer({size: this.bytesPerRow * height, usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST});
+    this.packed = tractDevice.createTexture({
+      size: [width, height], format: 'r8unorm',
+      usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC | GPUTextureUsage.TEXTURE_BINDING,
+    });
+    const module = tractDevice.createShaderModule({code: MASK_PACK_WGSL});
+    this.packPipeline = tractDevice.createRenderPipeline({
+      layout: 'auto',
+      vertex: {module, entryPoint: 'vs'},
+      fragment: {module, entryPoint: 'fs', targets: [{format: 'r8unorm'}]},
+      primitive: {topology: 'triangle-list'},
+    });
+    this.packBindGroup = tractDevice.createBindGroup({
+      layout: this.packPipeline.getBindGroupLayout(0),
+      entries: [{binding: 0, resource: source.createView()}],
+    });
   }
 
-  // Run tract on the latest frame; resolves once the mask is copied.
+  // Run tract on the latest frame; resolves once the packed R8 mask is copied.
   async infer() {
     this.busy = true;
     try {
       const started = performance.now();
       segmenter.run(modelCanvas);
-      const encoder = tractDevice.createCommandEncoder({label: 'mask readback'});
-      encoder.copyTextureToBuffer({texture: this.source}, {buffer: this.staging, bytesPerRow: this.bytesPerRow}, [this.width, this.height]);
+      const encoder = tractDevice.createCommandEncoder({label: 'mask pack+readback'});
+      const pass = encoder.beginRenderPass({
+        colorAttachments: [{
+          view: this.packed.createView(),
+          loadOp: 'clear',
+          storeOp: 'store',
+          clearValue: {r: 0, g: 0, b: 0, a: 1},
+        }],
+      });
+      pass.setPipeline(this.packPipeline);
+      pass.setBindGroup(0, this.packBindGroup);
+      pass.draw(3);
+      pass.end();
+      encoder.copyTextureToBuffer({texture: this.packed}, {buffer: this.staging, bytesPerRow: this.bytesPerRow}, [this.width, this.height]);
       tractDevice.queue.submit([encoder.finish()]);
       await tractPoll.track(this.staging.mapAsync(GPUMapMode.READ));
       device.queue.writeTexture({texture: this.target}, this.staging.getMappedRange(), {bytesPerRow: this.bytesPerRow}, [this.width, this.height]);
@@ -153,12 +200,35 @@ function showMask() {
 function present(drawn) {
   const advanced = drawn.presented !== lastPresented;
   lastPresented = drawn.presented;
+  lastPresentedMaskId = composer?.maskFrameId ?? lastPresentedMaskId;
+  lastDrawnRefine = shown?.refine ?? lastDrawnRefine;
+  lastDrawnView = shown?.view ?? lastDrawnView;
   const submitted = performance.now();
   gpuFrames++;
   compositePoll.track(device.queue.onSubmittedWorkDone()).then(() => {
     gpuFrames--;
     post({compositeMs: performance.now() - submitted, advanced, warped: drawn.warped, held: drawn.held, synced: drawn.synced});
   }, () => { gpuFrames--; });
+}
+
+// Motion off: the held mask picture is unchanged until a new mask lands (showMask draws those).
+function holdStillBlending() {
+  if (!composer?.hold) return false;
+  return composer.smoothedMaskId !== composer.maskFrameId || !composer.holdRead;
+}
+function propsOrOverlayNeedRedraw() {
+  // Head-locked props move every frame; a static overlay on an unchanged held picture does not.
+  if (composer?.props?.enabled) return true;
+  return false;
+}
+function canSkipRepeatComposite({refine, view}) {
+  if (motion) return false;
+  if (lastPresented == null || composer.maskFrameId < 0) return false;
+  if (composer.maskFrameId !== lastPresentedMaskId) return false;
+  if (holdStillBlending()) return false;
+  if (propsOrOverlayNeedRedraw()) return false;
+  if (refine !== lastDrawnRefine || view !== lastDrawnView) return false;
+  return true;
 }
 
 // Start an inference on the latest camera frame if none is running. When a mask lands and a newer
@@ -208,7 +278,7 @@ async function command(type, payload) {
       target = segmenter.mask_texture();
       mask = new SharedMask();
     } else {
-      target = device.createTexture({size: [width, height], format: 'rgba8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST});
+      target = device.createTexture({size: [width, height], format: 'r8unorm', usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST});
       mask = new MaskRelay(segmenter.mask_texture(), target, width, height);
     }
     composer = await Compositor.create(device, target, payload.canvas);
@@ -220,6 +290,8 @@ async function command(type, payload) {
     modelContext = modelCanvas.getContext('2d');
     framesSeen = inferredFrame = 0;
     lastPresented = null;
+    lastPresentedMaskId = -1;
+    lastDrawnRefine = lastDrawnView = null;
     rvmSize = m.kind === 'rvm' ? {width, height} : null;
     return {ops, ratio, f16: runsF16(m, payload.f16), cooperative: usesCooperative(tractDevice), sharedDevice: shared};
   }
@@ -280,6 +352,10 @@ async function command(type, payload) {
     } finally { bitmap.close(); }
     const hold = canHold && payload.hold;
     shown = {refine: payload.refine, view: payload.view, motion, hold};
+    // P11: with Motion off, skip redrawing an identical held picture; uploadFrame + infer still run.
+    if (canSkipRepeatComposite({refine: payload.refine, view: payload.view})) {
+      return {gpuFrames, inferring: mask.busy, warped: false, held: true, synced: false, skippedRepeat: true};
+    }
     const drawn = composer.draw(payload.refine, payload.view, {frameId: framesSeen, motion: warpNow(framesSeen), hold});
     present(drawn);
     return {gpuFrames, inferring: mask.busy, warped: drawn.warped, held: drawn.held, synced: drawn.synced};
