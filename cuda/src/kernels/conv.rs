@@ -145,3 +145,90 @@ impl ConvKernel for ConvGeneric {
         launcher.launch(cfg)
     }
 }
+
+/// A 2D depthwise convolution (`group == input_channels == output_channels`) on contiguous channels-last data, NHWC or
+/// HWC, one thread per output element. Takes any padding, stride, dilation and filter format; the bias, if any, is
+/// fused.
+#[derive(Hash, Clone, Debug, PartialEq, Eq)]
+pub struct ConvDepthwiseNhwc;
+
+impl ConvDepthwiseNhwc {
+    pub fn applies(op: &Conv, hw_rank: usize) -> bool {
+        op.group > 1
+            && op.group == op.input_channels()
+            && op.group == op.output_channels()
+            && op.pool_spec.data_format.c_is_last()
+            && hw_rank == 2
+    }
+}
+
+impl ConvKernel for ConvDepthwiseNhwc {
+    fn name(&self) -> StaticName {
+        "DepthwiseNhwc".into()
+    }
+
+    fn state(&self) -> Box<dyn ConvKernelScratch> {
+        Box::new(())
+    }
+
+    fn dispatch(
+        &self,
+        _state: &mut dyn ConvKernelScratch,
+        _node_id: usize,
+        op: &Conv,
+        stream: &TractCudaStream,
+        input: &DeviceTensor,
+        weights: &DeviceTensor,
+        bias: Option<&DeviceTensor>,
+        output: &DeviceTensor,
+    ) -> TractResult<()> {
+        const BLOCK: usize = 256;
+        let input_shape = op.pool_spec.data_format.shape(input.shape())?;
+        let output_shape = op.pool_spec.data_format.shape(output.shape())?;
+        let dt = if input.datum_type() == DatumType::F16 { "f16" } else { "f32" };
+        let func = cuda_context()
+            .load_pipeline(crate::kernels::LibraryName::Cnn, format!("depthwise2d_nhwc_{dt}"))?;
+        let null = stream.null::<u8>()?;
+        let null_view = null.as_view();
+        let input_view = get_cuda_view(input);
+        let weights_view = get_cuda_view(weights);
+        let output_view = get_cuda_view(output);
+        let bias_view = bias.map(get_cuda_view);
+
+        let mut launcher = TractLaunchArgs::new(stream, &func);
+        launcher.push_view(&input_view);
+        launcher.push_view(&weights_view);
+        match (&bias_view, bias) {
+            (Some(view), Some(bias)) => {
+                launcher.push_view(view);
+                launcher.push_i32(if bias.rank() == 0 { 0 } else { 1 });
+            }
+            _ => {
+                launcher.push_view(&null_view);
+                launcher.push_i32(0);
+            }
+        }
+        launcher.push_view(&output_view);
+        launcher.push_i32(*input_shape.n().unwrap_or(&1));
+        launcher.push_i32(*input_shape.c());
+        launcher.push_slice_i32(input_shape.hw_dims());
+        launcher.push_slice_i32(output_shape.hw_dims());
+        let h_axis = op.kernel_fmt.h_axis();
+        launcher.push_slice_i32(&weights.shape()[h_axis..][..2]);
+        let padding = op.pool_spec.computed_padding(input_shape.hw_dims());
+        launcher.push_i32(padding[0].pad_before);
+        launcher.push_i32(padding[1].pad_before);
+        launcher.push_slice_i32(&op.pool_spec.strides());
+        launcher.push_slice_i32(&op.pool_spec.dilations());
+        let strides = weights.strides();
+        launcher.push_i32(strides[op.kernel_fmt.o_axis(weights.shape())]);
+        launcher.push_i32(strides[h_axis]);
+        launcher.push_i32(strides[h_axis + 1]);
+
+        launcher.launch(LaunchConfig {
+            grid_dim: (output.len().div_ceil(BLOCK) as u32, 1, 1),
+            block_dim: (BLOCK as u32, 1, 1),
+            shared_mem_bytes: 0,
+        })
+    }
+}
