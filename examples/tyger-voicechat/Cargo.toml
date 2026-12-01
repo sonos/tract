@@ -1,0 +1,27 @@
+[package]
+name = "tyger-voicechat"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow.workspace = true
+axum = { version = "0.8.4", features = ["ws"] }
+causal_llm = { path = "../causal_llm" }
+clap.workspace = true
+float-ord.workspace = true
+hound = "3.5.1"
+itertools.workspace = true
+regex.workspace = true
+serde_json.workspace = true
+sonora = "0.3"
+tokio = { version = "1.47.1", features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
+tract.workspace = true
+tungstenite = "0.30"
+unicode-normalization.workspace = true
+cpal = { version = "0.18", optional = true }
+
+[features]
+cuda = ["tract/cuda-13000"]
+metal = ["tract/metal"]
+live = ["cpal"]
+
