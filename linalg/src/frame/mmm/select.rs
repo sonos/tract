@@ -143,6 +143,11 @@ impl MmmDispatch {
             panel_extractors: crate::mmm_routines::extractors_for(&isa),
         };
         dispatch.runnable = crate::mmm_routines::runnable_for(&isa);
+        let ggml = crate::frame::block_quant::ggml_extractors(
+            &dispatch.runnable,
+            &dispatch.panel_extractors,
+        );
+        dispatch.panel_extractors.extend(ggml);
         dispatch
     }
 

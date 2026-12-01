@@ -270,3 +270,74 @@ mod sme_strided_store {
         assert!(name.starts_with("apple_amx"), "long-K strided-n GEMM selected {name}");
     }
 }
+
+#[cfg(test)]
+mod ggml_weights {
+    use crate::internal::*;
+    use crate::ops::einsum::EinSum;
+    use crate::ops::konst::Const;
+    use crate::ops::matmul::optimized::{OptMatMul, ProtoFusedSpec};
+    use tract_linalg::block_quant::{BlockQuant, BlockQuantFact, BlockQuantStorage, ggml_formats};
+
+    fn matmul(
+        m: usize,
+        k: usize,
+        w: Tensor,
+        fact: Option<BlockQuantFact>,
+    ) -> TractResult<TypedModel> {
+        let mut model = TypedModel::default();
+        let x = model.add_source("x", f32::fact([m, k]))?;
+        let konst = match fact {
+            Some(fact) => Const::new_with_exotic_fact(w.into_arc_tensor(), Box::new(fact))?,
+            None => Const::new(w.into_arc_tensor())?,
+        };
+        let w = model.wire_node("w", konst, &[])?[0];
+        let out = model.wire_node(
+            "mm",
+            EinSum::new("mk,gnk->mn".parse()?, f32::datum_type()),
+            &[x, w],
+        )?;
+        model.select_output_outlets(&out)?;
+        Ok(model)
+    }
+
+    fn check(bq: &dyn BlockQuant, m: usize) -> TractResult<()> {
+        let (k, n) = (512, 64);
+        let w: Vec<f32> = (0..n * k).map(|i| ((i * 13 % 29) as f32 - 14.0) / 14.0).collect();
+        let x: Vec<f32> = (0..m * k).map(|i| ((i * 7 % 23) as f32 - 11.0) / 11.0).collect();
+        let x = tensor1(&x).into_shape(&[m, k])?;
+        let q = bq.quant_f32(&w)?;
+        let reference = matmul(m, k, bq.dequant_f32(&q)?.into_shape(&[1, n, k])?, None)?
+            .into_runnable()?
+            .run(tvec!(x.clone().into_tvalue()))?;
+        let fact = BlockQuantFact::new(dyn_clone::clone_box(bq), tvec!(1, n, k));
+        let w = BlockQuantStorage::new(dyn_clone::clone_box(bq), n, k, Arc::new(q))?
+            .into_tensor_with_shape(f32::datum_type(), &[1, n, k]);
+        let model = matmul(m, k, w, Some(fact))?.into_optimized()?;
+        let mm = model.nodes().iter().find_map(|n| n.op_as::<OptMatMul>()).context("OptMatMul")?;
+        let kernel = mm.mmm[0].name().to_string();
+        let has_arch_kernel = tract_linalg::MmmDispatch::native()
+            .runnable()
+            .iter()
+            .any(|k| k.arch().is_some() && k.internal_type() == f32::datum_type());
+        if has_arch_kernel {
+            let extracted = mm.micro_ops.iter().any(|op| {
+                matches!(op, ProtoFusedSpec::AddMatMul { packings, .. } if packings.iter().any(|p| p.1.is_some()))
+            });
+            ensure!(mm.mmm[0].arch().is_some() && extracted, "{bq} m={m} ran on {kernel}");
+        }
+        let got = model.into_runnable()?.run(tvec!(x.into_tvalue()))?;
+        got[0]
+            .close_enough(&reference[0], Approximation::Approximate)
+            .with_context(|| format!("{bq} m={m} on {kernel}"))
+    }
+
+    #[test]
+    fn constant_ggml_weights_reach_arch_kernels() -> TractResult<()> {
+        for bq in ggml_formats() {
+            check(bq, 1)?;
+            check(bq, 8)?;
+        }
+        Ok(())
+    }
+}

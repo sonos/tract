@@ -4,7 +4,7 @@
 //! row-major input followed by zeroed padding rows. Extraction dequantizes a panel
 //! into the `[k, r]` layout the f32 and f16 matmul kernels consume.
 use super::*;
-use crate::mmm::PackedExoticFact;
+use crate::mmm::{MatMatMul, PackedExoticFact, PanelExtractKernel, PanelExtractor};
 
 pub(super) fn store_f16(dst: &mut [u8], v: f32) {
     dst[..2].copy_from_slice(&f16::from_f32(v).to_bits().to_le_bytes());
@@ -16,6 +16,51 @@ pub(super) fn load_f16(src: &[u8]) -> f32 {
 
 fn row_bytes(bq: &dyn BlockQuant, k: usize) -> usize {
     k / bq.block_len() * bq.block_bytes()
+}
+
+/// The block-quant formats packed in ggml block order by this module.
+pub fn ggml_formats() -> [&'static dyn BlockQuant; 5] {
+    [&Q8_0, &Q4_K, &Q5_K, &Q6_K, &IQ2_S]
+}
+
+/// One portable extractor per ggml format onto every packing a native f32 or f16 kernel in
+/// `kernels` takes in its own compute type, so any arch tile can run ggml weights. Generic
+/// kernels are skipped: they consume the ggml panels directly. A pair already served by one of
+/// the `declared` extractors is skipped too, so a dedicated routine for a format and a tile
+/// always takes precedence over the portable one.
+pub fn ggml_extractors(
+    kernels: &[Box<dyn MatMatMul>],
+    declared: &[PanelExtractor],
+) -> Vec<PanelExtractor> {
+    let targets = kernels
+        .iter()
+        .filter(|k| k.arch().is_some())
+        .filter(|k| {
+            k.internal_type() == f32::datum_type() || k.internal_type() == f16::datum_type()
+        })
+        .flat_map(|k| {
+            k.packings()
+                .iter()
+                .filter_map(|(a, _)| a.downcast_ref::<PackedFormat>())
+                .filter(move |a| a.dt == k.internal_type())
+        })
+        .unique();
+    targets
+        .cartesian_product(ggml_formats())
+        .filter(|(to, bq)| {
+            !declared.iter().any(|pe| {
+                pe.to == **to && pe.from.precursor() == WeightType::BlockQuant(clone_box(*bq))
+            })
+        })
+        .map(|(to, bq)| PanelExtractor {
+            name: format!("{bq}_to_{to:?}"),
+            from: Box::new(PackedBlockQuantFormat::new(bq, to.r, 0, false)),
+            to: to.clone(),
+            kernel: PanelExtractKernel::BlockQuant,
+            built: true,
+            isa: crate::isa::IsaReq::ANY,
+        })
+        .collect()
 }
 
 /// Packs `input`, rows of `k` values in `bq` blocks, into panels of `r` rows.
@@ -94,14 +139,20 @@ fn dequant_panel<T: Copy + Zero>(
     out: &mut [T],
     dequant_block: impl Fn(&[u8], &mut [T]),
 ) {
-    let bl = bq.block_len();
+    const ROWS: usize = 16;
+    let (bl, bb) = (bq.block_len(), bq.block_bytes());
     let row_bytes = panel.len() / r;
-    let mut block = vec![T::zero(); bl];
-    for (row, src) in panel.chunks_exact(row_bytes).enumerate() {
-        for (b, q) in src.chunks_exact(bq.block_bytes()).enumerate() {
-            dequant_block(q, &mut block);
-            for (i, v) in block.iter().enumerate() {
-                out[(b * bl + i) * r + row] = *v;
+    let mut tile = vec![T::zero(); ROWS * bl];
+    for (b, out) in out.chunks_exact_mut(bl * r).enumerate() {
+        for row0 in (0..r).step_by(ROWS) {
+            let rows = ROWS.min(r - row0);
+            for (row, block) in tile.chunks_exact_mut(bl).take(rows).enumerate() {
+                dequant_block(&panel[(row0 + row) * row_bytes + b * bb..][..bb], block);
+            }
+            for (i, out) in out.chunks_exact_mut(r).enumerate() {
+                for (row, v) in out[row0..][..rows].iter_mut().enumerate() {
+                    *v = tile[row * bl + i];
+                }
             }
         }
     }
@@ -301,5 +352,36 @@ mod tests {
     #[test]
     fn q6_k_pack_then_extract() -> TractResult<()> {
         pack_then_extract(&Q6_K)
+    }
+
+    #[test]
+    fn native_ggml_extractors() -> TractResult<()> {
+        use crate::frame::mmm::panel_extract::test::test_packing;
+        let extractors = ggml_extractors(crate::mmm::MmmDispatch::native().runnable(), &[]);
+        for pe in &extractors {
+            for (blocks, panels) in [(0, 1), (1, 0), (1, 1), (2, 1), (1, 2), (2, 2)] {
+                test_packing(pe, blocks, panels).with_context(|| format!("{pe}"))?;
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn declared_extractor_shadows_portable_one() {
+        unsafe fn dedicated(_: *const u8, _: *mut u8, _: usize) {}
+        let kernels = crate::mmm::MmmDispatch::native().runnable();
+        let portable = ggml_extractors(kernels, &[]);
+        let Some(shadowed) = portable.first() else { return };
+        let declared = PanelExtractor {
+            name: "dedicated".into(),
+            from: Box::new(PackedBlockQuantFormat::new(&Q8_0, shadowed.to.r, 16, true)),
+            to: shadowed.to.clone(),
+            kernel: PanelExtractKernel::Native(dedicated),
+            built: true,
+            isa: crate::isa::IsaReq::ANY,
+        };
+        let kept = ggml_extractors(kernels, &[declared]);
+        assert_eq!(kept.len(), portable.len() - 1);
+        assert!(!kept.iter().any(|pe| pe == shadowed));
     }
 }
