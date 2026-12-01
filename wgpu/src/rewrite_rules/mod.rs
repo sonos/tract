@@ -18,3 +18,4 @@ pub use fuse_gemv_pair::{fuse_gemv_pair, fuse_gemv_pair_tail};
 pub use fuse_window_into_gemm::fuse_window_into_gemm;
 pub use lift_above_slices::lift_elementwise_above_slices;
 pub use winograd::conv_to_winograd_f43;
+pub use winograd::winograd_conv;

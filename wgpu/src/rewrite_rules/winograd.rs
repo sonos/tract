@@ -165,6 +165,61 @@ fn output_transform() -> TractResult<Tensor> {
     Tensor::from_shape(&[16, 36], &t)
 }
 
+/// The geometry of a convolution Winograd F(4,3) takes, whatever its data format.
+struct Geometry {
+    n: usize,
+    ih: usize,
+    iw: usize,
+    ph: usize,
+    pw: usize,
+    oh: usize,
+    ow: usize,
+}
+
+fn geometry(model: &TypedModel, node: &TypedNode, op: &Conv) -> TractResult<Option<Geometry>> {
+    let spec = &op.pool_spec;
+    rule_if!(
+        op.group == 1
+            && op.q_params.is_none()
+            && op.kernel_fmt == KernelFormat::OIHW
+            && spec.data_format.has_n()
+            && spec.kernel_shape == tvec![3, 3]
+            && spec.stride(0) == 1
+            && spec.stride(1) == 1
+            && spec.dilation(0) == 1
+            && spec.dilation(1) == 1
+    );
+    let facts = model.node_input_facts(node.id)?;
+    rule_if!(facts.len() == 3);
+    let dt = facts[0].datum_type;
+    rule_if!(matches!(dt, DatumType::F32 | DatumType::F16));
+    rule_if!(facts[1].konst.as_ref().is_some_and(|k| {
+        k.datum_type() == dt && k.shape() == [op.output_channels(), op.input_channels(), 3, 3]
+    }));
+    let in_shape = spec.data_format.shape(&facts[0].shape)?;
+    rule_if_some!(n = in_shape.n().and_then(|d| d.as_usize()));
+    rule_if_some!(ih = in_shape.hw_dims()[0].as_usize());
+    rule_if_some!(iw = in_shape.hw_dims()[1].as_usize());
+    let padding = spec.computed_padding(in_shape.hw_dims());
+    rule_if_some!(ph = padding[0].pad_before.as_usize());
+    rule_if_some!(pw = padding[1].pad_before.as_usize());
+    rule_if_some!(oh = padding[0].convoluted.as_usize());
+    rule_if_some!(ow = padding[1].convoluted.as_usize());
+    let nt = oh.div_ceil(4) * ow.div_ceil(4);
+    rule_if!(
+        op.input_channels() * op.output_channels() >= WINOGRAD_MIN_CHANNEL_PRODUCT
+            && nt >= WINOGRAD_MIN_TILES
+    );
+    Ok(Some(Geometry { n, ih, iw, ph, pw, oh, ow }))
+}
+
+/// Whether [`conv_to_winograd_f43`] takes a convolution once it runs NCHW. The wgpu transform pins these
+/// convolutions to NCHW in the layout planner's costs, since the rewrite only takes NCHW.
+pub fn winograd_conv(model: &TypedModel, node: &TypedNode) -> TractResult<bool> {
+    let Some(op) = node.op_as::<Conv>() else { return Ok(false) };
+    Ok(geometry(model, node, op)?.is_some())
+}
+
 /// Rewrites a `Conv(stride 1, dilation 1, 3x3, group 1, f32 or f16, NCHW)` as
 /// Winograd F(4,3). Emits only core ops the wgpu backend already runs: the
 /// padding folds into the extraction convolution's own padding, the
@@ -177,41 +232,15 @@ pub fn conv_to_winograd_f43(
     name: &str,
     op: &Conv,
 ) -> TractResult<Option<TypedModelPatch>> {
-    let spec = &op.pool_spec;
-    rule_if!(
-        op.group == 1
-            && op.q_params.is_none()
-            && op.kernel_fmt == KernelFormat::OIHW
-            && spec.data_format == DataFormat::NCHW
-            && spec.kernel_shape == tvec![3, 3]
-            && spec.stride(0) == 1
-            && spec.stride(1) == 1
-            && spec.dilation(0) == 1
-            && spec.dilation(1) == 1
-    );
+    rule_if!(op.pool_spec.data_format == DataFormat::NCHW);
+    rule_if_some!(Geometry { n, ih, iw, ph, pw, oh, ow } = geometry(model, node, op)?);
     let facts = model.node_input_facts(node.id)?;
-    rule_if!(facts.len() == 3);
     let dt = facts[0].datum_type;
-    rule_if!(matches!(dt, DatumType::F32 | DatumType::F16));
-    rule_if_some!(
-        kernel = facts[1].konst.as_ref().filter(|k| {
-            k.datum_type() == dt && k.shape() == [op.output_channels(), op.input_channels(), 3, 3]
-        })
-    );
-    let in_shape = spec.data_format.shape(&facts[0].shape)?;
-    rule_if_some!(n = in_shape.n().and_then(|d| d.as_usize()));
-    rule_if_some!(ih = in_shape.hw_dims()[0].as_usize());
-    rule_if_some!(iw = in_shape.hw_dims()[1].as_usize());
-    let padding = spec.computed_padding(in_shape.hw_dims());
-    rule_if_some!(ph = padding[0].pad_before.as_usize());
-    rule_if_some!(pw = padding[1].pad_before.as_usize());
-    rule_if_some!(oh = padding[0].convoluted.as_usize());
-    rule_if_some!(ow = padding[1].convoluted.as_usize());
+    rule_if_some!(kernel = facts[1].konst.as_ref());
     let (ci, co) = (op.input_channels(), op.output_channels());
     let nth = oh.div_ceil(4);
     let ntw = ow.div_ceil(4);
     let nt = nth * ntw;
-    rule_if!(ci * co >= WINOGRAD_MIN_CHANNEL_PRODUCT && nt >= WINOGRAD_MIN_TILES);
     // The extraction conv's padding must cover the conv's own plus enough extra
     // to feed whole 6x6 windows: (ih + pad_h + extra_h - 6) / 4 + 1 == nth.
     let extra_h = 4 * nth + 2 - ih - ph;
