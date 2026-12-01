@@ -1,4 +1,4 @@
-use crate::kernels::conv::{ConvGeneric, ConvKernel, ConvKernelScratch};
+use crate::kernels::conv::{ConvDepthwiseNhwc, ConvGeneric, ConvKernel, ConvKernelScratch};
 use crate::kernels::conv_cudnn::ConvCudnn;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -18,7 +18,15 @@ pub fn wire_cuda_conv(
     let data_shape = op.pool_spec.data_format.shape(&facts[0].shape)?;
     let hw_rank = data_shape.hw_rank();
     let is_f16 = facts[0].datum_type.is::<f16>();
-    if facts.iter().all(|f| f.datum_type.is::<f32>() || f.datum_type.is::<f16>())
+    let float = facts.iter().all(|f| f.datum_type.is::<f32>() || f.datum_type.is::<f16>());
+    if float && ConvDepthwiseNhwc::applies(op, hw_rank) {
+        return target.wire_node(
+            &node.name,
+            CudaConv { op: op.clone(), kernel: Box::new(ConvDepthwiseNhwc) },
+            inputs,
+        );
+    }
+    if float
         && hw_rank <= if is_f16 { 2 } else { 6 }
         && op
             .pool_spec

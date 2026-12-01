@@ -52,5 +52,6 @@ pub fn conv_library_source() -> String {
         }
     }
     source.push_str(include_str!("cu/deconv.cu"));
+    source.push_str(include_str!("cu/depthwise.cu"));
     source
 }
