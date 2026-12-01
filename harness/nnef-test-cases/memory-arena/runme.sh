@@ -3,20 +3,22 @@
 ROOT=$(dirname $(realpath $0))/../../..
 cd `dirname $0`
 
-if [ `uname` = "Darwin" ] && ! ( sysctl -n machdep.cpu.brand_string | grep -q "(Virtual)" )
-then
-  DEVICE=--metal
-  expected=expected.metal.json
-elif [ `uname` = "Linux" ] && command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1
-then
-  DEVICE=--cuda
-  expected=expected.cuda.json
-else
-  echo "Skipped (memory arena requires Apple Metal or an NVIDIA GPU)"
-  exit 0
-fi
-
 . $ROOT/ci/ci-system-setup.sh
+
+case " $TRACT_RUNTIMES " in
+  *" --metal "*)
+    DEVICE=--metal
+    expected=expected.metal.json
+    ;;
+  *" --cuda "*)
+    DEVICE=--cuda
+    expected=expected.cuda.json
+    ;;
+  *)
+    echo "Skipped (memory arena requires Apple Metal or an NVIDIA GPU)"
+    exit 0
+    ;;
+esac
 
 set -ex
 
