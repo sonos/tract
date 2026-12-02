@@ -134,6 +134,7 @@ fn inject_scalar_const(
 /// (each with a concrete bool const for the bool input), then concat the outputs.
 ///
 /// Handles two-region (one bound is None) and three-region (both bounds are Some) cases.
+/// At least one non-bool input must span `axis`, so the regions concatenate back to its size.
 /// For each non-bool input:
 /// - `shape[axis] == 1` → broadcast dimension; share the same wire across all regions.
 /// - `shape[axis] == out_dim` → slice per region.
@@ -148,6 +149,9 @@ fn split_op_regions(
 ) -> TractResult<Option<TypedModelPatch>> {
     let axis = range.axis;
     let out_dim = model.outlet_fact(node.id.into())?.shape[axis].clone();
+    rule_if!(node.inputs.iter().enumerate().any(|(ix, &outlet)| {
+        ix != bool_ix && model.outlet_fact(outlet).is_ok_and(|f| f.shape[axis] == out_dim)
+    }));
 
     // Build the list of (start, end, is_true) regions.
     let regions: TVec<(TDim, TDim, bool)> = match (&range.start, &range.end) {
