@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use crate::internal::*;
-use crate::ops::matmul::de_block_quant::BlockQuantTransform;
+use crate::ops::matmul::de_block_quant::{BlockQuantConfig, BlockQuantTransform};
 use std::fmt::Debug;
 
 use tract_data::TractResult;
@@ -429,7 +429,9 @@ impl ModelTransform for ExportScanState {
 
 register_simple_model_transform!("export_scan_state", ExportScanState);
 
-register_simple_model_transform!("block_quant", BlockQuantTransform);
+register_model_transform!("block_quant", BlockQuantConfig, |config| Ok(Box::new(
+    BlockQuantTransform::from_config(config)?
+)));
 
 #[derive(Debug, serde::Deserialize, Default)]
 pub struct SelectOutputsConfig {

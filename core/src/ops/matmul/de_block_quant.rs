@@ -1,12 +1,56 @@
-use tract_linalg::block_quant::{BlockQuant, BlockQuantFact, BlockQuantStorage, Q4_0};
+use tract_linalg::block_quant::{
+    BlockQuant, BlockQuantFact, BlockQuantStorage, Q4_0, ggml_formats,
+};
 
 use crate::internal::*;
 use crate::ops::einsum::einsum_matmul::EinSumMatMul;
 use crate::ops::konst::Const;
 use crate::transform::ModelTransform;
+use tract_itertools::Itertools;
 
+/// `block_quant(format: "Q4_K")`: the block format the transform quantizes to, Q4_0 when
+/// left out. One of Q4_0 or the ggml formats (Q8_0, Q4_K, Q5_K, Q6_K, IQ2_S).
+#[derive(Debug, serde::Deserialize)]
+pub struct BlockQuantConfig {
+    #[serde(default = "BlockQuantConfig::default_format")]
+    pub format: String,
+}
+
+impl BlockQuantConfig {
+    fn default_format() -> String {
+        Q4_0.to_string()
+    }
+}
+
+impl Default for BlockQuantConfig {
+    fn default() -> Self {
+        BlockQuantConfig { format: Self::default_format() }
+    }
+}
+
+/// Quantizes every constant rank-2 matmul weight whose K is whole blocks to one block format,
+/// with that format's reference quantizer. A uniform test facility, not a quantization recipe.
 #[derive(Debug)]
-pub struct BlockQuantTransform;
+pub struct BlockQuantTransform(pub Box<dyn BlockQuant>);
+
+impl Default for BlockQuantTransform {
+    fn default() -> Self {
+        BlockQuantTransform(Box::new(Q4_0))
+    }
+}
+
+impl BlockQuantTransform {
+    pub fn from_config(config: BlockQuantConfig) -> TractResult<Self> {
+        let name = config.format;
+        let formats = std::iter::once(&Q4_0 as &dyn BlockQuant).chain(ggml_formats());
+        let known = formats.clone().map(|f| f.to_string()).join(", ");
+        let format = formats
+            .into_iter()
+            .find(|f| f.to_string() == name)
+            .with_context(|| format!("Unknown block format {name:?}, expected one of {known}"))?;
+        Ok(BlockQuantTransform(dyn_clone::clone_box(format)))
+    }
+}
 
 impl ModelTransform for BlockQuantTransform {
     fn name(&self) -> StaticName {
@@ -15,22 +59,23 @@ impl ModelTransform for BlockQuantTransform {
 
     fn transform(&self, model: &mut TypedModel) -> TractResult<()> {
         crate::ops::einsum::einsum_matmul::detect_all(model)?;
-        Rewriter::<()>::default()
+        Rewriter::<BlockQuantTransform>::default()
             .with_rule_for("block_quant_einsum_weights", block_quant_einsum_weights)
-            .rewrite(&(), model)?;
+            .rewrite(self, model)?;
         crate::ops::einsum::einsum_matmul::flatten_all(model)?;
         Ok(())
     }
 }
 
 fn block_quant_einsum_weights(
-    _ctx: &(),
+    ctx: &BlockQuantTransform,
     model: &TypedModel,
     node: &TypedNode,
     prefix: &str,
     op: &EinSumMatMul,
 ) -> TractResult<Option<TypedModelPatch>> {
     rule_if!(node.inputs.len() == 2);
+    let format = &*ctx.0;
     for (slot, fact) in model.node_input_facts(node.id)?.iter().enumerate() {
         let Some(a) = fact.konst.as_ref() else { continue };
         if a.rank() != 2 {
@@ -55,7 +100,6 @@ fn block_quant_einsum_weights(
             patch.shunt_outside(model, node.id.into(), output[0])?;
             return Ok(Some(patch));
         }
-        let format = Q4_0;
         if !a.shape()[1].is_multiple_of(format.block_len()) {
             continue;
         }
@@ -69,7 +113,7 @@ fn block_quant_einsum_weights(
         let name = &model.node(node.inputs[slot].node).name;
         let m = a.shape()[0];
         let k = a.shape()[1];
-        let bqs = BlockQuantStorage::new(Box::new(format), m, k, Arc::new(weights))?;
+        let bqs = BlockQuantStorage::new(dyn_clone::clone_box(format), m, k, Arc::new(weights))?;
         let fact =
             Box::new(BlockQuantFact::new(dyn_clone::clone_box(bqs.format()), tvec!(1, m, k)));
         let weights = patch.wire_node(
@@ -127,21 +171,55 @@ mod test {
     // Asserts BlockQuantTransform both applies AND computes `X @ Q4_0(W)` correctly:
     // reference uses the same Q4_0-dequantized W, isolating operand wiring from quant error.
     fn check(axes: &str, x_shape: &[usize], w_shape: &[usize], w_k_axis: usize) -> TractResult<()> {
+        check_format(&Q4_0, axes, x_shape, w_shape, w_k_axis)
+    }
+
+    fn check_format(
+        format: &dyn BlockQuant,
+        axes: &str,
+        x_shape: &[usize],
+        w_shape: &[usize],
+        w_k_axis: usize,
+    ) -> TractResult<()> {
         let x = fill(x_shape, 1);
         let w = fill(w_shape, 2);
 
-        // Q4_0 blocks along the last axis, so dequantize with k moved last, then back.
+        // Blocks run along the last axis, so dequantize with k moved last, then back.
         let last = w.rank() - 1;
-        let w_deq = Q4_0
+        let w_deq = format
             .simulate_precision_loss(w.clone().move_axis(w_k_axis, last)?, last)?
             .move_axis(last, w_k_axis)?;
         let reference = eval(build(axes, x_shape, &w_deq)?, &x)?;
 
         let mut quant = build(axes, x_shape, &w)?;
-        BlockQuantTransform.transform(&mut quant)?;
+        BlockQuantTransform(dyn_clone::clone_box(format)).transform(&mut quant)?;
+        ensure!(
+            quant.nodes().iter().any(|n| n.name.ends_with(".bq")),
+            "{format}: no weight was quantized"
+        );
         let got = eval(quant, &x)?;
 
         got.close_enough(&reference, Approximation::Approximate)
+            .with_context(|| format!("{format}"))
+    }
+
+    #[test]
+    fn block_quant_to_ggml_formats() -> TractResult<()> {
+        for format in ggml_formats() {
+            check_format(format, "mk,kn->mn", &[7, 256], &[256, 256], 0)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn block_quant_format_from_config() -> TractResult<()> {
+        let parse = |format: &str| {
+            BlockQuantTransform::from_config(BlockQuantConfig { format: format.into() })
+        };
+        assert_eq!(BlockQuantTransform::from_config(Default::default())?.0.to_string(), "Q4_0");
+        assert_eq!(parse("Q4_K")?.0.to_string(), "Q4_K");
+        assert!(parse("Q3_K").is_err());
+        Ok(())
     }
 
     #[test]
@@ -169,7 +247,7 @@ mod test {
         let w = fill(&[128, 201], 2);
         let reference = eval(build("mk,nk->mn", &[7, 201], &w)?, &x)?;
         let mut model = build("mk,nk->mn", &[7, 201], &w)?;
-        BlockQuantTransform.transform(&mut model)?;
+        BlockQuantTransform::default().transform(&mut model)?;
         ensure!(
             model
                 .nodes()
