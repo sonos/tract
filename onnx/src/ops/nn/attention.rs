@@ -211,17 +211,17 @@ impl Expansion for AttentionOp {
             None
         };
 
-        // Build causal mask: ONNX semantics are Q[i] sees K[j] iff j <= i (simple lower-tri,
-        // no offset). When shapes are concrete, materialise an explicit (1,1,q_seq,kv_seq)
-        // additive mask and let Sdpa run without is_causal so both branches agree.
-        // When shapes are symbolic (e.g. dynamic seq len at runtime), fall back to Sdpa's
-        // own is_causal flag, which is exact when q_seq == kv_seq (the normal training case).
+        // Query positions follow the cached keys when using the internal KV cache.
         let (causal_mask, sdpa_is_causal) = if self.is_causal {
             let q_seq = model.outlet_fact(q4)?.shape[2].to_usize().ok();
             let kv_seq = model.outlet_fact(k_for_attn)?.shape[2].to_usize().ok();
-            if let (Some(qs), Some(ks)) = (q_seq, kv_seq) {
+            let past_len = match self.past_key_input_idx() {
+                Some(idx) => model.outlet_fact(inputs[idx])?.shape[2].to_usize().ok(),
+                None => Some(0),
+            };
+            if let (Some(qs), Some(ks), Some(offset)) = (q_seq, kv_seq, past_len) {
                 let arr = tract_ndarray::Array2::<f32>::from_shape_fn((qs, ks), |(i, j)| {
-                    if j <= i { 0.0f32 } else { f32::NEG_INFINITY }
+                    if j <= i + offset { 0.0f32 } else { f32::NEG_INFINITY }
                 });
                 let mask_tensor: Tensor = arr.into();
                 let c = model.add_const(format!("{prefix}.causal_mask"), mask_tensor)?;
