@@ -43,6 +43,7 @@ internal crates (`tract-core`, `tract-nnef`, `tract-onnx`, ...) are not
 stable surface and shouldn't be depended on directly.
 
 For Python, see the [`tract`](https://pypi.org/project/tract/) package on PyPI.
+For Go, see [`go.riptides.io/tract`](https://pkg.go.dev/go.riptides.io/tract), maintained outside this repository.
 
 ## Examples
 
@@ -77,6 +78,20 @@ pip install tract
 
 The API mirrors the Rust pipeline: load a model, set input facts, optimise, then run.
 Documentation: [sonos.github.io/tract](https://sonos.github.io/tract). Source lives in [`api/py/`](api/py/).
+
+## Go
+
+[`go.riptides.io/tract`](https://pkg.go.dev/go.riptides.io/tract) is a Go binding of tract's C API
+(`api/ffi`), with prebuilt static libraries for linux/amd64, linux/arm64,
+darwin/arm64 and windows/amd64, so a Go program links tract in without a Rust
+toolchain:
+
+```sh
+go get go.riptides.io/tract
+```
+
+It is maintained by Riptides outside this repository, at
+[riptideslabs/tract-go](https://github.com/riptideslabs/tract-go).
 
 ## Runtimes
 
