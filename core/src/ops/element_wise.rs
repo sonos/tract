@@ -251,6 +251,12 @@ macro_rules! element_wise {
                 format!("{}{}", self.prefix(), stringify!($Op))
             }
             fn eval_in_place(&self, t: &mut Tensor, out_dt: Option<DatumType>) -> TractResult<()> {
+                if t.datum_type() == DatumType::BF16 && out_dt.is_none() {
+                    let mut as_f32 = t.cast_to::<f32>()?.into_owned();
+                    self.eval_in_place(&mut as_f32, None)?;
+                    *t = as_f32.cast_to_dt(DatumType::BF16)?.into_owned();
+                    return Ok(())
+                }
                 $(
                     $(if out_dt.unwrap_or(t.datum_type()) == $typ::datum_type() {
                         let mut t_plain = t.try_as_plain_ram_mut()?;
@@ -369,6 +375,11 @@ macro_rules! element_wise_oop {
                 format!("{}{}", self.prefix(), stringify!($Op))
             }
             fn output_type(&self, input_type: DatumType) -> Option<DatumType> {
+                if input_type == DatumType::BF16 {
+                    return self
+                        .output_type(DatumType::F32)
+                        .map(|dt| if dt == DatumType::F32 { DatumType::BF16 } else { dt });
+                }
                 $(
                     $(if input_type == $typ::datum_type() {
                         return Some(<$typ_dst>::datum_type())
@@ -377,7 +388,15 @@ macro_rules! element_wise_oop {
                 )*
                 None
             }
-            fn eval_out_of_place(&self, t: &Tensor, _out_dt: Option<DatumType>) -> TractResult<Tensor> {
+            fn eval_out_of_place(&self, t: &Tensor, out_dt: Option<DatumType>) -> TractResult<Tensor> {
+                if t.datum_type() == DatumType::BF16 {
+                    let output = self.eval_out_of_place(&*t.cast_to::<f32>()?, out_dt)?;
+                    return if output.datum_type() == DatumType::F32 {
+                        Ok(output.cast_to_dt(DatumType::BF16)?.into_owned())
+                    } else {
+                        Ok(output)
+                    };
+                }
                 $(
                     let mut dst = unsafe { Tensor::uninitialized_dt(<$typ_dst>::datum_type(), &t.shape())? };
                     $(if t.datum_type() == $typ::datum_type() {

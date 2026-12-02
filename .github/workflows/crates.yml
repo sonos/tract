@@ -94,7 +94,8 @@ jobs:
           crates=$(jq -c --argjson skip "$SKIP" 'map(select(("ubuntu-24.04 / " + .) | IN($skip[]) | not))' <<'EOF'
           [ "tract-data", "tract-linalg", "tract-core", "tract-nnef", "tract-hir", "tract-onnx",
             "tract-pulse", "tract-onnx-opl", "tract-pulse-opl", "tract",
-            "test-unit-core", "test-pulse-core", "test-onnx-core", "test-nnef-cycle", "test-f16" ]
+            "test-unit-core", "test-pulse-core", "test-onnx-core", "test-nnef-cycle", "test-f16",
+            "test-bf16" ]
           EOF
           )
           echo "crates=$crates" >> "$GITHUB_OUTPUT"

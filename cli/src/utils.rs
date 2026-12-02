@@ -55,7 +55,7 @@ pub fn check_outputs(got: &[Vec<TValue>], params: &Parameters) -> TractResult<()
         };
         if (params.allow_float_casts
             && exp.datum_type() == f32::datum_type()
-            && got.datum_type() == f16::datum_type())
+            && (got.datum_type() == f16::datum_type() || got.datum_type() == DatumType::BF16))
             || exp.datum_type().unquantized() == got.datum_type().unquantized()
         {
             exp = exp.cast_to_dt(got.datum_type())?.into_owned().into_tvalue();

@@ -1,0 +1,12 @@
+version 1.0;
+extension tract_registry tract_core;
+
+graph net(x) -> (y)
+{
+    x = tract_core_external(shape = [4, 16], datum_type = 'bf16');
+    w = variable<scalar>(label = 'w', shape = [16, 8]);
+    b = variable<scalar>(label = 'b', shape = [1, 8]);
+    h = matmul(x, w);
+    z = add(h, b);
+    y = softmax(z, axes = [1]);
+}

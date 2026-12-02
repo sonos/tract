@@ -511,6 +511,11 @@ impl TypedOp for EinSumMatMul {
         }
         ensure!(node.inputs.len() == 2);
         let (a, b) = model.node_input_facts(node.id)?.into_iter().collect_tuple().unwrap();
+        if a.datum_type == DatumType::BF16 || b.datum_type == DatumType::BF16 {
+            let mut f32_op = self.clone();
+            f32_op.op.operating_dt = f32::datum_type();
+            return crate::ops::cast::wire_bf16_through_f32(model, node, f32_op).map(Some);
+        }
         // at this stage a and b must NOT be packed yet. if they are exotic, we can assume it's just compression
         let must_transpose = if let Some(of) = a.exotic_fact() {
             ensure!(of.is::<BlockQuantFact>());

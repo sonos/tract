@@ -71,6 +71,14 @@ impl Reducer {
     pub fn reduce(&self, axes: &[usize], input: &Tensor) -> TractResult<Tensor> {
         use Reducer::*;
         let dt = input.datum_type();
+        if dt == DatumType::BF16 {
+            let reduced = self.reduce(axes, &*input.cast_to::<f32>()?)?;
+            return if reduced.datum_type() == DatumType::F32 {
+                Ok(reduced.cast_to::<bf16>()?.into_owned())
+            } else {
+                Ok(reduced)
+            };
+        }
         let output_shape: Vec<usize> = input
             .shape()
             .iter()

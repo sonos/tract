@@ -1,0 +1,32 @@
+[package]
+name = "test-bf16"
+version = "0.1.0"
+edition = "2024"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[dependencies]
+
+[build-dependencies]
+home.workspace = true
+lazy_static.workspace = true
+regex.workspace = true
+infra = { path = "../infra" }
+tract-core.workspace = true
+tract-transformers.workspace = true
+suite-onnx = { path = "../suite-onnx" }
+suite-unit = { path = "../suite-unit" }
+tract-onnx-opl.workspace = true
+
+[dev-dependencies]
+home.workspace = true
+regex.workspace = true
+lazy_static.workspace = true
+log.workspace = true
+tract-core.workspace = true
+tract-transformers.workspace = true
+tract-nnef.workspace = true
+tract-onnx-opl.workspace = true
+infra = { path = "../infra" }
+suite-onnx = { path = "../suite-onnx" }
+suite-unit = { path = "../suite-unit" }

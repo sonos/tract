@@ -128,6 +128,10 @@ impl EvalOp for Softmax {
             DatumType::F64 => self.eval_t::<f64>(input)?,
             DatumType::F32 => self.eval_t::<f32>(input)?,
             DatumType::F16 => self.eval_t::<f16>(input)?,
+            DatumType::BF16 => {
+                let output = self.eval_t::<f32>(input.cast_to::<f32>()?.into_owned().into())?;
+                tvec!(output[0].cast_to::<bf16>()?.into_owned().into_tvalue())
+            }
             DatumType::QI8(_) | DatumType::QU8(_) => self.eval_quant(input)?,
             dt => bail!("Unsupported type {dt:?}"),
         };
