@@ -274,7 +274,7 @@ impl ConfigForHalf {
         } else {
             "arm64/arm64fp16/dummy_fmla_no_pragma.S"
         };
-        self.cc().file(filename).try_compile("dummy").is_ok()
+        self.cc().cargo_warnings(false).file(filename).try_compile("dummy").is_ok()
     }
 
     pub fn probe() -> Option<ConfigForHalf> {
