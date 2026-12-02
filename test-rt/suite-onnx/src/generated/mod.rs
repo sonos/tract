@@ -7,6 +7,7 @@ mod celu;
 mod convolution;
 mod global_lp_pool;
 mod selu;
+mod swish;
 
 pub fn suite() -> TestSuite {
     TestSuite::default()
@@ -15,6 +16,7 @@ pub fn suite() -> TestSuite {
         .with("global_lp_pool", global_lp_pool::suite())
         .with("celu", celu::suite())
         .with("selu", selu::suite())
+        .with("swish", swish::suite())
 }
 
 fn proto(name: &str, tensor: &Tensor) -> TensorProto {

@@ -117,7 +117,14 @@ pub fn register_all_ops(reg: &mut OnnxOpRegister) {
     );
     reg.insert("SkipLayerNormalization", skip_layer_norm::skip_layer_normalization);
     reg.insert("Softmax", layer_soft_max);
-    reg.insert("Swish", |_, _| Ok((tract_core::ops::nn::silu::silu().into_hir(), vec![])));
+    reg.insert("Swish", |_, node| {
+        let alpha = node.get_attr_opt("alpha")?.unwrap_or(1.0);
+        if alpha == 1.0 {
+            Ok((tract_core::ops::nn::silu::silu().into_hir(), vec![]))
+        } else {
+            Ok((expand(ops::activations::Swish(alpha)), vec![]))
+        }
+    });
     reg.insert("Softplus", |_, _| Ok((expand(ops::activations::Softplus), vec![])));
     reg.insert("Softsign", |_, _| Ok((expand(ops::activations::Softsign), vec![])));
 }

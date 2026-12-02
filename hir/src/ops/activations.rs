@@ -153,6 +153,18 @@ activation!(LeakyRelu, |op, name: &str, model: &mut TypedModel, inputs| {
     model.wire_node(name, tract_core::ops::nn::leaky_relu(op.0), inputs)
 });
 
+/// Swish with an explicit coefficient: x * sigmoid(alpha * x).
+#[derive(Debug, Clone)]
+pub struct Swish(pub f32);
+
+activation!(Swish, |op, name: &str, model: &mut TypedModel, inputs| {
+    cst!(model, inputs, name, alpha, op.0);
+    let scaled = model.wire_node(format!("{name}.scaled"), mul(), &[alpha, inputs[0]])?;
+    let gate =
+        model.wire_node(format!("{name}.sigmoid"), tract_core::ops::nn::sigmoid(), &scaled)?;
+    model.wire_node(name, mul(), &[inputs[0], gate[0]])
+});
+
 #[derive(Debug, Clone, new)]
 pub struct ParametricSoftplus(pub f32, pub f32);
 
