@@ -149,13 +149,17 @@ impl TrueRange {
     }
 }
 
+/// Classifies a boolean `uniform_tdim` as a [`TrueRange`] along one axis.
+///
+/// Bounds never mention a coordinate, so the true region is a slab across every other axis; a
+/// condition relating two coordinates (a causal mask) is not classified.
 pub(crate) fn classify_true_range(expr: &TDim, shape: &ShapeFact) -> Option<TrueRange> {
     fn try_ge(ge: &TDim, shape: &ShapeFact) -> Option<(usize, TDim)> {
         if let TDim::Ge(lhs, rhs) = ge
             && let TDim::Sym(sym) = &**lhs
         {
             let k = sym_to_coord_axis(sym)?;
-            if k < shape.rank() && !rhs.symbols().contains(sym) {
+            if k < shape.rank() && rhs.symbols().iter().all(|s| sym_to_coord_axis(s).is_none()) {
                 return Some((k, *rhs.clone()));
             }
         }

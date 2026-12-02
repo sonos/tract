@@ -1,0 +1,19 @@
+version 1.0;
+
+extension tract_registry tract_core;
+extension tract_symbol S;
+
+# Additive attention biases built from position ranges, selecting between
+# broadcast constants: a causal one, whose true region along an axis depends on
+# the other axis, and one cut at a fixed column, which no input spans.
+graph uniform_mask_iff(scores) -> (causal, from_col_3)
+{
+    scores = external<scalar>(shape = [1, S, S]);
+    pos = tract_core_range(0, S, step = 1);
+    row = unsqueeze(pos, axes = [0, 2]);
+    col = unsqueeze(pos, axes = [0, 1]);
+    keep = [[[0.0]]];
+    drop = [[[-1000.0]]];
+    causal = add(scores, select(le(col, row), keep, drop));
+    from_col_3 = add(scores, select(ge(col, 3), keep, drop));
+}
