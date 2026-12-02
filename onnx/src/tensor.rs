@@ -21,6 +21,7 @@ impl TryFrom<DataType> for DatumType {
             DataType::Int32 => Ok(DatumType::I32),
             DataType::Int64 => Ok(DatumType::I64),
             DataType::Float16 => Ok(DatumType::F16),
+            DataType::Bfloat16 => Ok(DatumType::BF16),
             DataType::Float => Ok(DatumType::F32),
             DataType::Double => Ok(DatumType::F64),
             DataType::String => Ok(DatumType::String),
@@ -182,6 +183,7 @@ fn create_tensor(shape: Vec<usize>, dt: DatumType, data: &[u8]) -> TractResult<T
             DatumType::I32 => Tensor::from_raw::<i32>(&shape, data),
             DatumType::I64 => Tensor::from_raw::<i64>(&shape, data),
             DatumType::F16 => Tensor::from_raw::<f16>(&shape, data),
+            DatumType::BF16 => Tensor::from_raw::<bf16>(&shape, data),
             DatumType::F32 => Tensor::from_raw::<f32>(&shape, data),
             DatumType::F64 => Tensor::from_raw::<f64>(&shape, data),
             DatumType::Bool => Ok(Tensor::from_raw::<u8>(&shape, data)?
@@ -277,6 +279,11 @@ pub fn load_tensor(
                 t.int32_data.iter().map(|&x| f16::from_bits(x as u16)).collect(),
             )?
             .into(),
+            DatumType::BF16 => Array::from_shape_vec(
+                &*shape,
+                t.int32_data.iter().map(|&x| bf16::from_bits(x as u16)).collect(),
+            )?
+            .into(),
             DatumType::F32 => Array::from_shape_vec(&*shape, t.float_data.to_vec())?.into(),
             DatumType::F64 => Array::from_shape_vec(&*shape, t.double_data.to_vec())?.into(),
             DatumType::String => {
@@ -312,6 +319,29 @@ mod tests {
     #[test]
     fn unknown_elem_type_does_not_panic() {
         assert!(DataType::try_from(9999_i32).is_err());
+    }
+
+    #[test]
+    fn bf16_tensors_load_from_raw_and_int32_data() -> TractResult<()> {
+        let values = [bf16::from_f32(1.5), bf16::from_f32(-2.0), bf16::from_f32(256.0)];
+        let bits: Vec<u16> = values.iter().map(|v| v.to_bits()).collect();
+        let expected = tensor1(&values);
+        let raw = TensorProto {
+            dims: vec![3],
+            data_type: DataType::Bfloat16 as i32,
+            raw_data: bits.iter().flat_map(|b| b.to_le_bytes()).collect(),
+            ..TensorProto::default()
+        };
+        let typed = TensorProto {
+            dims: vec![3],
+            data_type: DataType::Bfloat16 as i32,
+            int32_data: bits.iter().map(|&b| b as i32).collect(),
+            ..TensorProto::default()
+        };
+        let resolver = crate::data_resolver::FopenDataResolver;
+        assert_eq!(load_tensor(&resolver, &raw, None)?, expected);
+        assert_eq!(load_tensor(&resolver, &typed, None)?, expected);
+        Ok(())
     }
 
     // Post-BF16 dtypes (FLOAT8E4M3FN .. FLOAT4E2M1) are now decoded by prost.

@@ -20,6 +20,7 @@ fn datum_type(dtype: &str) -> TractResult<DatumType> {
         "F64" => DatumType::F64,
         "F32" => DatumType::F32,
         "F16" => DatumType::F16,
+        "BF16" => DatumType::BF16,
         "I64" => DatumType::I64,
         "I32" => DatumType::I32,
         "I16" => DatumType::I16,

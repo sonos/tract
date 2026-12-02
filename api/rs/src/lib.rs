@@ -1129,6 +1129,7 @@ fn to_internal_dt(it: DatumType) -> tract_nnef::prelude::DatumType {
         Api::F16 => Internal::F16,
         Api::F32 => Internal::F32,
         Api::F64 => Internal::F64,
+        Api::BF16 => Internal::BF16,
         #[cfg(feature = "complex")]
         Api::ComplexI16 => Internal::ComplexI16,
         #[cfg(feature = "complex")]
@@ -1160,6 +1161,7 @@ fn from_internal_dt(it: tract_nnef::prelude::DatumType) -> Result<DatumType> {
         Internal::F16 => Api::F16,
         Internal::F32 => Api::F32,
         Internal::F64 => Api::F64,
+        Internal::BF16 => Api::BF16,
         #[cfg(feature = "complex")]
         Internal::ComplexI16 => Api::ComplexI16,
         #[cfg(feature = "complex")]

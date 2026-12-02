@@ -80,6 +80,7 @@ class FloatPrecision(TransformSpec):
 
     _DT_NAMES = {
         DatumType.F16: "f16",
+        DatumType.BF16: "bf16",
         DatumType.F32: "f32",
         DatumType.F64: "f64",
     }

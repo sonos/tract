@@ -181,9 +181,10 @@ pub struct FloatPrecision {
 fn datum_type_to_str(dt: DatumType) -> &'static str {
     match dt {
         DatumType::F16 => "f16",
+        DatumType::BF16 => "bf16",
         DatumType::F32 => "f32",
         DatumType::F64 => "f64",
-        _ => panic!("FloatPrecision only supports float datum types (F16, F32, F64)"),
+        _ => panic!("FloatPrecision only supports float datum types (F16, BF16, F32, F64)"),
     }
 }
 
