@@ -3,6 +3,7 @@ use crate::TVec;
 use crate::dim::TDim;
 use crate::internal::*;
 use crate::tensor::Tensor;
+use half::bf16;
 use half::f16;
 #[cfg(feature = "complex")]
 use num_complex::Complex;
@@ -107,6 +108,7 @@ pub enum DatumType {
     I32,
     I64,
     F16,
+    BF16,
     F32,
     F64,
     TDim,
@@ -150,9 +152,14 @@ impl DatumType {
                 .copied()
                 .collect();
         }
-        if self.is_float() {
-            [F16, F32, F64].iter().filter(|s| s.size_of() >= self.size_of()).copied().collect()
-        } else if self.is_signed() {
+        match self {
+            F16 => return tvec!(F16, F32, F64),
+            BF16 => return tvec!(BF16, F32, F64),
+            F32 => return tvec!(F32, F64),
+            F64 => return tvec!(F64),
+            _ => (),
+        }
+        if self.is_signed() {
             [I8, I16, I32, I64, TDim]
                 .iter()
                 .filter(|s| s.size_of() >= self.size_of())
@@ -206,7 +213,7 @@ impl DatumType {
     }
 
     pub fn is_float(&self) -> bool {
-        matches!(self, DatumType::F16 | DatumType::F32 | DatumType::F64)
+        matches!(self, DatumType::F16 | DatumType::BF16 | DatumType::F32 | DatumType::F64)
     }
 
     pub fn is_number(&self) -> bool {
@@ -356,6 +363,7 @@ impl DatumType {
             DatumType::I32 => tensor0(i32::MIN),
             DatumType::I64 => tensor0(i64::MIN),
             DatumType::F16 => tensor0(f16::MIN),
+            DatumType::BF16 => tensor0(bf16::MIN),
             DatumType::F32 => tensor0(f32::MIN),
             DatumType::F64 => tensor0(f64::MIN),
             _ => panic!("No min value for datum type {self:?}"),
@@ -373,6 +381,7 @@ impl DatumType {
             DatumType::I64 => tensor0(i64::MAX),
             DatumType::QI32(_) => tensor0(i32::MAX),
             DatumType::F16 => tensor0(f16::MAX),
+            DatumType::BF16 => tensor0(bf16::MAX),
             DatumType::F32 => tensor0(f32::MAX),
             DatumType::F64 => tensor0(f64::MAX),
             _ => panic!("No max value for datum type {self:?}"),
@@ -412,6 +421,7 @@ impl std::str::FromStr for DatumType {
                 "U32" | "u32" => Ok(DatumType::U32),
                 "U64" | "u64" => Ok(DatumType::U64),
                 "F16" | "f16" => Ok(DatumType::F16),
+                "BF16" | "bf16" => Ok(DatumType::BF16),
                 "F32" | "f32" => Ok(DatumType::F32),
                 "F64" | "f64" => Ok(DatumType::F64),
                 "Bool" | "bool" => Ok(DatumType::Bool),
@@ -509,6 +519,7 @@ macro_rules! datum {
 
 datum!(bool, Bool);
 datum!(f16, F16);
+datum!(bf16, BF16);
 datum!(f32, F32);
 datum!(f64, F64);
 datum!(i8, I8);
@@ -573,6 +584,27 @@ mod tests {
     fn test_cast_i64_to_bool() {
         let t_i64: Tensor = tensor1(&[0i64]);
         t_i64.cast_to::<bool>().unwrap();
+    }
+
+    #[test]
+    fn half_floats_meet_at_f32() {
+        use DatumType::*;
+        assert_eq!(BF16.common_super_type(F16), Some(F32));
+        assert_eq!(F16.common_super_type(BF16), Some(F32));
+        assert_eq!(BF16.common_super_type(BF16), Some(BF16));
+        assert_eq!(BF16.common_super_type(F32), Some(F32));
+        assert_eq!(BF16.common_super_type(F64), Some(F64));
+        assert_eq!(F16.common_super_type(F32), Some(F32));
+        assert_eq!(BF16.common_super_type(I8), None);
+    }
+
+    #[test]
+    fn test_parse_bf16() {
+        assert_eq!("BF16".parse::<DatumType>().unwrap(), DatumType::BF16);
+        assert_eq!("bf16".parse::<DatumType>().unwrap(), DatumType::BF16);
+        assert_eq!(format!("{:?}", DatumType::BF16).parse::<DatumType>().unwrap(), DatumType::BF16);
+        assert_eq!(DatumType::BF16.size_of(), 2);
+        assert!(DatumType::BF16.is_float() && DatumType::BF16.is_copy());
     }
 
     #[test]

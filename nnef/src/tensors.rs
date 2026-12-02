@@ -8,6 +8,7 @@ use tract_linalg::block_quant::{
 };
 
 const TRACT_ITEM_TYPE_VENDOR: u16 = ((b'T' as u16) << 8u16) | b'R' as u16;
+const TRACT_ITEM_TYPE_BF16: u16 = 0x0100;
 
 #[repr(C)]
 #[derive(Debug)]
@@ -132,6 +133,7 @@ pub fn read_tensor(mut reader: impl Read) -> TractResult<Tensor> {
         // 5 - 0b0101 - bool values, 1 bit or 8 bits (0 means false, non-zero means true)
         (0, 5, 1 | 8) => DatumType::Bool,
         (TRACT_ITEM_TYPE_VENDOR, 0x1000, _) => DatumType::String,
+        (TRACT_ITEM_TYPE_VENDOR, TRACT_ITEM_TYPE_BF16, 16) => DatumType::BF16,
         #[cfg(feature = "complex")]
         (TRACT_ITEM_TYPE_VENDOR, 0, 32) => DatumType::ComplexF16,
         #[cfg(feature = "complex")]
@@ -216,6 +218,7 @@ pub fn write_tensor(w: &mut impl Write, tensor: &Tensor) -> TractResult<()> {
 
     let (itv, it) = match tensor.datum_type() {
         DatumType::F16 | DatumType::F32 | DatumType::F64 => (0, 0),
+        DatumType::BF16 => (TRACT_ITEM_TYPE_VENDOR, TRACT_ITEM_TYPE_BF16),
         DatumType::U8 | DatumType::U16 | DatumType::U32 | DatumType::U64 | DatumType::QU8(_) => {
             (0, 2)
         }

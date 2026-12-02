@@ -4,6 +4,7 @@ use crate::blob::Blob;
 use crate::datum::{ClampCast, Datum, DatumType, QParams, round_ties_to_even, scale_by};
 use crate::dim::TDim;
 use crate::internal::*;
+use half::bf16;
 use half::f16;
 use half::slice::HalfFloatSliceExt;
 use itertools::{Itertools, izip};
@@ -72,6 +73,8 @@ impl Approximation {
             (Exact, _) => (0.0, 0.0, 0.0),
             (Close, DatumType::F16) => (1e-3, 1e-3, 0.0),
             (Approximate, DatumType::F16) => (1e-3, 5e-3, 0.0),
+            (Close, DatumType::BF16) => (1e-2, 1e-2, 0.0),
+            (Approximate, DatumType::BF16) => (1e-2, 5e-2, 0.0),
             (Approximate, qp) if qp.is_quantized() => (qp.zp_scale().1 as f64, 0., 0.0),
             (Close, _) => (1e-7, 1e-7, 0.0),
             (Approximate, _) => (1e-4, 5e-4, 0.0),
@@ -1564,7 +1567,7 @@ impl Tensor {
     /// `close_enough` does for its tolerance check.
     pub fn ulp_comparison_dt(&self) -> DatumType {
         match self.datum_type() {
-            dt @ (DatumType::F16 | DatumType::F32 | DatumType::F64) => dt,
+            dt @ (DatumType::F16 | DatumType::BF16 | DatumType::F32 | DatumType::F64) => dt,
             _ => DatumType::F32,
         }
     }
@@ -1591,6 +1594,7 @@ impl Tensor {
         }
         match dt {
             DatumType::F16 => worst::<f16>(&a, &b),
+            DatumType::BF16 => worst::<bf16>(&a, &b),
             DatumType::F32 => worst::<f32>(&a, &b),
             DatumType::F64 => worst::<f64>(&a, &b),
             dt => bail!("No ULP comparison for {dt:?}"),
@@ -1918,6 +1922,17 @@ impl Tensor {
                     .convert_to_f32_slice(result.as_slice_mut_unchecked::<f32>());
                 return Ok(Cow::Owned(result));
             }
+            if self.dt == DatumType::F32 && dst_dt == DatumType::BF16 {
+                result
+                    .as_slice_mut_unchecked::<bf16>()
+                    .convert_from_f32_slice(self.as_slice_unchecked::<f32>());
+                return Ok(Cow::Owned(result));
+            }
+            if self.dt == DatumType::BF16 && dst_dt == DatumType::F32 {
+                self.as_slice_unchecked::<bf16>()
+                    .convert_to_f32_slice(result.as_slice_mut_unchecked::<f32>());
+                return Ok(Cow::Owned(result));
+            }
             macro_rules! n {
                 ($source:ty) => {
                     if <$source>::datum_type() == self.datum_type() {
@@ -1931,6 +1946,7 @@ impl Tensor {
                             DatumType::U32 => self.natural_cast::<$source, u32>(&mut result),
                             DatumType::U64 => self.natural_cast::<$source, u64>(&mut result),
                             DatumType::F16 => self.natural_cast::<$source, f16>(&mut result),
+                            DatumType::BF16 => self.natural_cast::<$source, bf16>(&mut result),
                             DatumType::F32 => self.natural_cast::<$source, f32>(&mut result),
                             DatumType::F64 => self.natural_cast::<$source, f64>(&mut result),
                             DatumType::TDim => {
@@ -1959,6 +1975,7 @@ impl Tensor {
                 n!(i32);
                 n!(i64);
                 n!(f16);
+                n!(bf16);
                 n!(f32);
                 n!(f64);
             } else {
@@ -3277,6 +3294,51 @@ mod tests {
         {
             assert_eq!(s.to_f32().to_bits(), d.to_bits(), "{s:e}");
         }
+    }
+
+    #[test]
+    fn f32_bf16_casts_round_like_scalar_conversion() {
+        let f32s: Vec<f32> = (0..=u32::MAX).step_by(65521).map(f32::from_bits).collect();
+        let to_bf16 = tensor1(&f32s).cast_to::<bf16>().unwrap().into_owned();
+        for (s, d) in
+            f32s.iter().zip(to_bf16.try_as_plain_ram().unwrap().as_slice::<bf16>().unwrap())
+        {
+            assert_eq!(bf16::from_f32(*s).to_bits(), d.to_bits(), "{s:e}");
+        }
+        let bf16s: Vec<bf16> = (0..=u16::MAX).map(bf16::from_bits).collect();
+        let to_f32 = tensor1(&bf16s).cast_to::<f32>().unwrap().into_owned();
+        for (s, d) in
+            bf16s.iter().zip(to_f32.try_as_plain_ram().unwrap().as_slice::<f32>().unwrap())
+        {
+            assert_eq!(s.to_f32().to_bits(), d.to_bits(), "{s:e}");
+        }
+    }
+
+    #[test]
+    fn bf16_casts_to_other_types_go_through_f32() {
+        let src = tensor1(&[bf16::from_f32(1.5), bf16::from_f32(-3.0), bf16::from_f32(256.0)]);
+        assert_eq!(
+            *src.cast_to::<f16>().unwrap(),
+            tensor1(&[f16::from_f32(1.5), f16::from_f32(-3.0), f16::from_f32(256.0)])
+        );
+        assert_eq!(*src.cast_to::<i32>().unwrap(), tensor1(&[1i32, -3, 256]));
+        let back = tensor1(&[f16::from_f32(1.5), f16::from_f32(-3.0)])
+            .cast_to::<bf16>()
+            .unwrap()
+            .into_owned();
+        assert_eq!(back, tensor1(&[bf16::from_f32(1.5), bf16::from_f32(-3.0)]));
+        assert_eq!(
+            *tensor1(&[257i32]).cast_to::<bf16>().unwrap(),
+            tensor1(&[bf16::from_f32(256.0)])
+        );
+    }
+
+    #[test]
+    fn bf16_close_enough_uses_bf16_tolerance() {
+        let a = tensor1(&[bf16::from_f32(1.0)]);
+        let b = tensor1(&[bf16::from_bits(bf16::from_f32(1.0).to_bits() + 1)]);
+        a.close_enough(&b, Approximation::Close).unwrap();
+        assert_eq!(a.max_ulp_distance(&b).unwrap().0, 1);
     }
 
     #[test]

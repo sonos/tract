@@ -33,6 +33,7 @@ pub mod prelude {
         dispatch_copy, dispatch_copy_by_size, dispatch_datum, dispatch_datum_by_size,
         dispatch_floatlike, dispatch_hash, dispatch_numbers, dispatch_signed,
     };
+    pub use half::bf16;
     pub use half::f16;
     pub use itertools as tract_itertools;
     #[cfg(feature = "complex")]
