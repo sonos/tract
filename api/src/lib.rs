@@ -524,6 +524,7 @@ pub enum DatumType {
     F16 = 0x32,
     F32 = 0x34,
     F64 = 0x38,
+    BF16 = 0x62,
     #[cfg(feature = "complex")]
     ComplexI16 = 0x42,
     #[cfg(feature = "complex")]
@@ -543,7 +544,7 @@ impl DatumType {
         use DatumType::*;
         match &self {
             Bool | U8 | I8 => 1,
-            U16 | I16 | F16 => 2,
+            U16 | I16 | F16 | BF16 => 2,
             U32 | I32 | F32 => 4,
             U64 | I64 | F64 => 8,
             #[cfg(feature = "complex")]
@@ -575,7 +576,7 @@ impl DatumType {
 
     pub fn is_float(&self) -> bool {
         use DatumType::*;
-        *self == F16 || *self == F32 || *self == F64
+        *self == F16 || *self == BF16 || *self == F32 || *self == F64
     }
 }
 
@@ -662,5 +663,6 @@ impl_datum_type!(i16, DatumType::I16);
 impl_datum_type!(i32, DatumType::I32);
 impl_datum_type!(i64, DatumType::I64);
 impl_datum_type!(half::f16, DatumType::F16);
+impl_datum_type!(half::bf16, DatumType::BF16);
 impl_datum_type!(f32, DatumType::F32);
 impl_datum_type!(f64, DatumType::F64);

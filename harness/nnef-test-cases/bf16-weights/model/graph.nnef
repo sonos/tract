@@ -1,0 +1,14 @@
+version 1.0;
+extension tract_registry tract_core;
+
+graph net(input) -> (output, w, v)
+{
+    input = external<scalar>(shape = [4]);
+    w = variable<scalar>(label = "w", shape = [4]);
+    v = variable<scalar>(label = "v", shape = [16]);
+    n = tract_core_named_weight(label = "n", shape = [4], datum_type = "BF16");
+    wf = tract_core_cast(w, to = "f32");
+    nf = tract_core_cast(n, to = "f32");
+    s = add(wf, nf);
+    output = add(s, input);
+}

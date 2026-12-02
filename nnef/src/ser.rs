@@ -434,6 +434,11 @@ impl<'a> IntoAst<'a> {
                     Self::dump_rec_tensor(&tensor.to_plain_array_view::<f16>()?, |f| numeric(f))
                         .into();
                 return Ok(invocation("tract_core_cast", &[array], &[("to", string("f16"))]));
+            } else if have_tract_core && tensor.datum_type() == DatumType::BF16 {
+                let array =
+                    Self::dump_rec_tensor(&tensor.to_plain_array_view::<bf16>()?, |f| numeric(f))
+                        .into();
+                return Ok(invocation("tract_core_cast", &[array], &[("to", string("bf16"))]));
             } else if have_tract_core
                 && tensor.datum_type().is_integer()
                 && let Ok(value) = tensor.cast_to::<i64>()

@@ -20,6 +20,7 @@ class DatumType(IntEnum):
     F16 = 0x32
     F32 = 0x34
     F64 = 0x38
+    BF16 = 0x62
     COMPLEX_I16 = 0x42
     COMPLEX_I32 = 0x44
     COMPLEX_I64 = 0x48
@@ -37,7 +38,7 @@ class DatumType(IntEnum):
         return self != self.BOOL
 
     def is_float(self) -> bool:
-        return self == self.F16 or self == self.F32 or self == self.F64
+        return self == self.F16 or self == self.BF16 or self == self.F32 or self == self.F64
 
     def is_signed(self) -> bool:
         return self == self.I8 or self == self.I16 or self == self.I32 or self == self.I64
@@ -50,7 +51,7 @@ class DatumType(IntEnum):
             return c_bool
         if self == self.U8:
             return c_uint8
-        if self == self.U16 or self == self.F16:
+        if self == self.U16 or self == self.F16 or self == self.BF16:
             return c_uint16
         if self == self.U32:
             return c_uint32
@@ -153,6 +154,8 @@ class Tensor:
     def to_numpy(self) -> numpy.array:
         """Builds a numpy array equivalent to the data in this tensor."""
         (dt, shape, data) = self._parts()
+        if dt == DatumType.BF16:
+            raise TractError("numpy has no bfloat16 type: convert_to(DatumType.F32) first")
         data = cast(data, POINTER(dt.ctype()))
         array = numpy.ctypeslib.as_array(data, shape).copy()
         if dt == DatumType.F16:
