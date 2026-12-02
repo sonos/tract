@@ -1119,6 +1119,11 @@ impl EvalOp for Conv {
     op_out_of_plan!();
 
     fn eval(&self, _ctx: &EvalContext, inputs: TVec<TValue>) -> TractResult<TVec<TValue>> {
+        if inputs[0].datum_type() == DatumType::BF16 {
+            return crate::ops::cast::eval_op_bf16_through_f32(inputs, |inputs| {
+                self.eval(_ctx, inputs)
+            });
+        }
         let mut model = TypedModel::default();
         let wire: TVec<OutletId> = inputs
             .iter()
@@ -1375,6 +1380,9 @@ impl TypedOp for Conv {
         node: &TypedNode,
     ) -> TractResult<Option<TypedModelPatch>> {
         let input_fact = model.outlet_fact(node.inputs[0])?;
+        if input_fact.datum_type == DatumType::BF16 {
+            return crate::ops::cast::wire_bf16_through_f32(model, node, self.clone()).map(Some);
+        }
         unsafe {
             if self.q_params.is_some() {
                 let mut patch = TypedModelPatch::new("quantized-codegen");

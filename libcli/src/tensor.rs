@@ -366,12 +366,17 @@ fn get_or_make_tensors(
                     value.len()
                 ));
                 t.clone().into_tensor()
-            } else if fact.datum_type == f16::datum_type()
+            } else if (fact.datum_type == f16::datum_type() || fact.datum_type == DatumType::BF16)
                 && value[0].datum_type() == f32::datum_type()
                 && params.allow_float_casts
             {
-                debug!("Casting input to F16 for input called {} ({} turn(s))", name, value.len());
-                t.cast_to::<f16>()?.into_owned()
+                debug!(
+                    "Casting input to {:?} for input called {} ({} turn(s))",
+                    fact.datum_type,
+                    name,
+                    value.len()
+                );
+                t.cast_to_dt(fact.datum_type)?.into_owned()
             } else {
                 break;
             };

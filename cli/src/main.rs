@@ -780,7 +780,7 @@ fn run_options(command: clap::Command) -> clap::Command {
             Arg::new("allow-float-casts")
             .long("allow-float-casts")
             .action(clap::ArgAction::SetTrue)
-            .help("Allow casting between f16, f32 and f64 around model"),
+            .help("Allow casting between f16, bf16, f32 and f64 around model"),
             )
         .arg(
             Arg::new("metal-gpu-trace")

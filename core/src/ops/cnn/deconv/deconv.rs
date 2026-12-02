@@ -201,6 +201,11 @@ impl EvalOp for Deconv {
 
     fn eval(&self, _ctx: &EvalContext, inputs: TVec<TValue>) -> TractResult<TVec<TValue>> {
         ensure!(inputs.len() == 3);
+        if inputs[0].datum_type() == DatumType::BF16 {
+            return crate::ops::cast::eval_op_bf16_through_f32(inputs, |inputs| {
+                self.eval(_ctx, inputs)
+            });
+        }
         let mut model = TypedModel::default();
         let inputs = inputs
             .into_iter()
@@ -284,6 +289,9 @@ impl TypedOp for Deconv {
         model: &TypedModel,
         node: &TypedNode,
     ) -> TractResult<Option<TypedModelPatch>> {
+        if model.outlet_fact(node.inputs[0])?.datum_type == DatumType::BF16 {
+            return crate::ops::cast::wire_bf16_through_f32(model, node, self.clone()).map(Some);
+        }
         let mut patch = TypedModelPatch::default();
         let inputs = patch.taps(model, &node.inputs)?;
         let output = self
