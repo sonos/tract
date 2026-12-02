@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Z-Image-Turbo on tract</title>
+<style>
+  body { margin: 0 auto; max-width: 1100px; padding: 20px; background: #111317; color: #e6e8eb;
+         font: 14px/1.45 system-ui, sans-serif; }
+  main { display: grid; grid-template-columns: 320px 1fr; gap: 24px; }
+  label { display: block; color: #8b93a1; font-size: 12px; margin: 14px 0 6px; }
+  textarea, input { width: 100%; box-sizing: border-box; background: #1a1d23; color: inherit;
+                    border: 1px solid #2a2f38; border-radius: 6px; padding: 8px; font: inherit; }
+  textarea { min-height: 120px; resize: vertical; }
+  button { width: 100%; margin-top: 18px; padding: 10px; border: 0; border-radius: 6px;
+           background: #5b9cff; color: #fff; font: inherit; font-weight: 600; cursor: pointer; }
+  button:disabled { background: #2d4f80; cursor: default; }
+  #status { color: #8b93a1; margin-top: 12px; }
+  img { width: 100%; aspect-ratio: 1; background: #1a1d23; border-radius: 6px; }
+  @media (max-width: 800px) { main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<h1>Z-Image-Turbo on tract</h1>
+<main>
+  <form id="form">
+    <label for="prompt">Prompt</label>
+    <textarea id="prompt" required>a photo of a cat</textarea>
+    <label for="seed">Seed</label>
+    <input id="seed" type="number" min="0" value="42">
+    <label for="steps">Steps (Turbo is distilled for 8)</label>
+    <input id="steps" type="number" min="1" max="50" value="8">
+    <button id="go">Generate</button>
+    <div id="status"></div>
+  </form>
+  <img id="image" alt="">
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+$("form").onsubmit = async (e) => {
+  e.preventDefault();
+  $("go").disabled = true;
+  $("status").textContent = "generating…";
+  const start = performance.now();
+  try {
+    const r = await fetch("/generate", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ prompt: $("prompt").value, seed: +$("seed").value, steps: +$("steps").value }),
+    });
+    if (!r.ok) throw new Error(await r.text());
+    URL.revokeObjectURL($("image").src);
+    $("image").src = URL.createObjectURL(await r.blob());
+    $("status").textContent = `${((performance.now() - start) / 1000).toFixed(1)} s`;
+  } catch (err) {
+    $("status").textContent = err.message;
+  } finally {
+    $("go").disabled = false;
+  }
+};
+</script>
+</body>
+</html>
