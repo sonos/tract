@@ -11,6 +11,7 @@
 //! 1 apart, `+0.0` and `-0.0` are 1 apart (they are distinct representations),
 //! two NaNs are 0 apart, and a NaN against anything else is [`UlpFloat::MAX_ULP`].
 
+use half::bf16;
 use half::f16;
 
 /// Floating point types for which an integer ULP distance is defined.
@@ -62,6 +63,7 @@ macro_rules! impl_ulp_float {
 }
 
 impl_ulp_float!(f16, u16);
+impl_ulp_float!(bf16, u16);
 impl_ulp_float!(f32, u32);
 impl_ulp_float!(f64, u64);
 
