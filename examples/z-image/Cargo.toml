@@ -1,0 +1,17 @@
+[package]
+name = "z-image"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow.workspace = true
+axum = "0.8.4"
+clap = { workspace = true, features = ["derive"] }
+image.workspace = true
+ndarray.workspace = true
+rand.workspace = true
+rand_distr.workspace = true
+serde.workspace = true
+tokenizers = { workspace = true, default-features = false, features = ["onig"] }
+tract = { workspace = true, features = ["cuda-13000", "metal"] }
+tokio = { version = "1.47.1", features = ["macros", "net", "rt-multi-thread", "signal"] }

@@ -68,6 +68,7 @@ members = [
     "examples/stable-diffusion-3",
     "examples/stable-diffusion-xl",
     "examples/wasm-model-bench",
+    "examples/z-image",
 
     "harness/nnef-inceptionv3",
     "harness/tf-inceptionv3",
