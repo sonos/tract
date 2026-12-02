@@ -63,5 +63,6 @@
  ],
  "bc_min_words": 4,
  "bc_max_new": 12,
- "interrupted": " —"
+ "interrupted": " —",
+ "resume": "Sorry, go on."
 }

@@ -16,6 +16,9 @@ const WINDOW_N: usize = 8 * SR;
 /// mid-sentence peaks at 0.3-0.4, and yield stays near 0 while the user is silent.
 pub const BARGE_THR: f32 = 0.25;
 pub const BARGE_DEB: usize = 2;
+/// Under yield 0.5 a barge also needs 0.4 s (5 frames) of the user's sound: a cough is short.
+pub const BARGE_SURE: f32 = 0.5;
+pub const BARGE_MIN_TALK: usize = 5;
 
 /// Layer-15 features as tyger computes them: each hop, a channel's last 8 s re-encoded from
 /// scratch, so they are the features the turn-taker was trained on.
@@ -128,7 +131,10 @@ impl<'a> Ears<'a> {
             user: Channel { window: vec![] },
             agent: Channel { window: vec![] },
             h: Gru::zero_state(),
-            sess: Session::deployed().with_barge_thr(BARGE_THR).with_barge_deb(BARGE_DEB),
+            sess: Session::deployed()
+                .with_barge_thr(BARGE_THR)
+                .with_barge_deb(BARGE_DEB)
+                .with_barge_min_talk(BARGE_MIN_TALK, BARGE_SURE),
         }
     }
 

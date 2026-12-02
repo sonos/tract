@@ -49,7 +49,7 @@ fn main() -> Result<()> {
     let brain = brain::Brain::load(&dir("qwen3"))?;
     eprintln!("models loaded in {:.1} s on {}", t0.elapsed().as_secs_f64(), rt.name()?);
     let config = format!(
-        "turns tyger (barge >= {BARGE_THR} x{BARGE_DEB}) | asr parakeet tdt 0.6b v3 | brain qwen3 1.7b | tts supertonic 3 {}",
+        "turns tyger (barge >= {BARGE_THR} x{BARGE_DEB}, under {BARGE_SURE} after 0.4 s) | asr parakeet tdt 0.6b v3 | brain qwen3 1.7b | tts supertonic 3 {}",
         args.voice
     );
     serve::serve(args.port, config, (l15, gru, asr), (brain, tts))

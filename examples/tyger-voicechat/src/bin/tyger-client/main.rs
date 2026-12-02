@@ -9,6 +9,7 @@
 //! stop playback at once.
 
 use std::collections::{HashMap, VecDeque};
+use std::io::IsTerminal;
 use std::io::Write;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -40,13 +41,17 @@ struct Args {
     /// With --input: seconds of silence streamed after the WAV, for the agent to answer.
     #[arg(long, default_value = "8")]
     tail: f32,
-    /// Print the turn-taker's state messages too.
+    /// Print the turn-taker's heads every hop, not only when its state changes.
     #[arg(long)]
     verbose: bool,
     /// Cancel the agent's echo in the client (WebRTC's AEC3 via sonora), for a mic and speakers that are separate
     /// devices; works with --input too.
     #[arg(long)]
     aec: bool,
+    /// Suppress steady background noise from the mic (WebRTC's noise suppressor via sonora): a fan or an extractor
+    /// hood above tyger's -50 dB speech level keeps a turn from ever ending. Works with --input too.
+    #[arg(long, value_enum)]
+    ns: Option<NsLevel>,
     /// Test: with --input and --output, add an echo of what the agent plays (60 ms delay, short tail) at this gain to
     /// the user, as speakers in a room would.
     #[arg(long)]
@@ -242,6 +247,25 @@ impl MicBlocker {
 
 mod aec;
 
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+enum NsLevel {
+    Low,
+    Moderate,
+    High,
+    VeryHigh,
+}
+
+impl From<NsLevel> for sonora::config::NoiseSuppressionLevel {
+    fn from(l: NsLevel) -> Self {
+        match l {
+            NsLevel::Low => Self::Low,
+            NsLevel::Moderate => Self::Moderate,
+            NsLevel::High => Self::High,
+            NsLevel::VeryHigh => Self::VeryHigh,
+        }
+    }
+}
+
 #[cfg(feature = "live")]
 mod live {
     use super::*;
@@ -314,21 +338,64 @@ mod live {
 }
 
 /// Prints the conversation from the server's JSON messages.
+const EARS: &str = "36";
+const BRAIN: &str = "35";
+const MOUTH: &str = "33";
+const YOU: &str = "1";
+const AGENT: &str = "1;32";
+/// Lines closer than this follow from one another (computation, not waiting): one paragraph.
+const PARAGRAPH_GAP: Duration = Duration::from_millis(200);
+
+/// Prints the conversation: both sides' words, and what the ears (cyan), the brain (magenta) and
+/// the mouth (yellow) do, from the server's messages.
 struct Printer {
     verbose: bool,
+    color: bool,
     t0: Instant,
     reply: String,
     partial: bool,
     aec: bool,
+    state: String,
+    last: Option<Instant>,
+}
+
+fn f(m: &Value, key: &str) -> f64 {
+    m[key].as_f64().unwrap_or_default()
 }
 
 impl Printer {
+    fn paint(&self, code: &str, s: &str) -> String {
+        if self.color { format!("\x1b[{code}m{s}\x1b[0m") } else { s.to_string() }
+    }
+
     fn line(&mut self, s: &str) {
         if self.partial {
             eprint!("\r\x1b[K");
             self.partial = false;
         }
-        eprintln!("{:6.2}s {s}", self.t0.elapsed().as_secs_f64());
+        let now = Instant::now();
+        if self.last.is_some_and(|last| now - last > PARAGRAPH_GAP) {
+            eprintln!();
+        }
+        self.last = Some(now);
+        eprintln!("{:6.2}s {s}", (now - self.t0).as_secs_f64());
+    }
+
+    fn part(&mut self, who: &str, s: &str) {
+        let (code, tag) = match who {
+            "ears" => (EARS, "EARS "),
+            "brain" => (BRAIN, "BRAIN"),
+            _ => (MOUTH, "MOUTH"),
+        };
+        let tag = self.paint(&format!("1;{code}"), tag);
+        let s = self.paint(code, s);
+        self.line(&format!("{tag} {s}"));
+    }
+
+    fn said(&mut self, who: &str, text: &str) {
+        let (code, who) = if who == "you" { (YOU, "you:  ") } else { (AGENT, "agent:") };
+        let s = self.paint(code, &format!("{who} {text}"));
+        self.line(&s);
     }
 
     fn on(&mut self, m: &Value) {
@@ -351,21 +418,91 @@ impl Printer {
                 let _ = std::io::stderr().flush();
                 self.partial = true;
             }
+            "state" => {
+                let state = m["state"].as_str().unwrap_or_default().to_string();
+                let heads = format!(
+                    "yield {:.2}  backchannel {:.2}  end {:.2}",
+                    f(m, "yield"),
+                    f(m, "bc"),
+                    f(m, "p_end")
+                );
+                if state != self.state {
+                    let from = if self.state.is_empty() { "-" } else { &self.state };
+                    let s = format!("{from} -> {state}  ({heads})");
+                    self.part("ears", &s);
+                    self.state = state;
+                } else if self.verbose {
+                    self.part("ears", &format!("{state}  ({heads})"));
+                }
+            }
             "endpoint" => {
-                self.line(&format!("you: {}", m["transcript"].as_str().unwrap_or_default()))
+                self.part(
+                    "ears",
+                    &format!(
+                        "end of your turn after {:.1} s (end {:.2}), transcribed in {:.0} ms",
+                        f(m, "turn_s"),
+                        f(m, "p_end"),
+                        f(m, "asr_ms")
+                    ),
+                );
+                self.said("you", m["transcript"].as_str().unwrap_or_default());
+            }
+            "bc_cue" => self.part("ears", &format!("backchannel cue (backchannel {:.2})", f(m, "bc"))),
+            "barge" => self.part(
+                "ears",
+                &format!(
+                    "barge-in: yield {:.2}, you started {:.2} s ago, after hearing {:.1} s of the reply",
+                    f(m, "yield"),
+                    f(m, "onset_s"),
+                    f(m, "heard_s")
+                ),
+            ),
+            "trace" => {
+                let who = m["who"].as_str().unwrap_or_default().to_string();
+                let s = match (who.as_str(), m["event"].as_str().unwrap_or_default()) {
+                    ("brain", "first_token") => format!("first token {:.0} ms after the transcript", f(m, "ms")),
+                    ("brain", "done") => format!(
+                        "{} {:.0} tokens in {:.0} ms",
+                        if m["stopped"].as_bool().unwrap_or_default() { "stopped after" } else { "done:" },
+                        f(m, "tokens"),
+                        f(m, "ms")
+                    ),
+                    ("brain", "backchannel") if text.is_empty() => "backchannel skipped: your turn ended".to_string(),
+                    ("brain", "backchannel") => format!("backchannel {text:?} in {:.0} ms", f(m, "ms")),
+                    ("brain", "resume") => {
+                        "your turn after the barge-in had no words: picking the reply back up".to_string()
+                    }
+                    ("brain", "history") if m["whole"].as_bool().unwrap_or_default() => {
+                        "history keeps the whole reply: it was generated before the barge-in".to_string()
+                    }
+                    ("brain", "history") => format!(
+                        "history keeps what you heard ({} of {} lines): {:?}",
+                        f(m, "lines_heard"),
+                        f(m, "lines_said"),
+                        m["kept"].as_str().unwrap_or_default()
+                    ),
+                    ("mouth", "line") => format!(
+                        "{}{text:?}: {:.1} s of audio in {:.0} ms",
+                        if m["bc"].as_bool().unwrap_or_default() { "backchannel " } else { "" },
+                        f(m, "audio_s"),
+                        f(m, "synth_ms")
+                    ),
+                    ("mouth", "onset") => format!("speaking, {:.0} ms after the transcript", f(m, "ms")),
+                    _ => m.to_string(),
+                };
+                self.part(&who, &s);
             }
             "reply" => self.reply = text.to_string(),
-            "backchannel" => self.line(&format!("agent (backchannel): {text}")),
-            "barge" => self.line(&format!(
-                "-- you cut in (yield {:.2})",
-                m["yield"].as_f64().unwrap_or_default()
-            )),
+            "backchannel" => self.said("agent", &format!("({text})")),
+            "backchannel_done" if m["aborted"].as_bool().unwrap_or_default() && !text.is_empty() => {
+                self.part("mouth", "backchannel dropped: your turn ended first")
+            }
             "turn_done" => {
                 let reply = std::mem::take(&mut self.reply);
-                let cut = if m["barged"].as_bool().unwrap_or_default() { " —" } else { "" };
-                self.line(&format!("agent: {reply}{cut}"));
+                let barged = m["barged"].as_bool().unwrap_or_default();
+                self.part("mouth", if barged { "stopped by the barge-in" } else { "played to the end" });
+                self.said("agent", &format!("{reply}{}", if barged { " —" } else { "" }));
             }
-            "state" if self.verbose => self.line(&m.to_string()),
             _ if self.verbose => self.line(&m.to_string()),
             _ => (),
         }
@@ -408,9 +545,11 @@ fn main() -> Result<()> {
         let virtual_speaker = args.output.is_some();
         ensure!(args.sim_echo.is_none() || virtual_speaker, "--sim-echo needs --output");
         ensure!(!args.aec || virtual_speaker, "--aec with --input needs --output");
+        ensure!(args.ns.is_none() || virtual_speaker, "--ns with --input needs --output");
         let sim_echo = args.sim_echo;
         let reference = args.aec.then(aec::Reference::default);
-        let mut canceller = reference.clone().map(aec::Aec::new);
+        let mut canceller = (args.aec || args.ns.is_some())
+            .then(|| aec::Aec::new(reference.clone(), args.ns.map(Into::into)));
         if !virtual_speaker {
             #[cfg(feature = "live")]
             _streams.push(live::speakers(player.clone(), None)?);
@@ -444,8 +583,10 @@ fn main() -> Result<()> {
                             }
                         }
                     }
-                    if let (Some(r), Some(c)) = (&reference, canceller.as_mut()) {
-                        r.played(&h16);
+                    if let Some(c) = canceller.as_mut() {
+                        if let Some(r) = &reference {
+                            r.played(&h16);
+                        }
                         let mut clean = vec![];
                         c.process(&mic, &mut clean);
                         mic = clean;
@@ -468,9 +609,13 @@ fn main() -> Result<()> {
         #[cfg(feature = "live")]
         {
             let reference = args.aec.then(aec::Reference::default);
-            let canceller = reference.clone().map(aec::Aec::new);
-            if canceller.is_some() {
+            let canceller = (args.aec || args.ns.is_some())
+                .then(|| aec::Aec::new(reference.clone(), args.ns.map(Into::into)));
+            if args.aec {
                 eprintln!("echo cancellation: WebRTC AEC3 (sonora)");
+            }
+            if let Some(ns) = args.ns {
+                eprintln!("noise suppression: WebRTC, {ns:?} (sonora)");
             }
             _streams.push(live::speakers(player.clone(), reference)?);
             _streams.push(live::microphone(player.clone(), tx, canceller)?);
@@ -483,6 +628,9 @@ fn main() -> Result<()> {
 
     let mut printer = Printer {
         verbose: args.verbose,
+        color: std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none(),
+        state: String::new(),
+        last: None,
         t0: Instant::now(),
         reply: String::new(),
         partial: false,

@@ -53,6 +53,8 @@ pub struct Prompts {
     bc_min_words: usize,
     bc_max_new: usize,
     pub interrupted: String,
+    /// The user's turn when a barge turns out to be no words (a cough): the reply picks back up.
+    pub resume: String,
 }
 
 impl Prompts {
@@ -84,6 +86,7 @@ impl Prompts {
             bc_min_words: v["bc_min_words"].as_u64().context("bc_min_words")? as usize,
             bc_max_new: v["bc_max_new"].as_u64().context("bc_max_new")? as usize,
             interrupted: s("interrupted")?,
+            resume: s("resume")?,
         })
     }
 }
