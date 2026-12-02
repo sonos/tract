@@ -49,6 +49,7 @@ struct HopOut {
     events: Vec<Event>,
     partial: Option<String>,
     transcript: Option<String>,
+    asr_ms: f64,
 }
 
 enum EarsCmd {
@@ -70,9 +71,12 @@ fn ears_thread(rx: std::sync::mpsc::Receiver<EarsCmd>, l15: WindowL15, gru: Gru,
                     let partial = ears.sess.words_event(h.mode);
                     let events = ears.hop(&h.user, &h.agent, h.mode)?;
                     let mut transcript = None;
+                    let mut asr_ms = 0.0;
                     for e in &events {
                         if let Event::Endpoint { audio, .. } = e {
+                            let t = Instant::now();
                             transcript = Some(asr.transcribe(audio)?);
+                            asr_ms = t.elapsed().as_secs_f64() * 1e3;
                         }
                     }
                     if h.mode == Mode::Listen
@@ -82,7 +86,7 @@ fn ears_thread(rx: std::sync::mpsc::Receiver<EarsCmd>, l15: WindowL15, gru: Gru,
                         let text = asr.transcribe(&turn)?;
                         ears.sess.set_partial(&text);
                     }
-                    Ok(HopOut { events, partial, transcript })
+                    Ok(HopOut { events, partial, transcript, asr_ms })
                 })();
                 let _ = h.reply.send(out);
             }
@@ -93,15 +97,31 @@ fn ears_thread(rx: std::sync::mpsc::Receiver<EarsCmd>, l15: WindowL15, gru: Gru,
 enum MouthCmd {
     Open,
     Turn(String),
+    /// The barge was no words: trim the history to what the user heard (seconds of the reply) and pick the reply
+    /// back up.
+    Resume(f32),
     Backchannel(String),
 }
 
 /// What MOUTH sends back (wire.py: X text, A reply audio, K backchannel audio, D done).
 enum MouthMsg {
-    Text { text: String, bc: bool },
-    Audio { a24: Vec<f32>, a16: Vec<f32> },
+    Text {
+        text: String,
+        bc: bool,
+    },
+    Audio {
+        a24: Vec<f32>,
+        a16: Vec<f32>,
+    },
     BcAudio(Vec<f32>),
-    Done { bc: bool, barged: bool, aborted: bool, text: String },
+    Done {
+        bc: bool,
+        barged: bool,
+        aborted: bool,
+        text: String,
+    },
+    /// What the brain and the mouth did, for the client to show: {"who", "event", ...}.
+    Trace(Value),
 }
 
 /// Shared between the conversation and the mouth: a barge stops the reply (with how much the user had heard), a
@@ -156,10 +176,34 @@ fn mouth_thread(
     };
     let mut chat: Option<brain::Chat> = None;
     let mut seed = 100u64;
+    // the last reply's lines with the reply-audio offset each starts at, and whether its history was trimmed
+    let mut last_said: Vec<(String, f32)> = vec![];
+    let mut last_trimmed = true;
     for cmd in rx {
         let r = (|| -> Result<()> {
+            let cmd = match cmd {
+                MouthCmd::Resume(heard_s) => {
+                    let chat = chat.as_mut().context("no conversation")?;
+                    if !last_trimmed {
+                        let heard: Vec<String> = last_said
+                            .iter()
+                            .filter(|(_, at)| *at < heard_s)
+                            .map(|(l, _)| l.clone())
+                            .collect();
+                        chat.barged(&heard)?;
+                        send(MouthMsg::Trace(
+                            json!({"who": "brain", "event": "history", "kept": heard.join(" "),
+                            "lines_heard": heard.len(), "lines_said": last_said.len()}),
+                        ));
+                    }
+                    send(MouthMsg::Trace(json!({"who": "brain", "event": "resume"})));
+                    MouthCmd::Turn(m.brain.prompts.resume.clone())
+                }
+                cmd => cmd,
+            };
             match cmd {
                 MouthCmd::Open => chat = Some(m.brain.chat()?),
+                MouthCmd::Resume(_) => unreachable!("a resume is turned into a turn above"),
                 MouthCmd::Turn(transcript) => {
                     flags.turn_queued.store(false, Ordering::Relaxed);
                     let chat = chat.as_mut().context("no conversation")?;
@@ -167,13 +211,18 @@ fn mouth_thread(
                     let mut said: Vec<(String, f32)> = vec![]; // each line and the reply-audio offset it starts at
                     let mut audio_s = 0f32;
                     let mut done = 0usize;
+                    let t0 = Instant::now();
+                    let mut tokens = 0usize;
+                    let mut synth_ms = 0f64; // time in the mouth while the brain waits for it
                     let mut speak = |line: &str,
                                      said: &mut Vec<(String, f32)>,
-                                     audio_s: &mut f32|
+                                     audio_s: &mut f32,
+                                     synth_ms: &mut f64|
                      -> Result<()> {
                         let at = *audio_s;
                         let mut first = true;
-                        say_line(&m, line, &mut seed, &stop, |a24, a16| {
+                        let t = Instant::now();
+                        let started = say_line(&m, line, &mut seed, &stop, |a24, a16| {
                             if first {
                                 said.push((line.to_string(), at));
                                 first = false;
@@ -181,23 +230,41 @@ fn mouth_thread(
                             *audio_s += a24.len() as f32 / WIRE_SR as f32;
                             send(MouthMsg::Audio { a24, a16 });
                         })?;
+                        let ms = t.elapsed().as_secs_f64() * 1e3;
+                        *synth_ms += ms;
+                        if started {
+                            send(MouthMsg::Trace(
+                                json!({"who": "mouth", "event": "line", "text": line.trim(),
+                                "synth_ms": ms.round(), "audio_s": ((*audio_s - at) * 10.0).round() / 10.0}),
+                            ));
+                        }
                         Ok(())
                     };
                     let reply = chat.reply(&transcript, &flags.stop_turn, |content| {
+                        tokens += 1;
+                        if tokens == 1 {
+                            send(MouthMsg::Trace(json!({"who": "brain", "event": "first_token",
+                                "ms": (t0.elapsed().as_secs_f64() * 1e3).round()})));
+                        }
                         send(MouthMsg::Text { text: content.to_string(), bc: false });
                         let mut safe: String = content.chars().skip(done).collect();
                         while let Some((chunk, rest)) = chunker::next_sentence(&safe) {
                             done += safe.chars().count() - rest.chars().count();
                             safe = rest;
                             if !stop() {
-                                speak(&chunk, &mut said, &mut audio_s)?;
+                                speak(&chunk, &mut said, &mut audio_s, &mut synth_ms)?;
                             }
                         }
                         Ok(())
                     })?;
+                    let brain_ms = t0.elapsed().as_secs_f64() * 1e3 - synth_ms;
+                    send(MouthMsg::Trace(
+                        json!({"who": "brain", "event": "done", "tokens": tokens,
+                        "ms": brain_ms.round(), "stopped": stop()}),
+                    ));
                     if !stop() {
                         let tail: String = reply.chars().skip(done).collect();
-                        speak(&tail, &mut said, &mut audio_s)?;
+                        speak(&tail, &mut said, &mut audio_s, &mut synth_ms)?;
                     }
                     let barged = stop();
                     if barged {
@@ -208,20 +275,39 @@ fn mouth_thread(
                             .map(|(l, _)| l.clone())
                             .collect();
                         chat.barged(&heard)?;
+                        send(MouthMsg::Trace(
+                            json!({"who": "brain", "event": "history", "kept": heard.join(" "),
+                            "lines_heard": heard.len(), "lines_said": said.len()}),
+                        ));
                     }
+                    last_trimmed = barged;
+                    last_said = said;
                     send(MouthMsg::Done { bc: false, barged, aborted: false, text: reply });
                 }
                 MouthCmd::Backchannel(partial) => {
                     let chat = chat.as_mut().context("no conversation")?;
                     let moot = || flags.turn_queued.load(Ordering::Relaxed);
+                    let t = Instant::now();
                     let text = chat.backchannel(&m.brain, &partial, &flags.turn_queued)?;
+                    send(MouthMsg::Trace(
+                        json!({"who": "brain", "event": "backchannel", "text": text.trim(),
+                        "ms": (t.elapsed().as_secs_f64() * 1e3).round()}),
+                    ));
                     let text =
                         if chunker::say_clean(&text).is_empty() { String::new() } else { text };
                     if !text.is_empty() && !moot() {
                         send(MouthMsg::Text { text: text.clone(), bc: true });
+                        let t = Instant::now();
+                        let mut audio_s = 0f32;
                         say_line(&m, &text, &mut seed, &moot, |a24, _| {
+                            audio_s += a24.len() as f32 / WIRE_SR as f32;
                             send(MouthMsg::BcAudio(a24))
                         })?;
+                        send(MouthMsg::Trace(
+                            json!({"who": "mouth", "event": "line", "bc": true, "text": text.trim(),
+                            "synth_ms": (t.elapsed().as_secs_f64() * 1e3).round(),
+                            "audio_s": (audio_s * 10.0).round() / 10.0}),
+                        ));
                     }
                     send(MouthMsg::Done { bc: true, barged: false, aborted: moot(), text });
                 }
@@ -353,6 +439,9 @@ struct Conversation<'a> {
     speaking: bool,
     halting: bool,
     pending: Option<String>,
+    /// How much of the reply the user had heard at the last barge, until the turn it started is transcribed.
+    barge_heard: Option<f32>,
+    pending_resume: bool,
     reset_due: bool,
     bc_active: bool,
     mouth_done: bool,
@@ -377,6 +466,8 @@ impl<'a> Conversation<'a> {
             speaking: false,
             halting: false,
             pending: None,
+            barge_heard: None,
+            pending_resume: false,
             reset_due: false,
             bc_active: false,
             mouth_done: false,
@@ -485,16 +576,26 @@ impl<'a> Conversation<'a> {
                     peak = (peak.0.max(yield_prob), peak.1.max(bc_prob), peak.2.max(p_end));
                     last = Some((state, hazard));
                 }
-                Event::Endpoint { turn_s, .. } if !self.speaking => {
+                Event::Endpoint { turn_s, p_end, .. } if !self.speaking => {
                     let transcript = out.transcript.clone().unwrap_or_default();
                     eprintln!("endpoint turn_s={turn_s:.2}: {transcript:?}");
                     self.send(json!({"type": "endpoint", "turn_s": (turn_s * 10.0).round() / 10.0, "by": "head",
-                                     "transcript": transcript})).await?;
+                                     "transcript": transcript, "p_end": (p_end * 1000.0).round() / 1000.0,
+                                     "asr_ms": out.asr_ms.round()})).await?;
+                    let barge_heard = self.barge_heard.take();
                     if !transcript.trim().is_empty() {
                         if self.halting {
                             self.pending = Some(transcript);
                         } else {
                             self.send_turn(transcript)?;
+                        }
+                    } else if let Some(heard) = barge_heard {
+                        eprintln!("empty turn after a barge: resuming");
+                        self.barge_heard = Some(heard);
+                        if self.halting {
+                            self.pending_resume = true;
+                        } else {
+                            self.send_resume()?;
                         }
                     }
                 }
@@ -520,13 +621,22 @@ impl<'a> Conversation<'a> {
     }
 
     fn send_turn(&mut self, transcript: String) -> Result<()> {
+        self.start_reply(MouthCmd::Turn(transcript))
+    }
+
+    fn send_resume(&mut self) -> Result<()> {
+        let heard = self.barge_heard.take().unwrap_or(0.0);
+        self.start_reply(MouthCmd::Resume(heard))
+    }
+
+    fn start_reply(&mut self, cmd: MouthCmd) -> Result<()> {
         self.speaking = true;
         self.mouth_done = false;
         self.playback.start();
         self.t_turn = Some(Instant::now());
         self.app.flags.stop_turn.store(false, Ordering::Relaxed);
         self.app.flags.turn_queued.store(true, Ordering::Relaxed);
-        self.app.mouth.send(MouthCmd::Turn(transcript))?;
+        self.app.mouth.send(cmd)?;
         Ok(())
     }
 
@@ -536,10 +646,14 @@ impl<'a> Conversation<'a> {
         self.reset_due = true;
         let heard = self.playback.heard_s(hop_end.saturating_sub((onset_s * SR as f32) as usize));
         eprintln!("barge yield={yield_prob:.2} onset {onset_s:.2} s: heard {heard:.2} s");
-        self.send(json!({"type": "barge", "yield": yield_prob})).await?;
+        self.barge_heard = Some(heard);
+        self.send(json!({"type": "barge", "yield": yield_prob, "onset_s": (onset_s * 100.0).round() / 100.0,
+                         "heard_s": (heard * 100.0).round() / 100.0})).await?;
         if self.mouth_done {
             self.done_deadline = None;
             self.halting = false;
+            self.send(json!({"type": "trace", "who": "brain", "event": "history", "whole": true}))
+                .await?;
             self.finish_turn(true).await?;
         } else {
             *self.app.flags.played_s.lock().unwrap() = Some(heard);
@@ -552,7 +666,10 @@ impl<'a> Conversation<'a> {
         match m {
             MouthMsg::Audio { a24, a16 } if self.speaking => {
                 if let Some(t0) = self.t_turn.take() {
-                    eprintln!("response onset {:.0} ms", t0.elapsed().as_secs_f64() * 1e3);
+                    let ms = t0.elapsed().as_secs_f64() * 1e3;
+                    eprintln!("response onset {ms:.0} ms");
+                    self.send(json!({"type": "trace", "who": "mouth", "event": "onset", "ms": ms.round()}))
+                        .await?;
                 }
                 self.playback.add(a24.len(), &a16);
                 let frame = audio_frame(self.playback.rid, &a24);
@@ -560,6 +677,10 @@ impl<'a> Conversation<'a> {
             }
             MouthMsg::BcAudio(a24) if self.bc_active && !self.speaking => {
                 self.ws.send(Message::Binary(audio_frame(BACKCHANNEL_ID, &a24).into())).await?;
+            }
+            MouthMsg::Trace(mut v) => {
+                v["type"] = json!("trace");
+                self.send(v).await?;
             }
             MouthMsg::Text { text, bc } => {
                 self.send(json!({"type": if bc { "backchannel" } else { "reply" }, "text": text}))
@@ -609,6 +730,8 @@ impl<'a> Conversation<'a> {
             self.halting = false;
             if let Some(t) = self.pending.take() {
                 self.send_turn(t)?;
+            } else if std::mem::take(&mut self.pending_resume) {
+                self.send_resume()?;
             }
         }
         Ok(())

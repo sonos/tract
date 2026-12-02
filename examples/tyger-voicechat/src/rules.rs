@@ -68,6 +68,7 @@ pub enum Mode {
 #[derive(Clone, Debug)]
 pub enum Event {
     Endpoint {
+        p_end: f32,
         turn_s: f32,
         audio: Vec<f32>,
     },
@@ -106,6 +107,9 @@ pub struct Session {
     ep_deb: usize,
     barge_thr: f32,
     barge_deb: usize,
+    /// Below this yield, a barge also needs `barge_min_talk` frames of the user's sound: a cough is short.
+    barge_sure: f32,
+    barge_min_talk: usize,
     bc_thr: f32,
     bc_deb: usize,
     bc_refractory: usize,
@@ -137,6 +141,8 @@ impl Default for Session {
             ep_deb: 2,
             barge_thr: 0.5,
             barge_deb: 2,
+            barge_sure: 0.0,
+            barge_min_talk: 0,
             bc_thr: 0.5,
             bc_deb: 2,
             bc_refractory: 15,
@@ -181,6 +187,13 @@ impl Session {
 
     pub fn with_barge_deb(mut self, frames: usize) -> Session {
         self.barge_deb = frames;
+        self
+    }
+
+    /// The same session where a barge with a yield under `sure` also needs `frames` frames of the user's sound.
+    pub fn with_barge_min_talk(mut self, frames: usize, sure: f32) -> Session {
+        self.barge_min_talk = frames;
+        self.barge_sure = sure;
         self
     }
 
@@ -314,12 +327,10 @@ impl Session {
             self.track_talk(voiced);
             if self.warm > WARMUP_FRAMES {
                 self.yield_run = if yp >= self.barge_thr { self.yield_run + 1 } else { 0 };
-                if self.yield_run >= self.barge_deb {
-                    let onset_s = if self.talk_frames > 0 {
-                        ((self.talk_frames + left) as f32 * FRAME_MS / 1e3).min(ONSET_MAX_S)
-                    } else {
-                        0.0
-                    };
+                let talk = if self.talk_frames > 0 { self.talk_frames + left } else { 0 };
+                let long_enough = yp >= self.barge_sure || talk >= self.barge_min_talk;
+                if self.yield_run >= self.barge_deb && long_enough {
+                    let onset_s = (talk as f32 * FRAME_MS / 1e3).min(ONSET_MAX_S);
                     events.push(Event::Barge { yield_prob: yp, onset_s });
                     self.yield_run = 0;
                     self.seed_u = Some(self.pre_u.clone());
@@ -358,6 +369,7 @@ impl Session {
         }
         if self.in_turn && self.voiced_ms >= MIN_SPEECH_MS && self.ep_run >= self.ep_deb {
             events.push(Event::Endpoint {
+                p_end: pep,
                 turn_s: self.turn_s(),
                 audio: std::mem::take(&mut self.turn_u),
             });

@@ -64,11 +64,19 @@ ends; the prompt prefill when a conversation opens takes about 100 ms.
 
 ## What it does like tyger, and what it does not
 
-The turn rules, thresholds and prompts are tyger's, with two changes: a barge needs the
-yield head at 0.25 (tyger deploys 0.4) on two frames in a row, which catches people talking
-over the agent mid-sentence; and the brain is greedy (tyger samples at temperature 0.7). The
-reply chat keeps what the user heard of a barged answer, as tyger does, when the barge comes
-while the answer is still being generated; a barge during playback only stops the audio.
+The turn rules, thresholds and prompts are tyger's, with these changes:
+
+- A barge needs the yield head at 0.25 (tyger deploys 0.4) on two frames in a row, which
+  catches people talking over the agent mid-sentence; under 0.5 it also needs 0.4 s of the
+  user's sound, so a short cough does not stop the agent.
+- When a barge turns out to have no words (its turn transcribes to nothing: a cough, a laugh),
+  the agent picks its answer back up instead of falling silent: the history keeps the lines
+  the user heard, then the brain gets a short "Sorry, go on." turn.
+- The brain is greedy (tyger samples at temperature 0.7).
+
+Otherwise the reply chat keeps what the user heard of a barged answer, as tyger does, when the
+barge comes while the answer is still being generated; a barge during playback only stops the
+audio.
 
 tyger itself transcribes with nemotron-3.5; Parakeet does better on short turns. Qwen3 1.7B
 stands in for tyger's larger LLM: it keeps the persona and answers quickly, but it is not a
