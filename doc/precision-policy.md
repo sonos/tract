@@ -48,6 +48,7 @@ correct. They break down in four places.
 > - Computing wider than the declared compute type, the declared output type
 >   unchanged.
 > - f16 accumulation in matmul-family kernels whose declared compute type is f16.
+>   This does not extend to bf16 (below).
 > - Rounding dequantised weights to the declared compute type.
 > - Approximations of transcendental functions and division whose error is bounded
 >   and well below the resolution of the declared type.
@@ -64,6 +65,8 @@ correct. They break down in four places.
 >   together must not produce NaN.
 > - `IsNaN` / `IsInf` and their inputs keep IEEE semantics. The plain CPU reference
 >   evaluation keeps IEEE semantics.
+> - A declared bf16 compute type accumulates in at least f32, matmul family
+>   included: bf16 is a storage format.
 > - Integer arithmetic, quantized included, is exact.
 > - tract never changes the floating-point environment (FTZ/DAZ, rounding mode) of
 >   threads it does not own.
@@ -190,6 +193,15 @@ Matmul-style "f16 accumulation is native for f16" does not carry over to reducti
   normalisation accumulates in f32 regardless of builder flags. ONNX LogCumSumExp
   requires at least f32.
 
+The matmul exemption itself is f16-only. f16 accumulation is a native hardware mode
+(arm64 `FMLA` on halves, NVIDIA HMMA with an f16 accumulator). No bf16 hardware
+accumulates in bf16: NVIDIA bf16 MMA, x86 `VDPBF16PS` and AMX `TDPBF16PS`, Arm
+`BFDOT` / `BFMMLA` and TPU MXUs all widen into f32. cuBLAS has no bf16 compute
+type, and oneDNN, XLA, MLX and ggml (`ggml_vec_dot_bf16`) accumulate bf16 dots in
+f32. With 8 mantissa bits, a bf16 running sum stops absorbing terms once it is about
+256 times larger than them: 4096 ones sum to 256. So bf16 accumulates in f32
+everywhere, matmuls included, which also keeps the rule simple.
+
 Compound ops split into roles. Statistics are `red.acc` (floor f32). Per-element
 steps (exp, normalise, affine) are element-wise (floor = input type). So the
 following are compliant:
@@ -246,6 +258,7 @@ Classes:
 | B2 | f16 sums on non-last axes / short rows are sequential half | CPU `core/src/ops/nn/reduce.rs` | BUG | f32 accumulation |
 | B3 | NNEF export fails for a matmul-shaped EinSum with acc ≠ input type | strict lowering in `prefix_matmul.rs` | BUG | fall back to `tract_core_einsum` |
 | B4 | `-INFINITY` masks and starting values under fast-math compilation | Metal, 7 `.metal` files | BUG | finite sentinels, mask addition safe |
+| B5 | `PrefixMatMul::eval` accumulates bf16 in bf16 (ndarray `dot` in the operating type); it is what runs a matmul a GPU backend leaves on the CPU | CPU `core/src/ops/einsum/prefix_matmul.rs` | BUG | evaluate through f32, round once |
 | F1 | Sum / Prod accumulate in half | CUDA `nn.cu` `AddOp` / `MulOp` | FIX | f32 acc |
 | F2 | Sum / Prod accumulate in half | Metal `nn_ops.metal` | FIX | f32 acc |
 | F3 | non-contiguous softmax sums in half | CPU `softmax` generic path | FIX | f32 sum |
@@ -325,8 +338,8 @@ cuBLASLt TN GEMM on an RTX 5090, random operands, TFLOPS:
   GeForce parts (half-rate f32 accumulation); expect ~1× on data-centre parts.
 - **Truncating to bf16 inside the kernel** buys nothing over TF32 on CUDA.
 - **Cast to 16 bits around the matmul** (the output type stays f32): 3.8× for f32
-  models when compute-bound, 2.2× on decode. Works with f16 today; bf16 needs
-  `DatumType::BF16`, which tract does not have.
+  models when compute-bound, 2.2× on decode. Works with f16; `DatumType::BF16` exists
+  now, but no bf16 tolerance does yet.
 - **fp8 / Q8 activations** need a scale scheme. Dynamic scaling (per token, MXFP8
   blocks) fits a tolerance. Calibrated scales belong to the exporter.
 - **Storing the whole model in bf16** changes types between ops, so it is a
