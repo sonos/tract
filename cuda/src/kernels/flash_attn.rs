@@ -32,6 +32,12 @@ impl CudaFlashAttn {
         }
     }
 
+    /// Element types the kernels take: f16, and bf16 on sm_80 and later (bf16 tensor cores).
+    /// Q, K, V, the mask and the output share it; scores and accumulators are f32.
+    pub fn is_supported_dt(dt: DatumType) -> bool {
+        dt == DatumType::F16 || (dt == DatumType::BF16 && cuda_context().properties().major >= 8)
+    }
+
     pub fn name(&self) -> Cow<'_, str> {
         format!("{self}").into()
     }
@@ -101,12 +107,12 @@ impl CudaFlashAttn {
         out: &DeviceTensor,
         is_causal: bool,
     ) -> TractResult<()> {
-        ensure!(q.datum_type() == DatumType::F16 && q.datum_type() == out.datum_type());
-        ensure!(k.datum_type() == DatumType::F16 && k.datum_type() == v.datum_type());
-
+        let dt = q.datum_type();
+        ensure!(Self::is_supported_dt(dt));
+        ensure!([k, v, out].iter().all(|t| t.datum_type() == dt));
         ensure!(out.shape() == self.output_shape(q.shape(), k.shape(), v.shape())?.as_slice());
         ensure!(!is_causal || mask.is_none());
-        ensure!(mask.is_none_or(|m| m.datum_type() == DatumType::F16));
+        ensure!(mask.is_none_or(|m| m.datum_type() == dt));
 
         let ctxt = cuda_context();
         let q_shape = q.shape();
@@ -130,7 +136,7 @@ impl CudaFlashAttn {
         let tb_size = n_warps * WARP_SIZE;
         let padded_d = Self::padded_head_dim(d, is_causal || mask.is_some())
             .with_context(|| format!("No CUDA flash attention kernel for head dim {d}"))?;
-        let smem_size = block_q.max(block_kv * 3) * padded_d * size_of::<f16>();
+        let smem_size = block_q.max(block_kv * 3) * padded_d * dt.size_of();
 
         let mask_mode = if is_causal {
             "causal"
@@ -179,7 +185,10 @@ impl CudaFlashAttn {
         let kernel_launcher = |suffix: &str, num_q_blocks: usize| -> TractResult<()> {
             let func = ctxt.load_pipeline(
                 LibraryName::FlashAttn,
-                format!("attention_{suffix}{block_q}_{block_kv}_{d}_{mask_mode}"),
+                format!(
+                    "attention_{}_{suffix}{block_q}_{block_kv}_{d}_{mask_mode}",
+                    DeviceTensor::tname(dt)?
+                ),
             )?;
 
             let mut launch_args = TractLaunchArgs::new(stream, &func);
@@ -242,35 +251,55 @@ mod tests {
         create_mask: bool,
     ) -> TractResult<()> {
         ensure!(!(create_mask && is_causal));
+        for dt in [DatumType::F16, DatumType::BF16] {
+            run_test_case_dt(
+                dt,
+                batch,
+                q_heads,
+                kv_heads,
+                past_seq_len,
+                seq_len,
+                out_dim,
+                scale,
+                is_causal,
+                create_mask,
+            )
+            .with_context(|| format!("{dt:?}"))?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_test_case_dt(
+        dt: DatumType,
+        batch: usize,
+        q_heads: usize,
+        kv_heads: usize,
+        past_seq_len: usize,
+        seq_len: usize,
+        out_dim: usize,
+        scale: f32,
+        is_causal: bool,
+        create_mask: bool,
+    ) -> TractResult<()> {
         crate::with_cuda_stream(|stream| {
+            let ramp = |shape: &[usize]| -> TractResult<Tensor> {
+                let n = shape.iter().product::<usize>();
+                let values = (0..n).map(|f| f as f32 / n as f32).collect::<Vec<_>>();
+                Tensor::from_shape(shape, &values)?.cast_to_dt(dt).map(|t| t.into_owned())
+            };
             let q_shape = [batch, q_heads, seq_len, out_dim];
             let kv_shape = [batch, kv_heads, past_seq_len + seq_len, out_dim];
             let m_shape = [1, 1, seq_len, past_seq_len + seq_len];
 
-            let q_len = q_shape.iter().product::<usize>();
-            let kv_len = kv_shape.iter().product::<usize>();
-            let m_len = m_shape.iter().product::<usize>();
-
-            let q = Tensor::from_shape(
-                &q_shape,
-                &(0..q_len).map(|f| f16::from_f32(f as f32 / q_len as f32)).collect::<Vec<_>>(),
-            )?;
-
-            let k = Tensor::from_shape(
-                &kv_shape,
-                &(0..kv_len).map(|f| f16::from_f32(f as f32 / kv_len as f32)).collect::<Vec<_>>(),
-            )?;
-
-            let v = Tensor::from_shape(
-                &kv_shape,
-                &(0..kv_len).map(|f| f16::from_f32(f as f32 / kv_len as f32)).collect::<Vec<_>>(),
-            )?;
+            let q = ramp(&q_shape)?;
+            let k = ramp(&kv_shape)?;
+            let v = ramp(&kv_shape)?;
 
             let m = if create_mask {
-                Tensor::from_shape(
-                    &m_shape,
-                    &(0..m_len).map(|f| f16::from_f32(1f32)).collect::<Vec<_>>(),
-                )?
+                Tensor::from_shape(&m_shape, &vec![1f32; m_shape.iter().product()])?
+                    .cast_to_dt(dt)?
+                    .into_owned()
             } else {
                 tensor0(0.0f32) // Unused 
             };
@@ -293,7 +322,7 @@ mod tests {
             };
             let ref_output = Sdpa {
                 scale: Some(scale.into()),
-                datum_type: DatumType::F16,
+                datum_type: dt,
                 acc_datum_type: DatumType::F32,
                 is_causal,
             }

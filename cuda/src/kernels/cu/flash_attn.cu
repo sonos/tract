@@ -46,9 +46,9 @@ static __device__ inline void cp_async_cg_16B_pred(uint32_t dst, const void *src
 // Global->shared loaders
 // ============================================================================
 
-template <int HEIGHT, int DIM, int PADDED_DIM, int TB_SIZE>
+template <int HEIGHT, int DIM, int PADDED_DIM, int TB_SIZE, typename T>
 static __device__ __forceinline__ void
-global_to_shared_swizzle_pad(uint32_t dst, const half *__restrict__ src, int tid, int valid_rows) {
+global_to_shared_swizzle_pad(uint32_t dst, const T *__restrict__ src, int tid, int valid_rows) {
     static_assert(DIM % 8 == 0, "DIM must be multiple of 8 (16B segments)");
     static_assert(PADDED_DIM % 8 == 0, "PADDED_DIM must be multiple of 8");
     static_assert(PADDED_DIM >= DIM, "PADDED_DIM must be >= DIM");
@@ -67,10 +67,10 @@ global_to_shared_swizzle_pad(uint32_t dst, const half *__restrict__ src, int tid
         const int col = seg * 8; // in half elements
 
         const uint32_t dst_addr =
-            swizzle<PADDED_DIM * sizeof(half)>(dst + (row * PADDED_DIM + col) * sizeof(half));
+            swizzle<PADDED_DIM * sizeof(T)>(dst + (row * PADDED_DIM + col) * sizeof(T));
         const bool pred = (row < valid_rows) && (seg < segs_src);
         // apparently, "forming" an invalid pointer in c++ UB, even not dereferrencing it.
-        const half *__restrict__ src_addr = pred ? (src + (row * DIM + col)) : src;
+        const T *__restrict__ src_addr = pred ? (src + (row * DIM + col)) : src;
 
         cp_async_cg_16B_pred(dst_addr, src_addr, pred);
     }
@@ -99,15 +99,32 @@ static __device__ __forceinline__ void ldmatrix_x2_trans(uint32_t regs[2], uint3
                  : "=r"(regs[0]), "=r"(regs[1])
                  : "r"(addr));
 }
+template <typename T>
 static __device__ __forceinline__ void mma_m16n8k16(uint32_t A[4], uint32_t B[2], float D[4]) {
-    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
-                 "{%0, %1, %2, %3}, "
-                 "{%4, %5, %6, %7}, "
-                 "{%8, %9}, "
-                 "{%10, %11, %12, %13};"
-                 : "=f"(D[0]), "=f"(D[1]), "=f"(D[2]), "=f"(D[3])
-                 : "r"(A[0]), "r"(A[1]), "r"(A[2]), "r"(A[3]), "r"(B[0]), "r"(B[1]), "f"(D[0]),
-                   "f"(D[1]), "f"(D[2]), "f"(D[3]));
+    if constexpr (cuda::std::is_same_v<T, half>) {
+        asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
+                     "{%0, %1, %2, %3}, "
+                     "{%4, %5, %6, %7}, "
+                     "{%8, %9}, "
+                     "{%10, %11, %12, %13};"
+                     : "=f"(D[0]), "=f"(D[1]), "=f"(D[2]), "=f"(D[3])
+                     : "r"(A[0]), "r"(A[1]), "r"(A[2]), "r"(A[3]), "r"(B[0]), "r"(B[1]),
+                       "f"(D[0]), "f"(D[1]), "f"(D[2]), "f"(D[3]));
+    } else {
+        // bf16 MMA needs sm_80; the host only selects the bf16 kernels there.
+#if __CUDA_ARCH__ >= 800
+        asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
+                     "{%0, %1, %2, %3}, "
+                     "{%4, %5, %6, %7}, "
+                     "{%8, %9}, "
+                     "{%10, %11, %12, %13};"
+                     : "=f"(D[0]), "=f"(D[1]), "=f"(D[2]), "=f"(D[3])
+                     : "r"(A[0]), "r"(A[1]), "r"(A[2]), "r"(A[3]), "r"(B[0]), "r"(B[1]),
+                       "f"(D[0]), "f"(D[1]), "f"(D[2]), "f"(D[3]));
+#else
+        __trap();
+#endif
+    }
 }
 
 // ============================================================================
@@ -125,10 +142,11 @@ static __device__ __forceinline__ float fsel_neg_inf(bool keep, float x) {
     return out;
 }
 
-static __device__ __forceinline__ void st_global_half2_pred(half2 *addr, half2 val, bool pred) {
+template <typename T2>
+static __device__ __forceinline__ void st_global_pair_pred(T2 *addr, T2 val, bool pred) {
 #if __CUDA_ARCH__ >= 700
     uint32_t v;
-    memcpy(&v, &val, sizeof(v)); // pack half2 to 32b
+    memcpy(&v, &val, sizeof(v));
     asm volatile("{\n\t"
                  ".reg .pred p;\n\t"
                  "setp.ne.b32 p, %2, 0;\n\t"
@@ -142,16 +160,28 @@ static __device__ __forceinline__ void st_global_half2_pred(half2 *addr, half2 v
 #endif
 }
 
+template <typename T> struct AttnType;
+template <> struct AttnType<half> {
+    using T2 = half2;
+    static __device__ __forceinline__ T2 pack(float a, float b) { return __float22half2_rn({a, b}); }
+};
+template <> struct AttnType<__nv_bfloat16> {
+    using T2 = __nv_bfloat162;
+    static __device__ __forceinline__ T2 pack(float a, float b) {
+        return __float22bfloat162_rn({a, b});
+    }
+};
+
 enum MaskMode { nomask = 0, mask = 1, causal = 2 };
 enum QTileMode { fullq = 0, tailq = 1 };
 
 // ======= kv_iter_body (invariants hoisted, tight scopes) =====================
 template <int BLOCK_Q, int BLOCK_KV, int DIM, int PADDED_DIM, int NUM_WARPS, MaskMode MASK_MODE,
-          QTileMode Q_TILE_MODE, bool kv_tail>
+          QTileMode Q_TILE_MODE, bool kv_tail, typename T>
 static __device__ __forceinline__ void
 kv_iter_body(const int kv_tile_base, const int len_q, const int len_kv, const int past,
              const int q_block_base, const int warp_id, const int lane_id, float scale,
-             const half *__restrict__ MaskBase, const int mask_q_stride,
+             const T *__restrict__ MaskBase, const int mask_q_stride,
              float S_rmem[(BLOCK_Q / NUM_WARPS) / 16][BLOCK_KV / 8][4],
              uint32_t (&P_rmem)[(BLOCK_Q / NUM_WARPS) / 16][BLOCK_KV / 16][4],
              float (&O_rmem)[(BLOCK_Q / NUM_WARPS) / 16][PADDED_DIM / 8][4],
@@ -293,9 +323,10 @@ kv_iter_body(const int kv_tile_base, const int len_q, const int len_kv, const in
             this_rowsumexp0 += (r[0] + r[1]);
             this_rowsumexp1 += (r[2] + r[3]);
 
-            half2 *Ppack = reinterpret_cast<half2 *>(P_rmem[qi][kvt / 2]);
-            Ppack[(kvt & 1) * 2] = __float22half2_rn({r[0], r[1]});
-            Ppack[(kvt & 1) * 2 + 1] = __float22half2_rn({r[2], r[3]});
+            using T2 = typename AttnType<T>::T2;
+            T2 *Ppack = reinterpret_cast<T2 *>(P_rmem[qi][kvt / 2]);
+            Ppack[(kvt & 1) * 2] = AttnType<T>::pack(r[0], r[1]);
+            Ppack[(kvt & 1) * 2 + 1] = AttnType<T>::pack(r[2], r[3]);
         }
 
         // reduce sums (xor 1,2)
@@ -313,13 +344,13 @@ kv_iter_body(const int kv_tile_base, const int len_q, const int len_kv, const in
 // Kernel. Adapted from:
 // https://github.com/gau-nernst/learn-cuda/blob/main/07_attention/attention_v5.cu
 // ============================================================================
-template <int BLOCK_Q, int BLOCK_KV, int DIM, int PADDED_DIM, int NUM_WARPS, MaskMode MASK_MODE,
-          QTileMode Q_TILE_MODE>
-static __device__ void attention_kernel(const half *__restrict__ Q, // [bs, len_q, DIM]
-                                        const half *__restrict__ K, // [bs, len_kv, DIM]
-                                        const half *__restrict__ V, // [bs, len_kv, DIM]
-                                        const half *__restrict__ M, // [bs, len_q, len_kv]
-                                        half *__restrict__ O,       // [bs, len_q, DIM]
+template <typename T, int BLOCK_Q, int BLOCK_KV, int DIM, int PADDED_DIM, int NUM_WARPS,
+          MaskMode MASK_MODE, QTileMode Q_TILE_MODE>
+static __device__ void attention_kernel(const T *__restrict__ Q, // [bs, len_q, DIM]
+                                        const T *__restrict__ K, // [bs, len_kv, DIM]
+                                        const T *__restrict__ V, // [bs, len_kv, DIM]
+                                        const T *__restrict__ M, // [bs, len_q, len_kv]
+                                        T *__restrict__ O,       // [bs, len_q, DIM]
                                         int32_t bs, int32_t qh, int32_t head_ratio, int32_t len_q,
                                         int32_t len_kv, int32_t k_cap, int32_t v_cap,
                                         int32_t mask_b_stride, int32_t mask_h_stride,
@@ -349,15 +380,15 @@ static __device__ void attention_kernel(const half *__restrict__ Q, // [bs, len_
     const int kv_head_id = hid / head_ratio;
 
     // Base pointers
-    const half *Qptr = Q + (((size_t)bid * q_heads + hid) * (size_t)len_q + q_block_base) * DIM;
+    const T *Qptr = Q + (((size_t)bid * q_heads + hid) * (size_t)len_q + q_block_base) * DIM;
     // K and V may hold spare capacity past len_kv on the sequence axis -- a KV
     // cache that grows in place hands out a window of a longer buffer -- so the
     // head plane is k_cap rows, not len_kv. Everything below bounds on len_kv.
-    const half *Kptr = K + (((size_t)bid * kv_heads + kv_head_id) * (size_t)k_cap) * DIM;
-    const half *Vptr = V + (((size_t)bid * kv_heads + kv_head_id) * (size_t)v_cap) * DIM;
-    half *Optr = O + (((size_t)bid * q_heads + hid) * (size_t)len_q + q_block_base) * DIM;
+    const T *Kptr = K + (((size_t)bid * kv_heads + kv_head_id) * (size_t)k_cap) * DIM;
+    const T *Vptr = V + (((size_t)bid * kv_heads + kv_head_id) * (size_t)v_cap) * DIM;
+    T *Optr = O + (((size_t)bid * q_heads + hid) * (size_t)len_q + q_block_base) * DIM;
 
-    const half *__restrict__ MaskBase = nullptr;
+    const T *__restrict__ MaskBase = nullptr;
     if constexpr (MASK_MODE == mask) {
         if (M) {
             MaskBase =
@@ -372,27 +403,27 @@ static __device__ void attention_kernel(const half *__restrict__ Q, // [bs, len_
     extern __shared__ half smem[];
     const uint32_t Q_smem = __cvta_generic_to_shared(smem);
     const uint32_t K_smem = Q_smem; // double buffer for K
-    const uint32_t V_smem = K_smem + 2 * BLOCK_KV * PADDED_DIM * sizeof(half);
+    const uint32_t V_smem = K_smem + 2 * BLOCK_KV * PADDED_DIM * sizeof(T);
 
     // Per-thread swizzled bases
     uint32_t Q_smem_thread, K_smem_thread, V_smem_thread;
     {
         const int row_off = warp_id * WARP_Q + (lane_id % 16);
         const int col_off = (lane_id / 16) * 8;
-        Q_smem_thread = swizzle<PADDED_DIM * sizeof(half)>(
-            Q_smem + (row_off * PADDED_DIM + col_off) * sizeof(half));
+        Q_smem_thread = swizzle<PADDED_DIM * sizeof(T)>(
+            Q_smem + (row_off * PADDED_DIM + col_off) * sizeof(T));
     }
     {
         const int row_off = lane_id % 8;
         const int col_off = (lane_id / 8) * 8;
-        K_smem_thread = swizzle<PADDED_DIM * sizeof(half)>(
-            K_smem + (row_off * PADDED_DIM + col_off) * sizeof(half));
+        K_smem_thread = swizzle<PADDED_DIM * sizeof(T)>(
+            K_smem + (row_off * PADDED_DIM + col_off) * sizeof(T));
     }
     {
         const int row_off = lane_id % 16;
         const int col_off = (lane_id / 16) * 8;
-        V_smem_thread = swizzle<PADDED_DIM * sizeof(half)>(
-            V_smem + (row_off * PADDED_DIM + col_off) * sizeof(half));
+        V_smem_thread = swizzle<PADDED_DIM * sizeof(T)>(
+            V_smem + (row_off * PADDED_DIM + col_off) * sizeof(T));
     }
 
     // Registers
@@ -420,8 +451,8 @@ static __device__ void attention_kernel(const half *__restrict__ Q, // [bs, len_
     // Q: shared -> regs
     _Pragma("unroll") for (int qi = 0; qi < WARP_Q / MMA_M; ++qi)
         _Pragma("unroll") for (int dk = 0; dk < PADDED_DIM / MMA_K; ++dk) {
-        uint32_t addr = Q_smem_thread + qi * MMA_M * PADDED_DIM * sizeof(half);
-        addr ^= dk * MMA_K * sizeof(half);
+        uint32_t addr = Q_smem_thread + qi * MMA_M * PADDED_DIM * sizeof(T);
+        addr ^= dk * MMA_K * sizeof(T);
         ldmatrix_x4(Q_rmem[qi][dk], addr);
     }
     __syncthreads();
@@ -431,8 +462,8 @@ static __device__ void attention_kernel(const half *__restrict__ Q, // [bs, len_
     const int kv_full_iters = len_kv / BLOCK_KV; // exact full tiles
 
     // ---- Prefetch K0 for FULL loop (unguarded) ----
-    const half *Kcur = Kptr;
-    const half *Vcur = Vptr;
+    const T *Kcur = Kptr;
+    const T *Vcur = Vptr;
 
     if (kv_full_iters > 0) {
         global_to_shared_swizzle_pad<BLOCK_KV, DIM, PADDED_DIM, TB_SIZE>(K_smem + 0, Kcur, tid,
@@ -458,9 +489,9 @@ static __device__ void attention_kernel(const half *__restrict__ Q, // [bs, len_
         __syncthreads();
         _Pragma("unroll") for (int kvt = 0; kvt < BLOCK_KV / MMA_N; ++kvt)
             _Pragma("unroll") for (int dk = 0; dk < PADDED_DIM / MMA_K; dk++) {
-            uint32_t addr = K_smem_thread + (kv_id % 2) * (BLOCK_KV * PADDED_DIM * sizeof(half));
-            addr += kvt * MMA_N * PADDED_DIM * sizeof(half);
-            addr ^= dk * MMA_K * sizeof(half);
+            uint32_t addr = K_smem_thread + (kv_id % 2) * (BLOCK_KV * PADDED_DIM * sizeof(T));
+            addr += kvt * MMA_N * PADDED_DIM * sizeof(T);
+            addr ^= dk * MMA_K * sizeof(T);
             ldmatrix_x2(K_rmem[kvt][dk], addr);
         }
 
@@ -470,12 +501,12 @@ static __device__ void attention_kernel(const half *__restrict__ Q, // [bs, len_
             _Pragma("unroll") for (int qi = 0; qi < WARP_Q / MMA_M; ++qi)
                 _Pragma("unroll") for (int kvt = 0; kvt < BLOCK_KV / MMA_N; ++kvt)
                     _Pragma("unroll") for (int dk = 0; dk < PADDED_DIM / MMA_K; ++dk)
-                        mma_m16n8k16(Q_rmem[qi][dk], K_rmem[kvt][dk], S_rmem[qi][kvt]);
+                        mma_m16n8k16<T>(Q_rmem[qi][dk], K_rmem[kvt][dk], S_rmem[qi][kvt]);
 
             // Prefetch next FULL K (unguarded)
             if (kv_id + 1 < kv_full_iters) {
                 const uint32_t Kdst =
-                    K_smem + ((kv_id + 1) % 2) * (BLOCK_KV * PADDED_DIM * sizeof(half));
+                    K_smem + ((kv_id + 1) % 2) * (BLOCK_KV * PADDED_DIM * sizeof(T));
                 global_to_shared_swizzle_pad<BLOCK_KV, DIM, PADDED_DIM, TB_SIZE>(Kdst, Kcur, tid,
                                                                                  BLOCK_KV);
                 Kcur += (size_t)BLOCK_KV * DIM;
@@ -498,15 +529,15 @@ static __device__ void attention_kernel(const half *__restrict__ Q, // [bs, len_
 
         _Pragma("unroll") for (int kvt = 0; kvt < BLOCK_KV / MMA_K; ++kvt)
             _Pragma("unroll") for (int d = 0; d < PADDED_DIM / MMA_N; d++) {
-            uint32_t addr = V_smem_thread + kvt * MMA_K * PADDED_DIM * sizeof(half);
-            addr ^= d * MMA_N * sizeof(half);
+            uint32_t addr = V_smem_thread + kvt * MMA_K * PADDED_DIM * sizeof(T);
+            addr ^= d * MMA_N * sizeof(T);
             ldmatrix_x2_trans(V_rmem[kvt][d], addr);
         }
 
         _Pragma("unroll") for (int qi = 0; qi < WARP_Q / MMA_M; ++qi)
             _Pragma("unroll") for (int d = 0; d < PADDED_DIM / MMA_N; ++d)
                 _Pragma("unroll") for (int kvt = 0; kvt < BLOCK_KV / MMA_K; ++kvt) {
-            mma_m16n8k16(P_rmem[qi][kvt], V_rmem[kvt][d], O_rmem[qi][d]);
+            mma_m16n8k16<T>(P_rmem[qi][kvt], V_rmem[kvt][d], O_rmem[qi][d]);
         }
     }
 
@@ -517,7 +548,7 @@ static __device__ void attention_kernel(const half *__restrict__ Q, // [bs, len_
         const int kv_tile_base = kv_full_iters * BLOCK_KV;
 
         // Prefetch tail K (predicated)
-        const uint32_t Kdst = K_smem + (kv_full_iters % 2) * (BLOCK_KV * PADDED_DIM * sizeof(half));
+        const uint32_t Kdst = K_smem + (kv_full_iters % 2) * (BLOCK_KV * PADDED_DIM * sizeof(T));
         global_to_shared_swizzle_pad<BLOCK_KV, DIM, PADDED_DIM, TB_SIZE>(Kdst, Kcur, tid, kv_rem);
         Kcur += (size_t)BLOCK_KV * DIM;
         asm volatile("cp.async.commit_group;");
@@ -534,9 +565,9 @@ static __device__ void attention_kernel(const half *__restrict__ Q, // [bs, len_
         _Pragma("unroll") for (int kvt = 0; kvt < BLOCK_KV / MMA_N; ++kvt)
             _Pragma("unroll") for (int dk = 0; dk < PADDED_DIM / MMA_K; dk++) {
             uint32_t addr =
-                K_smem_thread + (kv_full_iters % 2) * (BLOCK_KV * PADDED_DIM * sizeof(half));
-            addr += kvt * MMA_N * PADDED_DIM * sizeof(half);
-            addr ^= dk * MMA_K * sizeof(half);
+                K_smem_thread + (kv_full_iters % 2) * (BLOCK_KV * PADDED_DIM * sizeof(T));
+            addr += kvt * MMA_N * PADDED_DIM * sizeof(T);
+            addr ^= dk * MMA_K * sizeof(T);
             ldmatrix_x2(K_rmem[kvt][dk], addr);
         }
 
@@ -546,7 +577,7 @@ static __device__ void attention_kernel(const half *__restrict__ Q, // [bs, len_
             _Pragma("unroll") for (int qi = 0; qi < WARP_Q / MMA_M; ++qi)
                 _Pragma("unroll") for (int kvt = 0; kvt < BLOCK_KV / MMA_N; ++kvt)
                     _Pragma("unroll") for (int dk = 0; dk < PADDED_DIM / MMA_K; ++dk)
-                        mma_m16n8k16(Q_rmem[qi][dk], K_rmem[kvt][dk], S_rmem[qi][kvt]);
+                        mma_m16n8k16<T>(Q_rmem[qi][dk], K_rmem[kvt][dk], S_rmem[qi][kvt]);
 
             kv_iter_body<BLOCK_Q, BLOCK_KV, DIM, PADDED_DIM, NUM_WARPS, MASK_MODE, Q_TILE_MODE,
                          true>(kv_tile_base, len_q, len_kv, past, q_block_base, warp_id, lane_id,
@@ -558,8 +589,8 @@ static __device__ void attention_kernel(const half *__restrict__ Q, // [bs, len_
         __syncthreads();
         _Pragma("unroll") for (int kvt = 0; kvt < BLOCK_KV / MMA_K; ++kvt)
             _Pragma("unroll") for (int d = 0; d < PADDED_DIM / MMA_N; d++) {
-            uint32_t addr = V_smem_thread + kvt * MMA_K * PADDED_DIM * sizeof(half);
-            addr ^= d * MMA_N * sizeof(half);
+            uint32_t addr = V_smem_thread + kvt * MMA_K * PADDED_DIM * sizeof(T);
+            addr ^= d * MMA_N * sizeof(T);
             ldmatrix_x2_trans(V_rmem[kvt][d], addr);
         }
 
@@ -567,7 +598,7 @@ static __device__ void attention_kernel(const half *__restrict__ Q, // [bs, len_
         _Pragma("unroll") for (int qi = 0; qi < WARP_Q / MMA_M; ++qi)
             _Pragma("unroll") for (int d = 0; d < PADDED_DIM / MMA_N; ++d)
                 _Pragma("unroll") for (int kvt = 0; kvt < BLOCK_KV / MMA_K; ++kvt)
-                    mma_m16n8k16(P_rmem[qi][kvt], V_rmem[kvt][d], O_rmem[qi][d]);
+                    mma_m16n8k16<T>(P_rmem[qi][kvt], V_rmem[kvt][d], O_rmem[qi][d]);
     }
 
     // ----------------------------- Writeback (Q tail-safe)
@@ -583,11 +614,12 @@ static __device__ void attention_kernel(const half *__restrict__ Q, // [bs, len_
         regs[2] /= rowsumexp[qi][1];
         regs[3] /= rowsumexp[qi][1];
 
-        half2 v0 = __float22half2_rn({regs[0], regs[1]});
-        half2 v1 = __float22half2_rn({regs[2], regs[3]});
+        using T2 = typename AttnType<T>::T2;
+        T2 v0 = AttnType<T>::pack(regs[0], regs[1]);
+        T2 v1 = AttnType<T>::pack(regs[2], regs[3]);
 
-        half2 *p0 = reinterpret_cast<half2 *>(Optr + (row0 + 0) * DIM + col);
-        half2 *p1 = reinterpret_cast<half2 *>(Optr + (row0 + 8) * DIM + col);
+        T2 *p0 = reinterpret_cast<T2 *>(Optr + (row0 + 0) * DIM + col);
+        T2 *p1 = reinterpret_cast<T2 *>(Optr + (row0 + 8) * DIM + col);
 
         if constexpr (Q_TILE_MODE == fullq) {
             // No predicates in full Q tiles
@@ -596,53 +628,44 @@ static __device__ void attention_kernel(const half *__restrict__ Q, // [bs, len_
         } else {
             const bool valid0 = (q_block_base + row0) < len_q;
             const bool valid1 = (q_block_base + row0 + 8) < len_q;
-            st_global_half2_pred(p0, v0, valid0);
-            st_global_half2_pred(p1, v1, valid1);
+            st_global_pair_pred(p0, v0, valid0);
+            st_global_pair_pred(p1, v1, valid1);
         }
     }
 }
 
-#define DEFINE_ATTN_KERNEL(name, BLOCK_Q, BLOCK_KV, D, PADDED_D, mask_mode, q_tile_mode)           \
+#define DEFINE_ATTN_KERNEL(name, T, BLOCK_Q, BLOCK_KV, D, PADDED_D, mask_mode, q_tile_mode)        \
     extern "C" {                                                                                   \
     __launch_bounds__(4 * WARP_SIZE) __global__                                                    \
-        void name(const half *__restrict__ Q, const half *__restrict__ K,                          \
-                  const half *__restrict__ V, const half *__restrict__ M, half *__restrict__ O,    \
+        void name(const T *__restrict__ Q, const T *__restrict__ K, const T *__restrict__ V,       \
+                  const T *__restrict__ M, T *__restrict__ O,                                      \
                   int32_t bs, int32_t qh, int32_t head_ratio, int32_t len_q, int32_t len_kv,       \
                   int32_t k_cap, int32_t v_cap, int32_t mask_b_stride, int32_t mask_h_stride,      \
                   int32_t mask_q_stride, float scale) {                                            \
-        attention_kernel<BLOCK_Q, BLOCK_KV, D, PADDED_D, 4, mask_mode, q_tile_mode>(               \
+        attention_kernel<T, BLOCK_Q, BLOCK_KV, D, PADDED_D, 4, mask_mode, q_tile_mode>(            \
             Q, K, V, M, O, bs, qh, head_ratio, len_q, len_kv, k_cap, v_cap, mask_b_stride,         \
             mask_h_stride, mask_q_stride, scale);                                                  \
     }                                                                                              \
     }
 
-#define INSTANTIATE_FLASH_ATTN_FOR_MASK_STRATEGY(BQ, BKV, D, PADDED_D, mask_mode)                  \
-    DEFINE_ATTN_KERNEL(attention_fullq_##BQ##_##BKV##_##D##_##mask_mode, BQ, BKV, D, PADDED_D,     \
-                       mask_mode, fullq)                                                           \
-    DEFINE_ATTN_KERNEL(attention_tailq_##BQ##_##BKV##_##D##_##mask_mode, BQ, BKV, D, PADDED_D,     \
-                       mask_mode, tailq)
+#define INSTANTIATE_FLASH_ATTN_FOR_MASK_STRATEGY(T, tname, BQ, BKV, D, PADDED_D, mask_mode)      \
+    DEFINE_ATTN_KERNEL(attention_##tname##_fullq_##BQ##_##BKV##_##D##_##mask_mode, T, BQ, BKV, D,  \
+                       PADDED_D, mask_mode, fullq)                                                 \
+    DEFINE_ATTN_KERNEL(attention_##tname##_tailq_##BQ##_##BKV##_##D##_##mask_mode, T, BQ, BKV, D,  \
+                       PADDED_D, mask_mode, tailq)
 
-#define INSTANTIATE_FLASH_ATTN_FOR_D(block_q, block_kv, D, PADDED_D)                               \
-    INSTANTIATE_FLASH_ATTN_FOR_MASK_STRATEGY(block_q, block_kv, D, PADDED_D, nomask)               \
-    INSTANTIATE_FLASH_ATTN_FOR_MASK_STRATEGY(block_q, block_kv, D, PADDED_D, mask)                 \
-    INSTANTIATE_FLASH_ATTN_FOR_MASK_STRATEGY(block_q, block_kv, D, PADDED_D, causal)
+#define INSTANTIATE_FLASH_ATTN_FOR_D(T, tname, block_q, block_kv, D, PADDED_D)                     \
+    INSTANTIATE_FLASH_ATTN_FOR_MASK_STRATEGY(T, tname, block_q, block_kv, D, PADDED_D, nomask)     \
+    INSTANTIATE_FLASH_ATTN_FOR_MASK_STRATEGY(T, tname, block_q, block_kv, D, PADDED_D, mask)       \
+    INSTANTIATE_FLASH_ATTN_FOR_MASK_STRATEGY(T, tname, block_q, block_kv, D, PADDED_D, causal)
 
-#define INSTANTIATE_FLASH_ATTN_FOR_BLOCK_KV(block_q, block_kv)                                     \
-    INSTANTIATE_FLASH_ATTN_FOR_D(block_q, block_kv, 64, 64)                                        \
-    INSTANTIATE_FLASH_ATTN_FOR_D(block_q, block_kv, 128, 128)                                      \
-    /* not a typo, pad 80 to 128 ! */                                                              \
-    INSTANTIATE_FLASH_ATTN_FOR_D(block_q, block_kv, 80, 128)                                       \
-    INSTANTIATE_FLASH_ATTN_FOR_MASK_STRATEGY(block_q, block_kv, 40, 64, nomask)                    \
-    INSTANTIATE_FLASH_ATTN_FOR_MASK_STRATEGY(block_q, block_kv, 160, 256, nomask)                  \
-    // Other supported D value.
-// Never encountered in practice so commented to keep compilation fast
-//                                           INSTANTIATE_FLASH_ATTN_FOR_D(block_q, block_kv, 96)
-//                                                                                                 \
-  //INSTANTIATE_FLASH_ATTN_FOR_D(block_q, block_kv, 112) \
-  //INSTANTIATE_FLASH_ATTN_FOR_D(block_q, block_kv, 256) \
+// Head dim 80 pads to 128.
+#define INSTANTIATE_FLASH_ATTN_FOR_T(T, tname)                                                     \
+    INSTANTIATE_FLASH_ATTN_FOR_D(T, tname, 64, 32, 64, 64)                                         \
+    INSTANTIATE_FLASH_ATTN_FOR_D(T, tname, 64, 32, 128, 128)                                       \
+    INSTANTIATE_FLASH_ATTN_FOR_D(T, tname, 64, 32, 80, 128)                                        \
+    INSTANTIATE_FLASH_ATTN_FOR_MASK_STRATEGY(T, tname, 64, 32, 40, 64, nomask)                     \
+    INSTANTIATE_FLASH_ATTN_FOR_MASK_STRATEGY(T, tname, 64, 32, 160, 256, nomask)
 
-#define INSTANTIATE_FLASH_ATTN_FOR_BLOCK_Q(block_q) INSTANTIATE_FLASH_ATTN_FOR_BLOCK_KV(block_q, 32)
-
-#define INSTANTIATE_FLASH_ATTN() INSTANTIATE_FLASH_ATTN_FOR_BLOCK_Q(64)
-
-INSTANTIATE_FLASH_ATTN()
+INSTANTIATE_FLASH_ATTN_FOR_T(half, f16)
+INSTANTIATE_FLASH_ATTN_FOR_T(__nv_bfloat16, bf16)
