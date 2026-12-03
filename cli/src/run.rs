@@ -24,6 +24,9 @@ use tract_pulse::internal::*;
 fn npz_add_tensor(npz: &mut NpzWriter<File>, name: String, tensor: &Tensor) -> TractResult<()> {
     if npy_descr(tensor.datum_type()).is_some() {
         npz.add(&name, tensor)?;
+    } else if tensor.datum_type() == DatumType::BF16 {
+        // npy has no bf16: widening to f32 is exact.
+        npz.add(&name, &*tensor.cast_to::<f32>()?)?;
     } else {
         warn!("Not writing {name}, {tensor:?}, unsupported type");
     }
