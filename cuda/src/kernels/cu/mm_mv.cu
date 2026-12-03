@@ -94,6 +94,23 @@ mul_mat_vec(const T *__restrict__ x, const T *__restrict__ y,
     for (int j = 0; j < ncols_dst; ++j) {
       sumf[j] = __low2float(sumh2[j]) + __high2float(sumh2[j]);
     }
+  } else if constexpr (cuda::std::is_same_v<T, __nv_bfloat16>) {
+    const __nv_bfloat162 *x2 = (const __nv_bfloat162 *)x;
+    const __nv_bfloat162 *y2 = (const __nv_bfloat162 *)y;
+    for (int col2 = tid; col2 < ncols2; col2 += block_size) {
+      int col2_x = col2 + ring_off2;
+      if (col2_x >= ncols2) {
+        col2_x -= ncols2;
+      }
+      const float2 tmpx = __bfloat1622float2(x2[col2_x]);
+
+#pragma unroll
+      for (int j = 0; j < ncols_dst; ++j) {
+        const float2 tmpy = __bfloat1622float2(y2[j * stride_col_y2 + col2]);
+        sumf[j] += tmpx.x * tmpy.x;
+        sumf[j] += tmpx.y * tmpy.y;
+      }
+    }
   } else {
     static_assert(cuda::std::is_same_v<T, void>, "unsupported type");
   }
@@ -161,6 +178,7 @@ mul_mat_vec(const T *__restrict__ x, const T *__restrict__ y,
 
 INSTANTIATE_MAT_VEC_FOR_T(f32, float)
 INSTANTIATE_MAT_VEC_FOR_T(f16, half)
+INSTANTIATE_MAT_VEC_FOR_T(bf16, __nv_bfloat16)
 
 // dst[m, n] = y[m, k] . x[n, k]^T for a few activation rows (ncols_dst): each
 // block computes rows_per_block rows of x, so every activation load serves
