@@ -137,6 +137,7 @@ pub const STAGES: &[&str] = &[
     "analyse",
     "incorporate",
     "type",
+    "link-weights",
     "declutter",
     "pulse",
     "pulse-to-type",
