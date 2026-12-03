@@ -194,8 +194,9 @@ impl MmmDispatch {
     /// Every way this build can compute the queried matmul: a kernel, which of its packings
     /// to use, and the panel extractor to reach that packing when the weights are not
     /// already in it. The query’s dims are not consulted — a kernel is suitable or not
-    /// whatever the shape. An extractor only ever produces the kernel's own compute type, so a
-    /// kernel's mixed-precision packings take weights that already come in that narrower type.
+    /// whatever the shape. An extractor never produces a type narrower than the activations:
+    /// f16 panels are fine for f16 activations, whatever the kernel accumulates in, but would
+    /// round weights below the precision of an f32 matmul.
     ///
     /// The one enumeration behind both matmul lowerings — how one is *chosen* from
     /// the list is the caller's business.
@@ -218,7 +219,8 @@ impl MmmDispatch {
                         .iter()
                         .find(|pe| {
                             pe.from.precursor() == query.weight
-                                && pe.to.dt == mmm.internal_type()
+                                && (pe.to.dt == DatumType::F32
+                                    || pe.to.dt == query.activation.unquantized())
                                 && pe.to.dyn_eq(&**a)
                         })
                         .map(|pe| (mmm.clone(), ix, Some(pe.clone())))
@@ -360,11 +362,10 @@ mod tests {
         }
     }
 
-    /// An extractor feeds a kernel in that kernel's compute type, never a narrower one: an f32
-    /// kernel taking f16 weights is fine for f16 weights, but block-quant weights extracted to
-    /// f16 for it would be rounded below the f32 the caller asked for.
+    /// Block-quant weights extracted to f16 for an f32 matmul would be rounded below the
+    /// precision the caller asked for; for an f16 matmul they are in its own type.
     #[test]
-    fn extractors_dequantize_in_the_kernel_compute_type() {
+    fn extractors_never_narrow_below_the_activation_type() {
         use crate::block_quant::{Q4_0, ggml_formats};
         let weights =
             ggml_formats().into_iter().chain([&Q4_0 as &dyn crate::block_quant::BlockQuant]);
@@ -384,10 +385,9 @@ mod tests {
                     };
                     for (mmm, _, pe) in dispatch.suitable(&query) {
                         let Some(pe) = pe else { continue };
-                        assert_eq!(
-                            pe.to.dt,
-                            mmm.internal_type(),
-                            "{isa:?}: {pe} feeds {} for {bq}",
+                        assert!(
+                            pe.to.dt == f32::datum_type() || pe.to.dt == activation,
+                            "{isa:?}: {pe} feeds {} for {bq} with {activation:?} activations",
                             mmm.name()
                         );
                     }
