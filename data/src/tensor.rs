@@ -1882,6 +1882,7 @@ impl Tensor {
             if self.dt == dst_dt {
                 return Ok(Cow::Borrowed(self));
             }
+            self.storage.materialize_plain_ram()?;
             if self.dt == TDim::datum_type() && (dst_dt.is_integer() || dst_dt.is_float()) {
                 let slice = self.as_slice_unchecked::<TDim>();
                 let mut ints = Self::uninitialized::<i64>(&self.shape)?;
