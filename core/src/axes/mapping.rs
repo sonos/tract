@@ -655,10 +655,11 @@ impl FromStr for AxesMapping {
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         assert!(!s.contains("..."));
         let s = s.replace(' ', "");
-        let (inputs, outputs) =
-            if let Some((i, r)) = s.split_once("->") { (i, r) } else { (&*s, "") };
+        let (inputs, outputs) = match s.split_once("->") {
+            Some((i, o)) => (i, o.split(',').collect::<TVec<&str>>()),
+            None => (&*s, tvec!()),
+        };
         let inputs: TVec<&str> = inputs.split(',').collect();
-        let outputs: TVec<&str> = outputs.split(',').filter(|s| s.len() > 0).collect();
         AxesMapping::from_strs(&inputs, &outputs)
     }
 }
@@ -718,6 +719,14 @@ mod test {
             )
             .unwrap(),
         )
+    }
+
+    #[test]
+    fn test_parse_explicit_scalar_output() {
+        let reduced = m("ij->");
+        assert_eq!(reduced.rank(InOut::Out(0)), 0);
+        assert_eq!(reduced.to_string(), "ij->");
+        assert_ne!(reduced, m("ij"));
     }
 
     #[test]
