@@ -338,7 +338,7 @@ impl DeviceContext for TractCudaContext {
     }
 
     fn tensor_to_device(&self, tensor: TValue) -> TractResult<Box<dyn OwnedDeviceTensor>> {
-        ensure!(DeviceTensor::is_supported_dt(tensor.datum_type()));
+        ensure!(crate::kernels::is_cuda_dt(tensor.datum_type()));
         Ok(Box::new(CudaTensor::from_tensor(&tensor)?))
     }
 

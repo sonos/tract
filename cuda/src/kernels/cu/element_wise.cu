@@ -135,7 +135,8 @@ template <typename T> static __device__ __forceinline__ T op_bitnot(T x) { retur
 
 #define DEFINE_OP_FOR_ALL_TYPES(name, OP)                                                          \
     DEFINE_UNARY_KERNEL(name, f32, float, OP)                                                      \
-    DEFINE_UNARY_KERNEL(name, f16, __half, OP)
+    DEFINE_UNARY_KERNEL(name, f16, __half, OP)                                                     \
+    DEFINE_UNARY_KERNEL(name, bf16, __nv_bfloat16, OP)
 
 DEFINE_OP_FOR_ALL_TYPES(element_wise_neg, op_neg)
 DEFINE_OP_FOR_ALL_TYPES(element_wise_abs, op_abs)

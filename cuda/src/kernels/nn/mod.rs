@@ -51,14 +51,12 @@ pub fn all_functions() -> Vec<String> {
         Reducer::ALL
             .into_iter()
             .chain(Reducer::ARG)
-            .flat_map(|op| {
-                tract_gpu::tensor::DeviceTensor::SUPPORTED_DT.into_iter().map(move |dt| (op, dt))
-            })
+            .flat_map(|op| crate::kernels::CUDA_DT.into_iter().map(move |dt| (op, dt)))
             .flat_map(|(op, dt)| [0, MAX_THREADS].into_iter().map(move |n_cols| (op, dt, n_cols)))
             .flat_map(|(op, dt, n_cols)| reduce::kernel_name(&op, dt, n_cols).into_iter()),
     );
     functions.extend(
-        tract_gpu::tensor::DeviceTensor::SUPPORTED_DT
+        crate::kernels::CUDA_DT
             .into_iter()
             .flat_map(|dt| [0, MAX_THREADS].into_iter().map(move |n_cols| (dt, n_cols)))
             .flat_map(|(dt, n_cols)| {
@@ -68,13 +66,13 @@ pub fn all_functions() -> Vec<String> {
             }),
     );
     functions.extend(
-        tract_gpu::tensor::DeviceTensor::SUPPORTED_DT
+        crate::kernels::CUDA_DT
             .into_iter()
             .flat_map(|dt| Softmax::split_kernel_names(dt).into_iter().flatten()),
     );
 
     functions.extend(
-        tract_gpu::tensor::DeviceTensor::SUPPORTED_DT
+        crate::kernels::CUDA_DT
             .into_iter()
             .flat_map(|dt| sms_block_sizes().into_iter().map(move |bs| (dt, bs as usize)))
             .flat_map(|(dt, bs)| {
@@ -85,12 +83,10 @@ pub fn all_functions() -> Vec<String> {
     );
 
     functions.extend(
-        tract_gpu::tensor::DeviceTensor::SUPPORTED_DT
+        crate::kernels::CUDA_DT
             .into_iter()
             .flat_map(|in_dt| {
-                tract_gpu::tensor::DeviceTensor::SUPPORTED_DT
-                    .into_iter()
-                    .map(move |out_dt| (in_dt, out_dt))
+                crate::kernels::CUDA_DT.into_iter().map(move |out_dt| (in_dt, out_dt))
             })
             .flat_map(|(in_dt, out_dt)| {
                 [0, MAX_THREADS].into_iter().map(move |n_cols| (in_dt, out_dt, n_cols))
@@ -115,25 +111,19 @@ pub fn all_functions() -> Vec<String> {
     functions.extend(
         BroadcastKind::ALL
             .into_iter()
-            .flat_map(|brdcast| {
-                tract_gpu::tensor::DeviceTensor::SUPPORTED_DT
-                    .into_iter()
-                    .map(move |dt| (dt, brdcast))
-            })
+            .flat_map(|brdcast| crate::kernels::CUDA_DT.into_iter().map(move |dt| (dt, brdcast)))
             .flat_map(|(dt, brdcast)| ApplyRope.kernel_name(dt, brdcast).into_iter()),
     );
 
     functions.extend(
-        tract_gpu::tensor::DeviceTensor::SUPPORTED_DT
+        crate::kernels::CUDA_DT
             .into_iter()
             .flat_map(|dt| [true, false].into_iter().map(move |fast_impl| (dt, fast_impl)))
             .flat_map(|(dt, fast_impl)| GeluApproximate { fast_impl }.kernel_name(dt).into_iter()),
     );
 
     functions.extend(
-        tract_gpu::tensor::DeviceTensor::SUPPORTED_DT
-            .into_iter()
-            .flat_map(|dt| LeakyRelu.kernel_name(dt).into_iter()),
+        crate::kernels::CUDA_DT.into_iter().flat_map(|dt| LeakyRelu.kernel_name(dt).into_iter()),
     );
 
     functions.extend(group_norm::kernel_names());

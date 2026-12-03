@@ -29,6 +29,7 @@ if nvidia-smi > /dev/null 2>&1
 then
     cargo test -p tract-cuda --lib
     cargo test -p test-cuda
+    cargo test -p test-cuda-bf16
 fi
 
 ./ci/cli-tests.sh

@@ -206,6 +206,7 @@ bin_op_large(const T_in *__restrict__ a, const T_in *__restrict__ b, T_out *__re
 #define DEFINE_ARITHMETIC_OP(name, OP)                                                             \
     DEFINE_BINARY_KERNEL(name, f32, float, float, OP<float>)                                       \
     DEFINE_BINARY_KERNEL(name, f16, __half, __half, OP<half>)                                      \
+    DEFINE_BINARY_KERNEL(name, bf16, __nv_bfloat16, __nv_bfloat16, OP<__nv_bfloat16>)              \
     DEFINE_BINARY_KERNEL(name, u8, uint8_t, uint8_t, OP<uint8_t>)                                  \
     DEFINE_BINARY_KERNEL(name, u16, uint16_t, uint16_t, OP<uint16_t>)                              \
     DEFINE_BINARY_KERNEL(name, u32, uint32_t, uint32_t, OP<uint32_t>)                              \
@@ -228,6 +229,7 @@ bin_op_large(const T_in *__restrict__ a, const T_in *__restrict__ b, T_out *__re
 #define DEFINE_COMP_OP(name, OP)                                                                   \
     DEFINE_BINARY_KERNEL(name, f32, float, bool, OP<float>)                                        \
     DEFINE_BINARY_KERNEL(name, f16, __half, bool, OP<half>)                                        \
+    DEFINE_BINARY_KERNEL(name, bf16, __nv_bfloat16, bool, OP<__nv_bfloat16>)                       \
     DEFINE_BINARY_KERNEL(name, u8, uint8_t, bool, OP<uint8_t>)                                     \
     DEFINE_BINARY_KERNEL(name, u16, uint16_t, bool, OP<uint16_t>)                                  \
     DEFINE_BINARY_KERNEL(name, u32, uint32_t, bool, OP<uint32_t>)                                  \
@@ -334,6 +336,7 @@ __device__ __forceinline__ void iff_generic(
     }
 
 DEFINE_IFF_KERNEL(f16, half);
+DEFINE_IFF_KERNEL(bf16, __nv_bfloat16);
 DEFINE_IFF_KERNEL(f32, float);
 DEFINE_IFF_KERNEL(i8, int8_t);
 DEFINE_IFF_KERNEL(i16, int16_t);

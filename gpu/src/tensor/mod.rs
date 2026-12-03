@@ -45,6 +45,7 @@ impl DeviceTensor {
         Ok(match dt {
             DatumType::F32 => "f32",
             DatumType::F16 => "f16",
+            DatumType::BF16 => "bf16",
             DatumType::U8 => "u8",
             DatumType::U16 => "u16",
             DatumType::U32 => "u32",
@@ -77,6 +78,12 @@ impl DeviceTensor {
 
     pub fn is_supported_dt(dt: DatumType) -> bool {
         Self::SUPPORTED_DT.contains(&dt)
+    }
+
+    /// Whether a device tensor can hold `dt`: the [`Self::SUPPORTED_DT`] every backend computes
+    /// on, plus bf16, which only backends that instantiate bf16 kernels move to the device.
+    pub fn is_storable_dt(dt: DatumType) -> bool {
+        Self::is_supported_dt(dt) || dt == DatumType::BF16
     }
 
     /// Get the datum type of the tensor.
@@ -258,7 +265,7 @@ impl DeviceTensor {
         let servable = dt == self.datum_type()
             && shape == self.shape()
             && !self.is_exotic()
-            && Self::is_supported_dt(dt)
+            && Self::is_storable_dt(dt)
             && self.strides().iter().all(|s| *s > 0)
             && (1..=MAX_COPY_RANK).contains(
                 &merge_copy_axes(self.strides(), &sliced, &Tensor::natural_strides(&sliced))

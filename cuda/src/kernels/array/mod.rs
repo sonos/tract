@@ -31,31 +31,22 @@ pub fn all_functions() -> Vec<String> {
     functions.extend(BroadcastKind::all_copy_kernel_names(""));
 
     functions.extend(
-        tract_gpu::tensor::DeviceTensor::SUPPORTED_DT
+        crate::kernels::CUDA_DT
             .into_iter()
-            .flat_map(|dt1| {
-                tract_gpu::tensor::DeviceTensor::SUPPORTED_DT.into_iter().map(move |dt2| (dt1, dt2))
-            })
+            .flat_map(|dt1| crate::kernels::CUDA_DT.into_iter().map(move |dt2| (dt1, dt2)))
             .flat_map(|(dt1, dt2)| Cast.kernel_name(dt1, dt2).into_iter()),
     );
 
     functions.extend(
-        tract_gpu::tensor::DeviceTensor::SUPPORTED_DT
-            .into_iter()
-            .flat_map(|dt| DiagGather.kernel_name(dt).into_iter()),
+        crate::kernels::CUDA_DT.into_iter().flat_map(|dt| DiagGather.kernel_name(dt).into_iter()),
     );
 
     functions.extend(
-        tract_gpu::tensor::DeviceTensor::SUPPORTED_DT
-            .into_iter()
-            .flat_map(|dt| Gather.kernel_name(dt).into_iter()),
+        crate::kernels::CUDA_DT.into_iter().flat_map(|dt| Gather.kernel_name(dt).into_iter()),
     );
 
-    functions.extend(
-        tract_gpu::tensor::DeviceTensor::SUPPORTED_DT
-            .into_iter()
-            .flat_map(|dt| gather_nd::kernel_name(dt).ok()),
-    );
+    functions
+        .extend(crate::kernels::CUDA_DT.into_iter().flat_map(|dt| gather_nd::kernel_name(dt).ok()));
 
     functions.extend(
         [tract_core::prelude::DatumType::F32, tract_core::prelude::DatumType::F16]
@@ -63,11 +54,8 @@ pub fn all_functions() -> Vec<String> {
             .flat_map(|dt| resize::kernel_name(dt).ok()),
     );
 
-    functions.extend(
-        tract_gpu::tensor::DeviceTensor::SUPPORTED_DT
-            .into_iter()
-            .flat_map(|dt| cumsum::kernel_name(dt).ok()),
-    );
+    functions
+        .extend(crate::kernels::CUDA_DT.into_iter().flat_map(|dt| cumsum::kernel_name(dt).ok()));
 
     functions.extend(topk::kernel_names());
 

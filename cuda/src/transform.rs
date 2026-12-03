@@ -6,7 +6,7 @@ use crate::context::cuda_context;
 use crate::ops::wire_cuda_conv;
 use crate::utils::as_ggml_q_fact;
 use crate::{kernels, ops, rewrite_rules};
-use DatumType::{F16, F32};
+use DatumType::{BF16, F16, F32};
 use tract_core::dyn_clone::clone_box;
 use tract_core::internal::*;
 use tract_core::model::translator::Translate;
@@ -46,7 +46,7 @@ use tract_gpu::rewrite_rules::scaled_masked_softmax::drop_unit_axes_of_scaled_ma
 use tract_gpu::sync::{
     DeviceSync, DeviceSyncKind, sync_inputs_if_required, sync_model_outputs_if_required,
 };
-use tract_gpu::tensor::{DeviceTensor, IntoDevice};
+use tract_gpu::tensor::IntoDevice;
 use tract_transformers::ops::sdpa::Sdpa;
 
 /// A registered translator that can convert a core op into a CUDA GPU op.
@@ -217,7 +217,7 @@ fn try_make_cuda_op(
     });
 
     let input_facts = source.node_input_facts(node.id)?;
-    rule_if!(input_facts.iter().all(|f| DeviceTensor::is_supported_dt(f.datum_type)));
+    rule_if!(input_facts.iter().all(|f| crate::kernels::is_cuda_dt(f.datum_type)));
 
     // Copy-based ops are fully generic (no backend-specific dispatch needed).
     if let Some(op) = tract_gpu::ops::copy_based::try_make_copy_based_op(source, node)? {
@@ -262,11 +262,11 @@ fn can_convert_to_cuda_gemm(facts: &[TypedFact]) -> bool {
         && facts[1].is_plain()
         && matches!(
             (facts[0].datum_type, facts[1].datum_type),
-            (F32, F32) | (F16, F16) | (F16, F32)
+            (F32, F32) | (F16, F16) | (F16, F32) | (BF16, BF16)
         );
 
     regular_types_support
-        || (as_ggml_q_fact(&facts[1]).is_some() && matches!(facts[0].datum_type, F16 | F32))
+        || (as_ggml_q_fact(&facts[1]).is_some() && matches!(facts[0].datum_type, F16 | BF16 | F32))
 }
 
 fn convert_matmul_to_cuda(
@@ -306,7 +306,7 @@ fn convert_matmul_to_cuda(
         *act_outlet = target.wire_node(perm_act_name, perm_act_op, &[*act_outlet])?[0];
     }
 
-    if act_fact.datum_type == DatumType::F16 && as_ggml_q_fact(weight_fact).is_some() {
+    if matches!(act_fact.datum_type, F16 | BF16) && as_ggml_q_fact(weight_fact).is_some() {
         let in_cast_op = cuda_cast_new(DatumType::F32).unwrap();
         *act_outlet =
             target.wire_node(node.name.clone() + ".in_cast", in_cast_op, &[*act_outlet])?[0];
@@ -314,6 +314,16 @@ fn convert_matmul_to_cuda(
         let in_cast_op = cuda_cast_new(DatumType::F16).unwrap();
         *weights_outlet =
             target.wire_node(node.name.clone() + ".in_cast", in_cast_op, &[*weights_outlet])?[0];
+    } else if act_fact.datum_type == DatumType::BF16
+        && model.node_output_facts(node.id)?[0].datum_type != DatumType::BF16
+    {
+        // A wider declared output must not see the product rounded to bf16 first.
+        for (outlet, suffix) in
+            [(&mut *act_outlet, ".in_cast_a"), (&mut *weights_outlet, ".in_cast_w")]
+        {
+            let cast = cuda_cast_new(DatumType::F32).unwrap();
+            *outlet = target.wire_node(node.name.clone() + suffix, cast, &[*outlet])?[0];
+        }
     }
 
     if !transpose_weight {
@@ -554,7 +564,7 @@ impl Translate<TypedFact, Box<dyn TypedOp>, TypedFact, Box<dyn TypedOp>> for Cud
             return sync_model_outputs_if_required(source, node, target, outlet_ids);
         }
         if let Some(conv) = node.op_as::<Conv>()
-            && input_facts.iter().all(|f| DeviceTensor::is_supported_dt(f.datum_type))
+            && input_facts.iter().all(|f| crate::kernels::is_cuda_dt(f.datum_type))
             && matches!(input_facts[0].datum_type, F16 | F32)
         {
             let device_inputs =
@@ -615,7 +625,7 @@ impl Translate<TypedFact, Box<dyn TypedOp>, TypedFact, Box<dyn TypedOp>> for Cud
         }
         // Const: inline conversion, not a GPU op
         if let Some(op) = node.op_as::<Const>()
-            && DeviceTensor::is_supported_dt(op.val().datum_type())
+            && crate::kernels::is_cuda_dt(op.val().datum_type())
         {
             let device_inputs =
                 sync_inputs_if_required(target, node, mapping, DeviceSyncKind::ToDevice)?;

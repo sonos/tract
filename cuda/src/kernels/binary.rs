@@ -23,7 +23,7 @@ pub fn all_functions() -> Vec<String> {
     ALL_OP_NAMES
         .iter()
         .flat_map(|kname| {
-            DeviceTensor::SUPPORTED_DT.into_iter().flat_map(move |dt| {
+            crate::kernels::CUDA_DT.into_iter().flat_map(move |dt| {
                 let tname = DeviceTensor::tname(dt).ok()?;
                 Some(
                     ["large", "generic"]

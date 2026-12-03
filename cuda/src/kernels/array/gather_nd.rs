@@ -8,7 +8,7 @@ use tract_gpu::ops::gather_nd::{GpuGatherNd, MAX_COORDS};
 use tract_gpu::tensor::DeviceTensor;
 
 pub fn is_supported_dt(dt: DatumType) -> bool {
-    matches!(dt, DatumType::F32 | DatumType::F16 | DatumType::I64)
+    matches!(dt, DatumType::F32 | DatumType::F16 | DatumType::BF16 | DatumType::I64)
 }
 
 pub fn kernel_name(dt: DatumType) -> TractResult<String> {

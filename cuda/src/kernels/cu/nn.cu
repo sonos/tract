@@ -203,6 +203,9 @@ template <> struct ArgLimit<float> {
 template <> struct ArgLimit<__half> {
     __device__ __forceinline__ static float max() { return 65504.0f; }
 };
+template <> struct ArgLimit<__nv_bfloat16> {
+    __device__ __forceinline__ static float max() { return 3.38953139e38f; }
+};
 
 // Strict total order on (value, index) pairs: the reduction result does not
 // depend on how threads split the axis.
@@ -360,6 +363,30 @@ extern "C" __global__ void gelu_approx_fast_f16(const __half *input,
     }
 }
 
+extern "C" __global__ void gelu_approx_bf16(const __nv_bfloat16 *input,
+                                           __nv_bfloat16 *output, int32_t len) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < len) {
+        float x = (float)input[i];
+        float output_f32 = 0.5 * x *
+                           (1.0 + tanhf(SQRT_2_OVER_PI *
+                                        (x + GELU_COEF_A * powf(x, (float)3))));
+        output[i] = (__nv_bfloat16)output_f32;
+    }
+}
+
+extern "C" __global__ void gelu_approx_fast_bf16(const __nv_bfloat16 *input,
+                                           __nv_bfloat16 *output, int32_t len) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < len) {
+        float x = (float)input[i];
+        float output_f32 = 0.5 * x *
+                           (1.0 + tanhf(SQRT_2_OVER_PI *
+                                        (x + GELU_COEF_A * powf(x, (float)2))));
+        output[i] = (__nv_bfloat16)output_f32;
+    }
+}
+
 extern "C" __global__ void leaky_relu_f32(const float *input, float *output,
                                           int32_t len, float alpha) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -376,6 +403,16 @@ extern "C" __global__ void leaky_relu_f16(const __half *input, __half *output,
     if (i < len) {
         __half x = input[i];
         output[i] = x * (x < (__half)0.0 ? alpha_f16 : (__half)1.0);
+    }
+}
+
+extern "C" __global__ void leaky_relu_bf16(const __nv_bfloat16 *input,
+                                           __nv_bfloat16 *output, int32_t len,
+                                           float alpha) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < len) {
+        float x = (float)input[i];
+        output[i] = (__nv_bfloat16)(x * (x < 0 ? alpha : 1.0f));
     }
 }
 
@@ -1114,27 +1151,39 @@ __device__ void layer_norm_strided(const T *x, const float *scale, const float *
 
 INSTANTIATE_LAYER_NORM(f32, float)
 INSTANTIATE_LAYER_NORM(f16, __half)
+INSTANTIATE_LAYER_NORM(bf16, __nv_bfloat16)
 
 INSTANTIATE_APPLY_ROPE(f32, float)
 INSTANTIATE_APPLY_ROPE(f16, __half)
+INSTANTIATE_APPLY_ROPE(bf16, __nv_bfloat16)
 
 INSTANTIATE_RMS_NORM_INOUT(f32, float, f32, float, small_, 32)
 INSTANTIATE_RMS_NORM_INOUT(f32, float, f32, float, , 1024)
 INSTANTIATE_RMS_NORM_INOUT(f16, __half, f16, __half, small_, 32)
 INSTANTIATE_RMS_NORM_INOUT(f16, __half, f16, __half, , 1024)
+INSTANTIATE_RMS_NORM_INOUT(bf16, __nv_bfloat16, bf16, __nv_bfloat16, small_, 32)
+INSTANTIATE_RMS_NORM_INOUT(bf16, __nv_bfloat16, bf16, __nv_bfloat16, , 1024)
 INSTANTIATE_RMS_NORM_INOUT(f16, __half, f32, float, small_, 32)
 INSTANTIATE_RMS_NORM_INOUT(f16, __half, f32, float, , 1024)
 INSTANTIATE_RMS_NORM_INOUT(f32, float, f16, __half, small_, 32)
 INSTANTIATE_RMS_NORM_INOUT(f32, float, f16, __half, , 1024)
+INSTANTIATE_RMS_NORM_INOUT(bf16, __nv_bfloat16, f32, float, small_, 32)
+INSTANTIATE_RMS_NORM_INOUT(bf16, __nv_bfloat16, f32, float, , 1024)
+INSTANTIATE_RMS_NORM_INOUT(f32, float, bf16, __nv_bfloat16, small_, 32)
+INSTANTIATE_RMS_NORM_INOUT(f32, float, bf16, __nv_bfloat16, , 1024)
 
 INSTANTIATE_SOFTMAX(f32, float, softmax, small_, 32, false)
 INSTANTIATE_SOFTMAX(f32, float, softmax, , 1024, false)
 INSTANTIATE_SOFTMAX(f16, __half, softmax, small_, 32, false)
 INSTANTIATE_SOFTMAX(f16, __half, softmax, , 1024, false)
+INSTANTIATE_SOFTMAX(bf16, __nv_bfloat16, softmax, small_, 32, false)
+INSTANTIATE_SOFTMAX(bf16, __nv_bfloat16, softmax, , 1024, false)
 INSTANTIATE_SOFTMAX(f32, float, log_softmax, small_, 32, true)
 INSTANTIATE_SOFTMAX(f32, float, log_softmax, , 1024, true)
 INSTANTIATE_SOFTMAX(f16, __half, log_softmax, small_, 32, true)
 INSTANTIATE_SOFTMAX(f16, __half, log_softmax, , 1024, true)
+INSTANTIATE_SOFTMAX(bf16, __nv_bfloat16, log_softmax, small_, 32, true)
+INSTANTIATE_SOFTMAX(bf16, __nv_bfloat16, log_softmax, , 1024, true)
 
 // Max and exp-sum of the whole block, in every thread. blockDim.x is a
 // multiple of WARP_SIZE.
@@ -1231,6 +1280,7 @@ static __device__ void softmax_split_finalize(const T *x, T *dst,
 
 INSTANTIATE_SOFTMAX_SPLIT(f32, float)
 INSTANTIATE_SOFTMAX_SPLIT(f16, __half)
+INSTANTIATE_SOFTMAX_SPLIT(bf16, __nv_bfloat16)
 
 #define INSTANTIATE_SCALED_MASKED_SOFTMAX_FOR_T(name, T)                       \
     INSTANTIATE_SCALED_MASKED_SOFTMAX(name, T, 32_, 32)                        \
@@ -1262,17 +1312,23 @@ INSTANTIATE_SOFTMAX_SPLIT(f16, __half)
 
 INSTANTIATE_SCALED_MASKED_SOFTMAX_FOR_T(f32, float)
 INSTANTIATE_SCALED_MASKED_SOFTMAX_FOR_T(f16, __half)
+INSTANTIATE_SCALED_MASKED_SOFTMAX_FOR_T(bf16, __nv_bfloat16)
 INSTANTIATE_SCALED_BOOL_MASKED_SOFTMAX_FOR_T(f32, float)
 INSTANTIATE_SCALED_BOOL_MASKED_SOFTMAX_FOR_T(f16, __half)
+INSTANTIATE_SCALED_BOOL_MASKED_SOFTMAX_FOR_T(bf16, __nv_bfloat16)
 
 INSTANTIATE_REDUCE(f32, float, small_, 32)
 INSTANTIATE_REDUCE(f32, float, , 1024)
 INSTANTIATE_REDUCE(f16, __half, small_, 32)
 INSTANTIATE_REDUCE(f16, __half, , 1024)
+INSTANTIATE_REDUCE(bf16, __nv_bfloat16, small_, 32)
+INSTANTIATE_REDUCE(bf16, __nv_bfloat16, , 1024)
 INSTANTIATE_ARG_REDUCE(f32, float, small_, 32)
 INSTANTIATE_ARG_REDUCE(f32, float, , 1024)
 INSTANTIATE_ARG_REDUCE(f16, __half, small_, 32)
 INSTANTIATE_ARG_REDUCE(f16, __half, , 1024)
+INSTANTIATE_ARG_REDUCE(bf16, __nv_bfloat16, small_, 32)
+INSTANTIATE_ARG_REDUCE(bf16, __nv_bfloat16, , 1024)
 INSTANTIATE_REDUCE_1(any, bool, char, BoolOrOp, small_, 32)
 INSTANTIATE_REDUCE_1(any, bool, char, BoolOrOp, , 1024)
 INSTANTIATE_REDUCE_1(all, bool, char, BoolAndOp, small_, 32)

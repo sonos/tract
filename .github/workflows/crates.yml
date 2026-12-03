@@ -165,7 +165,7 @@ jobs:
         echo "GPU: \`$RUNNER_NAME\`: $gpu" >> "$GITHUB_STEP_SUMMARY"
 
     - name: Cargo test
-      run: cargo test -q -p tract-gpu -p tract-cuda -p test-cuda
+      run: cargo test -q -p tract-gpu -p tract-cuda -p test-cuda -p test-cuda-bf16
 
   wgpu:
     # Over Vulkan on the NVIDIA boxes of cuda-tests.

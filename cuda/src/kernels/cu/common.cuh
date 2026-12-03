@@ -1,5 +1,6 @@
 #include <cuda/std/cstdint>
 #include <cuda_fp16.h>
+#include <cuda_bf16.h>
 #include <cuda/std/type_traits>
 
 #define CAT2(a,b) a##b
