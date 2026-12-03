@@ -1,4 +1,5 @@
 use askama::Template;
+use tract_core::internal::*;
 
 const PREAMBLE: &str = r#"#include <cuda_runtime.h>
 #include <math_constants.h>
@@ -25,18 +26,23 @@ pub struct ConvSource {
 }
 
 impl ConvSource {
-    pub fn new(rank: usize, f16: bool) -> Self {
-        ConvSource {
+    pub fn new(rank: usize, dt: DatumType) -> TractResult<Self> {
+        let (dtype, ctype, load, load_close, store, store_close) = match dt {
+            DatumType::F32 => ("f32", "float", "", "", "", ""),
+            DatumType::F16 => ("f16", "__half", "__half2float(", ")", "__float2half(", ")"),
+            _ => bail!("No CUDA direct convolution for {dt:?}"),
+        };
+        Ok(ConvSource {
             rank,
-            dtype: if f16 { "f16" } else { "f32" },
-            ctype: if f16 { "__half" } else { "float" },
-            load: if f16 { "__half2float(" } else { "" },
-            load_close: if f16 { ")" } else { "" },
-            store: if f16 { "__float2half(" } else { "" },
-            store_close: if f16 { ")" } else { "" },
+            dtype,
+            ctype,
+            load,
+            load_close,
+            store,
+            store_close,
             axes: (1..=rank).collect(),
             axes_rev: (1..rank).rev().collect(),
-        }
+        })
     }
 }
 
@@ -44,10 +50,10 @@ impl ConvSource {
 /// and the `Deconv` kernels.
 pub fn conv_library_source() -> String {
     let mut source = String::from(PREAMBLE);
-    for f16 in [false, true] {
+    for dt in [DatumType::F32, DatumType::F16] {
         for rank in 1..=4 {
-            // Rendering into a String only fails on fmt::Error, which String never returns.
-            source.push_str(&ConvSource::new(rank, f16).render().unwrap());
+            // Both types are supported and rendering into a String never fails.
+            source.push_str(&ConvSource::new(rank, dt).unwrap().render().unwrap());
             source.push('\n');
         }
     }

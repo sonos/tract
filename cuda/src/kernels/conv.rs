@@ -62,7 +62,7 @@ impl ConvKernel for ConvGeneric {
         let input_shape = op.pool_spec.data_format.shape(input.shape())?;
 
         let ctx = cuda_context();
-        let dt_name = if input.datum_type() == DatumType::F16 { "f16" } else { "f32" };
+        let dt_name = DeviceTensor::tname(input.datum_type())?;
         let func_name = format!("conv{}d_{}_generic", input_shape.hw_rank(), dt_name);
         let func = ctx.load_pipeline(crate::kernels::LibraryName::Cnn, func_name)?;
         let null = stream.null::<u8>()?;
@@ -188,7 +188,7 @@ impl ConvKernel for ConvDepthwiseNhwc {
         const VEC: usize = 2;
         let input_shape = op.pool_spec.data_format.shape(input.shape())?;
         let output_shape = op.pool_spec.data_format.shape(output.shape())?;
-        let dt = if input.datum_type() == DatumType::F16 { "f16" } else { "f32" };
+        let dt = DeviceTensor::tname(input.datum_type())?;
         let vector_bytes = VEC * input.datum_type().size_of();
         let vec = if input_shape.c().is_multiple_of(VEC)
             && input.buffer_offset::<usize>().is_multiple_of(vector_bytes)
