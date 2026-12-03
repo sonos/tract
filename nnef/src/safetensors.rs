@@ -148,6 +148,36 @@ impl WeightSource for SafetensorsSource {
         Ok(tensor)
     }
 
+    fn stream(
+        &self,
+        name: &str,
+        dt: DatumType,
+        shape: &[usize],
+        sink: &mut dyn WeightSink,
+    ) -> TractResult<()> {
+        let entry = self.tensors.get(name).with_context(|| format!("No tensor {name:?}"))?;
+        ensure!(
+            entry.datum_type == dt && entry.shape == shape,
+            "Tensor {name:?} is {:?} {:?}, expected {dt:?} {shape:?}",
+            entry.datum_type,
+            entry.shape
+        );
+        let len = shape.iter().product::<usize>() * dt.size_of();
+        let mut done = 0;
+        while done < len {
+            let buffer = sink.buffer(len - done)?;
+            ensure!(!buffer.is_empty(), "Weight sink handed out an empty buffer");
+            let piece = buffer.len().min(len - done);
+            self.reader.read_exact_at(
+                &mut buffer[..piece],
+                self.data_start + (entry.begin + done) as u64,
+            )?;
+            sink.filled(piece)?;
+            done += piece;
+        }
+        Ok(())
+    }
+
     fn contains(&self, name: &str) -> bool {
         self.tensors.contains_key(name)
     }
@@ -218,6 +248,38 @@ mod tests {
         assert!(!weight("u").storage_as::<NamedStorage>().unwrap().is_materialized());
         let err = model.into_runnable()?.run(tvec!()).unwrap_err();
         assert!(format!("{err:?}").contains("\"u\" has no source"), "{err:?}");
+        Ok(())
+    }
+
+    struct Pieces {
+        buffer: Vec<u8>,
+        bytes: Vec<u8>,
+    }
+
+    impl WeightSink for Pieces {
+        fn buffer(&mut self, _remaining: usize) -> TractResult<&mut [u8]> {
+            Ok(&mut self.buffer)
+        }
+
+        fn filled(&mut self, len: usize) -> TractResult<()> {
+            self.bytes.extend_from_slice(&self.buffer[..len]);
+            Ok(())
+        }
+    }
+
+    /// A streamed weight arrives whole through buffers shorter than it, and stays unloaded.
+    #[test]
+    fn streamed_weight_is_not_kept() -> TractResult<()> {
+        let dir = temp_dir::TempDir::new()?;
+        let a = tensor1(&[7i64, 8]);
+        let w = tensor1(&(0..10).map(|i| f16::from_f32(i as f32)).collect::<Vec<_>>());
+        safetensors(dir.path(), &[("a", "I64", &a), ("w", "F16", &w)])?;
+        let source = Arc::new(SafetensorsSource::open(dir.path().join("weights.safetensors"))?);
+        let named = NamedStorage::new("w", DatumType::F16, &[10], Some(source));
+        let mut pieces = Pieces { buffer: vec![0; 3], bytes: vec![] };
+        named.stream_bytes(&mut pieces)?;
+        assert_eq!(pieces.bytes, w.as_bytes());
+        assert!(!named.is_materialized());
         Ok(())
     }
 }
