@@ -34,7 +34,7 @@ pub mod gelu_approximate {
 }
 
 pub use apply_rope::{apply_rope_rule, rotate_half_rule};
-pub use detect_sdpa::detect_sdpa_rule;
+pub use detect_sdpa::{detect_sdpa_chain_rule, detect_sdpa_rule};
 pub use diag_gather::{DiagGather, detect_diag_gather, diag_gather_rule};
 pub use dyn_kv_cache::{DynKeyValueCache, replace_kv_cache, unfold_kv_cache};
 pub use scaled_masked_softmax::scaled_masked_softmax_rule;
