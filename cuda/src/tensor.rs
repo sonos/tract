@@ -1,9 +1,13 @@
 use std::ops::{Deref, DerefMut};
 
-use cudarc::driver::{CudaSlice, DevicePtr};
+use cudarc::driver::result::memcpy_htod_async;
+use cudarc::driver::{
+    CudaContext, CudaEvent, CudaSlice, CudaStream, DevicePtr, DevicePtrMut, PinnedHostSlice,
+};
 use tract_core::internal::tract_smallvec::ToSmallVec;
 use tract_core::internal::*;
 use tract_core::prelude::{DatumType, TVec};
+use tract_core::prelude::{NamedStorage, WeightSink};
 use tract_core::tract_linalg::block_quant::{BlockQuantFact, BlockQuantStorage, Q8_1};
 use tract_gpu::device::DeviceBuffer;
 use tract_gpu::tensor::{DeviceTensor, OwnedDeviceTensor};
@@ -42,6 +46,67 @@ impl PartialEq for CudaBuffer {
 }
 impl Eq for CudaBuffer {}
 
+/// Two pinned host buffers weights are read into on their way to the device: reading a piece
+/// into one overlaps the copy of the previous piece out of the other.
+pub struct UploadStaging {
+    buffers: [(PinnedHostSlice<u8>, CudaEvent); 2],
+    next: usize,
+}
+
+impl UploadStaging {
+    const PIECE: usize = 64 << 20;
+
+    pub fn new(context: &Arc<CudaContext>) -> TractResult<UploadStaging> {
+        let buffer = || -> TractResult<(PinnedHostSlice<u8>, CudaEvent)> {
+            // SAFETY: the memory is zeroed right away, before anything can read it.
+            let mut host = unsafe { context.alloc_pinned::<u8>(Self::PIECE)? };
+            host.as_mut_slice()?.fill(0);
+            Ok((host, context.new_event(None)?))
+        };
+        Ok(UploadStaging { buffers: [buffer()?, buffer()?], next: 0 })
+    }
+}
+
+impl Drop for UploadStaging {
+    fn drop(&mut self) {
+        for (_, copied) in &self.buffers {
+            let _ = copied.synchronize();
+        }
+    }
+}
+
+struct DeviceSink<'a> {
+    stream: &'a Arc<CudaStream>,
+    staging: &'a mut UploadStaging,
+    device: &'a mut CudaSlice<u8>,
+    offset: usize,
+}
+
+impl WeightSink for DeviceSink<'_> {
+    fn buffer(&mut self, _remaining: usize) -> TractResult<&mut [u8]> {
+        let (host, copied) = &mut self.staging.buffers[self.staging.next];
+        copied.synchronize()?;
+        Ok(host.as_mut_slice()?)
+    }
+
+    fn filled(&mut self, len: usize) -> TractResult<()> {
+        ensure!(self.offset + len <= self.device.len(), "Weight streamed past its size");
+        let (host, copied) = &self.staging.buffers[self.staging.next];
+        let piece = &host.as_slice()?[..len];
+        self.stream.context().bind_to_thread()?;
+        let mut target = self.device.slice_mut(self.offset..self.offset + len);
+        let (target, _record) = target.device_ptr_mut(self.stream);
+        // SAFETY: `target` spans `len` bytes of the device buffer, and `piece` is pinned memory
+        // left untouched until `copied`, recorded right after the copy, completes: `buffer`
+        // waits on it before handing this buffer out again, and so does dropping the staging.
+        unsafe { memcpy_htod_async(target, piece, self.stream.cu_stream())? };
+        copied.record(self.stream)?;
+        self.offset += len;
+        self.staging.next = 1 - self.staging.next;
+        Ok(())
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub struct CudaTensor {
     buffer: Arc<CudaBuffer>,
@@ -53,6 +118,9 @@ pub struct CudaTensor {
 
 impl CudaTensor {
     pub fn from_tensor(tensor: &Tensor) -> TractResult<Self> {
+        if let Some(named) = tensor.storage_as::<NamedStorage>() {
+            return Self::from_named(tensor, named);
+        }
         if let Some(bqs) = tensor.storage_as::<BlockQuantStorage>() {
             let bqf = BlockQuantFact::new(
                 tract_core::dyn_clone::clone_box(bqs.format()),
@@ -88,6 +156,29 @@ impl CudaTensor {
                 })
             })
         }
+    }
+
+    /// Uploads a named weight a piece at a time through the stream's pinned staging, so that
+    /// the host holds at most two pieces of it and the weight itself stays unloaded.
+    fn from_named(tensor: &Tensor, named: &NamedStorage) -> TractResult<Self> {
+        crate::with_cuda_stream(|stream| {
+            let len = named.byte_len();
+            // SAFETY: the stream below writes every byte before the tensor is built, and a stream
+            // that ends short is an error that drops the buffer unread.
+            let mut device = unsafe { stream.alloc::<u8>(len)? };
+            let mut staging = stream.upload_staging()?;
+            let mut sink =
+                DeviceSink { stream, staging: &mut staging, device: &mut device, offset: 0 };
+            named.stream_bytes(&mut sink)?;
+            ensure!(sink.offset == len, "Weight {:?} streamed short", named.name());
+            Ok(CudaTensor {
+                buffer: Arc::new(CudaBuffer { inner: device }),
+                datum_type: tensor.datum_type(),
+                shape: tensor.shape().into(),
+                strides: tensor.strides().into(),
+                exotic_fact: None,
+            })
+        })
     }
 
     pub fn uninitialized_dt(shape: &[usize], dt: DatumType) -> TractResult<Self> {

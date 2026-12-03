@@ -15,11 +15,54 @@ use crate::tensor::storage::{PlainStorage, TensorStorage};
 pub trait WeightSource: Send + Sync + fmt::Debug {
     fn load(&self, name: &str, dt: DatumType, shape: &[usize]) -> TractResult<Tensor>;
 
+    /// Reads the weight's bytes, in order, into the buffers `sink` hands out, so a consumer
+    /// that copies them elsewhere never holds the whole weight. The default loads it whole; a
+    /// source that can read at an offset should read each piece straight into its buffer.
+    fn stream(
+        &self,
+        name: &str,
+        dt: DatumType,
+        shape: &[usize],
+        sink: &mut dyn WeightSink,
+    ) -> TractResult<()> {
+        let tensor = self.load(name, dt, shape)?;
+        ensure!(
+            tensor.datum_type() == dt && tensor.shape() == shape,
+            "Weight {name:?} loaded as {:?} {:?}, expected {dt:?} {shape:?}",
+            tensor.datum_type(),
+            tensor.shape()
+        );
+        feed(tensor.as_bytes(), sink)
+    }
+
     /// Whether this source has a weight of that name, so that several sources can each take
     /// theirs. All of them, unless told otherwise.
     fn contains(&self, _name: &str) -> bool {
         true
     }
+}
+
+/// Where a streamed weight goes, a piece at a time: it hands out the buffer each piece is read
+/// into and takes it back filled. See [`WeightSource::stream`].
+pub trait WeightSink {
+    /// The buffer to read the next piece into. Never empty; only its first `remaining` bytes
+    /// are used if it is longer.
+    fn buffer(&mut self, remaining: usize) -> TractResult<&mut [u8]>;
+
+    /// The first `len` bytes of the buffer last handed out hold the next piece of the weight.
+    fn filled(&mut self, len: usize) -> TractResult<()>;
+}
+
+fn feed(mut bytes: &[u8], sink: &mut dyn WeightSink) -> TractResult<()> {
+    while !bytes.is_empty() {
+        let buffer = sink.buffer(bytes.len())?;
+        ensure!(!buffer.is_empty(), "Weight sink handed out an empty buffer");
+        let len = buffer.len().min(bytes.len());
+        buffer[..len].copy_from_slice(&bytes[..len]);
+        sink.filled(len)?;
+        bytes = &bytes[len..];
+    }
+    Ok(())
 }
 
 /// Storage for a weight that is known by its name and fetched from a
@@ -66,6 +109,22 @@ impl NamedStorage {
 
     pub fn is_materialized(&self) -> bool {
         self.host.get().is_some()
+    }
+
+    /// Streams this weight's bytes into `sink`, from memory if it was loaded, else straight
+    /// from its source without keeping them: for a consumer that copies the weight elsewhere,
+    /// such as a device upload.
+    pub fn stream_bytes(&self, sink: &mut dyn WeightSink) -> TractResult<()> {
+        if let Some(host) = self.host.get() {
+            return feed(host.as_bytes(), sink);
+        }
+        let source = self
+            .source
+            .as_ref()
+            .with_context(|| format!("Weight {:?} has no source to be read from", self.name))?;
+        source
+            .stream(&self.name, self.dt, &self.shape, sink)
+            .with_context(|| format!("Streaming weight {:?}", self.name))
     }
 
     fn materialize(&self) -> TractResult<&Arc<Tensor>> {

@@ -161,7 +161,12 @@ impl CudaTransform {
             return Ok(());
         }
 
-        *model = self.translate_model(model)?;
+        let translated = self.translate_model(model);
+        crate::with_cuda_stream(|stream| {
+            stream.release_upload_staging();
+            Ok(())
+        })?;
+        *model = translated?;
 
         if stop_at_phase == 2 {
             return Ok(());
