@@ -9,11 +9,11 @@ use tract_gpu::tensor::DeviceTensor;
 const BLOCK: usize = 256;
 
 pub fn is_supported_dt(dt: DatumType) -> bool {
-    matches!(dt, DatumType::F32 | DatumType::F16)
+    matches!(dt, DatumType::F32 | DatumType::F16 | DatumType::BF16)
 }
 
 pub fn kernel_names() -> Vec<String> {
-    ["f32", "f16"]
+    ["f32", "f16", "bf16"]
         .into_iter()
         .flat_map(|t| {
             [

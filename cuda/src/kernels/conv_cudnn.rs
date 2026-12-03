@@ -72,7 +72,11 @@ fn build_descriptors<T: CudnnDataType>(
         )
         .context("in create_convnd")?;
     conv_descriptor.set_group_count(op.group as i32);
-    let math_type = if T::DATA_TYPE == cudarc::cudnn::sys::cudnnDataType_t::CUDNN_DATA_HALF {
+    let math_type = if matches!(
+        T::DATA_TYPE,
+        cudarc::cudnn::sys::cudnnDataType_t::CUDNN_DATA_HALF
+            | cudarc::cudnn::sys::cudnnDataType_t::CUDNN_DATA_BFLOAT16
+    ) {
         cudarc::cudnn::sys::cudnnMathType_t::CUDNN_TENSOR_OP_MATH
     } else if TRACT_CUDA_ALLOW_TF32.get() {
         cudarc::cudnn::sys::cudnnMathType_t::CUDNN_DEFAULT_MATH
@@ -159,13 +163,20 @@ enum CudnnConvDescriptors {
         algo: cudarc::cudnn::sys::cudnnConvolutionFwdAlgo_t,
         workspace_size: usize,
     },
+    BF16 {
+        input_shape: TVec<usize>,
+        desc: TypedDescriptors<bf16>,
+        algo: cudarc::cudnn::sys::cudnnConvolutionFwdAlgo_t,
+        workspace_size: usize,
+    },
 }
 
 impl CudnnConvDescriptors {
     fn stored_input_shape(&self) -> &[usize] {
         match self {
             CudnnConvDescriptors::F32 { input_shape, .. }
-            | CudnnConvDescriptors::F16 { input_shape, .. } => input_shape,
+            | CudnnConvDescriptors::F16 { input_shape, .. }
+            | CudnnConvDescriptors::BF16 { input_shape, .. } => input_shape,
         }
     }
 
@@ -204,6 +215,22 @@ impl CudnnConvDescriptors {
                 )?;
                 let (algo, workspace_size) = get_algo_and_workspace(&desc)?;
                 Ok(CudnnConvDescriptors::F32 {
+                    input_shape: input_shape_array.into(),
+                    desc,
+                    algo,
+                    workspace_size,
+                })
+            }
+            DatumType::BF16 => {
+                let desc = build_descriptors::<bf16>(
+                    stream,
+                    op,
+                    input_shape_array,
+                    weight_shape_array,
+                    output_shape_array,
+                )?;
+                let (algo, workspace_size) = get_algo_and_workspace(&desc)?;
+                Ok(CudnnConvDescriptors::BF16 {
                     input_shape: input_shape_array.into(),
                     desc,
                     algo,
@@ -305,6 +332,31 @@ impl ConvKernel for ConvCudnn {
                             *algo,
                             workspace.as_mut().map(|w| w.as_view_mut()).as_mut(),
                             (f16::from_f32(1.0), f16::from_f32(0.0)),
+                            &src,
+                            &w,
+                            &mut dst,
+                        )
+                        .context("in launch()")?;
+                }
+            }
+            CudnnConvDescriptors::BF16 { desc, algo, workspace_size, .. } => {
+                let conv_forward =
+                    ConvForward { conv: &desc.conv, x: &desc.x, w: &desc.w, y: &desc.y };
+                let mut workspace = stream.cudnn_workspace(*workspace_size)?;
+                unsafe {
+                    let src =
+                        input_view.transmute::<bf16>(input_view.len() / size_of::<bf16>()).unwrap();
+                    let w = weights_view
+                        .transmute::<bf16>(weights_view.len() / size_of::<bf16>())
+                        .unwrap();
+                    let mut dst = output_view
+                        .transmute_mut::<bf16>(output_view.len() / size_of::<bf16>())
+                        .unwrap();
+                    conv_forward
+                        .launch(
+                            *algo,
+                            workspace.as_mut().map(|w| w.as_view_mut()).as_mut(),
+                            (bf16::from_f32(1.0), bf16::from_f32(0.0)),
                             &src,
                             &w,
                             &mut dst,

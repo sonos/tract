@@ -565,7 +565,7 @@ impl Translate<TypedFact, Box<dyn TypedOp>, TypedFact, Box<dyn TypedOp>> for Cud
         }
         if let Some(conv) = node.op_as::<Conv>()
             && input_facts.iter().all(|f| crate::kernels::is_cuda_dt(f.datum_type))
-            && matches!(input_facts[0].datum_type, F16 | F32)
+            && matches!(input_facts[0].datum_type, F16 | BF16 | F32)
         {
             let device_inputs =
                 sync_inputs_if_required(target, node, mapping, DeviceSyncKind::ToDevice)?;
@@ -608,7 +608,8 @@ impl Translate<TypedFact, Box<dyn TypedOp>, TypedFact, Box<dyn TypedOp>> for Cud
             return sync_model_outputs_if_required(source, node, target, outlet_ids);
         }
         if let Some(op) = node.op_as::<Deconv>()
-            && GpuDeconv::is_supported(op, &input_facts)
+            && GpuDeconv::is_supported_layout(op, &input_facts)
+            && matches!(input_facts[0].datum_type, F16 | BF16 | F32)
         {
             let device_inputs =
                 sync_inputs_if_required(target, node, mapping, DeviceSyncKind::ToDevice)?;

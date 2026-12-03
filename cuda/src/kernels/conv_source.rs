@@ -30,6 +30,9 @@ impl ConvSource {
         let (dtype, ctype, load, load_close, store, store_close) = match dt {
             DatumType::F32 => ("f32", "float", "", "", "", ""),
             DatumType::F16 => ("f16", "__half", "__half2float(", ")", "__float2half(", ")"),
+            DatumType::BF16 => {
+                ("bf16", "__nv_bfloat16", "__bfloat162float(", ")", "__float2bfloat16(", ")")
+            }
             _ => bail!("No CUDA direct convolution for {dt:?}"),
         };
         Ok(ConvSource {
@@ -50,7 +53,7 @@ impl ConvSource {
 /// and the `Deconv` kernels.
 pub fn conv_library_source() -> String {
     let mut source = String::from(PREAMBLE);
-    for dt in [DatumType::F32, DatumType::F16] {
+    for dt in [DatumType::F32, DatumType::F16, DatumType::BF16] {
         for rank in 1..=4 {
             // Both types are supported and rendering into a String never fails.
             source.push_str(&ConvSource::new(rank, dt).unwrap().render().unwrap());
