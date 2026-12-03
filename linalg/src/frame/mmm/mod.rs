@@ -328,6 +328,16 @@ impl<K: MatMatMulKer> MatMatMul for K {
     }
 }
 
+/// Whether an `AddMatMul` A operand is a [`PanelExtractInput`]. The tile walk
+/// keeps only the last extracted A panel, so such a product walks row-outer and
+/// unblocked: each A panel is extracted once per rectangle, at the cost of
+/// re-streaming B per A panel.
+fn extracts_a(non_linear: &[FusedSpec]) -> bool {
+    non_linear.iter().any(|f| {
+        matches!(f, FusedSpec::AddMatMul { a, .. } if a.downcast_ref::<PanelExtractInput>().is_some())
+    })
+}
+
 /// `k` of the first `AddMatMul` in `non_linear`, or 0 if there is none.
 fn matmul_k(non_linear: &[FusedSpec]) -> usize {
     non_linear
@@ -650,9 +660,14 @@ unsafe fn run_blocked<K: MatMatMulKer>(
         let elem = K::Acc::datum_type().size_of();
         let (mr, nr) = (ker.mr(), ker.nr());
         let (m_panels, n_panels) = (m.len(), n.len());
-        let l2_share = llc_share.min(crate::cache::cache_info().l2_sharers_or_one());
-        let blk = inner_block_edge(mr, nr, k, elem, m_panels, n_panels, col_outer, l2_share);
-        let blk_outer = outer_block_edge(mr, nr, k, elem, blk, m_panels, n_panels, llc_share);
+        let (blk, blk_outer, col_outer) = if extracts_a(non_linear) {
+            (usize::MAX, usize::MAX, false)
+        } else {
+            let l2_share = llc_share.min(crate::cache::cache_info().l2_sharers_or_one());
+            let blk = inner_block_edge(mr, nr, k, elem, m_panels, n_panels, col_outer, l2_share);
+            let blk_outer = outer_block_edge(mr, nr, k, elem, blk, m_panels, n_panels, llc_share);
+            (blk, blk_outer, col_outer)
+        };
         scratch.run_in_tls_scope(|scratch, tls| {
             for_each_blocked_tile(m, n, blk, blk_outer, col_outer, |ia, ib| {
                 scratch.run_one_tile(ker, non_linear, tls, ia, ib)
