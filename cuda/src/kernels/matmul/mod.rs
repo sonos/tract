@@ -783,7 +783,7 @@ impl GgmlGemm {
                     params,
                 )?;
             }
-        } else if (params.k % 2 == 0) && params.m <= 8 && activs.datum_type() != DatumType::BF16 {
+        } else if (params.k % 2 == 0) && params.m <= 8 {
             dispatch_ggml_matvec(stream, weights, activs, out, params, None)?;
         } else if activs.datum_type() == DatumType::F32
             && params.k.is_multiple_of(2)
@@ -862,6 +862,13 @@ mod tests {
                 )?
             };
 
+            if act_dt == DatumType::BF16 {
+                activs = activs.cast_to_dt(DatumType::BF16)?.into_owned();
+            }
+            if w_dt == DatumType::BF16 {
+                weights = weights.cast_to_dt(DatumType::BF16)?.into_owned();
+            }
+
             let cuda_output = GgmlGemm.eval(
                 stream,
                 &activs.clone().into_device()?,
@@ -906,6 +913,11 @@ mod tests {
         run_mmm_test_case((2, 1, 8, 62, 2), false, true, F16, F16)?;
         run_mmm_test_case((2, 2, 2, 128, 9), false, true, F16, F16)?;
         run_mmm_test_case((4, 1, 1, 128, 9), false, true, F16, F16)?;
+
+        run_mmm_test_case((1, 1, 1, 2, 1), false, true, DatumType::BF16, DatumType::BF16)?;
+        run_mmm_test_case((2, 1, 8, 62, 2), false, true, DatumType::BF16, DatumType::BF16)?;
+        run_mmm_test_case((2, 2, 3, 128, 9), false, true, DatumType::BF16, DatumType::BF16)?;
+        run_mmm_test_case((4, 1, 1, 4096, 33), false, true, DatumType::BF16, DatumType::BF16)?;
         Ok(())
     }
 
