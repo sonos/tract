@@ -4,6 +4,7 @@ mod group_norm;
 mod layer_norm;
 mod leaky_relu;
 mod mamba2_recurrent;
+mod nan_replace;
 mod pool;
 mod reduce;
 mod rms_norm;
@@ -20,6 +21,7 @@ pub use group_norm::{
 pub use leaky_relu::LeakyRelu;
 pub use leaky_relu::cuda_leaky_relu_dispatch;
 pub use mamba2_recurrent::cuda_mamba2_recurrent_dispatch;
+pub use nan_replace::{cuda_nan_replace_dispatch, nan_replace_fill};
 pub use pool::cuda_pool_dispatch;
 pub use reduce::{Reducer, cuda_reduce_launch};
 pub use rms_norm::RmsNorm;
@@ -124,6 +126,9 @@ pub fn all_functions() -> Vec<String> {
 
     functions.extend(
         crate::kernels::CUDA_DT.into_iter().flat_map(|dt| LeakyRelu.kernel_name(dt).into_iter()),
+    );
+    functions.extend(
+        crate::kernels::CUDA_DT.into_iter().flat_map(|dt| nan_replace::kernel_name(dt).into_iter()),
     );
 
     functions.extend(group_norm::kernel_names());
