@@ -202,6 +202,29 @@ type PartitionSet = Vec<Arc<Box<dyn OwnedDeviceTensor>>>;
 type PlanPartitions = (Weak<u64>, Vec<PartitionSet>);
 
 /// Frees a staging buffer when the download holding it ends, however it ends.
+struct QueueSink<'a> {
+    queue: &'a wgpu::Queue,
+    buffer: &'a wgpu::Buffer,
+    piece: Vec<u8>,
+    offset: usize,
+}
+
+impl WeightSink for QueueSink<'_> {
+    fn buffer(&mut self, _remaining: usize) -> TractResult<&mut [u8]> {
+        Ok(&mut self.piece)
+    }
+
+    fn filled(&mut self, len: usize) -> TractResult<()> {
+        ensure!(self.offset.is_multiple_of(4), "Only the last piece of a weight may be unaligned");
+        let padded = len.next_multiple_of(4);
+        self.piece[len..padded].fill(0);
+        self.queue.write_buffer(self.buffer, self.offset as u64, &self.piece[..padded]);
+        with_wgpu_queue(|q| q.count_upload(len as u64))?;
+        self.offset += len;
+        Ok(())
+    }
+}
+
 struct Release(Arc<std::sync::atomic::AtomicBool>);
 
 impl Drop for Release {
@@ -718,14 +741,7 @@ impl WgpuContext {
     /// the queue rather than a buffer mapped at creation, which in the browser would stage a full
     /// copy of a multi-gigabyte weight in the wasm heap.
     pub fn create_storage_buffer(&self, bytes: &[u8]) -> wgpu::Buffer {
-        let buffer = self.inner.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("tract-wgpu-storage"),
-            size: bytes.len().next_multiple_of(4).max(4) as u64,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_SRC
-                | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let buffer = self.new_storage_buffer(bytes.len());
         let whole = bytes.len() & !3;
         if whole > 0 {
             self.inner.queue.write_buffer(&buffer, 0, &bytes[..whole]);
@@ -736,6 +752,35 @@ impl WgpuContext {
             self.inner.queue.write_buffer(&buffer, whole as u64, &tail);
         }
         buffer
+    }
+
+    fn new_storage_buffer(&self, len: usize) -> wgpu::Buffer {
+        self.inner.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("tract-wgpu-storage"),
+            size: len.next_multiple_of(4).max(4) as u64,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    /// A storage buffer holding a named weight, written through the queue a piece at a time:
+    /// the host holds one piece and what the queue stages before its frame budget submits, and
+    /// the weight itself stays unloaded.
+    fn upload_named(&self, named: &NamedStorage) -> TractResult<wgpu::Buffer> {
+        const PIECE: usize = 64 << 20;
+        let len = named.byte_len();
+        let buffer = self.new_storage_buffer(len);
+        let mut sink = QueueSink {
+            queue: &self.inner.queue,
+            buffer: &buffer,
+            piece: vec![0; len.next_multiple_of(4).clamp(4, PIECE)],
+            offset: 0,
+        };
+        named.stream_bytes(&mut sink)?;
+        ensure!(sink.offset == len, "Weight {:?} streamed short", named.name());
+        Ok(buffer)
     }
 
     /// Starts a new allocation sequence. Called when the queue flushes, which
@@ -952,9 +997,14 @@ impl DeviceContext for WgpuContext {
                 exotic_fact: Some(Box::new(fact)),
             }));
         }
-        let data_bytes = tensor.as_bytes();
-        let buffer = Arc::new(self.wrap_storage(self.create_storage_buffer(data_bytes)));
-        with_wgpu_queue(|q| q.count_upload(data_bytes.len() as u64))?;
+        let buffer = if let Some(named) = tensor.storage_as::<NamedStorage>() {
+            Arc::new(self.wrap_storage(self.upload_named(named)?))
+        } else {
+            let data_bytes = tensor.as_bytes();
+            let buffer = Arc::new(self.wrap_storage(self.create_storage_buffer(data_bytes)));
+            with_wgpu_queue(|q| q.count_upload(data_bytes.len() as u64))?;
+            buffer
+        };
         Ok(Box::new(WgpuTensor {
             buffer,
             datum_type: tensor.datum_type(),
