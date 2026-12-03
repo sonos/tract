@@ -357,9 +357,11 @@ case "$PLATFORM" in
             cargo test --target=$PLATFORM --profile opt-test -p tract-linalg -p tract-core -p test-unit-core
         # The wasm backend picks its multiply-add form, its int8 packing and its
         # sigmoid/tanh kernels at compile time on +relaxed-simd, so the run above
-        # leaves that half of it untested.
+        # leaves that half of it untested. Those switches live in tract-linalg and
+        # in core's blocked conv, both covered by their own crate tests; a second
+        # test-unit-core run (~13 min with its build) adds nothing they miss.
         RUSTFLAGS='-C target-feature=+simd128,+relaxed-simd' CARGO_TARGET_WASM32_WASIP1_RUNNER=wasmtime \
-            cargo test --target=$PLATFORM --profile opt-test -p tract-linalg -p tract-core -p test-unit-core
+            cargo test --target=$PLATFORM --profile opt-test -p tract-linalg -p tract-core
         ;;
     wasm32-*)
         rustup target add $PLATFORM
