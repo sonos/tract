@@ -166,7 +166,7 @@ pub fn change_axes(
                         && model
                             .node(outlet.node)
                             .op_as::<Const>()
-                            .is_some_and(|k| k.val().volume() == 1)
+                            .is_some_and(|k| k.val().volume() == 1 && !k.val().stays_lazy())
                     {
                         rewired_scalar_input.insert(InletId::new(node.id, inlet), (outlet, op));
                         continue;
