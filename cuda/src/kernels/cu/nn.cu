@@ -1429,8 +1429,10 @@ pool_2d(const T *input, T *output, int32_t n, int32_t c, int32_t ih, int32_t iw,
 
 INSTANTIATE_POOL(max, true, f32, float)
 INSTANTIATE_POOL(max, true, f16, __half)
+INSTANTIATE_POOL(max, true, bf16, __nv_bfloat16)
 INSTANTIATE_POOL(sum, false, f32, float)
 INSTANTIATE_POOL(sum, false, f16, __half)
+INSTANTIATE_POOL(sum, false, bf16, __nv_bfloat16)
 
 // Group norm over an (outer, pre, channels, post) view, in three passes.
 // Stats writes `entries` (count, mean, m2) Welford triples per group: channel
@@ -1595,6 +1597,7 @@ __device__ void group_norm_apply(const T *x, const float *partials, T *y, int32_
 
 INSTANTIATE_GROUP_NORM(f32, float)
 INSTANTIATE_GROUP_NORM(f16, __half)
+INSTANTIATE_GROUP_NORM(bf16, __nv_bfloat16)
 
 // Mamba-2 recurrence: one warp per state row (batch, head, p), the row's N
 // values spread over the lanes and kept in registers across the S steps.

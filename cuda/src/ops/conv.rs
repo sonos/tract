@@ -17,8 +17,10 @@ pub fn wire_cuda_conv(
     let facts = source.node_input_facts(node.id)?;
     let data_shape = op.pool_spec.data_format.shape(&facts[0].shape)?;
     let hw_rank = data_shape.hw_rank();
-    let is_f16 = facts[0].datum_type.is::<f16>();
-    let float = facts.iter().all(|f| f.datum_type.is::<f32>() || f.datum_type.is::<f16>());
+    let is_half = matches!(facts[0].datum_type, DatumType::F16 | DatumType::BF16);
+    let float = facts
+        .iter()
+        .all(|f| matches!(f.datum_type, DatumType::F32 | DatumType::F16 | DatumType::BF16));
     if float && ConvDepthwiseNhwc::applies(op, hw_rank) {
         return target.wire_node(
             &node.name,
@@ -27,7 +29,7 @@ pub fn wire_cuda_conv(
         );
     }
     if float
-        && hw_rank <= if is_f16 { 2 } else { 6 }
+        && hw_rank <= if is_half { 2 } else { 6 }
         && op
             .pool_spec
             .computed_padding(data_shape.hw_dims())

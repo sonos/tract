@@ -43,6 +43,26 @@ template <> struct DwVec<__half, 1> {
     }
 };
 
+template <> struct DwVec<__nv_bfloat16, 2> {
+    __device__ static void load(const __nv_bfloat16 *p, float *v) {
+        float2 a = __bfloat1622float2(*(const __nv_bfloat162 *)p);
+        v[0] = a.x;
+        v[1] = a.y;
+    }
+    __device__ static void store(__nv_bfloat16 *p, const float *v) {
+        *(__nv_bfloat162 *)p = __floats2bfloat162_rn(v[0], v[1]);
+    }
+};
+
+template <> struct DwVec<__nv_bfloat16, 1> {
+    __device__ static void load(const __nv_bfloat16 *p, float *v) {
+        v[0] = __bfloat162float(*p);
+    }
+    __device__ static void store(__nv_bfloat16 *p, const float *v) {
+        *p = __float2bfloat16(v[0]);
+    }
+};
+
 template <typename T, int VEC, int TW>
 __device__ void depthwise2d_nhwc(const T *__restrict__ input,
                                  const T *__restrict__ weights,
@@ -130,4 +150,6 @@ __device__ void depthwise2d_nhwc(const T *__restrict__ input,
 INSTANTIATE_DEPTHWISE_NHWC(f32, float, 1, 2)
 INSTANTIATE_DEPTHWISE_NHWC(f32, float, 2, 2)
 INSTANTIATE_DEPTHWISE_NHWC(f16, __half, 1, 2)
+INSTANTIATE_DEPTHWISE_NHWC(bf16, __nv_bfloat16, 1, 2)
 INSTANTIATE_DEPTHWISE_NHWC(f16, __half, 2, 2)
+INSTANTIATE_DEPTHWISE_NHWC(bf16, __nv_bfloat16, 2, 2)

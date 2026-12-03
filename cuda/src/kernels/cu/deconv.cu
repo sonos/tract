@@ -77,3 +77,4 @@ __device__ void deconv2d(const T *input, const T *weights, T *output, int32_t n,
 
 INSTANTIATE_DECONV(f32, float)
 INSTANTIATE_DECONV(f16, __half)
+INSTANTIATE_DECONV(bf16, __nv_bfloat16)

@@ -161,9 +161,15 @@ pub struct GpuDeconv {
 
 impl GpuDeconv {
     pub fn is_supported(op: &Deconv, input_facts: &[&TypedFact]) -> bool {
+        Self::is_supported_layout(op, input_facts)
+            && matches!(input_facts[0].datum_type, DatumType::F16 | DatumType::F32)
+    }
+
+    /// Whether the deconvolution kernels take this op's layout and operands, whatever the
+    /// float type: OIHW 1D or 2D kernels, plain operands, data and weights of one type.
+    pub fn is_supported_layout(op: &Deconv, input_facts: &[&TypedFact]) -> bool {
         op.kernel_format == KernelFormat::OIHW
             && matches!(op.pool_spec.kernel_shape.len(), 1 | 2)
-            && matches!(input_facts[0].datum_type, DatumType::F16 | DatumType::F32)
             && input_facts[1].datum_type == input_facts[0].datum_type
             && input_facts.iter().all(|f| f.is_plain())
     }
