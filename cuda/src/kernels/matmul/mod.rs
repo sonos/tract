@@ -674,7 +674,7 @@ impl GgmlGemm {
         b_dt: DatumType,
     ) -> TractResult<TVec<TypedFact>> {
         let out_dt = self.output_dt(a_dt, b_dt)?;
-        ensure!([DatumType::F16, DatumType::F32].contains(&out_dt));
+        ensure!([DatumType::F16, DatumType::BF16, DatumType::F32].contains(&out_dt));
         Ok(tvec!(out_dt.fact(shape)))
     }
 
@@ -783,7 +783,7 @@ impl GgmlGemm {
                     params,
                 )?;
             }
-        } else if (params.k % 2 == 0) && params.m <= 8 {
+        } else if (params.k % 2 == 0) && params.m <= 8 && activs.datum_type() != DatumType::BF16 {
             dispatch_ggml_matvec(stream, weights, activs, out, params, None)?;
         } else if activs.datum_type() == DatumType::F32
             && params.k.is_multiple_of(2)
@@ -793,6 +793,8 @@ impl GgmlGemm {
             dispatch_ggml_skinny_f32(stream, weights, activs, out, params)?;
         } else if activs.datum_type() == DatumType::F32 {
             dispatch_cublas_gemm::<f32>(stream, weights, activs, out, params)?;
+        } else if activs.datum_type() == DatumType::BF16 {
+            dispatch_cublas_gemm::<bf16>(stream, weights, activs, out, params)?;
         } else {
             ensure!(activs.datum_type() == F16);
             dispatch_cublas_gemm::<f16>(stream, weights, activs, out, params)?;

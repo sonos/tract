@@ -28,7 +28,7 @@ use anyhow::{bail, ensure};
 use cudarc::driver::{CudaView, CudaViewMut};
 pub use iff::Iff;
 use tract_core::internal::ExoticFact;
-use tract_core::prelude::{TDim, TractResult};
+use tract_core::prelude::{DatumType, TDim, TractResult};
 use tract_core::tract_linalg::block_quant::{BlockQuant, BlockQuantFact, Q4_0, Q8_1};
 use tract_gpu::tensor::{DeviceTensor, OwnedDeviceTensor};
 
@@ -68,6 +68,27 @@ pub fn cubin_dir() -> &'static Path {
                 .join("cubins")
         })
         .as_path()
+}
+
+/// The datum types CUDA device tensors and kernels take: the types shared by every GPU backend
+/// plus bf16. Each op still checks the types its kernels instantiate.
+pub const CUDA_DT: [DatumType; 12] = [
+    DatumType::Bool,
+    DatumType::F32,
+    DatumType::F16,
+    DatumType::BF16,
+    DatumType::I8,
+    DatumType::U8,
+    DatumType::I16,
+    DatumType::U16,
+    DatumType::I32,
+    DatumType::U32,
+    DatumType::I64,
+    DatumType::U64,
+];
+
+pub fn is_cuda_dt(dt: DatumType) -> bool {
+    CUDA_DT.contains(&dt)
 }
 
 const ELEMENT_WISE_OPS: &str = include_str!("cu/element_wise.cu");

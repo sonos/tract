@@ -9,7 +9,7 @@ const ROWS_PER_BLOCK: usize = 4;
 const MAX_VECTORS_PER_LANE: usize = 8;
 
 pub fn is_supported_dt(dt: DatumType) -> bool {
-    matches!(dt, DatumType::F32 | DatumType::F16)
+    matches!(dt, DatumType::F32 | DatumType::F16 | DatumType::BF16)
 }
 
 pub fn kernel_names() -> Vec<String> {

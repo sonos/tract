@@ -4943,6 +4943,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "test-cuda-bf16"
+version = "0.1.0"
+dependencies = [
+ "home",
+ "infra",
+ "lazy_static",
+ "log",
+ "pastey 0.2.3",
+ "regex",
+ "suite-onnx",
+ "suite-pulse",
+ "suite-unit",
+ "tract-core",
+ "tract-cuda",
+ "tract-gpu",
+ "tract-onnx-opl",
+]
+
+[[package]]
 name = "test-f16"
 version = "0.1.0"
 dependencies = [

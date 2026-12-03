@@ -11,7 +11,7 @@ pub struct LeakyRelu;
 
 impl LeakyRelu {
     pub fn is_supported_dt(dt: DatumType) -> bool {
-        matches!(dt, DatumType::F32 | DatumType::F16)
+        matches!(dt, DatumType::F32 | DatumType::F16 | DatumType::BF16)
     }
 
     pub fn kernel_name(&self, dt: DatumType) -> TractResult<String> {
@@ -70,8 +70,9 @@ pub fn cuda_leaky_relu_dispatch(
 }
 
 // LeakyRelu is an ElementWiseMiniOp, so we register under ElementWiseOp's TypeId.
-crate::register_cuda_op!(tract_core::ops::element_wise::ElementWiseOp, |_source, _node, op| {
+crate::register_cuda_op!(tract_core::ops::element_wise::ElementWiseOp, |source, node, op| {
     rule_if_some!(leaky = op.0.downcast_ref::<tract_core::ops::nn::LeakyRelu>());
+    rule_if!(LeakyRelu::is_supported_dt(source.node_input_facts(node.id)?[0].datum_type));
     Ok(Some(Box::new(tract_gpu::ops::leaky_relu::GpuLeakyRelu::new(
         leaky.alpha,
         "Cuda",

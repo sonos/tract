@@ -105,7 +105,7 @@ jobs:
           esac
 
       - name: Cargo test
-        run: cargo test -q -p tract-gpu -p tract-cuda -p test-cuda
+        run: cargo test -q -p tract-gpu -p tract-cuda -p test-cuda -p test-cuda-bf16
 
   # Back-to-back A/B on one box, not a bench-data row: the reference series in
   # bench-data earns its noise threshold from a nightly cadence this box will
@@ -216,7 +216,7 @@ jobs:
                 sha, target: 'blackwell', state: ok ? 'success' : 'failure',
                 description: ok ? 'CUDA suites passed' : `CUDA suites: ${process.env.TEST_RESULT}`,
               });
-              sections.tests = `\`cargo test -q -p tract-gpu -p tract-cuda -p test-cuda\` — ${verdict(process.env.TEST_RESULT)}`;
+              sections.tests = `\`cargo test -q -p tract-gpu -p tract-cuda -p test-cuda -p test-cuda-bf16\` — ${verdict(process.env.TEST_RESULT)}`;
             }
             if (process.env.BENCH_RESULT !== 'skipped') {
               const bench = [`bench, head vs merge-base — ${verdict(process.env.BENCH_RESULT)}`];

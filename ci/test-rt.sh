@@ -37,7 +37,7 @@ for c in test-rt/test*; do
                 continue
             fi
             ;;
-        test-rt/test-cuda)
+        test-rt/test-cuda|test-rt/test-cuda-bf16)
             if ! command -v nvcc >/dev/null; then
                 echo "$WHITE ### $c ### IGNORED $NC"
                 continue

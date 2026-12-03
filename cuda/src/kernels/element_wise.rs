@@ -46,7 +46,7 @@ pub fn all_functions() -> Vec<String> {
     ALL_OP_NAMES
         .iter()
         .flat_map(|kname| {
-            DeviceTensor::SUPPORTED_DT.into_iter().flat_map(move |dt| {
+            crate::kernels::CUDA_DT.into_iter().flat_map(move |dt| {
                 let tname = DeviceTensor::tname(dt).ok()?;
                 Some(format!("element_wise_{kname}_{tname}"))
             })
@@ -60,7 +60,7 @@ pub fn is_supported(mini_op: &dyn ElementWiseMiniOp, dt: DatumType) -> bool {
         && match name.as_str() {
             "bitnot" => dt.is_integer() || dt.is::<bool>(),
             "not" => dt.is::<bool>(),
-            _ => matches!(dt, DatumType::F32 | DatumType::F16),
+            _ => matches!(dt, DatumType::F32 | DatumType::F16 | DatumType::BF16),
         }
 }
 

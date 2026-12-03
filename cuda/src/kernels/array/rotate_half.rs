@@ -22,6 +22,7 @@ impl RotateHalf {
             dt,
             DatumType::F32
                 | DatumType::F16
+                | DatumType::BF16
                 | DatumType::I8
                 | DatumType::I16
                 | DatumType::I32

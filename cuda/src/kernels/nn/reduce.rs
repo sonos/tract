@@ -10,7 +10,8 @@ pub use tract_gpu::ops::reduce::Reducer;
 fn cuda_reduce_is_supported_dt(reducer: &Reducer, dt: DatumType) -> bool {
     reducer.is_supported_dt(dt)
         || (matches!(reducer, Reducer::Sum | Reducer::Prod) && dt.is::<i64>())
-        || (reducer.is_arg() && (dt.is::<f32>() || dt.is::<f16>()))
+        || (dt == DatumType::BF16 && reducer.is_supported_dt(DatumType::F16))
+        || (reducer.is_arg() && matches!(dt, DatumType::F32 | DatumType::F16 | DatumType::BF16))
 }
 
 pub fn kernel_name(reducer: &Reducer, dt: DatumType, n_cols: usize) -> TractResult<String> {

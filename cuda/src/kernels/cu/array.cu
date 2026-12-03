@@ -273,6 +273,7 @@ static __device__ void copy_transpose(const T *input, T *output,
   INSTANTIATE_CAST_OP(tname##_bool, type, bool)                                \
   INSTANTIATE_CAST_OP(tname##_f32, type, float)                                \
   INSTANTIATE_CAST_OP(tname##_f16, type, __half)                               \
+  INSTANTIATE_CAST_OP(tname##_bf16, type, __nv_bfloat16)                       \
   INSTANTIATE_CAST_OP(tname##_u8, type, uint8_t)                               \
   INSTANTIATE_CAST_OP(tname##_u16, type, uint16_t)                             \
   INSTANTIATE_CAST_OP(tname##_u32, type, uint32_t)                             \
@@ -292,6 +293,7 @@ INSTANTIATE_COPY(u64, uint64_t)
 INSTANTIATE_CAST_FROM(bool, bool)
 INSTANTIATE_CAST_FROM(f32, float)
 INSTANTIATE_CAST_FROM(f16, __half)
+INSTANTIATE_CAST_FROM(bf16, __nv_bfloat16)
 INSTANTIATE_CAST_FROM(i8, int8_t)
 INSTANTIATE_CAST_FROM(i16, int16_t)
 INSTANTIATE_CAST_FROM(i32, int32_t)
@@ -304,6 +306,7 @@ INSTANTIATE_CAST_FROM(u64, uint64_t)
 // Rotate half: only float types
 INSTANTIATE_ROTATE_HALF(f32, float)
 INSTANTIATE_ROTATE_HALF(f16, __half)
+INSTANTIATE_ROTATE_HALF(bf16, __nv_bfloat16)
 
 // Diagonal gather (Transformer-XL rel-pos skew, folded):
 //   out[..., i, k] = in[..., i, offset + k - i], 0 on out-of-bounds.
@@ -336,6 +339,7 @@ INSTANTIATE_ROTATE_HALF(f16, __half)
 
 INSTANTIATE_DIAG_GATHER(f32, float)
 INSTANTIATE_DIAG_GATHER(f16, __half)
+INSTANTIATE_DIAG_GATHER(bf16, __nv_bfloat16)
 
 // Gather along one axis:
 //   out[i_pre, i_n, i_post] = data[i_pre, indices[i_n], i_post]
@@ -369,6 +373,7 @@ INSTANTIATE_DIAG_GATHER(f16, __half)
 
 INSTANTIATE_GATHER(f32, float)
 INSTANTIATE_GATHER(f16, __half)
+INSTANTIATE_GATHER(bf16, __nv_bfloat16)
 INSTANTIATE_GATHER(i64, int64_t)
 
 // GatherNd with f32 coordinate rows: output element i copies the element of
@@ -405,6 +410,7 @@ INSTANTIATE_GATHER(i64, int64_t)
 
 INSTANTIATE_GATHER_ND(f32, float)
 INSTANTIATE_GATHER_ND(f16, __half)
+INSTANTIATE_GATHER_ND(bf16, __nv_bfloat16)
 INSTANTIATE_GATHER_ND(i64, int64_t)
 
 // Resamples one axis of a [outer, len_in, inner] view into [outer, len_out, inner]:

@@ -22,6 +22,7 @@ impl Memcpy {
             dt,
             DatumType::F32
                 | DatumType::F16
+                | DatumType::BF16
                 | DatumType::U8
                 | DatumType::U16
                 | DatumType::U32
