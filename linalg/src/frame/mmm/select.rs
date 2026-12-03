@@ -194,7 +194,8 @@ impl MmmDispatch {
     /// Every way this build can compute the queried matmul: a kernel, which of its packings
     /// to use, and the panel extractor to reach that packing when the weights are not
     /// already in it. The query’s dims are not consulted — a kernel is suitable or not
-    /// whatever the shape.
+    /// whatever the shape. An extractor only ever produces the kernel's own compute type, so a
+    /// kernel's mixed-precision packings take weights that already come in that narrower type.
     ///
     /// The one enumeration behind both matmul lowerings — how one is *chosen* from
     /// the list is the caller's business.
@@ -215,7 +216,11 @@ impl MmmDispatch {
                 } else if query.allow_extractor {
                     self.panel_extractors
                         .iter()
-                        .find(|pe| pe.from.precursor() == query.weight && pe.to.dyn_eq(&**a))
+                        .find(|pe| {
+                            pe.from.precursor() == query.weight
+                                && pe.to.dt == mmm.internal_type()
+                                && pe.to.dyn_eq(&**a)
+                        })
                         .map(|pe| (mmm.clone(), ix, Some(pe.clone())))
                 } else {
                     None
@@ -352,6 +357,42 @@ mod tests {
     fn the_host_set_holds_nothing_unbuilt() {
         for mmm in crate::MmmDispatch::native().runnable() {
             assert!(mmm.built(), "{} is in the host's set unbuilt", mmm.name());
+        }
+    }
+
+    /// An extractor feeds a kernel in that kernel's compute type, never a narrower one: an f32
+    /// kernel taking f16 weights is fine for f16 weights, but block-quant weights extracted to
+    /// f16 for it would be rounded below the f32 the caller asked for.
+    #[test]
+    fn extractors_dequantize_in_the_kernel_compute_type() {
+        use crate::block_quant::{Q4_0, ggml_formats};
+        let weights =
+            ggml_formats().into_iter().chain([&Q4_0 as &dyn crate::block_quant::BlockQuant]);
+        for isa in crate::isa::IsaSet::every_ladder() {
+            let dispatch = crate::MmmDispatch::for_isa(isa);
+            for bq in weights.clone() {
+                for activation in [f32::datum_type(), f16::datum_type()] {
+                    let query = Query {
+                        weight: WeightType::BlockQuant(dyn_clone::clone_box(bq)),
+                        activation,
+                        accumulators: tvec!(f32::datum_type(), f16::datum_type()),
+                        store: None,
+                        allow_extractor: true,
+                        m: None,
+                        k: None,
+                        n: None,
+                    };
+                    for (mmm, _, pe) in dispatch.suitable(&query) {
+                        let Some(pe) = pe else { continue };
+                        assert_eq!(
+                            pe.to.dt,
+                            mmm.internal_type(),
+                            "{isa:?}: {pe} feeds {} for {bq}",
+                            mmm.name()
+                        );
+                    }
+                }
+            }
         }
     }
 
