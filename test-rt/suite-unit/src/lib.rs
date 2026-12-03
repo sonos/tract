@@ -33,6 +33,7 @@ pub mod matmul_f16;
 pub mod max_pool;
 pub mod moe_ffn;
 pub mod move_axis;
+pub mod nan_replace;
 pub mod pad;
 pub mod q_binary;
 pub mod q_elmwise;
@@ -74,6 +75,7 @@ pub fn suite() -> TractResult<TestSuite> {
     suite.add("max_pool", max_pool::suite()?);
     suite.add("moe_ffn", moe_ffn::suite()?);
     suite.add("move_axis", move_axis::suite()?);
+    suite.add("nan_replace", nan_replace::suite()?);
     suite.add("pad", pad::suite()?);
     suite.add("q_flavours", q_flavours::suite()?);
     suite.add("reduce_arg", reduce_arg::suite()?);

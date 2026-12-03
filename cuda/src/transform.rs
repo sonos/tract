@@ -35,6 +35,7 @@ use tract_gpu::ops::deconv::{GpuDeconv, wire_gpu_deconv};
 use tract_gpu::ops::group_norm::{
     GpuGroupNormApply, GpuGroupNormStats, GroupNormParams, wire_gpu_group_norm,
 };
+use tract_gpu::ops::nan_replace::GpuNanReplace;
 use tract_gpu::rewrite_rules::float_gather_indices::float_gather_nd_indices;
 use tract_gpu::rewrite_rules::layer_norm::fuse_layer_norm_affine;
 use tract_gpu::rewrite_rules::rewire_syncs::rewire_syncs;
@@ -622,6 +623,21 @@ impl Translate<TypedFact, Box<dyn TypedOp>, TypedFact, Box<dyn TypedOp>> for Cud
                 Box::new(crate::kernels::binary::cuda_bin_op(Box::new(tract_core::ops::math::Add)));
             let outlet_ids =
                 wire_gpu_deconv(source, node, target, &device_inputs, deconv, bias_add)?;
+            return sync_model_outputs_if_required(source, node, target, outlet_ids);
+        }
+        // Only `x` goes to the device: the IsNan condition is left unused.
+        if let Some(value) = crate::kernels::nn::nan_replace_fill(source, node)? {
+            let mut input = mapping[&node.inputs[2]];
+            if target.outlet_fact(input)?.as_device_fact().is_none() {
+                input = target.wire_node(
+                    format!("{}.to-device-0", node.name),
+                    DeviceSync::new(DeviceSyncKind::ToDevice),
+                    &[input],
+                )?[0];
+            }
+            let op =
+                GpuNanReplace::new(value, "Cuda", crate::kernels::nn::cuda_nan_replace_dispatch);
+            let outlet_ids = target.wire_node(node.name.clone(), op, &[input])?;
             return sync_model_outputs_if_required(source, node, target, outlet_ids);
         }
         // Const: inline conversion, not a GPU op

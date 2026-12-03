@@ -286,6 +286,7 @@ fn ignore_unit(t: &[String], case: &dyn Test) -> bool {
         "matmul_q40",
         "matmul_q20t",
         "moe_ffn",
+        "nan_replace",
         "rms_norm",
         "rotate_half",
         "route_topk",

@@ -416,6 +416,20 @@ extern "C" __global__ void leaky_relu_bf16(const __nv_bfloat16 *input,
     }
 }
 
+#define INSTANTIATE_NAN_REPLACE(name, T)                                       \
+    extern "C" __global__ void nan_replace_##name(const T *input, T *output,   \
+                                                  int32_t len, float value) {  \
+        int i = blockIdx.x * blockDim.x + threadIdx.x;                         \
+        if (i < len) {                                                         \
+            T x = input[i];                                                    \
+            output[i] = isnan((float)x) ? (T)value : x;                        \
+        }                                                                      \
+    }
+
+INSTANTIATE_NAN_REPLACE(f32, float)
+INSTANTIATE_NAN_REPLACE(f16, __half)
+INSTANTIATE_NAN_REPLACE(bf16, __nv_bfloat16)
+
 static __device__ __forceinline__ int
 indices_to_idx_2(int x, int y, int x_strides, int y_strides) {
     return x * x_strides + y * y_strides;
