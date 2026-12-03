@@ -483,9 +483,14 @@ fn convert_sdpa_to_cuda_flash_attn(
     // ----- casts
     let q_dt = qf.datum_type().unwrap();
     let kv_dt = kf.datum_type().unwrap();
-    mut_cast(target, &node.name, k, kv_dt, DatumType::F16, ".cast_k")?;
-    mut_cast(target, &node.name, v, kv_dt, DatumType::F16, ".cast_v")?;
-    mut_cast(target, &node.name, q, q_dt, DatumType::F16, ".cast_q")?;
+    let attn_dt = if q_dt == kv_dt && kernels::flash_attn::CudaFlashAttn::is_supported_dt(q_dt) {
+        q_dt
+    } else {
+        DatumType::F16
+    };
+    mut_cast(target, &node.name, k, kv_dt, attn_dt, ".cast_k")?;
+    mut_cast(target, &node.name, v, kv_dt, attn_dt, ".cast_v")?;
+    mut_cast(target, &node.name, q, q_dt, attn_dt, ".cast_q")?;
 
     // ----- rank normalize
     let mut added_head_axis = false;
@@ -498,7 +503,7 @@ fn convert_sdpa_to_cuda_flash_attn(
     // ----- mask: cast & reshape
     if let Some(mf) = mask_fact {
         let m = m_opt.unwrap();
-        mut_cast(target, &node.name, m, mf.datum_type().unwrap(), DatumType::F16, ".cast_m")?;
+        mut_cast(target, &node.name, m, mf.datum_type().unwrap(), attn_dt, ".cast_m")?;
         if mf.rank() != 4 {
             let ax = tract_gpu::ops::change_axes::GpuAxisOp::new(AxisOp::Add(1));
             *m = target.wire_node(name(&node.name, ".reshape_m"), ax, &[*m])?[0];
@@ -523,7 +528,7 @@ fn convert_sdpa_to_cuda_flash_attn(
         )?;
     }
 
-    if q_dt != DatumType::F16 {
+    if q_dt != attn_dt {
         out =
             target.wire_node(name(&node.name, ".cast_out"), cuda_cast_new(q_dt).unwrap(), &out)?;
     }
