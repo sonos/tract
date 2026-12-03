@@ -1,0 +1,9 @@
+version 1.0;
+
+extension tract_registry tract_core;
+
+graph network(x) -> (y) {
+  x = tract_core_external(shape = [2, 3], datum_type = "F32");
+  eps = tract_core_named_weight(label = "eps", shape = [], datum_type = "F64");
+  y = add(x, tract_core_cast(eps, to = 'f32'));
+}
