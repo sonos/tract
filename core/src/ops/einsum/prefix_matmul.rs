@@ -261,8 +261,12 @@ impl EvalOp for PrefixMatMul {
             unsafe { c.set_datum_type(qp) };
             Ok(tvec!(c.into_tvalue()))
         } else {
-            let mut c = Tensor::zero_dt(c_dt, &output_shape)?;
-            dispatch_floatlike!(Self::mm(c_dt)(self, &mut c, &inputs[0], &inputs[1]))?;
+            // bf16 accumulates in f32, as every bf16 dot-product instruction does.
+            let c = crate::ops::cast::eval_bf16_through_f32(c_dt, |c_dt| {
+                let mut c = Tensor::zero_dt(c_dt, &output_shape)?;
+                dispatch_floatlike!(Self::mm(c_dt)(self, &mut c, &inputs[0], &inputs[1]))?;
+                Ok(c)
+            })?;
             Ok(tvec!(c.into_tvalue()))
         }
     }
@@ -559,6 +563,23 @@ mod test {
         // looks like a K=1 case structurally, but it's followed by Softmax (not
         // DeconvSum). Rule must NOT fire — Metal's SDPA fusion would otherwise break.
         check_k1("bhmk,bhnk->bhmn", &[1, 3, 4, 1], &[1, 3, 4, 1])
+    }
+
+    #[test]
+    fn bf16_accumulates_in_f32() -> TractResult<()> {
+        let k = 4096;
+        let a = Tensor::from_shape(&[1, k], &vec![bf16::ONE; k])?;
+        let b = Tensor::from_shape(&[k, 1], &vec![bf16::ONE; k])?;
+        let op = PrefixMatMul {
+            transpose_a: false,
+            transpose_b: false,
+            transpose_c: false,
+            quantize_output: None,
+            operating_dt: Some(DatumType::BF16),
+        };
+        let c = args_1!(op.eval(&EvalContext::out_of_plan(), tvec!(a.into(), b.into()))?);
+        assert_eq!(c.into_tensor(), tensor2(&[[bf16::from_f32(k as f32)]]));
+        Ok(())
     }
 
     #[test]

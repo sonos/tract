@@ -1,0 +1,9 @@
+version 1.0;
+extension tract_registry tract_core;
+
+graph net(x) -> (y)
+{
+    x = tract_core_external(shape = [4, 4096], datum_type = 'bf16');
+    w = variable<scalar>(label = 'w', shape = [4096, 8]);
+    y = matmul(x, w);
+}
