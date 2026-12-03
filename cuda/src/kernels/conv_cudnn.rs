@@ -177,36 +177,40 @@ impl CudnnConvDescriptors {
         weight_shape_array: &[usize],
         output_shape_array: &[usize],
     ) -> TractResult<Self> {
-        if dt == DatumType::F16 {
-            let desc = build_descriptors::<f16>(
-                stream,
-                op,
-                input_shape_array,
-                weight_shape_array,
-                output_shape_array,
-            )?;
-            let (algo, workspace_size) = get_algo_and_workspace(&desc)?;
-            Ok(CudnnConvDescriptors::F16 {
-                input_shape: input_shape_array.into(),
-                desc,
-                algo,
-                workspace_size,
-            })
-        } else {
-            let desc = build_descriptors::<f32>(
-                stream,
-                op,
-                input_shape_array,
-                weight_shape_array,
-                output_shape_array,
-            )?;
-            let (algo, workspace_size) = get_algo_and_workspace(&desc)?;
-            Ok(CudnnConvDescriptors::F32 {
-                input_shape: input_shape_array.into(),
-                desc,
-                algo,
-                workspace_size,
-            })
+        match dt {
+            DatumType::F16 => {
+                let desc = build_descriptors::<f16>(
+                    stream,
+                    op,
+                    input_shape_array,
+                    weight_shape_array,
+                    output_shape_array,
+                )?;
+                let (algo, workspace_size) = get_algo_and_workspace(&desc)?;
+                Ok(CudnnConvDescriptors::F16 {
+                    input_shape: input_shape_array.into(),
+                    desc,
+                    algo,
+                    workspace_size,
+                })
+            }
+            DatumType::F32 => {
+                let desc = build_descriptors::<f32>(
+                    stream,
+                    op,
+                    input_shape_array,
+                    weight_shape_array,
+                    output_shape_array,
+                )?;
+                let (algo, workspace_size) = get_algo_and_workspace(&desc)?;
+                Ok(CudnnConvDescriptors::F32 {
+                    input_shape: input_shape_array.into(),
+                    desc,
+                    algo,
+                    workspace_size,
+                })
+            }
+            _ => bail!("No cuDNN convolution for {dt:?}"),
         }
     }
 }

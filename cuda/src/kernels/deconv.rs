@@ -15,7 +15,7 @@ pub fn cuda_deconv_launch(
     output: &DeviceTensor,
 ) -> TractResult<()> {
     crate::with_cuda_stream(|stream| {
-        let dt = if input.datum_type() == DatumType::F16 { "f16" } else { "f32" };
+        let dt = DeviceTensor::tname(input.datum_type())?;
         let func = cuda_context().load_pipeline(LibraryName::Cnn, format!("deconv2d_{dt}"))?;
         let input = get_cuda_view(input);
         let weights = get_cuda_view(weights);
