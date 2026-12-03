@@ -721,6 +721,13 @@ impl Parameters {
         }
         stage!("incorporate", inference_model -> inference_model, |m:InferenceModel| m.incorporate());
         stage!("type", inference_model -> typed_model, |m:InferenceModel| { let mut m = m.into_typed()?; m.compact()?; Ok(m) });
+        for path in matches.get_many::<String>("link-safetensors").into_iter().flatten() {
+            let source =
+                std::sync::Arc::new(tract_nnef::safetensors::SafetensorsSource::open(path)?);
+            stage!("link-weights", typed_model -> typed_model, move |m: TypedModel| {
+                tract_core::transform::LinkWeights(source.clone()).transform_into(m)
+            });
+        }
         stage!("declutter", typed_model -> typed_model, |mut m:TypedModel| {
             if matches.get_flag("label-wires") {
                 for node in 0..m.nodes().len() {
@@ -759,13 +766,6 @@ impl Parameters {
                 stage!("pulse-to-type", pulsed_model -> typed_model, |m:PulsedModel| m.into_typed());
                 stage!("pulse-declutter", typed_model -> typed_model, |m:TypedModel| m.into_decluttered());
             }
-        }
-        for path in matches.get_many::<String>("link-safetensors").into_iter().flatten() {
-            let source =
-                std::sync::Arc::new(tract_nnef::safetensors::SafetensorsSource::open(path)?);
-            stage!("link-weights", typed_model -> typed_model, move |m: TypedModel| {
-                tract_core::transform::LinkWeights(source.clone()).transform_into(m)
-            });
         }
         let mut transforms: Vec<&str> = matches
             .get_many::<String>("transform")
