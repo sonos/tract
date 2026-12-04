@@ -101,7 +101,7 @@ pub fn all_functions() -> Vec<String> {
                 })
             })
             .flat_map(|(in_dt, out_dt, n_cols, scaled, with_residual)| {
-                [false, true]
+                [None, Some(DatumType::F16), Some(DatumType::BF16)]
                     .into_iter()
                     .map(move |round| (in_dt, out_dt, n_cols, scaled, with_residual, round))
             })

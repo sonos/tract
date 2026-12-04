@@ -25,7 +25,9 @@ tract_core::declare_knob!(
     "GPU: do not fold the residual Add before RmsNorm into the kernel."
 );
 
-/// Search pattern => A = CAST(RMS_NORM(CAST(A, F32)), F16)
+/// Search pattern => A = CAST(RMS_NORM(CAST(A, F32)), H) with A of half-precision
+/// float type H (F16 or BF16). The device kernels accumulate in F32 and round once
+/// on write, so running the norm on H directly is the same computation.
 pub fn remove_rms_norm_cast(
     _ctx: &(),
     model: &TypedModel,
@@ -33,35 +35,14 @@ pub fn remove_rms_norm_cast(
     node_name: &str,
     op: &RmsNorm,
 ) -> TractResult<Option<TypedModelPatch>> {
-    // Identify Cast from F16 To F32
-    rule_if_some!(
-        cast_in_node = model
-            .single_prec(node.id)?
-            .and_then(|n| n
-                .op_as::<Cast>()
-                .and_then(|cast| (cast.to == DatumType::F32).then_some(n)))
-            .filter(|n| {
-                model
-                    .node_input_facts(n.id)
-                    .map(|i| i[0].datum_type == DatumType::F16)
-                    .unwrap_or(false)
-            })
-    );
+    rule_if_some!(cast_in_node = model.single_prec(node.id)?);
+    rule_if!(cast_in_node.op_as::<Cast>().is_some_and(|cast| cast.to == DatumType::F32));
+    let half = model.node_input_facts(cast_in_node.id)?[0].datum_type;
+    rule_if!(matches!(half, DatumType::F16 | DatumType::BF16));
 
-    // Identify Cast from F32 To F16
-    rule_if_some!(
-        cast_out_node = model
-            .single_succ(node.id)?
-            .and_then(|n| n
-                .op_as::<Cast>()
-                .and_then(|cast| (cast.to == DatumType::F16).then_some(n)))
-            .filter(|n| {
-                model
-                    .node_input_facts(n.id)
-                    .map(|i| i[0].datum_type == DatumType::F32)
-                    .unwrap_or(false)
-            })
-    );
+    rule_if_some!(cast_out_node = model.single_succ(node.id)?);
+    rule_if!(cast_out_node.op_as::<Cast>().is_some_and(|cast| cast.to == half));
+    rule_if!(model.node_input_facts(cast_out_node.id)?[0].datum_type == DatumType::F32);
 
     let mut patch = TypedModelPatch::default();
     let rsm_input = patch.taps(model, &cast_in_node.inputs)?;
@@ -260,8 +241,8 @@ pub fn fuse_scaled_rms_norm_in_cast(
     let prec = &model.nodes()[node.inputs[0].node];
     rule_if_some!(cast_in = prec.op_as::<Cast>().and_then(|c| c.to.is_float().then_some(prec)));
     let cast_src_dt = model.node_input_facts(cast_in.id)?[0].datum_type;
-    rule_if!(matches!(cast_src_dt, DatumType::F16 | DatumType::F32));
-    // Only fold WIDENING casts (f16 -> f32): those are exact, so removing
+    rule_if!(matches!(cast_src_dt, DatumType::F16 | DatumType::BF16 | DatumType::F32));
+    // Only fold WIDENING casts (f16/bf16 -> f32): those are exact, so removing
     // the cast node cannot change semantics. Folding a narrowing cast would
     // delete a rounding step the source model may rely on (same invariant
     // as bypass_device_downcast_roundtrip's synthetic gate).
@@ -299,14 +280,14 @@ pub fn fuse_scaled_rms_norm_out_cast(
         cast_out = model.single_succ(node.id)?.and_then(|n| {
             n.op_as::<Cast>().and_then(|c| {
                 (c.to.is_float()
-                    && matches!(c.to, DatumType::F16 | DatumType::F32)
+                    && matches!(c.to, DatumType::F16 | DatumType::BF16 | DatumType::F32)
                     && c.to != node.outputs[0].fact.datum_type)
                     .then_some(n)
             })
         })
     );
     let to = cast_out.op_as::<Cast>().unwrap().to;
-    // Only fold NARROWING casts (f32 -> f16): the kernel already computes in
+    // Only fold NARROWING casts (f32 -> f16/bf16): the kernel already computes in
     // f32 and rounds once when writing, so absorbing the narrowing keeps the
     // exact same rounding. Folding a widening cast (f16 -> f32) instead
     // DELETES the f16 rounding the source model performs at the norm output,
@@ -367,7 +348,7 @@ pub fn fuse_rms_norm_residual(
     };
     rule_ensure!(da.shape == db.shape);
     rule_ensure!(da.datum_type == db.datum_type);
-    rule_ensure!(matches!(da.datum_type, DatumType::F16 | DatumType::F32));
+    rule_ensure!(matches!(da.datum_type, DatumType::F16 | DatumType::BF16 | DatumType::F32));
     // The kernel reads both operands with the norm input's natural layout.
     let Some(dnorm) = model.node_input_facts(node.id)?[0].as_device_fact() else {
         return Ok(None);

@@ -1,0 +1,15 @@
+version 1.0;
+
+extension tract_registry tract_core;
+
+# A Hugging Face bf16 pre-norm block: the norm runs on an f32 upcast of the residual sum, is
+# rounded back to bf16, then scaled by a bf16 weight.
+graph network( x, r ) -> ( output )
+{
+    x = tract_core_external(shape = [2, 6, 48], datum_type = 'bf16');
+    r = tract_core_external(shape = [2, 6, 48], datum_type = 'bf16');
+    gamma = tract_core_cast([[[0.824, 0.651, 1.151, 0.572, 1.036, 0.866, 0.558, 1.007, 0.537, 0.934, 0.570, 0.591, 0.925, 1.327, 0.624, 0.723, 1.127, 1.448, 1.077, 0.897, 1.476, 0.547, 1.358, 0.790, 0.644, 0.618, 0.808, 1.316, 0.681, 1.082, 1.139, 0.872, 1.048, 0.563, 0.560, 0.706, 1.180, 0.928, 0.814, 1.086, 0.953, 0.800, 1.294, 1.199, 0.744, 1.074, 1.025, 1.375]]], to = 'bf16');
+    residual = add(x, r);
+    normed = tract_core_cast(tract_core_rms_norm(tract_core_cast(residual, to = 'f32'), axis = 2, eps = 1e-5), to = 'bf16');
+    output = add(residual, mul(normed, gamma));
+}

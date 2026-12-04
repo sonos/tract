@@ -28,13 +28,13 @@ impl EvalOp for RmsNorm {
         let input = args_1!(inputs);
         let in_dt = input.datum_type();
 
-        // Fast path: F32 or F16 input where the normalised axis is the last
+        // Fast path: F32, F16 or BF16 input where the normalised axis is the last
         // (contiguous) one. Use the fused tract_linalg::rms_norm_f32 kernel
         // (AVX-512 when available; scalar fallback otherwise) instead of the
         // 4-call MeanOfSquares + Add + Rsqrt + Mul composition below. ~16-18x
         // faster on Cascade Lake AVX-512, ~equivalent on the scalar fallback
         // since the composition is also memory-bandwidth bound.
-        if matches!(in_dt, DatumType::F32 | DatumType::F16)
+        if matches!(in_dt, DatumType::F32 | DatumType::F16 | DatumType::BF16)
             && input.rank() > 0
             && self.axis == input.rank() - 1
         {

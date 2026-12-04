@@ -233,12 +233,17 @@ pub fn metal_rms_norm_dispatch(
     input: &DeviceTensor,
     residual: Option<&DeviceTensor>,
     scale: Option<&DeviceTensor>,
-    round_scale_f16: bool,
+    round_scale: Option<DatumType>,
     axis: usize,
     eps: &Tensor,
     output: &DeviceTensor,
     sum_out: Option<&DeviceTensor>,
 ) -> TractResult<()> {
+    ensure!(
+        matches!(round_scale, None | Some(DatumType::F16)),
+        "Unsupported scale rounding {round_scale:?} for metal rmsop"
+    );
+    let round_scale_f16 = round_scale.is_some();
     crate::with_metal_stream(|stream| {
         RmsNorm.dispatch_eval(
             stream,
@@ -262,7 +267,7 @@ crate::register_metal_op!(tract_transformers::ops::rms_norm::RmsNorm, |source, n
         false,
         false,
         None,
-        false,
+        None,
         "Metal",
         metal_rms_norm_dispatch,
     ))))
@@ -280,7 +285,7 @@ crate::register_metal_op!(tract_core::ops::nn::ScaledRmsNorm, |source, node, op|
         true,
         false,
         op.out_dt,
-        op.scale_dt == Some(DatumType::F16),
+        op.scale_dt.filter(|dt| *dt == DatumType::F16),
         "Metal",
         metal_rms_norm_dispatch,
     ))))
