@@ -26,8 +26,25 @@ impl ApplyRope {
         matches!(broadcast_kind, BroadcastKind::Nd2 | BroadcastKind::Nd3 | BroadcastKind::Nd4)
     }
 
-    pub fn kernel_name(&self, dt: DatumType, broadcast_kind: BroadcastKind) -> TractResult<String> {
+    /// Whether `cos_dt` cos/sin tables go with a `dt` input: the same type, or F32 tables
+    /// for an F16/BF16 input, which the kernel then computes in F32 and rounds once.
+    pub fn is_supported_cos_dt(dt: DatumType, cos_dt: DatumType) -> bool {
+        cos_dt == dt || (cos_dt == DatumType::F32 && matches!(dt, DatumType::F16 | DatumType::BF16))
+    }
+
+    pub fn kernel_name(
+        &self,
+        dt: DatumType,
+        cos_dt: DatumType,
+        broadcast_kind: BroadcastKind,
+    ) -> TractResult<String> {
         ensure!(Self::is_supported_dt(dt), "Unsupported dt {:?} for cuda apply rope", dt);
+        ensure!(
+            Self::is_supported_cos_dt(dt, cos_dt),
+            "Unsupported cos/sin dt {:?} for a {:?} cuda apply rope",
+            cos_dt,
+            dt
+        );
         ensure!(
             Self::is_supported_broadcast(broadcast_kind),
             "Unsupported broadcast kind {:?} for cuda apply rope",
@@ -35,7 +52,11 @@ impl ApplyRope {
         );
         let tname = DeviceTensor::tname(dt)?;
         let broadcast_name = broadcast_kind.name();
-        Ok(format!("apply_rope_{broadcast_name}_{tname}"))
+        if cos_dt == dt {
+            Ok(format!("apply_rope_{broadcast_name}_{tname}"))
+        } else {
+            Ok(format!("apply_rope_{broadcast_name}_{tname}_f32"))
+        }
     }
 
     pub fn eval(
@@ -59,8 +80,9 @@ impl ApplyRope {
         sin: &DeviceTensor,
         output: &DeviceTensor,
     ) -> TractResult<()> {
-        ensure!(input.datum_type() == cos.datum_type());
-        ensure!(input.datum_type() == sin.datum_type());
+        ensure!(Self::is_supported_cos_dt(input.datum_type(), cos.datum_type()));
+        ensure!(cos.datum_type() == sin.datum_type());
+        ensure!(output.datum_type() == input.datum_type());
 
         ensure!(cos.shape() == sin.shape());
 
@@ -83,7 +105,7 @@ impl ApplyRope {
         let broadcast_kind = BroadcastKind::from_rank(input.rank())
             .with_context(|| format!("Unsupported rank for ApplyRope op: {:?}", input.shape(),))?;
 
-        let kernel_name = self.kernel_name(input.datum_type(), broadcast_kind)?;
+        let kernel_name = self.kernel_name(input.datum_type(), cos.datum_type(), broadcast_kind)?;
 
         let i_view = get_cuda_view(input);
         let cos_view = get_cuda_view(&padded_cos);
@@ -195,6 +217,55 @@ mod tests {
                 })?;
             Ok(())
         })
+    }
+
+    /// A half input with f32 tables computes in f32 and rounds once: the f32 rope of the
+    /// upcast input, rounded back.
+    fn run_half_with_f32_tables_case(shape: &[usize], dt: DatumType) -> TractResult<()> {
+        crate::with_cuda_stream(|stream| {
+            let len = shape.iter().product::<usize>();
+            let a = Tensor::from_shape(
+                shape,
+                &(0..len).map(|f| (f as f32 / 7.0).sin() * 3.0).collect::<Vec<_>>(),
+            )?
+            .cast_to_dt(dt)?
+            .into_owned();
+            let cos =
+                Tensor::from_shape(shape, &(0..len).map(|f| (f as f32).cos()).collect::<Vec<_>>())?;
+            let sin =
+                Tensor::from_shape(shape, &(0..len).map(|f| (f as f32).sin()).collect::<Vec<_>>())?;
+
+            let reference = apply_rope::ApplyRope.eval(
+                &EvalContext::out_of_plan(),
+                tvec![
+                    a.cast_to::<f32>()?.into_owned().into(),
+                    cos.clone().into(),
+                    sin.clone().into()
+                ],
+            )?[0]
+                .cast_to_dt(dt)?
+                .into_owned();
+            let cuda_output = ApplyRope.eval(
+                stream,
+                &a.into_device()?,
+                &cos.into_device()?,
+                &sin.into_device()?,
+            )?;
+            let cuda_output = cuda_output.to_host()?.into_tensor();
+            ensure!(cuda_output.datum_type() == dt);
+            reference.close_enough(&cuda_output, Approximation::Close)
+        })
+    }
+
+    #[test]
+    fn test_apply_rope_half_with_f32_tables() -> TractResult<()> {
+        for dt in [DatumType::F16, DatumType::BF16] {
+            run_half_with_f32_tables_case(&[2, 1, 2, 2], dt)?;
+            run_half_with_f32_tables_case(&[2, 4, 4], dt)?;
+            run_half_with_f32_tables_case(&[8, 8], dt)?;
+            run_half_with_f32_tables_case(&[3, 10, 512, 24], dt)?;
+        }
+        Ok(())
     }
 
     #[test]

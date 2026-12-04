@@ -174,6 +174,7 @@ impl CudaTransform {
 
         Rewriter::default()
             .with_rule_for("fuse_gemm_bias", rewrite_rules::fuse_gemm_bias)
+            .with_rule_for("fold_apply_rope_casts", rewrite_rules::fold_apply_rope_casts)
             .rewrite(&(), model)?;
         // After elementwise fusion: only residual adds that stayed standalone
         // dispatches are worth absorbing into their norm consumer.
