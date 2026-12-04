@@ -26,6 +26,7 @@ impl CudaFlashAttn {
         match (d, masked_or_causal) {
             (64, _) => Some(64),
             (80 | 128, _) => Some(128),
+            (256, _) => Some(256),
             (40, false) => Some(64),
             (160, false) => Some(256),
             _ => None,
@@ -397,12 +398,14 @@ mod tests {
 
     #[test]
     fn padded_head_dims() -> TractResult<()> {
-        for d in [40, 80, 160] {
+        for d in [40, 80, 160, 256] {
             run_test_case(2, 4, 4, 0, 100, d, 0.125, false, false)?;
             run_test_case(1, 2, 1, 37, 64, d, 0.125, false, false)?;
         }
         run_test_case(1, 2, 2, 0, 100, 80, 0.125, true, false)?;
         run_test_case(1, 2, 2, 5, 70, 80, 0.125, false, true)?;
+        run_test_case(1, 2, 2, 0, 100, 256, 0.0625, true, false)?;
+        run_test_case(1, 2, 2, 5, 70, 256, 0.0625, false, true)?;
         Ok(())
     }
 }
