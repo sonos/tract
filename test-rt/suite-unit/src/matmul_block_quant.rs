@@ -4,7 +4,7 @@ use infra::{Test, TestResult, TestSuite};
 use proptest::prelude::*;
 use proptest::strategy::BoxedStrategy;
 use tract_core::internal::*;
-use tract_core::ndarray::Ix2;
+use tract_core::ndarray::{Array2, ArrayView2, Ix2};
 use tract_core::ops::array::{Pad, PadMode};
 use tract_core::ops::konst::Const;
 use tract_core::tract_linalg::block_quant::BlockQuant;
@@ -12,7 +12,6 @@ use tract_core::tract_linalg::block_quant::BlockQuantFact;
 use tract_core::tract_linalg::block_quant::BlockQuantStorage;
 use tract_core::tract_linalg::block_quant::Q2_0_T;
 use tract_core::tract_linalg::block_quant::Q4_0;
-use tract_core::tract_linalg::block_quant::Q8_1;
 use tract_ndarray::{ArrayD, Axis};
 
 use tract_core::ops::einsum::EinSum;
@@ -136,33 +135,64 @@ impl MatmulBlockQuantProblem {
         Ok(model)
     }
 
-    fn reference(&self, simulate_q81_activation_loss: bool) -> TractResult<Tensor> {
+    fn reference(
+        &self,
+        simulate_q81_activation_loss: bool,
+        bf16_activations: bool,
+    ) -> TractResult<Tensor> {
         let padded_a = Self::pad_tensor(&self.a, 1)?;
         let quant_dequant_a = self.format.simulate_precision_loss(padded_a, 1)?;
+        let a = quant_dequant_a.to_plain_array_view::<f32>()?.into_dimensionality::<Ix2>()?;
 
-        // The GGML CUDA kernel internally quantizes activations to Q8_1.
-        // When testing against such a runtime, the reference must account
-        // for that additional precision loss.
-        let quant_dequant_b = if simulate_q81_activation_loss {
-            let padded_b = Self::pad_tensor(&self.b, 1)?;
-            Q8_1.simulate_precision_loss(padded_b, 1)?
+        let b = if bf16_activations {
+            self.b.cast_to_dt(DatumType::BF16)?.cast_to_dt(DatumType::F32)?.into_owned()
         } else {
             self.b.clone()
         };
+        let padded_b = Self::pad_tensor(&b, 1)?;
+        let b = padded_b.to_plain_array_view::<f32>()?.into_dimensionality::<Ix2>()?;
 
-        let mut a_view = quant_dequant_a
-            .to_plain_array_view::<f32>()?
-            .slice_axis_move(Axis(1), (0..self.a.shape()[1]).into());
-        let mut b_view = quant_dequant_b
-            .to_plain_array_view::<f32>()?
-            .slice_axis_move(Axis(1), (0..self.b.shape()[1]).into());
-
+        let mut c = if simulate_q81_activation_loss {
+            // The GGML CUDA kernels quantize activations to Q8_1. With up to 8 activation rows,
+            // the mat-vec Q4_0 dot applies the -8 zero point to the Q8_1 block sum of the
+            // unquantized activations: d4 * (sum(q4 * b_q81) - 8 * sum(b)).
+            let b_q81 = ggml_q8_1_precision_loss(b);
+            let mut c = a.dot(&b_q81.t());
+            if *self.format == *(&Q4_0 as &dyn BlockQuant) && b.nrows() <= 8 {
+                let drift = &b_q81 - &b;
+                for (a_block, drift_block) in
+                    a.axis_chunks_iter(Axis(1), 32).zip(drift.axis_chunks_iter(Axis(1), 32))
+                {
+                    // The largest weight of a Q4_0 block always lands on nibble 0: -8 * d4.
+                    let zero_points = a_block.map_axis(Axis(1), |row| {
+                        -row.iter().fold(0f32, |m, &x| if x.abs() > m.abs() { x } else { m })
+                    });
+                    let drift_sums = drift_block.sum_axis(Axis(1));
+                    c += &(zero_points.insert_axis(Axis(1)) * drift_sums.insert_axis(Axis(0)));
+                }
+            }
+            c
+        } else {
+            a.dot(&b.t())
+        };
         if self.weights_in_b {
-            (a_view, b_view) = (b_view, a_view);
+            c = c.reversed_axes();
         }
-        let c = a_view.into_dimensionality::<Ix2>()?.dot(&b_view.into_dimensionality::<Ix2>()?.t());
         Ok(c.into_tensor())
     }
+}
+
+/// Q8_1 rounding as GGML's CUDA kernels do it: per block of 32, `d = amax / 127` and
+/// `q = round(x / d)`, with `d` stored in f16. Ties (common on proptest's 0.01 grid) round
+/// away from zero, which `Q8_1::simulate_precision_loss` does not reproduce.
+fn ggml_q8_1_precision_loss(x: ArrayView2<f32>) -> Array2<f32> {
+    let mut x = x.to_owned();
+    for mut block in x.exact_chunks_mut((1, 32)) {
+        let d = block.iter().fold(0f32, |m, v| m.max(v.abs())) / 127.0;
+        let stored_d = f16::from_f32(d).to_f32();
+        block.mapv_inplace(|v| if d == 0.0 { 0.0 } else { (v / d).round() * stored_d });
+    }
+    x
 }
 
 impl Test for MatmulBlockQuantProblem {
@@ -173,7 +203,8 @@ impl Test for MatmulBlockQuantProblem {
         _approx: Approximation,
     ) -> TestResult {
         let uses_q81_activations = runtime.name().contains("cuda");
-        let reference = self.reference(uses_q81_activations)?;
+        let bf16_activations = runtime.name().contains("bf16");
+        let reference = self.reference(uses_q81_activations, bf16_activations)?;
         let mut model = self.tract()?;
 
         model.properties.insert("tract-rt-test.id".to_string(), rctensor0(id.to_string()));
