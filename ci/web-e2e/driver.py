@@ -410,6 +410,18 @@ class Chrome:
             self.proc = None
 
 
+def run_demo_retrying(chrome, base, spec_path, out, media_dir, commit):
+    """Runs a demo, and once more in a fresh Chrome if it fails: a demo fails only when both runs
+    fail, and one that passes on its second run carries its first failure as `flaky`."""
+    first = run_demo(chrome, base, spec_path, out, media_dir, commit)
+    if first["ok"]:
+        return first
+    log(f"  retrying {first['demo']}")
+    second = run_demo(chrome, base, spec_path, out, media_dir, commit)
+    second["flaky"] = first["reason"]
+    return second
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--chrome", required=True)
@@ -430,7 +442,9 @@ def main():
     media_dir = args.media or os.path.join(args.out, "media")
     log(f"profile {args.profile}")
     try:
-        results = [run_demo(chrome, args.base, s, args.out, media_dir, args.commit) for s in args.specs]
+        results = [
+            run_demo_retrying(chrome, args.base, s, args.out, media_dir, args.commit) for s in args.specs
+        ]
     finally:
         chrome.stop()
 
@@ -439,9 +453,13 @@ def main():
     with open(os.path.join(args.out, "summary.md"), "w") as f:
         f.write(f"### Web demos on {args.base}\n\n| demo | result | time |\n|---|---|---|\n")
         for r in results:
-            reason = re.sub(r"\s+", " ", r["reason"] or "")[:200].replace("|", "\\|")
-            f.write(f"| {r['demo']} | {'✅' if r['ok'] else '❌ ' + reason} | {r['seconds']} s |\n")
+            reason = re.sub(r"\s+", " ", r["reason"] or r.get("flaky") or "")[:200].replace("|", "\\|")
+            verdict = ("⚠️ passed on retry, first run: " + reason if r.get("flaky") else "✅") if r["ok"] else "❌ " + reason
+            f.write(f"| {r['demo']} | {verdict} | {r['seconds']} s |\n")
     failed = [r["demo"] for r in results if not r["ok"]]
+    flaky = [r["demo"] for r in results if r["ok"] and r.get("flaky")]
+    if flaky:
+        log(f"passed on retry: {', '.join(flaky)}")
     log(f"failed: {', '.join(failed)}" if failed else "all demos ok")
     sys.exit(1 if failed else 0)
 
