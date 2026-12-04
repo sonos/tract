@@ -265,6 +265,7 @@ bin_to_super_type!(rem, Rem,
                                                   Rem.generic_eval(a,b, c_dt)
                                               }
                                       },
+                                      is_commutative: false,
                                       out_of_place: |c:&mut Tensor, a:&Tensor, b: &Tensor| -> TractResult<bool> {
                                           ensure_exact_divisor_is_not_zero(b)?;
                                           if c.datum_type() == TDim::datum_type() &&
