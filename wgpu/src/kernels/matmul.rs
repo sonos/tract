@@ -1431,6 +1431,7 @@ fn matmul_tiled_{suf}(@builtin(local_invocation_index) lid: u32, @builtin(workgr
             "a_col_s == 1u",
             "b_col_s == 1u",
             "o_i, o_row_s, o_col_s, ",
+            "",
             tile_m,
             "f32",
             [

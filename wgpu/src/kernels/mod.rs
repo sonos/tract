@@ -119,6 +119,14 @@ tract_core::declare_knob!(
 );
 
 tract_core::declare_knob!(
+    scopable TRACT_DISABLE_WGPU_CONV_VEC4,
+    bool,
+    false,
+    "Keep the scalar tiled convolution for 1x1 layers whose reduction is contiguous. \
+     Read at dispatch."
+);
+
+tract_core::declare_knob!(
     scopable TRACT_WGPU_ALLOW_F16_ACCUMULATION,
     bool,
     false,
