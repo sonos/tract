@@ -42,8 +42,12 @@ impl super::TypedPass for PropConst {
                 return Ok(Some(patch));
             }
             let inputs = model.node_input_facts(node.id)?;
-            let output_mem =
-                node.outputs.iter().map(|o| o.fact.mem_size().as_i64()).sum::<Option<i64>>();
+            // An exotic fact adds its buffers to `mem_size`, so wrapping a weight for a device, or
+            // unwrapping it, changes its `mem_size` but not its logical size.
+            let logical_size =
+                |fact: &TypedFact| (fact.shape.volume() * fact.datum_type.size_of()).as_i64();
+            let output_size =
+                node.outputs.iter().map(|o| logical_size(&o.fact)).sum::<Option<i64>>();
             if !node.op_is::<Const>()
                 && !node.op_is::<Dummy>()
                 && !node.op_is::<TypedSource>()
@@ -51,8 +55,8 @@ impl super::TypedPass for PropConst {
                     fact.konst.as_ref().is_some_and(|k| !k.stays_lazy())
                         && (model.node(outlet.node).outputs[outlet.slot].successors.len() == 1
                             || node.op_is::<Slice>()
-                            || output_mem
-                                .zip(fact.mem_size().as_i64())
+                            || output_size
+                                .zip(logical_size(fact))
                                 .is_some_and(|(output, input)| output < input)
                             || (fact.datum_type.is_number()
                                 && fact
