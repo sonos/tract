@@ -74,9 +74,11 @@ impl RotateHalf {
         launch_args.push_slice_i32(&shape_nd2);
         launch_args.push_slice_i32(&strides_nd2);
 
+        let pairs = shape_nd2[0] * shape_nd2[1] / 2;
+        let block = 256;
         let cfg = LaunchConfig {
-            grid_dim: ((shape_nd2[1] / 2) as _, shape_nd2[0] as _, 1),
-            block_dim: (1, 1, 1),
+            grid_dim: (pairs.div_ceil(block) as _, 1, 1),
+            block_dim: (block as _, 1, 1),
             shared_mem_bytes: 0,
         };
         launch_args.launch(cfg)
@@ -145,6 +147,7 @@ mod tests {
         run_test_case::<f32>(&[10, 512, 1024])?;
         run_test_case::<f32>(&[10, 512, 1024])?;
         run_test_case::<f16>(&[10, 256, 4])?;
+        run_test_case::<f32>(&[32, 2100, 128])?;
         Ok(())
     }
 }
