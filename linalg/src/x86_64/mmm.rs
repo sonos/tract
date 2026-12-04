@@ -104,12 +104,17 @@ pub fn pq40_r32() -> PackedBlockQuantFormat {
 pub fn pq20t_r32() -> PackedBlockQuantFormat {
     PackedBlockQuantFormat::new(&Q2_0_T, 32, 0, false)
 }
+pub fn pq4k_r32() -> PackedBlockQuantFormat {
+    PackedBlockQuantFormat::new(&Q4_K, 32, 16, false)
+}
 MMMExternKernel! { x86_64; fma_mmm_f32_32x1<f32>(32,1)@(256,4) isa(X86_64Avx, X86_64Fma, X86_64F16c)
     packing[1] = q40f32 => |k| k.with_packing_a(pq40_r32());
     packing[2] = q40f16 => |k| k.with_packing(pq40_r32(), f16::packing(1));
     packing[3] = f16f16 => |k| k.with_packing(f16::packing(32), f16::packing(1));
     packing[4] = f16f32 => |k| k.with_packing(f16::packing(32), f32::packing(1));
     packing[5] = f32f16 => |k| k.with_packing(f32::packing(32).align(256), f16::packing(1));
+    packing[6] = q4kf32 => |k| k.with_packing_a(pq4k_r32());
+    packing[7] = q4kf16 => |k| k.with_packing(pq4k_r32(), f16::packing(1));
 
     boost(FMA_F32_PEER)
     store(f16)

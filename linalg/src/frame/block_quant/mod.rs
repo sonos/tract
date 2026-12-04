@@ -19,6 +19,7 @@ mod iq2_s_kgrid;
 mod opaque;
 mod q20t;
 mod q4_0;
+mod q4_k_zip;
 mod q8_0;
 mod q8_1;
 mod storage;
@@ -48,6 +49,13 @@ pub trait BlockQuant:
     fn block_len(&self) -> usize;
 
     fn block_bytes(&self) -> usize;
+
+    /// Bytes one row takes per block once packed with `zip`: `block_bytes`, unless the
+    /// format unpacks its blocks into a wider layout when it interleaves rows.
+    fn packed_block_bytes(&self, zip: usize) -> usize {
+        let _ = zip;
+        self.block_bytes()
+    }
 
     fn dequant_block_f32(&self, quant: &[u8], block: &mut [f32]);
     fn dequant_block_f16(&self, quant: &[u8], block: &mut [f16]);
@@ -341,7 +349,7 @@ impl MMMInputFormat for PackedBlockQuantFormat {
     }
 
     fn mem_size(&self, k: TDim, mn: TDim) -> TDim {
-        k * mn * self.bq.block_bytes() / self.bq.block_len()
+        k * mn * self.bq.packed_block_bytes(self.zip) / self.bq.block_len()
     }
 
     fn extract_at_mn_f16(

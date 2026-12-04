@@ -205,9 +205,12 @@ pub(super) fn extract_at_mn_f16(
 /// Implements [`BlockQuant`] for a ggml block of `$len` values in `$bytes` bytes.
 ///
 /// `$quant` and `$dequant` are the f32 reference routines, `fn(&[f32], &mut [u8])` and
-/// `fn(&[u8], &mut [f32])`. f16 goes through f32, and packing keeps the ggml bytes.
+/// `fn(&[u8], &mut [f32])`. f16 goes through f32, and packing keeps the ggml bytes. With
+/// `zipped = module`, packings with a nonzero `zip` use that module's interleaved layout
+/// instead: its `pack`, `extract_packed_panel`, `extract_at_mn_f16` / `_f32`, `is_zipped`
+/// and `ROW_BLOCK_BYTES`.
 macro_rules! impl_opaque_block_quant {
-    ($ty:ty, $name:literal, $len:expr, $bytes:expr, $quant:path, $dequant:path) => {
+    ($ty:ty, $name:literal, $len:expr, $bytes:expr, $quant:path, $dequant:path $(, zipped = $zipped:path)?) => {
         impl std::fmt::Display for $ty {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 f.write_str($name)
@@ -222,6 +225,13 @@ macro_rules! impl_opaque_block_quant {
             fn block_bytes(&self) -> usize {
                 $bytes
             }
+
+            $(
+                fn packed_block_bytes(&self, zip: usize) -> usize {
+                    use $zipped as zipped;
+                    if zip != 0 { zipped::ROW_BLOCK_BYTES } else { $bytes }
+                }
+            )?
 
             fn quant_block_f32(&self, block: &[f32], quant: &mut [u8]) {
                 assert_eq!(block.len(), $len);
@@ -259,6 +269,12 @@ macro_rules! impl_opaque_block_quant {
                 zip: usize,
                 scales_at_end: bool,
             ) -> TractResult<EagerPackedInput> {
+                $(
+                    use $zipped as zipped;
+                    if zip != 0 {
+                        return zipped::pack(input, k, r, zip, scales_at_end);
+                    }
+                )?
                 super::opaque::pack(self, input, k, r, zip, scales_at_end)
             }
 
@@ -269,6 +285,12 @@ macro_rules! impl_opaque_block_quant {
                 panel: usize,
                 scratch: *mut u8,
             ) -> TractResult<()> {
+                $(
+                    use $zipped as zipped;
+                    if zipped::is_zipped(value) {
+                        return unsafe { zipped::extract_packed_panel(value, target, panel, scratch) };
+                    }
+                )?
                 unsafe { super::opaque::extract_packed_panel(self, value, target, panel, scratch) }
             }
 
@@ -278,6 +300,12 @@ macro_rules! impl_opaque_block_quant {
                 mn: usize,
                 target: &mut [f16],
             ) -> TractResult<()> {
+                $(
+                    use $zipped as zipped;
+                    if zipped::is_zipped(value) {
+                        return zipped::extract_at_mn_f16(value, mn, target);
+                    }
+                )?
                 super::opaque::extract_at_mn_f16(self, value, mn, target)
             }
 
@@ -287,6 +315,12 @@ macro_rules! impl_opaque_block_quant {
                 mn: usize,
                 target: &mut [f32],
             ) -> TractResult<()> {
+                $(
+                    use $zipped as zipped;
+                    if zipped::is_zipped(value) {
+                        return zipped::extract_at_mn_f32(value, mn, target);
+                    }
+                )?
                 super::opaque::extract_at_mn_f32(self, value, mn, target)
             }
         }
@@ -299,12 +333,21 @@ mod tests {
     use super::*;
 
     fn pack_then_extract(bq: &dyn BlockQuant) -> TractResult<()> {
-        let (m, r) = (5, 4);
+        pack_then_extract_with(bq, 5, 4, 0)
+    }
+
+    fn pack_then_extract_with(
+        bq: &dyn BlockQuant,
+        m: usize,
+        r: usize,
+        zip: usize,
+    ) -> TractResult<()> {
         let k = 2 * bq.block_len();
         let input: Vec<f32> = (0..m * k).map(|i| ((i * 31 % 41) as f32 - 20.0) / 8.0).collect();
         let quant = bq.quant_f32(&input)?;
         let reference = bq.dequant_f32(&quant)?.into_shape(&[m, k])?;
-        let packed = bq.pack(&quant, k, r, 0, false)?;
+        let packed = bq.pack(&quant, k, r, zip, false)?;
+        assert_eq!(packed.panel_bytes, k / bq.block_len() * r * bq.packed_block_bytes(zip));
         let f32_packer = PackedFormat::new(f32::datum_type(), r, 128);
         let f32_packed = f32_packer.pack_tensor(&reference, 1, 0)?;
         for panel in 0..f32_packed.panels_count() {
@@ -332,6 +375,11 @@ mod tests {
     #[test]
     fn iq2_s_pack_then_extract() -> TractResult<()> {
         pack_then_extract(&IQ2_S)
+    }
+
+    #[test]
+    fn q4_k_zipped_pack_then_extract() -> TractResult<()> {
+        pack_then_extract_with(&Q4_K, 37, 32, 16)
     }
 
     #[test]
