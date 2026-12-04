@@ -7,8 +7,11 @@ use crate::utils::{element_offset, get_wgpu_buffer};
 use crate::{register_wgpu_op, with_wgpu_queue};
 
 /// Whether the flash kernel takes this `Sdpa`: unmasked and not causal, f16 or
-/// f32 throughout, rank 3 or 4 Q, K and V with the same leading dims, and
-/// concrete head dims within [`FLASH_SDPA_MAX_HEAD_DIM`].
+/// f32 throughout, rank 3 or 4 Q, K and V, and concrete head dims within
+/// [`FLASH_SDPA_MAX_HEAD_DIM`]. Rank 3 is one head. Rank 4 is grouped-query
+/// attention when the query-head count is a positive multiple of the key/value
+/// head count, including multi-head attention where those counts match. The
+/// batch axes match, and K and V share every axis but the value channel.
 pub fn flash_sdpa_supported(facts: &[&TypedFact], op: &Sdpa) -> bool {
     if facts.len() != 3 || op.is_causal {
         return false;
@@ -21,7 +24,7 @@ pub fn flash_sdpa_supported(facts: &[&TypedFact], op: &Sdpa) -> bool {
         || !matches!(qf.datum_type, DatumType::F16 | DatumType::F32)
         || kf.datum_type != qf.datum_type
         || vf.datum_type != qf.datum_type
-        || qf.shape[..rank - 2] != kf.shape[..rank - 2]
+        || !flash_sdpa_heads_match(qf, kf)
         || kf.shape[..rank - 1] != vf.shape[..rank - 1]
     {
         return false;
@@ -31,6 +34,22 @@ pub fn flash_sdpa_supported(facts: &[&TypedFact], op: &Sdpa) -> bool {
         (Some(d), Some(dk), Some(dv)) => {
             d == dk && d <= FLASH_SDPA_MAX_HEAD_DIM && dv <= FLASH_SDPA_MAX_HEAD_DIM
         }
+        _ => false,
+    }
+}
+
+/// Rank 3 shares the batch. Rank 4 shares the batch, and query heads are a
+/// positive multiple of the key/value heads (`groups = q_heads / kv_heads`).
+fn flash_sdpa_heads_match(q: &TypedFact, k: &TypedFact) -> bool {
+    let rank = q.rank();
+    if q.shape[..rank - 2] == k.shape[..rank - 2] {
+        return true;
+    }
+    if rank != 4 || q.shape[0] != k.shape[0] {
+        return false;
+    }
+    match (q.shape[1].to_usize().ok(), k.shape[1].to_usize().ok()) {
+        (Some(qh), Some(kh)) => kh > 0 && qh >= kh && qh % kh == 0,
         _ => false,
     }
 }
@@ -60,8 +79,18 @@ pub fn wgpu_flash_sdpa_dispatch(
         let rank = q.rank();
         let (sq, d) = (q.shape()[rank - 2], q.shape()[rank - 1]);
         let (sk, dv) = (k.shape()[rank - 2], v.shape()[rank - 1]);
-        let (batch, heads) =
-            if rank == 4 { (q.shape()[0], q.shape()[1]) } else { (q.shape()[0], 1) };
+        let (batch, heads, groups) = if rank == 4 {
+            let (qh, kh) = (q.shape()[1], k.shape()[1]);
+            let groups = if qh == kh {
+                1
+            } else {
+                ensure!(kh > 0 && qh > kh && qh % kh == 0);
+                qh / kh
+            };
+            (q.shape()[0], qh, groups)
+        } else {
+            (q.shape()[0], 1, 1)
+        };
         let layout = LayoutKind::Chain(4);
         let pipeline = queue.context().chain_pipeline(
             ("flash_sdpa", dt, d, dv),
@@ -80,7 +109,7 @@ pub fn wgpu_flash_sdpa_dispatch(
             sq as u32,
             sk as u32,
             scale.to_bits(),
-            0,
+            groups as u32,
         ];
         for t in [q, k, v, output] {
             vals.extend_from_slice(&bhsd_strides(t));
@@ -122,7 +151,7 @@ fn flash_sdpa_loader(t: &str, src: &str, len: usize) -> String {
 }
 
 /// Unmasked attention, softmax(scale Q Kᵀ) V, without the score matrix: one
-/// workgroup per [`FLASH_SDPA_ROWS`] queries of one (batch, head) walks the
+/// workgroup per [`FLASH_SDPA_ROWS`] queries of one (batch, query head) walks the
 /// keys [`FLASH_SDPA_KEYS`] at a time, keeping a running maximum and sum per
 /// query and rescaling its output accumulators as the maximum grows. Each of the
 /// 128 threads holds a four-by-four block of the scores and four rows by four
@@ -131,7 +160,9 @@ fn flash_sdpa_loader(t: &str, src: &str, len: usize) -> String {
 /// type. `d` and `dv` are the query/key and value head dims, at most
 /// [`FLASH_SDPA_MAX_HEAD_DIM`]. Q, K, V and the output are read through
 /// (batch, head, position, channel) strides. Workgroup `x` tiles the queries,
-/// `y` is the head and `z` the batch.
+/// `y` is the query head and `z` the batch. Key and value head `y / groups`
+/// is shared by `groups` query heads, where `groups = q_heads / kv_heads`
+/// (1 when each query head has its own key and value head).
 pub fn flash_sdpa_module(dt: ShaderDtype, d: usize, dv: usize) -> String {
     let t = dt.wgsl();
     let suf = dt.suffix();
@@ -151,7 +182,7 @@ struct Params {{
     sq: u32,
     sk: u32,
     scale: f32,
-    _p: u32,
+    groups: u32,
     q_s: vec4<u32>,
     k_s: vec4<u32>,
     v_s: vec4<u32>,
@@ -176,11 +207,12 @@ fn flash_sdpa_{suf}(@builtin(local_invocation_index) lid: u32, @builtin(workgrou
     let row0 = wid.x * {rows}u;
     let h = wid.y;
     let b = wid.z;
+    let kvh = h / params.groups;
     let tx = lid % 16u;
     let ty = lid / 16u;
     let q_base = params.off_q + b * params.q_s.x + h * params.q_s.y;
-    let k_base = params.off_k + b * params.k_s.x + h * params.k_s.y;
-    let v_base = params.off_v + b * params.v_s.x + h * params.v_s.y;
+    let k_base = params.off_k + b * params.k_s.x + kvh * params.k_s.y;
+    let v_base = params.off_v + b * params.v_s.x + kvh * params.v_s.y;
     let o_base = params.off_o + b * params.o_s.x + h * params.o_s.y;
 
     for (var i = lid; i < {q_len}u; i += 128u) {{
@@ -331,32 +363,44 @@ mod tests {
 
     /// Attention shapes: queries and keys off the tile sizes, rank 3 and 4, a value
     /// head dim unlike the query's, the largest head dim the flash kernel takes, f16
-    /// and an explicit scale; a head dim past it falls back to primitives, still all
+    /// and an explicit scale; grouped-query attention with several query heads per
+    /// key/value head; a head dim past the limit falls back to primitives, still all
     /// on the device.
     #[test]
     fn flash_sdpa_matches_cpu() -> TractResult<()> {
         use tract_transformers::ops::sdpa::Sdpa;
         #[rustfmt::skip]
-        let cases: [(&[usize], usize, usize, usize, usize, bool, Option<f32>, bool); 6] = [
-            // prefix, sq, sk, d, dv, f16, scale, flash
-            (&[2, 3], 70, 77, 40, 40, false, None, true),
-            (&[2], 33, 128, 16, 24, false, Some(0.3), true),
-            (&[1, 2], 64, 64, 48, 48, false, None, true),
-            (&[2, 3], 70, 77, 40, 40, true, None, true),
-            (&[1, 2], 40, 200, 8, 8, true, None, true),
-            (&[1, 2], 40, 50, 64, 64, false, None, false),
+        let cases: [(&[usize], usize, usize, usize, usize, bool, Option<f32>, bool, Option<usize>); 7] = [
+            // prefix, sq, sk, d, dv, f16, scale, flash, kv_heads
+            (&[2, 3], 70, 77, 40, 40, false, None, true, None),
+            (&[2], 33, 128, 16, 24, false, Some(0.3), true, None),
+            (&[1, 2], 64, 64, 48, 48, false, None, true, None),
+            (&[2, 3], 70, 77, 40, 40, true, None, true, None),
+            (&[1, 2], 40, 200, 8, 8, true, None, true, None),
+            (&[1, 2], 40, 50, 64, 64, false, None, false, None),
+            (&[1, 8], 48, 80, 32, 32, false, None, true, Some(2)),
         ];
-        for (i, (prefix, sq, sk, d, dv, f16_, scale, flash)) in cases.into_iter().enumerate() {
+        for (i, (prefix, sq, sk, d, dv, f16_, scale, flash, kv_heads)) in
+            cases.into_iter().enumerate()
+        {
             let dt = if f16_ { f16::datum_type() } else { f32::datum_type() };
-            let shape =
-                |s: usize, c: usize| prefix.iter().copied().chain([s, c]).collect::<Vec<_>>();
+            let mut kv_prefix = prefix.to_vec();
+            if let Some(kh) = kv_heads {
+                *kv_prefix.last_mut().unwrap() = kh;
+            }
+            let shape = |prefix: &[usize], s: usize, c: usize| {
+                prefix.iter().copied().chain([s, c]).collect::<Vec<_>>()
+            };
             let values = |seed, shape: &[usize]| -> TractResult<Tensor> {
                 let centred: Vec<f32> =
                     fill(seed, shape.iter().product()).iter().map(|x| x + 1.5).collect();
                 Ok(Tensor::from_shape(shape, &centred)?.cast_to_dt(dt)?.into_owned())
             };
-            let inputs =
-                [values(1, &shape(sq, d))?, values(2, &shape(sk, d))?, values(3, &shape(sk, dv))?];
+            let inputs = [
+                values(1, &shape(prefix, sq, d))?,
+                values(2, &shape(&kv_prefix, sk, d))?,
+                values(3, &shape(&kv_prefix, sk, dv))?,
+            ];
             let mut model = TypedModel::default();
             let wires = ["q", "k", "v"]
                 .iter()
@@ -382,6 +426,75 @@ mod tests {
             let c = Arc::new(SimplePlan::new(model)?).run(tv())?.remove(0).into_tensor();
             g.close_enough(&c, Approximation::Approximate).with_context(|| format!("case {i}"))?;
         }
+        Ok(())
+    }
+
+    /// Grouped-query flash against the exploded graph on one shape: f16, rank 4,
+    /// batch 1, 8 query heads, 2 key/value heads, 512 queries, 512 keys, head dim 48.
+    #[test]
+    #[ignore]
+    fn bench_gqa_flash_sdpa_vs_unfused() -> TractResult<()> {
+        use tract_transformers::ops::sdpa::Sdpa;
+        let dt = f16::datum_type();
+        let (b, hq, hkv, s, d) = (1usize, 8, 2, 512, 48);
+        let q_shape = [b, hq, s, d];
+        let kv_shape = [b, hkv, s, d];
+        let values = |seed, shape: &[usize]| -> TractResult<Tensor> {
+            let centred: Vec<f32> =
+                fill(seed, shape.iter().product()).iter().map(|x| x + 1.5).collect();
+            Ok(Tensor::from_shape(shape, &centred)?.cast_to_dt(dt)?.into_owned())
+        };
+        let inputs = [values(1, &q_shape)?, values(2, &kv_shape)?, values(3, &kv_shape)?];
+        let build = |explode: bool| -> TractResult<TypedModel> {
+            let mut model = TypedModel::default();
+            let wires = ["q", "k", "v"]
+                .iter()
+                .zip([&q_shape, &kv_shape, &kv_shape])
+                .map(|(name, shape)| model.add_source(*name, dt.fact(*shape)))
+                .collect::<TractResult<Vec<_>>>()?;
+            let op = Sdpa {
+                scale: None,
+                datum_type: dt,
+                acc_datum_type: f32::datum_type(),
+                is_causal: false,
+            };
+            let y = model.wire_node("sdpa", op.clone(), &wires)?[0];
+            model.select_output_outlets(&[y])?;
+            if explode {
+                let patch = {
+                    let node = model.node_by_name("sdpa")?;
+                    op.patch_sdpa(&model, node)?.context("gqa sdpa did not explode")?
+                };
+                patch.apply(&mut model)?;
+            }
+            let translated = transformed(model.clone())?;
+            let flashed =
+                translated.nodes().iter().any(|n| n.op_is::<crate::ops::sdpa::WgpuFlashSdpa>());
+            ensure!(flashed != explode, "explode={explode} flash={flashed}");
+            Ok(model)
+        };
+        let rt = tract_core::runtime::runtime_for_name("wgpu")?.context("no wgpu runtime")?;
+        let flash = rt.prepare(build(false)?)?;
+        let unfused = rt.prepare(build(true)?)?;
+        let tv = || inputs.iter().map(|t| t.clone().into_tvalue()).collect::<TVec<_>>();
+        let time = |plan: &dyn Runnable| -> TractResult<f64> {
+            for _ in 0..2 {
+                plan.run(tv())?;
+            }
+            let start = std::time::Instant::now();
+            let n = 5u32;
+            for _ in 0..n {
+                plan.run(tv())?;
+            }
+            Ok(start.elapsed().as_secs_f64() / f64::from(n))
+        };
+        let flash_s = time(flash.as_ref())?;
+        let unfused_s = time(unfused.as_ref())?;
+        println!(
+            "gqa flash vs unfused, f16, B={b} Hq={hq} Hkv={hkv} Sq={s} Sk={s} D={d}: flash {flash_ms:.3} ms, unfused {unfused_ms:.3} ms",
+            flash_ms = flash_s * 1e3,
+            unfused_ms = unfused_s * 1e3,
+        );
         Ok(())
     }
 }

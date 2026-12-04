@@ -3,8 +3,12 @@ use tract_gpu::tensor::DeviceTensorExt;
 
 use crate::kernels::sdpa::wgpu_flash_sdpa_dispatch;
 
-/// Unmasked, non-causal scaled dot-product attention on the flash kernel:
-/// inputs Q, K and V, output shaped as Q with the value head dim.
+/// Unmasked, non-causal scaled dot-product attention on the flash kernel.
+/// Q, K and V are rank 3 (one head) or rank 4. Rank 4 may be grouped-query
+/// attention: the query-head count is a positive multiple of the key/value
+/// heads, and query head `h` reads key/value head `h / groups` with
+/// `groups = q_heads / kv_heads`. The output is shaped as Q with the value
+/// head dim.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WgpuFlashSdpa {
     pub scale: f32,
