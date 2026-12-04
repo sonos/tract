@@ -1,4 +1,4 @@
-use tract_core::ops::nn::Softmax;
+use tract_core::ops::nn::{Softmax, SoftmaxKind};
 
 use crate::infer::*;
 use crate::internal::*;
@@ -103,6 +103,18 @@ impl Expansion for LayerLogSoftmax {
         target: &mut TypedModel,
         inputs: &[OutletId],
     ) -> TractResult<TVec<OutletId>> {
+        let dt = target.outlet_fact(inputs[0])?.datum_type;
+        if dt.is_float() {
+            let rank = target.outlet_fact(inputs[0])?.rank();
+            let axis = if self.axis < 0 { rank as isize + self.axis } else { self.axis } as usize;
+            let axes =
+                if self.coerce_to_2d { (axis..rank).collect::<TVec<usize>>() } else { tvec!(axis) };
+            return target.wire_node(
+                name,
+                Softmax { axes, kind: SoftmaxKind::LogSoftmax, ..Softmax::default() },
+                inputs,
+            );
+        }
         let softmax = LayerSoftmax { axis: self.axis, coerce_to_2d: self.coerce_to_2d }
             .wire(name, target, inputs)?;
         target.wire_node(format!("{name}.logsoftmax"), tract_core::ops::math::ln(), &softmax)
