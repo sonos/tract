@@ -334,20 +334,23 @@ fn {entry}_{suf}(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_i
         s += "        }\n";
     }
     for r in 0..4 {
+        if masked {
+            s += &format!(
+                r#"        let qrow{r} = row0 + ty * 4u + {r}u;
+        let k0{r} = kb + tx * 4u;
+        let qsafe{r} = min(qrow{r}, params.sq - 1u);
+        let mb{r} = params.off_m + b * params.m_s.x + h * params.m_s.y + qsafe{r} * params.m_s.z;
+        let mk{r} = vec4<f32>(
+            f32(mask[mb{r} + min(k0{r}, params.sk - 1u) * params.m_s.w]),
+            f32(mask[mb{r} + min(k0{r} + 1u, params.sk - 1u) * params.m_s.w]),
+            f32(mask[mb{r} + min(k0{r} + 2u, params.sk - 1u) * params.m_s.w]),
+            f32(mask[mb{r} + min(k0{r} + 3u, params.sk - 1u) * params.m_s.w]));
+"#
+            );
+        }
         let score = if masked {
             format!(
-                r#"{{
-            let qrow = row0 + ty * 4u + {r}u;
-            let k0 = kb + tx * 4u;
-            let qsafe = min(qrow, params.sq - 1u);
-            let mb = params.off_m + b * params.m_s.x + h * params.m_s.y + qsafe * params.m_s.z;
-            let mk = vec4<f32>(
-                f32(mask[mb + min(k0, params.sk - 1u) * params.m_s.w]),
-                f32(mask[mb + min(k0 + 1u, params.sk - 1u) * params.m_s.w]),
-                f32(mask[mb + min(k0 + 2u, params.sk - 1u) * params.m_s.w]),
-                f32(mask[mb + min(k0 + 3u, params.sk - 1u) * params.m_s.w]));
-            select(vec4<f32>(-3.0e38), vec4<f32>(s{r}_0, s{r}_1, s{r}_2, s{r}_3) * params.scale + mk, (vec4<u32>(k0) + vec4<u32>(0u, 1u, 2u, 3u) < vec4<u32>(params.sk)) & vec4<bool>(qrow < params.sq))
-        }}"#
+                "select(vec4<f32>(-3.0e38), vec4<f32>(s{r}_0, s{r}_1, s{r}_2, s{r}_3) * params.scale + mk{r}, (vec4<u32>(k0{r}) + vec4<u32>(0u, 1u, 2u, 3u) < vec4<u32>(params.sk)) & vec4<bool>(qrow{r} < params.sq))"
             )
         } else {
             format!(
@@ -507,16 +510,6 @@ mod tests {
             g.close_enough(&c, Approximation::Approximate).with_context(|| format!("case {i}"))?;
         }
         Ok(())
-    }
-
-    fn explode_sdpa(
-        _ctx: &(),
-        model: &TypedModel,
-        node: &TypedNode,
-        _name: &str,
-        op: &tract_transformers::ops::sdpa::Sdpa,
-    ) -> TractResult<Option<TypedModelPatch>> {
-        op.patch_sdpa(model, node)
     }
 
     /// Additive mask, broadcast over heads. Same graph with and without flash.
