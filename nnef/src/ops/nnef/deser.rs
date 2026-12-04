@@ -99,6 +99,7 @@ pub fn variable(builder: &mut ModelBuilder, invocation: &ResolvedInvocation) -> 
                 *dt
             );
             //FIXME: avoid cast by late-loading tensors ?
+            tensor.try_as_plain_ram()?;
             tensor = tensor.cast_to_dt(*dt)?.into_owned().into_arc_tensor()
         }
     }

@@ -1,0 +1,10 @@
+version 1.0;
+
+graph network(input) -> (output)
+{
+    input = external<scalar>(shape = [1, 256]);
+    w = variable<scalar>(label = 'w', shape = [256, 128]);
+    b = variable<scalar>(label = 'b', shape = [1, 128]);
+    mm = matmul(input, w);
+    output = add(mm, b);
+}

@@ -227,7 +227,11 @@ impl Parameters {
                         &mut *location.read()?,
                     ))?
                 } else {
-                    nnef.proto_model_for_read(&mut *location.read()?)?
+                    match location {
+                        Location::Fs(path) => nnef.proto_model_for_path(path)?,
+                        #[cfg(not(target_family = "wasm"))]
+                        _ => nnef.proto_model_for_read(&mut *location.read()?)?,
+                    }
                 };
                 for (ix, name) in proto_model.doc.graph_def.parameters.iter().enumerate() {
                     #[allow(unused_imports)]
