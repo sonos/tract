@@ -277,7 +277,9 @@ mod ggml_weights {
     use crate::ops::einsum::EinSum;
     use crate::ops::konst::Const;
     use crate::ops::matmul::optimized::{OptMatMul, ProtoFusedSpec};
-    use tract_linalg::block_quant::{BlockQuant, BlockQuantFact, BlockQuantStorage, ggml_formats};
+    use tract_linalg::block_quant::{
+        BlockQuant, BlockQuantFact, BlockQuantStorage, PackedBlockQuantFormat, ggml_formats,
+    };
 
     fn matmul(
         m: usize,
@@ -321,10 +323,13 @@ mod ggml_weights {
             .iter()
             .any(|k| k.arch().is_some() && k.internal_type() == f32::datum_type());
         if has_arch_kernel {
-            let extracted = mm.micro_ops.iter().any(|op| {
-                matches!(op, ProtoFusedSpec::AddMatMul { packings, .. } if packings.iter().any(|p| p.1.is_some()))
+            let stays_quantized = mm.micro_ops.iter().any(|op| {
+                matches!(op, ProtoFusedSpec::AddMatMul { packings, .. } if packings.iter().zip(&mm.mmm).any(|((ix, extractor), mmm)| {
+                    extractor.is_some()
+                        || mmm.packings()[*ix].0.downcast_ref::<PackedBlockQuantFormat>().is_some()
+                }))
             });
-            ensure!(mm.mmm[0].arch().is_some() && extracted, "{bq} m={m} ran on {kernel}");
+            ensure!(mm.mmm[0].arch().is_some() && stays_quantized, "{bq} m={m} ran on {kernel}");
         }
         let got = model.into_runnable()?.run(tvec!(x.into_tvalue()))?;
         got[0]
