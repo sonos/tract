@@ -4,8 +4,8 @@ use tract_gpu::tensor::DeviceTensorExt;
 use crate::kernels::sdpa::wgpu_flash_sdpa_dispatch;
 
 /// Non-causal scaled dot-product attention on the flash kernel: inputs Q, K
-/// and V, plus an optional additive mask, output shaped as Q with the value
-/// head dim.
+/// and V, plus an optional additive or bool mask, output shaped as Q with the
+/// value head dim.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WgpuFlashSdpa {
     pub scale: f32,
