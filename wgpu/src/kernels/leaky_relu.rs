@@ -9,7 +9,8 @@ use crate::{register_wgpu_op, with_wgpu_queue};
 
 /// Leaky ReLU for a contiguous f16 or f32 tensor. `alpha` scales the negative
 /// values. The input is read from its byte offset as a flat run of `len`
-/// elements, which is the layout a translated element-wise op has.
+/// elements, which is the layout a translated element-wise op has. Contiguous
+/// lengths that are a multiple of four take four values a thread.
 pub fn wgpu_leaky_relu_dispatch(
     alpha: f32,
     input: &DeviceTensor,
@@ -21,10 +22,12 @@ pub fn wgpu_leaky_relu_dispatch(
         q.retain_tensor(output);
         let dt = ShaderDtype::from_datum(input.datum_type())?;
         let layout = LayoutKind::Unary;
+        let vec4 = input.len().is_multiple_of(4);
+        let stem = if vec4 { "leaky_relu_v4" } else { "leaky_relu" };
         let pipeline = q.context().chain_pipeline(
-            ("leaky_relu", dt),
+            ("leaky_relu", dt, vec4),
             layout,
-            EntryPoint::typed("leaky_relu", dt),
+            EntryPoint::typed(stem, dt),
             || leaky_relu_module(dt),
         )?;
         let bg = q.context().bind_group(
@@ -39,7 +42,8 @@ pub fn wgpu_leaky_relu_dispatch(
             alpha.to_bits(),
         ]);
         let dyn_off = q.alloc_uniform(&params)?;
-        q.dispatch("leaky_relu", &pipeline, &bg, dyn_off, input.len() as u64)
+        let threads = if vec4 { input.len() / 4 } else { input.len() };
+        q.dispatch(stem, &pipeline, &bg, dyn_off, threads as u64)
     })
 }
 
@@ -79,6 +83,21 @@ fn leaky_relu_{suf}(@builtin(global_invocation_id) gid: vec3<u32>) {{
     if (i >= params.len) {{ return; }}
     let x = inp[params.off_in + i];
     outp[params.off_out + i] = select(x, x * {t}(params.alpha), x < {t}(0.0));
+}}
+
+@compute @workgroup_size({WORKGROUP})
+fn leaky_relu_v4_{suf}(@builtin(global_invocation_id) gid: vec3<u32>) {{
+    let i = gid.y * {GRID_LIMIT}u * {WORKGROUP}u + gid.x;
+    if (i * 4u >= params.len) {{ return; }}
+    let b = params.off_in + i * 4u;
+    let o = params.off_out + i * 4u;
+    let a = {t}(params.alpha);
+    let x = vec4<{t}>(inp[b], inp[b + 1u], inp[b + 2u], inp[b + 3u]);
+    let y = select(x, x * a, x < vec4<{t}>(0.0));
+    outp[o] = y.x;
+    outp[o + 1u] = y.y;
+    outp[o + 2u] = y.z;
+    outp[o + 3u] = y.w;
 }}
 "#
     ));
