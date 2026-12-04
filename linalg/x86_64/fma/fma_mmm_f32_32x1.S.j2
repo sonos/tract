@@ -52,6 +52,12 @@ Windows ABI:
     cmp     r8, 5
     jz      {{L}}f32f16
 
+    cmp     r8, 6
+    jz      {{L}}q4kf32
+
+    cmp     r8, 7
+    jz      {{L}}q4kf16
+
 {{align}} 16
 {{L}}main_loop_packed_packed:
     vbroadcastss    ymm15,  dword ptr [rcx]
@@ -226,6 +232,93 @@ Windows ABI:
     jnz             {{L}}q40f16_outerloop
 
     jmp             {{L}}non_linear_loop
+
+{% for bt in ["f32", "f16"] %}
+{{L}}q4k{{bt}}:
+    // zipped Q4_K panel (q4_k_zip.rs): per super-block 32 d, 32 dmin, then per sub-block
+    // 32 scales, 32 mins and 32 steps of 32 levels.
+    // ymm0-3: acc
+    // ymm4-7: d * scale
+    // ymm13: sum of b over the sub-block, for the mins
+    // ymm14: mask
+    // ymm15: b value
+    // r9: d and dmin, r10: mins, r11: sub-blocks left
+    vbroadcastss    ymm14, dword ptr [{{offset}} {{L}}q40f32_mask]
+
+{{L}}q4k{{bt}}_superblock:
+    mov             r9, rax
+    add             rax, 128
+    mov             r11, 8
+
+{{L}}q4k{{bt}}_subblock:
+{% for t in range(0, 4) %}
+    vpmovzxbd       ymm{{4 + t}}, qword ptr [rax + {{8 * t}}]
+    vcvtdq2ps       ymm{{4 + t}}, ymm{{4 + t}}
+    vcvtph2ps       ymm8, xmmword ptr [r9 + {{16 * t}}]
+    vmulps          ymm{{4 + t}}, ymm{{4 + t}}, ymm8
+{% endfor %}
+    lea             r10, [rax + 32]
+    add             rax, 64
+    vxorps          ymm13, ymm13, ymm13
+    mov             rdx, 32
+
+{{L}}q4k{{bt}}_innerloop:
+{% if bt == "f32" %}
+    vbroadcastss    ymm15, dword ptr [rcx]
+{% else %}
+    vpbroadcastw    ymm15, word ptr [rcx]
+    vcvtph2ps       ymm15, xmm15
+{% endif %}
+    vmovaps         xmm8, [rax]            // 32 nibbles
+
+    vpand           xmm10, xmm8, xmm14      // 16 bytes
+    vpmovzxbd       ymm9, xmm10            // 8 u32
+    vpermilpd       xmm10, xmm10, 1        // swap 64bit halves
+    vpmovzxbd       ymm10, xmm10            // 8 u32
+
+    vpsrlw          xmm8, xmm8, 4
+    vpand           xmm12, xmm8, xmm14      // 16 bytes
+    vpmovzxbd       ymm11, xmm12            // 8 u32
+    vpermilpd       xmm12, xmm12, 1        // swap 64bit halves
+    vpmovzxbd       ymm12, xmm12            // 8 u32
+
+    vcvtdq2ps       ymm9, ymm9
+    vcvtdq2ps       ymm10, ymm10
+    vcvtdq2ps       ymm11, ymm11
+    vcvtdq2ps       ymm12, ymm12
+
+    vmulps          ymm9, ymm9, ymm4
+    vmulps          ymm10, ymm10, ymm5
+    vmulps          ymm11, ymm11, ymm6
+    vmulps          ymm12, ymm12, ymm7
+
+    vfmadd231ps     ymm0, ymm15, ymm9
+    vfmadd231ps     ymm1, ymm15, ymm10
+    vfmadd231ps     ymm2, ymm15, ymm11
+    vfmadd231ps     ymm3, ymm15, ymm12
+    vaddps          ymm13, ymm13, ymm15
+
+    add             rax, 16
+    add             rcx, {{4 if bt == "f32" else 2}}
+    sub             rdx, 1
+    jnz             {{L}}q4k{{bt}}_innerloop
+
+{% for t in range(0, 4) %}
+    vpmovzxbd       ymm8, qword ptr [r10 + {{8 * t}}]
+    vcvtdq2ps       ymm8, ymm8
+    vcvtph2ps       ymm9, xmmword ptr [r9 + {{64 + 16 * t}}]
+    vmulps          ymm8, ymm8, ymm9
+    vfnmadd231ps    ymm{{t}}, ymm13, ymm8
+{% endfor %}
+
+    sub             r11, 1
+    jnz             {{L}}q4k{{bt}}_subblock
+
+    sub             rbx, 256
+    jnz             {{L}}q4k{{bt}}_superblock
+
+    jmp             {{L}}non_linear_loop
+{% endfor %}
 
 {{L}}f16f16:
 {{align}} 16

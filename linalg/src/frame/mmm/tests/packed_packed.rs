@@ -114,6 +114,14 @@ macro_rules! mmm_packed_packed_tests {
                     let b = (0..13 * $ker.nr()).map(|i| (i % 3 + 1) as f32).collect_vec();
                     PackedPackedProblem::kernel($ker, $packing, a, b).with_products(2).check()
                 }
+
+                #[test]
+                fn deep_k() -> TractResult<()> {
+                    let k = 769;
+                    let a = (0..k * $ker.mr()).map(|i| (i % 5) as f32 - 2.).collect_vec();
+                    let b = (0..k * $ker.nr()).map(|i| (i % 3) as f32 - 1.).collect_vec();
+                    t(a, b)
+                }
             }
 
             mod frame {

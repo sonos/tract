@@ -337,7 +337,7 @@ impl<const QK: usize> BaseQ4_0<QK> {
     }
 }
 
-fn zipped_order(r: usize, zip: usize) -> Vec<usize> {
+pub(super) fn zipped_order(r: usize, zip: usize) -> Vec<usize> {
     if zip == 0 {
         (0..r).collect_vec()
     } else {

@@ -6,6 +6,11 @@ panel_extractor!(x86_64; kernel_packed_32_q40_to_f32 as packed_32_q40_to_f32(
     f32::packing(32).align(256)
 ) isa(X86_64Avx2, X86_64F16c));
 
+panel_extractor!(x86_64; kernel_packed_32_q4k_to_f32 as packed_32_q4k_to_f32(
+    Box::new(super::mmm::pq4k_r32()),
+    f32::packing(32).align(256)
+) isa(X86_64Avx2, X86_64F16c));
+
 panel_extractor!(x86_64; kernel_packed_32_q20t_to_f32 as packed_32_q20t_to_f32(
     Box::new(super::mmm::pq20t_r32()),
     f32::packing(32).align(256)
@@ -138,6 +143,55 @@ unsafe fn kernel_packed_32_q20t_to_f32(input: *const u8, output: *mut u8, k: usi
 }
 
 bail_stub!(x86_64; unsafe fn kernel_packed_32_q20t_to_f32(*const u8, *mut u8, usize));
+
+// AVX2 dequant of a zipped (r=32, zip=16) Q4_K panel into an f32 packing(32) panel. Lanes
+// compute `(d * sc) * q - dmin * m` in the same order as `dequant_q4_k`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,f16c")]
+unsafe fn kernel_packed_32_q4k_to_f32(input: *const u8, output: *mut u8, k: usize) {
+    use std::arch::x86_64::*;
+    unsafe {
+        debug_assert!(k % 256 == 0);
+        let mask = _mm_set1_epi8(0x0F);
+        let bytes_to_f32 = |p: *const u8| {
+            _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_loadl_epi64(p as *const __m128i)))
+        };
+        let mut inp = input;
+        let mut out = output as *mut f32;
+        for _ in 0..k / 256 {
+            let half = |p: *const u8| _mm256_cvtph_ps(_mm_loadu_si128(p as *const __m128i));
+            let d = [half(inp), half(inp.add(16)), half(inp.add(32)), half(inp.add(48))];
+            let dmin =
+                [half(inp.add(64)), half(inp.add(80)), half(inp.add(96)), half(inp.add(112))];
+            let mut sub = inp.add(128);
+            for _ in 0..8 {
+                let scale: [__m256; 4] =
+                    std::array::from_fn(|t| _mm256_mul_ps(d[t], bytes_to_f32(sub.add(8 * t))));
+                let min: [__m256; 4] = std::array::from_fn(|t| {
+                    _mm256_mul_ps(dmin[t], bytes_to_f32(sub.add(32 + 8 * t)))
+                });
+                let mut step = sub.add(64);
+                for _ in 0..32 {
+                    let codes = _mm_loadu_si128(step as *const __m128i);
+                    let lo = _mm_and_si128(codes, mask);
+                    let hi = _mm_and_si128(_mm_srli_epi16(codes, 4), mask);
+                    let q = [lo, _mm_srli_si128(lo, 8), hi, _mm_srli_si128(hi, 8)];
+                    for t in 0..4 {
+                        let v = _mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(q[t]));
+                        let r = _mm256_sub_ps(_mm256_mul_ps(scale[t], v), min[t]);
+                        _mm256_storeu_ps(out.add(8 * t), r);
+                    }
+                    out = out.add(32);
+                    step = step.add(16);
+                }
+                sub = sub.add(64 + 32 * 16);
+            }
+            inp = sub;
+        }
+    }
+}
+
+bail_stub!(x86_64; unsafe fn kernel_packed_32_q4k_to_f32(*const u8, *mut u8, usize));
 
 panel_extractor!(x86_64; kernel_packed_32_f16_to_f32 as packed_32_f16_to_f32(
     Box::new(PackedFormat::new(f16::datum_type(), 32, 32)),

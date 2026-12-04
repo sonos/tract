@@ -172,7 +172,7 @@ fn make_qkx2_quants(
 }
 
 /// Scale and min of group `j` from the 12-byte `scales` of a Q4_K or Q5_K block.
-fn scale_min_k4(q: &[u8], j: usize) -> (u8, u8) {
+pub(super) fn scale_min_k4(q: &[u8], j: usize) -> (u8, u8) {
     if j < 4 {
         (q[j] & 63, q[j + 4] & 63)
     } else {
@@ -366,7 +366,15 @@ fn dequant_q6_k(quant: &[u8], block: &mut [f32]) {
     }
 }
 
-impl_opaque_block_quant!(Q4KF, "Q4_K", 256, 144, quant_q4_k, dequant_q4_k);
+impl_opaque_block_quant!(
+    Q4KF,
+    "Q4_K",
+    256,
+    144,
+    quant_q4_k,
+    dequant_q4_k,
+    zipped = super::q4_k_zip
+);
 impl_opaque_block_quant!(Q5KF, "Q5_K", 256, 176, quant_q5_k, dequant_q5_k);
 impl_opaque_block_quant!(Q6KF, "Q6_K", 256, 210, quant_q6_k, dequant_q6_k);
 
