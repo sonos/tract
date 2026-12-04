@@ -2,6 +2,7 @@
 
 use dyn_clone::clone_box;
 use tract_itertools::Itertools;
+use tract_linalg::block_quant::PackedBlockQuantFormat;
 use tract_linalg::mmm::{MMMInputFormat, Query, Suitable, pick_by_shape, retain_best};
 
 use crate::internal::*;
@@ -16,6 +17,45 @@ fn single_strat(it: Impl) -> Strat {
     let left =
         it.2.as_ref().map(|pe| pe.from.clone()).unwrap_or_else(|| it.0.packings()[it.1].0.clone());
     (ModePicker::Single, left, vec![it])
+}
+
+fn left_packing(it: &Impl) -> &dyn MMMInputFormat {
+    it.2.as_ref().map(|pe| &*pe.from).unwrap_or(&*it.0.packings()[it.1].0)
+}
+
+/// The GEMV that multiplies block-quant weights straight from their packed panels, without
+/// a panel extractor, if any.
+fn native_block_quant_gemv(suitable: &[Impl]) -> Option<Impl> {
+    suitable
+        .iter()
+        .filter(|(k, p, pe)| {
+            k.nr() == 1
+                && pe.is_none()
+                && k.packings()[*p].0.downcast_ref::<PackedBlockQuantFormat>().is_some()
+        })
+        .max_by_key(|(k, _, _)| (k.arch().is_some(), k.preference(), k.mr()))
+        .map(|(k, p, pe)| (k.clone(), *p, pe.clone()))
+}
+
+/// For a symbolic `n`: pairs a native block-quant GEMV that `retain_best` dropped with the
+/// widest kept matrix kernel reading the same packed panels through an extractor. A higher tier
+/// (Apple AMX) that reaches block-quant weights only through an extractor otherwise wins both
+/// roles, and re-extracts the whole weight matrix on every single-column call. `None` when the
+/// GEMV survived `retain_best`, or no kept matrix kernel shares its packing: the packing-group
+/// choice then stands.
+fn block_quant_vec_vs_mat(gemv: Option<Impl>, kept: &[Impl]) -> Option<Strat> {
+    let gemv = gemv?;
+    if kept.iter().any(|(k, p, _)| k.name() == gemv.0.name() && *p == gemv.1) {
+        return None;
+    }
+    let left = left_packing(&gemv);
+    let mat = kept
+        .iter()
+        .filter(|it| it.0.nr() > 1 && left_packing(it).merge_with(left).is_some())
+        .max_by_key(|it| (it.0.nr() * it.0.mr(), it.0.nr()))?;
+    let packing = clone_box(left_packing(mat).merge_with(left)?);
+    let mat = (mat.0.clone(), mat.1, mat.2.clone());
+    Some((ModePicker::VecVsMat, packing, vec![gemv, mat]))
 }
 
 /// True when C's n axis is the innermost non-unit axis, so a row-major SME
@@ -91,7 +131,11 @@ pub fn strategize(model: &TypedModel, node: &TypedNode, op: &EinSumMatMul) -> Tr
             return Ok(single_strat(chosen));
         }
     }
+    let gemv = native_block_quant_gemv(&suitable);
     retain_best(&mut suitable);
+    if let Some(strat) = block_quant_vec_vs_mat(gemv, &suitable) {
+        return Ok(strat);
+    }
     if suitable.len() == 1 {
         return Ok(single_strat(suitable.remove(0)));
     }
@@ -278,7 +322,8 @@ mod ggml_weights {
     use crate::ops::konst::Const;
     use crate::ops::matmul::optimized::{OptMatMul, ProtoFusedSpec};
     use tract_linalg::block_quant::{
-        BlockQuant, BlockQuantFact, BlockQuantStorage, PackedBlockQuantFormat, ggml_formats,
+        BlockQuant, BlockQuantFact, BlockQuantStorage, PackedBlockQuantFormat, Q4_0, Q4_K,
+        ggml_formats,
     };
 
     fn matmul(
@@ -342,6 +387,48 @@ mod ggml_weights {
         for bq in ggml_formats() {
             check(bq, 1)?;
             check(bq, 8)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn symbolic_n_keeps_native_block_quant_gemv() -> TractResult<()> {
+        let (k, n) = (512, 64);
+        let w: Vec<f32> = (0..n * k).map(|i| ((i * 13 % 29) as f32 - 14.0) / 14.0).collect();
+        for bq in [&Q4_0 as &dyn BlockQuant, &Q4_K] {
+            let native_gemv = tract_linalg::MmmDispatch::native().runnable().iter().any(|mmm| {
+                mmm.nr() == 1
+                    && mmm.packings().iter().any(|(a, _)| {
+                        a.downcast_ref::<PackedBlockQuantFormat>().is_some_and(|f| *f.bq == *bq)
+                    })
+            });
+            if !native_gemv {
+                continue;
+            }
+            let q = bq.quant_f32(&w)?;
+            let fact = BlockQuantFact::new(dyn_clone::clone_box(bq), tvec!(1, n, k));
+            let w = BlockQuantStorage::new(dyn_clone::clone_box(bq), n, k, Arc::new(q))?
+                .into_tensor_with_shape(f32::datum_type(), &[1, n, k]);
+            let mut model = TypedModel::default();
+            let s = model.symbols.sym("S");
+            let x = model.add_source("x", f32::fact(dims![s, k]))?;
+            let konst = Const::new_with_exotic_fact(w.into_arc_tensor(), Box::new(fact))?;
+            let w = model.wire_node("w", konst, &[])?[0];
+            let out = model.wire_node(
+                "mm",
+                EinSum::new("mk,gnk->mn".parse()?, f32::datum_type()),
+                &[x, w],
+            )?;
+            model.select_output_outlets(&out)?;
+            let model = model.into_optimized()?;
+            let mm =
+                model.nodes().iter().find_map(|n| n.op_as::<OptMatMul>()).context("OptMatMul")?;
+            let native_vec = mm.micro_ops.iter().any(|op| {
+                matches!(op, ProtoFusedSpec::AddMatMul { packings, .. }
+                    if packings.iter().zip(&mm.mmm).any(|((_, pe), mmm)| mmm.nr() == 1 && pe.is_none()))
+            });
+            let names = mm.mmm.iter().map(|m| m.name().to_string()).collect::<Vec<_>>();
+            ensure!(native_vec, "{bq} with symbolic n runs on {names:?} without its native GEMV");
         }
         Ok(())
     }
