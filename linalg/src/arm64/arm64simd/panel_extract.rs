@@ -102,6 +102,13 @@ panel_extractor!(aarch64; kernel_packed_32_q4k_to_f32 as packed_32_q4k_to_f32(
     f32::packing(32).align(16)
 ));
 
+// Same dequant into the 128-byte aligned f32 packing the Apple AMX kernels read, so they
+// reach the zipped Q4_K panels without the portable ggml extractor.
+panel_extractor!(aarch64; kernel_packed_32_q4k_to_f32 as packed_32_q4k_to_f32_a128(
+    Box::new(super::q4kp32z16()),
+    f32::packing(32).align(128)
+));
+
 // NEON dequant of a zipped (r=32, zip=16) Q4_K panel into an f32 packing(32) panel. Lanes
 // compute `(d * sc) * q - dmin * m` in the same order as `dequant_q4_k`.
 #[cfg(target_arch = "aarch64")]
