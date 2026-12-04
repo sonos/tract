@@ -103,13 +103,9 @@ pub(crate) fn resolve_external_data_path(model_dir: &Path, location: &str) -> Tr
     Ok(data_path)
 }
 
-fn get_external_resources(
-    provider: &dyn ModelDataResolver,
-    t: &TensorProto,
-    path: &str,
-) -> TractResult<Vec<u8>> {
-    let mut tensor_data: Vec<u8> = Vec::new();
-    trace!("number of external file needed for this tensor: {}", t.external_data.len());
+/// Where an external tensor's bytes are: its file relative to the model directory, the offset of
+/// its first byte, and its length when the proto states one.
+fn external_data_range(t: &TensorProto) -> TractResult<(&str, usize, Option<usize>)> {
     let location = t
         .external_data
         .iter()
@@ -133,11 +129,79 @@ fn get_external_resources(
         .map(|it| it.value.parse())
         .transpose()
         .context("Error while parsing length value on external data description")?;
+    Ok((location, offset, length))
+}
 
+fn get_external_resources(
+    provider: &dyn ModelDataResolver,
+    t: &TensorProto,
+    path: &str,
+) -> TractResult<Vec<u8>> {
+    let mut tensor_data: Vec<u8> = Vec::new();
+    trace!("number of external file needed for this tensor: {}", t.external_data.len());
+    let (location, offset, length) = external_data_range(t)?;
     trace!("external data detected: {location:?}, offset {offset:?}, length: {length:?}");
     provider.read_external(&mut tensor_data, path, location, offset, length)?;
     trace!("external file loaded");
     Ok(tensor_data)
+}
+
+/// The bytes of one external tensor, read from its file when the weight is needed. The location
+/// is resolved inside the model directory at each read, so a missing file only fails a read.
+#[derive(Debug)]
+struct ExternalSource {
+    model_dir: PathBuf,
+    location: String,
+    offset: u64,
+    length: Option<usize>,
+}
+
+impl ExternalSource {
+    fn open(&self, len: usize) -> TractResult<std::fs::File> {
+        use std::io::Seek;
+        ensure!(
+            self.length.is_none_or(|l| l == len),
+            "External data {:?} is {:?} bytes, expected {len}",
+            self.location,
+            self.length
+        );
+        let path = resolve_external_data_path(&self.model_dir, &self.location)?;
+        let mut file = std::fs::File::open(&path).with_context(|| format!("Opening {path:?}"))?;
+        file.seek(std::io::SeekFrom::Start(self.offset))?;
+        Ok(file)
+    }
+}
+
+impl WeightSource for ExternalSource {
+    fn load(&self, _name: &str, dt: DatumType, shape: &[usize]) -> TractResult<Tensor> {
+        let mut tensor = Tensor::zero_dt(dt, shape)?;
+        let mut file = self.open(tensor.as_bytes().len())?;
+        std::io::Read::read_exact(&mut file, tensor.as_bytes_mut())
+            .with_context(|| format!("Reading {:?}", self.location))?;
+        Ok(tensor)
+    }
+
+    fn stream(
+        &self,
+        _name: &str,
+        dt: DatumType,
+        shape: &[usize],
+        sink: &mut dyn WeightSink,
+    ) -> TractResult<()> {
+        let len = shape.iter().product::<usize>() * dt.size_of();
+        let mut file = self.open(len)?;
+        let mut done = 0;
+        while done < len {
+            let buffer = sink.buffer(len - done)?;
+            ensure!(!buffer.is_empty(), "Weight sink handed out an empty buffer");
+            let piece = buffer.len().min(len - done);
+            std::io::Read::read_exact(&mut file, &mut buffer[..piece])
+                .with_context(|| format!("Reading {:?}", self.location))?;
+            sink.filled(piece)?;
+            done += piece;
+        }
+        Ok(())
+    }
 }
 
 #[cfg(all(test, unix))]
@@ -218,13 +282,29 @@ fn is_external(t: &TensorProto) -> bool {
 }
 
 /// An external tensor as a weight known by its initializer name, its bytes left unread: see
-/// [`NamedStorage`]. `None` for a tensor whose data is in the proto.
-pub fn named_external_tensor(t: &TensorProto) -> TractResult<Option<Tensor>> {
+/// [`NamedStorage`]. Given the model directory, the weight reads its bytes from its external file
+/// when needed; without one it has no source. `None` for a tensor whose data is in the proto.
+pub fn named_external_tensor(
+    t: &TensorProto,
+    model_dir: Option<&str>,
+) -> TractResult<Option<Tensor>> {
     if !t.raw_data.is_empty() || !is_external(t) {
         return Ok(None);
     }
     let (dt, shape) = datum_type_and_shape(t)?;
-    Ok(Some(NamedStorage::new(&t.name, dt, &shape, None).into_tensor()))
+    let source = match model_dir {
+        Some(dir) => {
+            let (location, offset, length) = external_data_range(t)?;
+            Some(Arc::new(ExternalSource {
+                model_dir: dir.into(),
+                location: location.to_string(),
+                offset: offset as u64,
+                length,
+            }) as Arc<dyn WeightSource>)
+        }
+        None => None,
+    };
+    Ok(Some(NamedStorage::new(&t.name, dt, &shape, source).into_tensor()))
 }
 
 pub fn load_tensor(

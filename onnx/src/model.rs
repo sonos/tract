@@ -56,7 +56,7 @@ pub struct ParseResult {
 impl ParsingContext<'_> {
     pub fn load_tensor(&self, proto: &TensorProto) -> TractResult<Tensor> {
         if self.framework.lazy_external_data
-            && let Some(named) = named_external_tensor(proto)?
+            && let Some(named) = named_external_tensor(proto, self.model_dir)?
         {
             return Ok(named);
         }
@@ -337,9 +337,12 @@ impl Onnx {
         Self { ignore_value_info: ignore, ..self }
     }
 
-    /// Load every external tensor as a [`NamedStorage`] weight named after its initializer,
-    /// with no source: its bytes are never read, nothing can fold it, and its name survives the
-    /// model's transformations. For producing a graph that refers to weights it does not carry.
+    /// Load every external tensor as a [`NamedStorage`] weight named after its initializer: its
+    /// bytes are read from its external file only when needed (a GPU runtime streams them to the
+    /// device), nothing can fold it, and its name survives the model's transformations, so a
+    /// graph dumped from it refers to weights it does not carry. A model read from a stream, with
+    /// no directory, gets weights with no source. The file is read directly, not through the
+    /// framework's [`ModelDataResolver`].
     pub fn with_lazy_external_data(self, lazy: bool) -> Onnx {
         Self { lazy_external_data: lazy, ..self }
     }
