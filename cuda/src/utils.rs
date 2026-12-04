@@ -282,14 +282,14 @@ pub fn as_ggml_q_tensor(t: &Tensor) -> Option<&BlockQuantStorage> {
 
 /// The block-quant fact of a device weight the GGML quantized matmul kernels take.
 pub fn get_ggml_q_fact(t: &DeviceTensor) -> Option<BlockQuantFact> {
-    if let DeviceTensor::Owned(t) = t {
-        t.exotic_fact()
-            .and_then(|of| of.downcast_ref::<BlockQuantFact>())
-            .filter(|bqf| is_ggml_q_format(&*bqf.format))
-            .cloned()
-    } else {
-        None
-    }
+    let exotic = match t {
+        DeviceTensor::Owned(t) => t.exotic_fact(),
+        DeviceTensor::View(t) => t.exotic_fact(),
+    };
+    exotic
+        .and_then(|of| of.downcast_ref::<BlockQuantFact>())
+        .filter(|bqf| is_ggml_q_format(&*bqf.format))
+        .cloned()
 }
 
 /// `m` rows of `k` weights in a GGML quantized format, each padded with zeros to a multiple

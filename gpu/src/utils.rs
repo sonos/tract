@@ -65,14 +65,14 @@ pub fn as_quant_fact<'a>(
 }
 
 pub fn get_quant_fact(t: &DeviceTensor, format: &dyn BlockQuant) -> Option<BlockQuantFact> {
-    if let DeviceTensor::Owned(t) = t {
-        t.exotic_fact()
-            .and_then(|of| of.downcast_ref::<BlockQuantFact>())
-            .cloned()
-            .filter(|bqf| bqf.format.dyn_eq(format))
-    } else {
-        None
-    }
+    let exotic = match t {
+        DeviceTensor::Owned(t) => t.exotic_fact(),
+        DeviceTensor::View(t) => t.exotic_fact(),
+    };
+    exotic
+        .and_then(|of| of.downcast_ref::<BlockQuantFact>())
+        .cloned()
+        .filter(|bqf| bqf.format.dyn_eq(format))
 }
 
 // --- Shared array/copy utilities ---

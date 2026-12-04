@@ -78,6 +78,20 @@ impl EvalOp for GpuAxisOp {
         let input = tensor.to_device_tensor()?;
         let shape = input.shape();
 
+        if input.is_exotic() {
+            let op = match &self.inner {
+                AxisOp::Reshape(skip, from, to) => AxisOp::Reshape(
+                    *skip,
+                    from.iter().map(|d| d.eval(ctx.symbols)).collect(),
+                    to.iter().map(|d| d.eval(ctx.symbols)).collect(),
+                ),
+                op => op.clone(),
+            };
+            let mut new_shape: TVec<usize> = shape.into();
+            op.change_shape_array(&mut new_shape, false)?;
+            return Ok(tvec!(input.reshaped(new_shape)?.into_tensor().into_tvalue()));
+        }
+
         let simplified = Self::simplify_axis_op(
             self.inner.clone(),
             &shape.iter().map(|s| s.into()).collect_vec(),
