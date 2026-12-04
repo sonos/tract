@@ -19,6 +19,12 @@ workloads, and also runs LLM, text-to-image, and classical CV models with
 a particular focus on the *translate-once / ship-tiny-runtime* story
 enabled by its NNEF-based intermediate format (tract-OPL).
 
+To see it run without installing anything, [demo.tract.rs](https://demo.tract.rs) has live
+demos in the browser: text-to-image, streaming speech recognition, wake-word detection,
+text-to-speech, OCR and camera models, on the GPU through WebGPU or on the CPU, with tract
+compiled to WebAssembly. Inputs and prompts stay on the visitor's machine. Their source is in
+[`examples/`](examples/).
+
 ## Quick start
 
 From [`examples/onnx-mobilenet-v2`](examples/onnx-mobilenet-v2):
