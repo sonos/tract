@@ -208,7 +208,7 @@ fn gemv_kc_lanes(k: usize) -> usize {
 /// lanes walks it side by side for one output column — or, an `m = 1` product too thin to fill the plain kernel's
 /// grid, whatever stride `b` has, since a grid of lane reductions beats a
 /// handful of serial workgroups.
-fn gemv_kc_applies(
+pub(crate) fn gemv_kc_applies(
     m: usize,
     k: usize,
     n: usize,
@@ -625,10 +625,10 @@ const MATMUL_GEMV_KC_UNROLL: usize = 4;
 /// Rows one lane-parallel GEMV workgroup owns. 9..15 used to miss both this
 /// kernel and the tiled GEMM (which starts at 16) and fall through to one
 /// thread per output.
-const MATMUL_GEMV_KC_MAX_M: usize = 15;
+pub(crate) const MATMUL_GEMV_KC_MAX_M: usize = 15;
 /// Shortest `k` the lane-parallel GEMV kernel takes for a `b` contiguous along `k`: below it
 /// a product is too small for coalescing to pay for the per-column reduction.
-const MATMUL_GEMV_KC_MIN_K: usize = 128;
+pub(crate) const MATMUL_GEMV_KC_MIN_K: usize = 128;
 
 /// The m = 1 (or few rows) kernels, by how they walk `k`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2080,7 +2080,7 @@ mod tests {
             Tensor::from_shape(shape, &values)?.into_device()
         };
         // The knob would let the cooperative GEMM serve these shapes first.
-        let off = tract_data::knobs::KnobScope::new([("TRACT_WGPU_SUBGROUPS", "false")])?;
+        let off = tract_data::knobs::KnobScope::new([("TRACT_DISABLE_WGPU_SUBGROUPS", "true")])?;
         let check = |k: usize, n: usize| -> TractResult<()> {
             let a = make(&[k, m], 1)?;
             let b = make(&[n, k], 2)?;

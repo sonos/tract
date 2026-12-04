@@ -3259,7 +3259,7 @@ mod tests {
     /// shapes take the direct and the split-K kernels.
     /// Runs a check of kernels the cooperative convolution would serve first.
     fn without_subgroups(check: fn() -> TractResult<()>) -> TractResult<()> {
-        tract_data::knobs::KnobScope::new([("TRACT_WGPU_SUBGROUPS", "false")])?.enter(check)
+        tract_data::knobs::KnobScope::new([("TRACT_DISABLE_WGPU_SUBGROUPS", "true")])?.enter(check)
     }
 
     #[test]
