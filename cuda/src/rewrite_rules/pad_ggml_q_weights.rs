@@ -6,23 +6,26 @@ use tract_gpu::rule_ensure;
 use tract_gpu::tensor::{DeviceTensor, DeviceTensorExt, IntoDevice, OwnedDeviceTensor};
 
 use crate::GGML_Q_ROW_PADDING;
-use crate::ops::{CudaFusedAxisOp, CudaGgmlGemm};
+use crate::ops::{CudaFusedAxisOp, CudaGatherQ40, CudaGgmlGemm};
 use crate::tensor::CudaTensor;
 use crate::utils::{as_ggml_q_tensor, is_ggml_q_format, pad_ggml_q};
 use tract_gpu::ops::change_axes::GpuAxisOp;
 
-/// Walk the successor chain from a Const node to find a GEMM consumer.
+/// Walk the successor chain from a Const node, starting at its successor
+/// `first`, to find a GEMM consumer.
 /// Returns the effective weight shape as seen by the GEMM kernel (after all
 /// axis ops, including CudaFusedAxisOp internal reshapes).  The last
 /// dimension of the returned shape is the k dimension.
 fn effective_gemm_shape(
     model: &TypedModel,
     node: &TypedNode,
+    first: &TypedNode,
     shape: &[usize],
 ) -> TractResult<Option<TVec<usize>>> {
     let mut cursor = node;
     let mut effective_shape: TVec<usize> = shape.into();
-    while let Some(succ) = model.single_succ(cursor.id)? {
+    let mut next = Some(first);
+    while let Some(succ) = next {
         if succ.op_is::<CudaGgmlGemm>() {
             return Ok(Some(effective_shape));
         }
@@ -39,6 +42,7 @@ fn effective_gemm_shape(
         if let Some(axis_op) = succ.op_as::<GpuAxisOp>() {
             axis_op.inner.change_shape_array(&mut effective_shape, false)?;
             cursor = succ;
+            next = model.single_succ(cursor.id)?;
             continue;
         }
         break;
@@ -46,7 +50,12 @@ fn effective_gemm_shape(
     Ok(None)
 }
 
-// This rule is necessary GGML quantized Matmul kernels that requires k % 512 == 0
+/// Pads a GGML-quantized weight Const to the `k % 512 == 0` rows the GGML
+/// quantized matmul kernels require.
+///
+/// The Const feeds one GEMM, possibly through axis ops, and any number of
+/// `CudaGatherQ40` (a tied embedding): the padded Const replaces it for all of
+/// them, so the weight is held once.
 pub fn pad_ggml_q_weights(
     _ctx: &(),
     model: &TypedModel,
@@ -70,9 +79,22 @@ pub fn pad_ggml_q_weights(
     // all axis ops and CudaFusedAxisOp internal reshapes).  The raw tensor
     // may have a per-head shape like [m, num_heads, head_dim] that gets
     // collapsed before the GEMM.
-    rule_if_some!(effective_shape = effective_gemm_shape(model, node, bqf.shape())?);
+    let (gathers, others): (TVec<InletId>, TVec<InletId>) = node.outputs[0]
+        .successors
+        .iter()
+        .copied()
+        .partition(|inlet| model.node(inlet.node).op_is::<CudaGatherQ40>());
+    rule_if!(others.len() == 1);
+    let first = model.node(others[0].node);
+    rule_if_some!(effective_shape = effective_gemm_shape(model, node, first, bqf.shape())?);
     let effective_k = *effective_shape.last().unwrap();
     rule_ensure!(effective_k % GGML_Q_ROW_PADDING != 0);
+    ensure!(
+        gathers.is_empty() || bqf.shape().last() == Some(&effective_k),
+        "{} feeds a gather by rows of {:?} and a GEMM by rows of {effective_k}",
+        node.name,
+        bqf.shape().last()
+    );
 
     let host_tensor = dev_tensor.to_host()?.into_tensor();
     let bqs = as_ggml_q_tensor(&host_tensor).expect("expected GGML quantized tensor view");
@@ -110,20 +132,17 @@ pub fn pad_ggml_q_weights(
     // so skip the GpuAxisOp chain — those transforms are baked in.
     // Collect the intermediate node ids to obliterate.
     let mut cursor = node;
+    let mut gemm_succ = first;
     let mut obliterate_ids: TVec<usize> = tvec![node.id];
-    while let Some(succ) = model.single_succ(cursor.id)? {
-        if succ.op_is::<GpuAxisOp>() {
-            obliterate_ids.push(succ.id);
-            cursor = succ;
-            continue;
-        }
-        break;
+    while gemm_succ.op_is::<GpuAxisOp>() {
+        obliterate_ids.push(gemm_succ.id);
+        cursor = gemm_succ;
+        gemm_succ = model.single_succ(cursor.id)?.unwrap();
     }
 
     // Rewire the downstream GEMM node.  If the consumer is a CudaFusedAxisOp,
     // clear the weight input's axis ops since the padded tensor is already in
     // the expected shape.
-    let gemm_succ = model.single_succ(cursor.id)?.unwrap();
     let weight_outlet: OutletId = cursor.id.into();
     let weight_inlet = gemm_succ
         .inputs
@@ -148,6 +167,14 @@ pub fn pad_ggml_q_weights(
     let gemm_out = patch.wire_node(&gemm_succ.name, gemm_op, &gemm_inputs)?;
     patch.shunt_outside(model, gemm_succ.id.into(), gemm_out[0])?;
     obliterate_ids.push(gemm_succ.id);
+    for inlet in gathers {
+        let gather = model.node(inlet.node);
+        let mut inputs = patch.taps(model, &gather.inputs)?;
+        inputs[inlet.slot] = wire;
+        let out = patch.wire_node(&gather.name, gather.op.clone(), &inputs)?;
+        patch.shunt_outside(model, gather.id.into(), out[0])?;
+        obliterate_ids.push(gather.id);
+    }
     for id in obliterate_ids {
         patch.obliterate(id)?;
     }
