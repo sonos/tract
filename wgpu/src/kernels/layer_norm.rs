@@ -1,8 +1,10 @@
 use tract_core::internal::*;
 use tract_gpu::tensor::DeviceTensor;
 
+use crate::kernels::shaders::{ChainStep, epilogue_body};
 use crate::kernels::shaders::{
     EntryPoint, GRID_LIMIT, LAYER_NORM_WG, LayoutKind, ShaderDtype, pack_u32s, preamble,
+    unary_ops_wgsl,
 };
 use crate::utils::{element_offset, get_wgpu_buffer};
 use crate::{register_wgpu_op, with_wgpu_queue};
@@ -12,9 +14,14 @@ pub fn wgpu_layer_norm_dispatch(
     affine: Option<(&DeviceTensor, &DeviceTensor)>,
     axis: usize,
     eps: f32,
+    epilogue: &[ChainStep],
     output: &DeviceTensor,
 ) -> TractResult<()> {
     ensure!(output.shape() == input.shape() && output.datum_type() == input.datum_type());
+    ensure!(
+        epilogue.iter().all(|s| matches!(s, ChainStep::Unary(_))),
+        "layer norm epilogue is unary-only"
+    );
     let k = input.shape()[axis];
     if let Some((scale, bias)) = affine {
         for t in [scale, bias] {
@@ -44,10 +51,10 @@ pub fn wgpu_layer_norm_dispatch(
         buffers.push(get_wgpu_buffer(output));
         let layout = if affine.is_some() { LayoutKind::Chain(4) } else { LayoutKind::Unary };
         let pipeline = q.context().chain_pipeline(
-            ("layer_norm", dt, affine.is_some()),
+            ("layer_norm", dt, affine.is_some(), epilogue.to_vec()),
             layout,
             EntryPoint::typed("layer_norm", dt),
-            || layer_norm_module(dt, affine.is_some()),
+            || layer_norm_module(dt, affine.is_some(), epilogue),
         )?;
         let bg = q.context().bind_group(layout, &buffers, q.uniform())?;
         let params = pack_u32s(&[
@@ -71,18 +78,18 @@ register_wgpu_op!(tract_core::ops::nn::LayerNorm, |source, node, op| {
     let input_facts = source.node_input_facts(node.id)?;
     rule_if!(crate::utils::is_supported_fact(input_facts[0]));
     rule_if!(input_facts[1..].iter().all(|f| f.datum_type == DatumType::F32));
-    Ok(Some(Box::new(tract_gpu::ops::layer_norm::GpuLayerNorm {
+    Ok(Some(Box::new(crate::ops::layer_norm::WgpuLayerNorm {
         axis: op.axis,
         eps: op.eps.clone(),
-        backend_name: "Wgpu",
-        dispatch: wgpu_layer_norm_dispatch,
+        epilogue: vec![],
     })))
 });
 
 /// Layer norm over the middle axis of an `(outer, k, inner)` view, one
 /// workgroup per normalized row. `affine` multiplies by an F32 scale and adds
-/// an F32 bias along that axis.
-pub fn layer_norm_module(dt: ShaderDtype, affine: bool) -> String {
+/// an F32 bias along that axis. `epilogue` is unary-only and runs after the
+/// affine, before the store.
+pub fn layer_norm_module(dt: ShaderDtype, affine: bool, epilogue: &[ChainStep]) -> String {
     let t = dt.wgsl();
     let suf = dt.suffix();
     let (bindings, apply) = if affine {
@@ -106,7 +113,18 @@ pub fn layer_norm_module(dt: ShaderDtype, affine: bool) -> String {
             "",
         )
     };
+    let epi = if epilogue.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "        {{\n            var v = {t}(y);\n{}            y = f32(v);\n        }}\n",
+            epilogue_body(epilogue, "0u")
+        )
+    };
     let mut s = preamble(dt);
+    if !epilogue.is_empty() {
+        s.push_str(&unary_ops_wgsl(t));
+    }
     s.push_str(&format!(
         r#"
 struct Params {{
@@ -157,7 +175,7 @@ fn layer_norm_{suf}(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workg
     for (var i = lid.x; i < params.k; i += {LAYER_NORM_WG}u) {{
         var y = (f32(inp[params.off_in + base + i * params.inner]) - mean) * inv;
         {apply}
-        outp[params.off_out + base + i * params.inner] = {t}(y);
+{epi}        outp[params.off_out + base + i * params.inner] = {t}(y);
     }}
 }}
 "#
@@ -169,6 +187,7 @@ fn layer_norm_{suf}(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workg
 mod tests {
     use tract_core::internal::*;
 
+    use crate::kernels::shaders::ChainStep;
     use crate::test_utils::{fill, transformed};
 
     #[test]
@@ -194,12 +213,45 @@ mod tests {
             let norms = model
                 .nodes()
                 .iter()
-                .filter(|n| n.op_is::<tract_gpu::ops::layer_norm::GpuLayerNorm>())
+                .filter(|n| n.op_is::<crate::ops::layer_norm::WgpuLayerNorm>())
                 .collect::<Vec<_>>();
             ensure!(norms.len() == 1, "expected one device layer norm, got {}", norms.len());
             let inputs = if affine { 3 } else { 1 };
             ensure!(norms[0].inputs.len() == inputs, "gamma and beta should fold into the norm");
         }
         Ok(())
+    }
+
+    #[test]
+    fn layer_norm_unary_fuses() -> TractResult<()> {
+        use tract_core::ops::nn::LayerNorm;
+        use tract_core::ops::nn::silu::silu;
+        let mut model = TypedModel::default();
+        let x = model.add_source("x", f32::fact([2, 77, 48]))?;
+        let y =
+            model.wire_node("layer_norm", LayerNorm { axis: 2, eps: rctensor0(1e-5f32) }, &[x])?[0];
+        let y = model.wire_node("silu", silu(), &[y])?[0];
+        model.select_output_outlets(&[y])?;
+        let model = transformed(model)?;
+        crate::ensure_wgpu_coverage(&model)?;
+        let norms: Vec<_> = model
+            .nodes()
+            .iter()
+            .filter(|n| n.op_is::<crate::ops::layer_norm::WgpuLayerNorm>())
+            .collect();
+        ensure!(norms.len() == 1);
+        let epi = &norms[0].op_as::<crate::ops::layer_norm::WgpuLayerNorm>().unwrap().epilogue;
+        ensure!(epi == &[ChainStep::Unary("silu".into())], "expected fused silu, got {epi:?}");
+        let mut cpu = TypedModel::default();
+        let x = cpu.add_source("x", f32::fact([2, 77, 48]))?;
+        let y =
+            cpu.wire_node("layer_norm", LayerNorm { axis: 2, eps: rctensor0(1e-5f32) }, &[x])?[0];
+        let y = cpu.wire_node("silu", silu(), &[y])?[0];
+        cpu.select_output_outlets(&[y])?;
+        let input = Tensor::from_shape(&[2, 77, 48], &fill(3, 2 * 77 * 48))?;
+        let rt = tract_core::runtime::runtime_for_name("wgpu")?.context("wgpu")?;
+        let g = rt.prepare(cpu.clone())?.run(tvec![input.clone().into()])?.remove(0).into_tensor();
+        let c = Arc::new(SimplePlan::new(cpu)?).run(tvec![input.into()])?.remove(0).into_tensor();
+        g.close_enough(&c, Approximation::Approximate)
     }
 }
