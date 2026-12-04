@@ -322,6 +322,45 @@ pub struct Resize {
     pub optional_sizes_input: Option<usize>,
 }
 
+/// ONNX Resize length: `floor(input * scale)` for a positive finite scale.
+///
+/// An integer scale multiplies. A fractional scale that is a ratio of integers
+/// `p/q` — one for which `floor(n * scale)` equals `(n * p) / q` up to 4096 —
+/// stays symbolic: `(input * p) / q` is an integer division. A concrete input
+/// keeps the f32 product, which is what the ONNX op evaluates.
+pub fn scale_floor_dim<D: DimLike>(input: &D, scale: f32) -> TractResult<D> {
+    if !scale.is_finite() || scale <= 0.0 {
+        bail!("Resize scale must be positive and finite, got {scale}");
+    }
+    if let Some(n) = input.as_usize() {
+        return Ok(((n as f32 * scale) as usize).into());
+    }
+    if scale.round() == scale {
+        return Ok(input.clone() * (scale as usize));
+    }
+    let (p, q) = f32_scale_ratio(scale)?;
+    Ok((input.clone() * p) / q)
+}
+
+/// Smallest denominator `q <= 2048` whose nearest numerator matches ONNX's
+/// f32 floor product for every length up to 4096.
+fn f32_scale_ratio(scale: f32) -> TractResult<(usize, usize)> {
+    for q in 1..=2048usize {
+        let p = (scale * q as f32).round() as usize;
+        if p == 0 {
+            continue;
+        }
+        let matches =
+            (1..=4096usize).all(|n| (n as f32 * scale) as usize == n.saturating_mul(p) / q);
+        if matches {
+            return Ok((p, q));
+        }
+    }
+    bail!(
+        "Resize scale {scale} is not a ratio of integers that matches floor(n * scale) up to 4096"
+    )
+}
+
 impl Resize {
     pub fn compute_output_shape<D: DimLike>(
         &self,
@@ -337,15 +376,7 @@ impl Resize {
                 .iter()
                 .zip(scale.cast_to::<f32>()?.try_as_plain_ram()?.as_slice::<f32>()?.iter())
             {
-                if s.round() == *s {
-                    shape.push(i.clone() * (*s as usize));
-                } else if let Ok(i) = i.to_usize() {
-                    shape.push(((i as f32 * s) as usize).into());
-                } else {
-                    bail!(
-                        "Can not compute output shape. inputs are {input_shape:?} and scale {scale:?}"
-                    )
-                }
+                shape.push(scale_floor_dim(i, *s)?);
             }
             return Ok(shape);
         }
@@ -1094,5 +1125,26 @@ mod tests {
         ensure!(*scales == tensor1(&[1f32, 2.0, 1.5, 1.0]), "{decluttered}");
         let found = decluttered.into_runnable()?.run(tvec!(input.into_tvalue()))?;
         found[0].close_enough(&reference[0], Approximation::Close)
+    }
+
+    /// A fractional scale of a symbol is `floor(n * scale)`, the same truncation
+    /// ONNX uses for a concrete length.
+    #[test]
+    fn symbolic_scale_matches_onnx_f32_floor() -> TractResult<()> {
+        let scope = SymbolScope::default();
+        let h = scope.sym("H");
+        let scales = [0.4f32, 0.5, 0.8, 2.0, 0.26666668, 0.53333336];
+        for scale in scales {
+            let sym = scale_floor_dim(&h.to_dim(), scale)?;
+            for n in
+                [1usize, 2, 17, 45, 180, 320, 360, 512, 540, 640, 720, 960, 1080, 1280, 1920, 2048]
+            {
+                let values = SymbolValues::default().with(&h, n as i64);
+                let got = sym.eval_to_i64(&values)? as usize;
+                let expect = (n as f32 * scale) as usize;
+                ensure!(got == expect, "n={n} scale={scale} symbolic {got} onnx {expect}");
+            }
+        }
+        Ok(())
     }
 }

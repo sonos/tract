@@ -113,6 +113,11 @@ pub struct Resize {
     pub optional_roi_input: Option<usize>,
     pub optional_scales_input: Option<usize>,
     pub optional_sizes_input: Option<usize>,
+    /// Axes whose scale is a runtime tensor, not a constant. The output length
+    /// on that axis is a fresh symbol, bound when the op runs to ONNX's
+    /// `floor(input * scale)` (`(n as f32 * scale) as usize`). Axes absent from
+    /// this list keep their input length (their scale is 1).
+    pub runtime_dims: Vec<(usize, Symbol)>,
 }
 
 impl Resize {
@@ -148,16 +153,7 @@ impl Resize {
         if let Some(scale) = input_scale.filter(|s| s.len() == axes.len()) {
             let scale = scale.cast_to::<f32>()?;
             for (&axis, s) in axes.iter().zip(scale.try_as_plain_ram()?.as_slice::<f32>()?) {
-                let i = &input_shape[axis];
-                shape[axis] = if s.round() == *s {
-                    i.clone() * (*s as usize)
-                } else if let Ok(i) = i.to_usize() {
-                    ((i as f32 * s) as usize).into()
-                } else {
-                    bail!(
-                        "Can not compute output shape. inputs are {input_shape:?} and scale {scale:?}"
-                    )
-                };
+                shape[axis] = tract_core::ops::nn::resize::scale_floor_dim(&input_shape[axis], *s)?;
             }
             return Ok(shape);
         }
@@ -314,6 +310,11 @@ impl Resize {
     /// a stretching aspect ratio and a nearest mode core understands. `None`
     /// keeps the op as an ONNX edge-case op.
     fn as_core(&self) -> Option<resize::Resize> {
+        // A runtime scale has no const tensor for the core op to read, and the
+        // output symbol has to stay on this op so the plan can bind it.
+        if !self.runtime_dims.is_empty() {
+            return None;
+        }
         if self.exclude_outside
             || self.antialias
             || self.keep_aspect_ratio_policy != AspectRatio::Stretch
@@ -380,6 +381,10 @@ impl Op for Resize {
         "Resize".into()
     }
 
+    fn mints_runtime_symbols(&self) -> bool {
+        !self.runtime_dims.is_empty()
+    }
+
     op_as_typed_op!();
 }
 
@@ -426,6 +431,18 @@ impl TypedOp for Resize {
     as_op!();
 
     fn output_facts(&self, inputs: &[&TypedFact]) -> TractResult<TVec<TypedFact>> {
+        if !self.runtime_dims.is_empty() {
+            let mut shape: TVec<TDim> = inputs[0].shape.iter().cloned().collect();
+            for (axis, sym) in &self.runtime_dims {
+                ensure!(
+                    *axis < shape.len(),
+                    "Resize runtime axis {axis} is outside rank {}",
+                    shape.len()
+                );
+                shape[*axis] = sym.to_dim();
+            }
+            return Ok(tvec!(inputs[0].datum_type.fact(shape)));
+        }
         let scales = self.optional_scales_input.and_then(|ix| inputs.get(ix));
         let sizes = self.optional_sizes_input.and_then(|ix| inputs.get(ix));
         let output_shape = self.compute_output_shape(
@@ -544,6 +561,12 @@ fn parameters() -> Vec<Parameter> {
         TypeName::Logical.named("exclude_outside").default(false),
         TypeName::Logical.named("antialias").default(false),
         TypeName::Scalar.named("extrapolation_value").default(0.0f32),
+        // "axis:symbol,..." for scales that are not constants. Empty on older archives.
+        TypeName::String.named("output_symbols").default(""),
+        // Output lengths as integer expressions. Used when the scale is not a
+        // constant f32 (an upsample from `(H*p)/q` back to `H`). Eval then uses
+        // `out/in`, the same coordinate scale as an ONNX sizes-driven Resize.
+        TypeName::Integer.array().named("sizes").default(tract_nnef::ast::Literal::Array(vec![])),
     ]
 }
 
@@ -552,24 +575,40 @@ fn dump(ast: &mut IntoAst, node: &TypedNode, op: &Resize) -> TractResult<Option<
     let input_shape = ast.model.outlet_fact(node.inputs[0])?.shape.to_tvec();
     let axes = op.resized_axes(input_shape.len())?;
     let passthrough = op.optional_scales_input.filter(|&ix| {
-        axes.len() == input_shape.len()
-            && ast
-                .model
-                .outlet_fact(node.inputs[ix])
-                .map(|f| f.shape.volume() == axes.len().to_dim())
-                .unwrap_or(false)
+        !op.runtime_dims.is_empty()
+            || (axes.len() == input_shape.len()
+                && ast
+                    .model
+                    .outlet_fact(node.inputs[ix])
+                    .map(|f| f.shape.volume() == axes.len().to_dim())
+                    .unwrap_or(false))
     });
+    let output_dims: TVec<TDim> = node.outputs[0].fact.shape.iter().cloned().collect();
+    let mut size_arg = None;
     let scales = if let Some(ix) = passthrough {
         ast.mapping[&node.inputs[ix]].clone()
     } else {
-        let output_shape = &node.outputs[0].fact.shape;
         let mut scales = vec![1.0f32; input_shape.len()];
-        for &axis in &axes {
-            let (i, o) = (input_shape[axis].to_usize()?, output_shape[axis].to_usize()?);
-            scales[axis] = o as f32 / i as f32;
+        let constant = axes.iter().all(|&axis| {
+            match f32_scale_between(&input_shape[axis], &output_dims[axis]) {
+                Ok(scale) => {
+                    scales[axis] = scale;
+                    true
+                }
+                Err(_) => false,
+            }
+        });
+        if constant {
+            let scales = tract_ndarray::arr1(&scales).into_arc_tensor();
+            ast.konst_variable(format!("{}.scales", node.name), &scales)?
+        } else {
+            // Keep the output lengths. A rounded f32 such as 5/4 is not the
+            // coordinate scale ONNX uses once integer division has truncated.
+            let sizes: Vec<TDim> = axes.iter().map(|&axis| output_dims[axis].clone()).collect();
+            size_arg = Some(tract_nnef::ser::tdims(&sizes));
+            let empty = Tensor::zero::<f32>(&[0])?;
+            ast.konst_variable(format!("{}.scales", node.name), &empty.into_arc_tensor())?
         }
-        let scales = tract_ndarray::arr1(&scales).into_arc_tensor();
-        ast.konst_variable(format!("{}.scales", node.name), &scales)?
     };
     let mut args = vec![
         ("coord_transformer", string(op.coord_transformer.as_str())),
@@ -580,6 +619,18 @@ fn dump(ast: &mut IntoAst, node: &TypedNode, op: &Resize) -> TractResult<Option<
         ("antialias", logical(op.antialias)),
         ("extrapolation_value", numeric(op.extrapolation_value())),
     ];
+    if let Some(sizes) = size_arg {
+        args.push(("sizes", sizes));
+    }
+    if !op.runtime_dims.is_empty() {
+        let text = op
+            .runtime_dims
+            .iter()
+            .map(|(axis, sym)| format!("{axis}:{sym}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        args.push(("output_symbols", string(text)));
+    }
     if op.coord_transformer == CoordTransform::TfCropAndResize {
         let ix = op.optional_roi_input.context("tf_crop_and_resize needs a roi input")?;
         let roi = ast.model.outlet_fact(node.inputs[ix])?;
@@ -604,9 +655,47 @@ fn full_rank_roi(axes: &[usize], rank: usize, roi: &Tensor) -> TractResult<Arc<T
     Ok(tract_ndarray::arr1(&full).into_arc_tensor())
 }
 
+/// Scale implied by two dims, without requiring them to be concrete.
+/// Equal dims are scale 1. `k * input` is the integer `k`. Concrete dims use `out / in`.
+fn f32_scale_between(input: &TDim, output: &TDim) -> TractResult<f32> {
+    if input == output {
+        return Ok(1.0);
+    }
+    if let (Ok(i), Ok(o)) = (input.to_i64(), output.to_i64()) {
+        ensure!(i != 0, "Resize scale from a zero length");
+        return Ok(o as f32 / i as f32);
+    }
+    if let TDim::MulInt(k, inner) = output
+        && inner.as_ref() == input
+        && *k > 0
+    {
+        return Ok(*k as f32);
+    }
+    bail!("Resize scale from {input:?} to {output:?} is not a constant")
+}
+
+fn parse_output_symbols(
+    builder: &mut ModelBuilder,
+    invocation: &ResolvedInvocation,
+) -> TractResult<Vec<(usize, Symbol)>> {
+    let spec =
+        invocation.get_named_arg_as::<String>(builder, "output_symbols")?.unwrap_or_default();
+    let mut dims = vec![];
+    if spec.is_empty() {
+        return Ok(dims);
+    }
+    for part in spec.split(',') {
+        let (axis, name) = part.split_once(':').context("Resize output_symbols is axis:name")?;
+        let axis: usize = axis.parse().map_err(|_| format_err!("bad resize axis {axis}"))?;
+        dims.push((axis, builder.model.symbols.sym(name)));
+    }
+    Ok(dims)
+}
+
 fn load(builder: &mut ModelBuilder, invocation: &ResolvedInvocation) -> TractResult<Value> {
     let input = invocation.named_arg_as(builder, "input")?;
     let scales = invocation.named_arg_as(builder, "scales")?;
+    let sizes = invocation.get_named_arg_as::<OutletId>(builder, "sizes")?;
     let roi = invocation.optional_named_arg_as::<OutletId>(builder, "roi")?;
     let coord_transformer: String = invocation.named_arg_as(builder, "coord_transformer")?;
     let interpolator: String = invocation.named_arg_as(builder, "interpolator")?;
@@ -616,6 +705,24 @@ fn load(builder: &mut ModelBuilder, invocation: &ResolvedInvocation) -> TractRes
     let antialias: bool = invocation.named_arg_as(builder, "antialias")?;
     let extrapolation_value: f32 = invocation.named_arg_as(builder, "extrapolation_value")?;
 
+    let mut wires = tvec!(input, scales);
+    let sizes_ix = if let Some(sizes) = sizes {
+        let len = builder.model.outlet_fact(sizes)?.shape.volume();
+        if len == 0.to_dim() {
+            None
+        } else {
+            wires.push(sizes);
+            Some(wires.len() - 1)
+        }
+    } else {
+        None
+    };
+    let roi_ix = if let Some(roi) = roi {
+        wires.push(roi);
+        Some(wires.len() - 1)
+    } else {
+        None
+    };
     let op = Resize {
         axes: None,
         coord_transformer: CoordTransform::parse(&coord_transformer)?,
@@ -626,12 +733,138 @@ fn load(builder: &mut ModelBuilder, invocation: &ResolvedInvocation) -> TractRes
         exclude_outside,
         extrapolation_value_bits: extrapolation_value.to_bits(),
         keep_aspect_ratio_policy: AspectRatio::Stretch,
-        optional_roi_input: roi.map(|_| 2),
+        optional_roi_input: roi_ix,
         optional_scales_input: Some(1),
-        optional_sizes_input: None,
+        optional_sizes_input: sizes_ix,
+        runtime_dims: parse_output_symbols(builder, invocation)?,
     };
-
-    let mut wires = tvec!(input, scales);
-    wires.extend(roi);
     builder.wire(op, &wires)
+}
+
+#[cfg(test)]
+mod runtime_scale {
+    use super::*;
+    use crate::WithOnnx;
+
+    fn runtime_resize(dims: Vec<(usize, Symbol)>) -> Resize {
+        Resize {
+            axes: None,
+            coord_transformer: CoordTransform::Plain(CoordTransformer::HalfPixel),
+            interpolator: Interpolator::Linear,
+            nearest: Nearest::Floor,
+            antialias: false,
+            cubic_coeff_a_bits: (-0.75f32).to_bits(),
+            exclude_outside: false,
+            extrapolation_value_bits: 0f32.to_bits(),
+            keep_aspect_ratio_policy: AspectRatio::Stretch,
+            optional_roi_input: None,
+            optional_scales_input: Some(1),
+            optional_sizes_input: None,
+            runtime_dims: dims,
+        }
+    }
+
+    /// A non-constant scale keeps the output length symbolic until eval, then
+    /// binds it to ONNX's f32 truncation. The same plan accepts a second scale.
+    #[test]
+    fn runtime_scale_binds_floor_of_f32_product() -> TractResult<()> {
+        let mut model = TypedModel::default();
+        let x = model.add_source("x", f32::fact([1usize, 1, 10, 8]))?;
+        let scales = model.add_source("scales", f32::fact([4usize]))?;
+        let h = model.symbols.new_with_prefix("rh");
+        let w = model.symbols.new_with_prefix("rw");
+        let y = model.wire_node(
+            "resize",
+            runtime_resize(vec![(2, h.clone()), (3, w.clone())]),
+            &[x, scales],
+        )?;
+        model.select_output_outlets(&y)?;
+        let fact = model.outlet_fact(y[0])?;
+        ensure!(fact.shape[2] == h.to_dim() && fact.shape[3] == w.to_dim(), "{fact:?}");
+
+        let runnable = model.clone().into_runnable()?;
+        for (scale, expect_h, expect_w) in [(0.4f32, 4usize, 3usize), (0.5, 5, 4), (1.0, 10, 8)] {
+            let input = Tensor::zero::<f32>(&[1, 1, 10, 8])?;
+            let scales = tensor1(&[1f32, 1.0, scale, scale]);
+            let out = runnable.run(tvec!(input.into(), scales.into()))?;
+            ensure!(
+                out[0].shape() == [1, 1, expect_h, expect_w],
+                "scale {scale}: got {:?}, expect [1, 1, {expect_h}, {expect_w}]",
+                out[0].shape()
+            );
+        }
+
+        let nnef = tract_nnef::nnef().with_onnx();
+        let mut buffer = vec![];
+        nnef.write_to_tar(&model, &mut buffer)?;
+        let reloaded = nnef.model_for_read(&mut &*buffer)?.into_runnable()?;
+        let input = Tensor::zero::<f32>(&[1, 1, 10, 8])?;
+        let scales = tensor1(&[1f32, 1.0, 0.4, 0.4]);
+        let out = reloaded.run(tvec!(input.into(), scales.into()))?;
+        ensure!(out[0].shape() == [1, 1, 4, 3], "reloaded {:?}", out[0].shape());
+        Ok(())
+    }
+
+    /// Upsample `(H*4)/5 -> H` is not a constant f32 scale. The archive keeps
+    /// the output sizes, and eval uses `out/in`, matching the original op.
+    #[test]
+    fn rational_upsample_roundtrip_is_bit_exact() -> TractResult<()> {
+        let mut model = TypedModel::default();
+        let h = model.symbols.sym("H");
+        let w = model.symbols.sym("W");
+        let x = model.add_source(
+            "x",
+            TypedFact::dt_shape(
+                f32::datum_type(),
+                tvec![1.to_dim(), 1.to_dim(), (h.to_dim() * 4) / 5, (w.to_dim() * 4) / 5],
+            ),
+        )?;
+        let scales = model.add_const("scales", Tensor::zero::<f32>(&[0])?)?;
+        let sizes =
+            model.add_const("sizes", tensor1(&[1.to_dim(), 1.to_dim(), h.to_dim(), w.to_dim()]))?;
+        let mut op = runtime_resize(vec![]);
+        op.optional_sizes_input = Some(2);
+        let y = model.wire_node("up", op, &[x, scales, sizes])?;
+        model.select_output_outlets(&y)?;
+
+        let nnef = tract_nnef::nnef().with_onnx();
+        let mut buffer = vec![];
+        nnef.write_to_tar(&model, &mut buffer)?;
+        let loaded = nnef.model_for_read(&mut &*buffer)?;
+        let reference = bind_hw(&model, 360, 640)?.into_runnable()?;
+        let found = bind_hw(&loaded, 360, 640)?.into_runnable()?;
+        let mut state = 0x12345678u32;
+        let mut values = vec![0f32; 288 * 512];
+        for v in &mut values {
+            state = state.wrapping_mul(1103515245).wrapping_add(12345);
+            *v = (state as f32 / u32::MAX as f32) - 0.5;
+        }
+        let input = Tensor::from_shape(&[1, 1, 288, 512], &values)?;
+        let a = reference.run(tvec!(input.clone().into()))?;
+        let b = found.run(tvec!(input.into()))?;
+        ensure!(a[0].shape() == [1, 1, 360, 640], "{:?}", a[0].shape());
+        let at = a[0].clone().into_tensor();
+        let bt = b[0].clone().into_tensor();
+        let af = at.to_plain_array_view::<f32>()?;
+        let bf = bt.to_plain_array_view::<f32>()?;
+        let mut max = 0f32;
+        for (u, v) in af.iter().zip(bf.iter()) {
+            max = max.max((u - v).abs());
+        }
+        ensure!(max == 0.0, "max abs {max}");
+        Ok(())
+    }
+
+    fn bind_hw(model: &TypedModel, h: i64, w: i64) -> TractResult<TypedModel> {
+        let mut subs = std::collections::HashMap::new();
+        for sym in model.symbols.all_symbols() {
+            let value = match sym.to_string().as_str() {
+                "H" => h,
+                "W" => w,
+                _ => continue,
+            };
+            subs.insert(sym, value.to_dim());
+        }
+        model.set_symbols(&subs)
+    }
 }

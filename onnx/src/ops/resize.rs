@@ -82,6 +82,7 @@ fn common(node: &NodeProto) -> TractResult<Resize> {
         optional_roi_input: None,
         optional_scales_input: None,
         optional_sizes_input: None,
+        runtime_dims: vec![],
     })
 }
 
@@ -147,8 +148,75 @@ impl Expansion for ResizeInference {
         model: &mut TypedModel,
         inputs: &[OutletId],
     ) -> TractResult<TVec<OutletId>> {
-        model.wire_node(name, self.0.clone(), inputs)
+        let mut op = self.0.clone();
+        if op.runtime_dims.is_empty()
+            && let Some(ix) = op.optional_scales_input
+            && model.outlet_fact(inputs[ix])?.konst.is_none()
+        {
+            op.runtime_dims = runtime_resize_dims(model, inputs[ix], inputs[0], &op)?;
+        }
+        model.wire_node(name, op, inputs)
     }
+}
+
+/// Axes of a non-constant scale tensor that are not the constant 1.
+///
+/// A concat of a constant prefix and a runtime ratio keeps the constant-1
+/// axes at the input length and mints a symbol for the rest.
+/// The symbol is bound at eval to `floor(n * scale)`.
+fn runtime_resize_dims(
+    model: &TypedModel,
+    scales: OutletId,
+    input: OutletId,
+    op: &Resize,
+) -> TractResult<Vec<(usize, Symbol)>> {
+    let rank = model.outlet_fact(input)?.rank();
+    let axes = op.resized_axes(rank)?;
+    let known = partial_scales(model, scales)?;
+    ensure!(
+        known.len() == axes.len(),
+        "Resize scales length {} does not match resized axes {}",
+        known.len(),
+        axes.len()
+    );
+    let mut dims = vec![];
+    for (&axis, slot) in axes.iter().zip(known) {
+        match slot {
+            Some(scale) if (scale - 1.0).abs() <= 1e-6 => {}
+            Some(scale) => bail!(
+                "Resize axis {axis} has constant scale {scale} beside a runtime scale. Fold the scale tensor, or leave every non-1 axis runtime."
+            ),
+            None => dims.push((axis, model.symbols.new_with_prefix("resize"))),
+        }
+    }
+    Ok(dims)
+}
+
+fn partial_scales(model: &TypedModel, outlet: OutletId) -> TractResult<Vec<Option<f32>>> {
+    let fact = model.outlet_fact(outlet)?;
+    if let Some(konst) = &fact.konst {
+        let values = konst.cast_to::<f32>()?;
+        let values = values.try_as_plain_ram()?.as_slice::<f32>()?;
+        return Ok(values.iter().copied().map(Some).collect());
+    }
+    let node = model.node(outlet.node);
+    if outlet.slot == 0
+        && let Some(concat) = node.op_as::<tract_hir::tract_core::ops::array::TypedConcat>()
+        && concat.axis == 0
+    {
+        let mut acc = vec![];
+        for input in &node.inputs {
+            acc.extend(partial_scales(model, *input)?);
+        }
+        return Ok(acc);
+    }
+    let len = fact
+        .shape
+        .as_concrete()
+        .filter(|s| s.len() == 1)
+        .map(|s| s[0])
+        .context("Resize runtime scales must be a vector of known length")?;
+    Ok(vec![None; len])
 }
 
 fn rules_with_scales<'r, 'p: 'r, 's: 'r>(
