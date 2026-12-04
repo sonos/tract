@@ -1,0 +1,14 @@
+version 1.0;
+
+extension tract_registry tract_core;
+extension tract_registry tract_transformers;
+
+# A bf16 model computing its rotary embedding in f32 against f32 tables: the rope runs between an
+# upcast of the bf16 activation and a downcast of its result.
+graph network( x, cos, sin ) -> ( output )
+{
+    x = tract_core_external(shape = [1, 6, 2, 16], datum_type = 'bf16');
+    cos = tract_core_external(shape = [1, 6, 1, 16], datum_type = 'f32');
+    sin = tract_core_external(shape = [1, 6, 1, 16], datum_type = 'f32');
+    output = tract_core_cast(tract_transformers_apply_rope(input = tract_core_cast(x, to = 'f32'), cos = cos, sin = sin), to = 'bf16');
+}

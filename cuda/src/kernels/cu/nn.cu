@@ -453,9 +453,9 @@ indices_to_idx_4(int x, int y, int z, int x_shape, int y_shape, int z_shape,
     return idx;
 }
 
-#define INSTANTIATE_APPLY_ROPE(name, T)                                        \
+#define INSTANTIATE_APPLY_ROPE(name, T, CosT, AccT)                                        \
     extern "C" __global__ void apply_rope_nd2_##name(                          \
-        const T *input, const T *cos, const T *sin, T *output,                 \
+        const T *input, const CosT *cos, const CosT *sin, T *output,                 \
         int32_t in_shape_0, int32_t in_shape_1, int32_t in_strides_0,          \
         int32_t in_strides_1, int32_t cos_sin_strides_0,                       \
         int32_t cos_sin_strides_1, int32_t out_strides_0,                      \
@@ -482,14 +482,16 @@ indices_to_idx_4(int x, int y, int z, int x_shape, int y_shape, int z_shape,
             indices_to_idx_2(rotated_idx_x, thread_idx_y, cos_sin_strides_1,   \
                              cos_sin_strides_0);                               \
                                                                                \
-        output[out_idx] =                                                      \
-            input[idx] * cos[cos_sin_idx] - input[rot_idx] * sin[cos_sin_idx]; \
-        output[out_rot_idx] = input[rot_idx] * cos[rot_cos_sin_idx] +          \
-                              input[idx] * sin[rot_cos_sin_idx];               \
+        const AccT x0 = (AccT)input[idx];                                      \
+        const AccT x1 = (AccT)input[rot_idx];                                  \
+        output[out_idx] = (T)(x0 * (AccT)cos[cos_sin_idx] -                    \
+                              x1 * (AccT)sin[cos_sin_idx]);                    \
+        output[out_rot_idx] = (T)(x1 * (AccT)cos[rot_cos_sin_idx] +            \
+                                  x0 * (AccT)sin[rot_cos_sin_idx]);            \
     }                                                                          \
                                                                                \
     extern "C" __global__ void apply_rope_nd3_##name(                          \
-        const T *input, const T *cos, const T *sin, T *output,                 \
+        const T *input, const CosT *cos, const CosT *sin, T *output,                 \
         int32_t in_shape_0, int32_t in_shape_1, int32_t in_shape_2,            \
         int32_t in_strides_0, int32_t in_strides_1, int32_t in_strides_2,      \
         int32_t cos_sin_strides_0, int32_t cos_sin_strides_1,                  \
@@ -523,14 +525,16 @@ indices_to_idx_4(int x, int y, int z, int x_shape, int y_shape, int z_shape,
             rotated_idx_x, thread_idx_y, thread_idx_z, cos_sin_strides_2,      \
             cos_sin_strides_1, cos_sin_strides_0);                             \
                                                                                \
-        output[out_idx] =                                                      \
-            input[idx] * cos[cos_sin_idx] - input[rot_idx] * sin[cos_sin_idx]; \
-        output[out_rot_idx] = input[rot_idx] * cos[rot_cos_sin_idx] +          \
-                              input[idx] * sin[rot_cos_sin_idx];               \
+        const AccT x0 = (AccT)input[idx];                                      \
+        const AccT x1 = (AccT)input[rot_idx];                                  \
+        output[out_idx] = (T)(x0 * (AccT)cos[cos_sin_idx] -                    \
+                              x1 * (AccT)sin[cos_sin_idx]);                    \
+        output[out_rot_idx] = (T)(x1 * (AccT)cos[rot_cos_sin_idx] +            \
+                                  x0 * (AccT)sin[rot_cos_sin_idx]);            \
     }                                                                          \
                                                                                \
     extern "C" __global__ void apply_rope_nd4_##name(                          \
-        const T *input, const T *cos, const T *sin, T *output,                 \
+        const T *input, const CosT *cos, const CosT *sin, T *output,                 \
         int32_t in_shape_0, int32_t in_shape_1, int32_t in_shape_2,            \
         int32_t in_shape_3, int32_t in_strides_0, int32_t in_strides_1,        \
         int32_t in_strides_2, int32_t in_strides_3, int32_t cos_sin_strides_0, \
@@ -572,10 +576,12 @@ indices_to_idx_4(int x, int y, int z, int x_shape, int y_shape, int z_shape,
             in_shape_1, in_shape_0, cos_sin_strides_3, cos_sin_strides_2,      \
             cos_sin_strides_1, cos_sin_strides_0);                             \
                                                                                \
-        output[out_idx] =                                                      \
-            input[idx] * cos[cos_sin_idx] - input[rot_idx] * sin[cos_sin_idx]; \
-        output[out_rot_idx] = input[rot_idx] * cos[rot_cos_sin_idx] +          \
-                              input[idx] * sin[rot_cos_sin_idx];               \
+        const AccT x0 = (AccT)input[idx];                                      \
+        const AccT x1 = (AccT)input[rot_idx];                                  \
+        output[out_idx] = (T)(x0 * (AccT)cos[cos_sin_idx] -                    \
+                              x1 * (AccT)sin[cos_sin_idx]);                    \
+        output[out_rot_idx] = (T)(x1 * (AccT)cos[rot_cos_sin_idx] +            \
+                                  x0 * (AccT)sin[rot_cos_sin_idx]);            \
     }
 
 // A running exp-sum taken from its max `from` to `to`. A sum that has only
@@ -1172,9 +1178,12 @@ INSTANTIATE_LAYER_NORM(f32, float)
 INSTANTIATE_LAYER_NORM(f16, __half)
 INSTANTIATE_LAYER_NORM(bf16, __nv_bfloat16)
 
-INSTANTIATE_APPLY_ROPE(f32, float)
-INSTANTIATE_APPLY_ROPE(f16, __half)
-INSTANTIATE_APPLY_ROPE(bf16, __nv_bfloat16)
+INSTANTIATE_APPLY_ROPE(f32, float, float, float)
+INSTANTIATE_APPLY_ROPE(f16, __half, __half, __half)
+INSTANTIATE_APPLY_ROPE(bf16, __nv_bfloat16, __nv_bfloat16, __nv_bfloat16)
+// Half input and output with f32 cos/sin, computed in f32 and rounded once.
+INSTANTIATE_APPLY_ROPE(f16_f32, __half, float, float)
+INSTANTIATE_APPLY_ROPE(bf16_f32, __nv_bfloat16, float, float)
 
 INSTANTIATE_RMS_NORM_INOUT(f32, float, f32, float, small_, 32)
 INSTANTIATE_RMS_NORM_INOUT(f32, float, f32, float, , 1024)
