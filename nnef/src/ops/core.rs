@@ -24,6 +24,7 @@ mod lstm_cell;
 mod matmul;
 mod named_weight;
 mod one_hot;
+mod pool;
 mod pow_const;
 mod qconv;
 mod qmatmul;
@@ -78,6 +79,7 @@ pub fn register(registry: &mut Registry) {
     lstm_cell::register(registry);
     matmul::register(registry);
     one_hot::register(registry);
+    pool::register(registry);
     qconv::register(registry);
     qmatmul::register(registry);
     reduce::register(registry);
