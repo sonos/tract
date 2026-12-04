@@ -6,12 +6,13 @@ use crate::kernels::shaders::{EntryPoint, LayoutKind, ShaderDtype, pack_u32s, pr
 use crate::utils::{element_offset, get_wgpu_buffer};
 use crate::{register_wgpu_op, with_wgpu_queue};
 
-/// Whether the flash kernel takes this `Sdpa`: unmasked and not causal, f16 or
-/// f32 throughout, rank 3 or 4 Q, K and V with the same leading dims, and
-/// concrete head dims within [`FLASH_SDPA_MAX_HEAD_DIM`] for f32 or
-/// [`FLASH_SDPA_MAX_HEAD_DIM_F16`] for f16.
-pub fn flash_sdpa_supported(facts: &[&TypedFact], op: &Sdpa) -> bool {
-    if facts.len() != 3 || op.is_causal {
+/// Whether the flash kernel takes this `Sdpa`: no mask input, f16 or f32
+/// throughout, rank 3 or 4 Q, K and V with the same leading dims, and concrete
+/// head dims within [`FLASH_SDPA_MAX_HEAD_DIM`] for f32 or
+/// [`FLASH_SDPA_MAX_HEAD_DIM_F16`] for f16. Causal is allowed. A causal score
+/// is dropped when `key > query + (sk - sq)`; a mask input is not.
+pub fn flash_sdpa_supported(facts: &[&TypedFact], _op: &Sdpa) -> bool {
+    if facts.len() != 3 {
         return false;
     }
     let [qf, kf, vf] = [facts[0], facts[1], facts[2]];
@@ -53,6 +54,7 @@ fn bhsd_strides(t: &DeviceTensor) -> [u32; 4] {
 
 pub fn wgpu_flash_sdpa_dispatch(
     scale: f32,
+    causal: bool,
     q: &DeviceTensor,
     k: &DeviceTensor,
     v: &DeviceTensor,
@@ -86,7 +88,7 @@ pub fn wgpu_flash_sdpa_dispatch(
             sq as u32,
             sk as u32,
             scale.to_bits(),
-            0,
+            u32::from(causal),
         ];
         for t in [q, k, v, output] {
             vals.extend_from_slice(&bhsd_strides(t));
@@ -104,7 +106,7 @@ register_wgpu_op!(Sdpa, |source, node, op| {
         Some(s) => s.cast_to_scalar::<f32>()?,
         None => 1.0 / (d as f32).sqrt(),
     };
-    Ok(Some(Box::new(crate::ops::sdpa::WgpuFlashSdpa { scale })))
+    Ok(Some(Box::new(crate::ops::sdpa::WgpuFlashSdpa { scale, causal: op.is_causal })))
 });
 
 /// Query rows of a flash-attention workgroup.
@@ -172,7 +174,9 @@ fn flash_sdpa_loader(t: &str, src: &str, len: usize) -> String {
 /// and [`FLASH_SDPA_MAX_HEAD_DIM_F16`] for f16. Q, K, V and the output are read
 /// through
 /// (batch, head, position, channel) strides. Workgroup `x` tiles the queries,
-/// `y` is the head and `z` the batch.
+/// `y` is the head and `z` the batch. `params.causal != 0` drops a score when
+/// `key > query + (sk - sq)`, the CPU causal predicate; otherwise every key
+/// before `sk` is kept.
 pub fn flash_sdpa_module(dt: ShaderDtype, d: usize, dv: usize) -> String {
     let t = dt.wgsl();
     let suf = dt.suffix();
@@ -199,7 +203,7 @@ struct Params {{
     sq: u32,
     sk: u32,
     scale: f32,
-    _p: u32,
+    causal: u32,
     q_s: vec4<u32>,
     k_s: vec4<u32>,
     v_s: vec4<u32>,
@@ -289,9 +293,16 @@ fn flash_sdpa_{suf}(@builtin(local_invocation_index) lid: u32, @builtin(workgrou
     if kgroups < 16 {
         s += "        }\n";
     }
+    s += "        let kidx = vec4<u32>(kb + tx * 4u) + vec4<u32>(0u, 1u, 2u, 3u);\n";
+    s += "        let in_sk = kidx < vec4<u32>(params.sk);\n";
+    s += "        let causal_on = params.causal != 0u;\n";
+    s += "        let causal_enabled = vec4<bool>(causal_on, causal_on, causal_on, causal_on);\n";
     for r in 0..4 {
+        s += &format!(
+            "        let lim{r} = i32(row0 + ty * 4u + {r}u) + i32(params.sk) - i32(params.sq);\n        let causal_ok{r} = vec4<i32>(kidx) <= vec4<i32>(lim{r});\n        let keep{r} = in_sk & (!causal_enabled | causal_ok{r});\n"
+        );
         let score = format!(
-            "select(vec4<f32>(-3.0e38), vec4<f32>(s{r}_0, s{r}_1, s{r}_2, s{r}_3) * params.scale, vec4<u32>(kb + tx * 4u) + vec4<u32>(0u, 1u, 2u, 3u) < vec4<u32>(params.sk))"
+            "select(vec4<f32>(-3.0e38), vec4<f32>(s{r}_0, s{r}_1, s{r}_2, s{r}_3) * params.scale, keep{r})"
         );
         if kgroups < 16 {
             s += &format!(
@@ -446,25 +457,31 @@ mod tests {
 
     /// Attention shapes: queries and keys off the tile sizes, rank 3 and 4, a value
     /// head dim unlike the query's, the largest f32 head dim the flash kernel takes,
-    /// f16 including head dims of 64 and 128, and an explicit scale; f32 head dims
-    /// of 64 and 128 fall back to primitives, still all on the device.
+    /// f16 including head dims of 64 and 128, and an explicit scale; causal
+    /// attention with `sk > sq`, for f32 and for f16 head dims of 64 and 128; f32
+    /// head dims of 64 and 128 fall back to primitives, still all on the device.
     #[test]
     fn flash_sdpa_matches_cpu() -> TractResult<()> {
         use tract_transformers::ops::sdpa::Sdpa;
         #[rustfmt::skip]
-        let cases: [(&[usize], usize, usize, usize, usize, bool, Option<f32>, bool); 9] = [
-            // prefix, sq, sk, d, dv, f16, scale, flash
-            (&[2, 3], 70, 77, 40, 40, false, None, true),
-            (&[2], 33, 128, 16, 24, false, Some(0.3), true),
-            (&[1, 2], 64, 64, 48, 48, false, None, true),
-            (&[2, 3], 70, 77, 40, 40, true, None, true),
-            (&[1, 2], 40, 200, 8, 8, true, None, true),
-            (&[1, 2], 40, 50, 64, 64, true, None, true),
-            (&[1, 2], 40, 50, 128, 128, true, None, true),
-            (&[1, 2], 40, 50, 64, 64, false, None, false),
-            (&[1, 2], 40, 50, 128, 128, false, None, false),
+        let cases: [(&[usize], usize, usize, usize, usize, bool, Option<f32>, bool, bool); 12] = [
+            // prefix, sq, sk, d, dv, f16, scale, causal, flash
+            (&[2, 3], 70, 77, 40, 40, false, None, false, true),
+            (&[2], 33, 128, 16, 24, false, Some(0.3), false, true),
+            (&[1, 2], 64, 64, 48, 48, false, None, false, true),
+            (&[2, 3], 70, 77, 40, 40, true, None, false, true),
+            (&[1, 2], 40, 200, 8, 8, true, None, false, true),
+            (&[1, 2], 40, 50, 64, 64, true, None, false, true),
+            (&[1, 2], 40, 50, 128, 128, true, None, false, true),
+            (&[1, 2], 40, 50, 64, 64, false, None, false, false),
+            (&[1, 2], 40, 50, 128, 128, false, None, false, false),
+            (&[1, 4], 48, 80, 32, 32, false, None, true, true),
+            (&[1, 4], 48, 80, 64, 64, true, None, true, true),
+            (&[1, 4], 48, 80, 128, 128, true, None, true, true),
         ];
-        for (i, (prefix, sq, sk, d, dv, f16_, scale, flash)) in cases.into_iter().enumerate() {
+        for (i, (prefix, sq, sk, d, dv, f16_, scale, causal, flash)) in
+            cases.into_iter().enumerate()
+        {
             let dt = if f16_ { f16::datum_type() } else { f32::datum_type() };
             let shape =
                 |s: usize, c: usize| prefix.iter().copied().chain([s, c]).collect::<Vec<_>>();
@@ -485,7 +502,7 @@ mod tests {
                 scale: scale.map(tensor0),
                 datum_type: dt,
                 acc_datum_type: f32::datum_type(),
-                is_causal: false,
+                is_causal: causal,
             };
             let y = model.wire_node("sdpa", op, &wires)?[0];
             model.select_output_outlets(&[y])?;
@@ -510,5 +527,72 @@ mod tests {
         op: &tract_transformers::ops::sdpa::Sdpa,
     ) -> TractResult<Option<TypedModelPatch>> {
         op.patch_sdpa(model, node)
+    }
+
+    /// Causal flash against the exploded causal graph on one shape: f16, rank 4,
+    /// batch 1, 8 heads, 512 queries, 512 keys, head dim 48.
+    #[test]
+    #[ignore]
+    fn bench_causal_flash_sdpa_vs_unfused() -> TractResult<()> {
+        use tract_transformers::ops::sdpa::Sdpa;
+        let dt = f16::datum_type();
+        let (b, h, s, d) = (1usize, 8, 512, 48);
+        let shape = [b, h, s, d];
+        let values = |seed| -> TractResult<Tensor> {
+            let centred: Vec<f32> =
+                fill(seed, shape.iter().product()).iter().map(|x| x + 1.5).collect();
+            Ok(Tensor::from_shape(&shape, &centred)?.cast_to_dt(dt)?.into_owned())
+        };
+        let inputs = [values(1)?, values(2)?, values(3)?];
+        let build = |explode: bool| -> TractResult<TypedModel> {
+            let mut model = TypedModel::default();
+            let wires = ["q", "k", "v"]
+                .iter()
+                .map(|name| model.add_source(*name, dt.fact(shape)))
+                .collect::<TractResult<Vec<_>>>()?;
+            let op = Sdpa {
+                scale: None,
+                datum_type: dt,
+                acc_datum_type: f32::datum_type(),
+                is_causal: true,
+            };
+            let y = model.wire_node("sdpa", op.clone(), &wires)?[0];
+            model.select_output_outlets(&[y])?;
+            if explode {
+                let patch = {
+                    let node = model.node_by_name("sdpa")?;
+                    op.patch_sdpa(&model, node)?.context("causal sdpa did not explode")?
+                };
+                patch.apply(&mut model)?;
+            }
+            let translated = transformed(model.clone())?;
+            let flashed =
+                translated.nodes().iter().any(|n| n.op_is::<crate::ops::sdpa::WgpuFlashSdpa>());
+            ensure!(flashed != explode, "explode={explode} flash={flashed}");
+            Ok(model)
+        };
+        let rt = tract_core::runtime::runtime_for_name("wgpu")?.context("no wgpu runtime")?;
+        let flash = rt.prepare(build(false)?)?;
+        let unfused = rt.prepare(build(true)?)?;
+        let tv = || inputs.iter().map(|t| t.clone().into_tvalue()).collect::<TVec<_>>();
+        let time = |plan: &dyn Runnable| -> TractResult<f64> {
+            for _ in 0..2 {
+                plan.run(tv())?;
+            }
+            let start = std::time::Instant::now();
+            let n = 5u32;
+            for _ in 0..n {
+                plan.run(tv())?;
+            }
+            Ok(start.elapsed().as_secs_f64() / f64::from(n))
+        };
+        let flash_s = time(flash.as_ref())?;
+        let unfused_s = time(unfused.as_ref())?;
+        println!(
+            "causal flash vs unfused, f16, B={b} H={h} Sq={s} Sk={s} D={d}: flash {flash_ms:.3} ms, unfused {unfused_ms:.3} ms",
+            flash_ms = flash_s * 1e3,
+            unfused_ms = unfused_s * 1e3,
+        );
+        Ok(())
     }
 }
