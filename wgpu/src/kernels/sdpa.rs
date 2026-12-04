@@ -8,7 +8,8 @@ use crate::{register_wgpu_op, with_wgpu_queue};
 
 /// Whether the flash kernel takes this `Sdpa`: unmasked and not causal, f16 or
 /// f32 throughout, rank 3 or 4 Q, K and V with the same leading dims, and
-/// concrete head dims within [`FLASH_SDPA_MAX_HEAD_DIM`].
+/// concrete head dims within [`FLASH_SDPA_MAX_HEAD_DIM`] for f32 or
+/// [`FLASH_SDPA_MAX_HEAD_DIM_F16`] for f16.
 pub fn flash_sdpa_supported(facts: &[&TypedFact], op: &Sdpa) -> bool {
     if facts.len() != 3 || op.is_causal {
         return false;
@@ -29,7 +30,12 @@ pub fn flash_sdpa_supported(facts: &[&TypedFact], op: &Sdpa) -> bool {
     let dim = |f: &TypedFact| f.shape[rank - 1].to_usize().ok();
     match (dim(qf), dim(kf), dim(vf)) {
         (Some(d), Some(dk), Some(dv)) => {
-            d == dk && d <= FLASH_SDPA_MAX_HEAD_DIM && dv <= FLASH_SDPA_MAX_HEAD_DIM
+            let max = if qf.datum_type == DatumType::F16 {
+                FLASH_SDPA_MAX_HEAD_DIM_F16
+            } else {
+                FLASH_SDPA_MAX_HEAD_DIM
+            };
+            d == dk && d <= max && dv <= max
         }
         _ => false,
     }
@@ -105,9 +111,27 @@ register_wgpu_op!(Sdpa, |source, node, op| {
 pub const FLASH_SDPA_ROWS: usize = 32;
 /// Keys a flash-attention workgroup stages per step.
 pub const FLASH_SDPA_KEYS: usize = 64;
-/// Largest head dim, for queries, keys and values alike, the flash-attention
-/// kernel takes: its tiles then fit WebGPU's default 16 KiB of workgroup memory.
+/// Largest f32 head dim, for queries, keys and values alike, the flash-attention
+/// kernel takes. An f32 head of 64 does not fit the default 16 KiB workgroup
+/// storage with these tiles.
 pub const FLASH_SDPA_MAX_HEAD_DIM: usize = 48;
+/// Largest f16 head dim the flash kernel takes. Heads wider than
+/// [`FLASH_SDPA_MAX_HEAD_DIM`] stage [`FLASH_SDPA_KEYS_F16_WIDE`] keys so the
+/// tiles fit in 16 KiB of workgroup storage.
+pub const FLASH_SDPA_MAX_HEAD_DIM_F16: usize = 64;
+/// Keys staged per step for an f16 head wider than [`FLASH_SDPA_MAX_HEAD_DIM`].
+const FLASH_SDPA_KEYS_F16_WIDE: usize = 32;
+
+/// Key tile of one flash workgroup. f16 heads wider than
+/// [`FLASH_SDPA_MAX_HEAD_DIM`] use [`FLASH_SDPA_KEYS_F16_WIDE`]; every other
+/// accepted shape uses [`FLASH_SDPA_KEYS`].
+fn flash_sdpa_keys(dt: ShaderDtype, d: usize, dv: usize) -> usize {
+    if dt == ShaderDtype::F16 && (d > FLASH_SDPA_MAX_HEAD_DIM || dv > FLASH_SDPA_MAX_HEAD_DIM) {
+        FLASH_SDPA_KEYS_F16_WIDE
+    } else {
+        FLASH_SDPA_KEYS
+    }
+}
 
 /// Reads four consecutive channels of one position of `src` from `base`, zero
 /// past `len`, with every lane named rather than indexed.
@@ -123,20 +147,22 @@ fn flash_sdpa_loader(t: &str, src: &str, len: usize) -> String {
 
 /// Unmasked attention, softmax(scale Q Kᵀ) V, without the score matrix: one
 /// workgroup per [`FLASH_SDPA_ROWS`] queries of one (batch, head) walks the
-/// keys [`FLASH_SDPA_KEYS`] at a time, keeping a running maximum and sum per
+/// keys [`flash_sdpa_keys`] at a time, keeping a running maximum and sum per
 /// query and rescaling its output accumulators as the maximum grows. Each of the
 /// 128 threads holds a four-by-four block of the scores and four rows by four
 /// value columns of the output, all in f32; the query tile, the key or value
 /// block and the probabilities are staged in workgroup memory in the tensor
 /// type. `d` and `dv` are the query/key and value head dims, at most
-/// [`FLASH_SDPA_MAX_HEAD_DIM`]. Q, K, V and the output are read through
+/// [`FLASH_SDPA_MAX_HEAD_DIM`] for f32 and [`FLASH_SDPA_MAX_HEAD_DIM_F16`] for
+/// f16. Q, K, V and the output are read through
 /// (batch, head, position, channel) strides. Workgroup `x` tiles the queries,
 /// `y` is the head and `z` the batch.
 pub fn flash_sdpa_module(dt: ShaderDtype, d: usize, dv: usize) -> String {
     let t = dt.wgsl();
     let suf = dt.suffix();
     let rows = FLASH_SDPA_ROWS;
-    let keys = FLASH_SDPA_KEYS;
+    let keys = flash_sdpa_keys(dt, d, dv);
+    let kgroups = keys / 4;
     let d4 = d.div_ceil(4);
     let dv4 = dv.div_ceil(4);
     let kv_len = keys * d4.max(dv4);
@@ -221,6 +247,9 @@ fn flash_sdpa_{suf}(@builtin(local_invocation_index) lid: u32, @builtin(workgrou
             s += &format!("        var s{r}_{c} = 0.0;\n");
         }
     }
+    if kgroups < 16 {
+        s += &format!("        if (tx < {kgroups}u) {{\n");
+    }
     s += &format!("        for (var e = 0u; e < {d4}u; e++) {{\n");
     for r in 0..4 {
         s += &format!("            let a{r} = vec4<f32>(q_tile[(ty * 4u + {r}u) * {d4}u + e]);\n");
@@ -234,10 +263,20 @@ fn flash_sdpa_{suf}(@builtin(local_invocation_index) lid: u32, @builtin(workgrou
         }
     }
     s += "        }\n";
+    if kgroups < 16 {
+        s += "        }\n";
+    }
     for r in 0..4 {
-        s += &format!(
-            "        let sr{r} = select(vec4<f32>(-3.0e38), vec4<f32>(s{r}_0, s{r}_1, s{r}_2, s{r}_3) * params.scale, vec4<u32>(kb + tx * 4u) + vec4<u32>(0u, 1u, 2u, 3u) < vec4<u32>(params.sk));\n"
+        let score = format!(
+            "select(vec4<f32>(-3.0e38), vec4<f32>(s{r}_0, s{r}_1, s{r}_2, s{r}_3) * params.scale, vec4<u32>(kb + tx * 4u) + vec4<u32>(0u, 1u, 2u, 3u) < vec4<u32>(params.sk))"
         );
+        if kgroups < 16 {
+            s += &format!(
+                "        let raw{r} = {score};\n        let sr{r} = select(vec4<f32>(-3.0e38), raw{r}, vec4<bool>(tx < {kgroups}u));\n"
+            );
+        } else {
+            s += &format!("        let sr{r} = {score};\n");
+        }
         s += &format!(
             "        red[(ty * 4u + {r}u) * 16u + tx] = max(max(sr{r}.x, sr{r}.y), max(sr{r}.z, sr{r}.w));\n"
         );
@@ -259,13 +298,13 @@ fn flash_sdpa_{suf}(@builtin(local_invocation_index) lid: u32, @builtin(workgrou
         s += &format!(
             r#"        {{
             var mx = m[{r}];
-            for (var j = 0u; j < 16u; j++) {{ mx = max(mx, red[(ty * 4u + {r}u) * 16u + j]); }}
+            for (var j = 0u; j < {kgroups}u; j++) {{ mx = max(mx, red[(ty * 4u + {r}u) * 16u + j]); }}
             let alpha = exp(m[{r}] - mx);
             m[{r}] = mx;
             let p = exp(sr{r} - vec4<f32>(mx));
             l[{r}] = l[{r}] * alpha + p.x + p.y + p.z + p.w;
             o[{r}] *= alpha;
-            p_tile[(ty * 4u + {r}u) * 16u + tx] = vec4<{t}>(p);
+            if (tx < {kgroups}u) {{ p_tile[(ty * 4u + {r}u) * {kgroups}u + tx] = vec4<{t}>(p); }}
         }}
 "#
         );
@@ -287,11 +326,11 @@ fn flash_sdpa_{suf}(@builtin(local_invocation_index) lid: u32, @builtin(workgrou
     s += &format!(
         r#"        workgroupBarrier();
         if (tx < {dv4}u) {{
-            for (var j4 = 0u; j4 < 16u; j4++) {{
-                let p0 = vec4<f32>(p_tile[(ty * 4u) * 16u + j4]);
-                let p1 = vec4<f32>(p_tile[(ty * 4u + 1u) * 16u + j4]);
-                let p2 = vec4<f32>(p_tile[(ty * 4u + 2u) * 16u + j4]);
-                let p3 = vec4<f32>(p_tile[(ty * 4u + 3u) * 16u + j4]);
+            for (var j4 = 0u; j4 < {kgroups}u; j4++) {{
+                let p0 = vec4<f32>(p_tile[(ty * 4u) * {kgroups}u + j4]);
+                let p1 = vec4<f32>(p_tile[(ty * 4u + 1u) * {kgroups}u + j4]);
+                let p2 = vec4<f32>(p_tile[(ty * 4u + 2u) * {kgroups}u + j4]);
+                let p3 = vec4<f32>(p_tile[(ty * 4u + 3u) * {kgroups}u + j4]);
 {pv}
             }}
         }}
@@ -307,7 +346,7 @@ fn flash_sdpa_{suf}(@builtin(local_invocation_index) lid: u32, @builtin(workgrou
             let row = row0 + ty * 4u + r;
             if (row >= params.sq) {{ continue; }}
             var sum = 0.0;
-            for (var j = 0u; j < 16u; j++) {{ sum += red[(ty * 4u + r) * 16u + j]; }}
+            for (var j = 0u; j < {kgroups}u; j++) {{ sum += red[(ty * 4u + r) * 16u + j]; }}
             let val = o[r] / sum;
             for (var j = 0u; j < 4u; j++) {{
                 let c = tx * 4u + j;
@@ -330,20 +369,21 @@ mod tests {
     use crate::test_utils::{fill, transformed};
 
     /// Attention shapes: queries and keys off the tile sizes, rank 3 and 4, a value
-    /// head dim unlike the query's, the largest head dim the flash kernel takes, f16
-    /// and an explicit scale; a head dim past it falls back to primitives, still all
-    /// on the device.
+    /// head dim unlike the query's, the largest f32 head dim the flash kernel takes,
+    /// f16 including a head dim of 64, and an explicit scale; an f32 head dim of 64
+    /// falls back to primitives, still all on the device.
     #[test]
     fn flash_sdpa_matches_cpu() -> TractResult<()> {
         use tract_transformers::ops::sdpa::Sdpa;
         #[rustfmt::skip]
-        let cases: [(&[usize], usize, usize, usize, usize, bool, Option<f32>, bool); 6] = [
+        let cases: [(&[usize], usize, usize, usize, usize, bool, Option<f32>, bool); 7] = [
             // prefix, sq, sk, d, dv, f16, scale, flash
             (&[2, 3], 70, 77, 40, 40, false, None, true),
             (&[2], 33, 128, 16, 24, false, Some(0.3), true),
             (&[1, 2], 64, 64, 48, 48, false, None, true),
             (&[2, 3], 70, 77, 40, 40, true, None, true),
             (&[1, 2], 40, 200, 8, 8, true, None, true),
+            (&[1, 2], 40, 50, 64, 64, true, None, true),
             (&[1, 2], 40, 50, 64, 64, false, None, false),
         ];
         for (i, (prefix, sq, sk, d, dv, f16_, scale, flash)) in cases.into_iter().enumerate() {
@@ -383,5 +423,15 @@ mod tests {
             g.close_enough(&c, Approximation::Approximate).with_context(|| format!("case {i}"))?;
         }
         Ok(())
+    }
+
+    fn explode_sdpa(
+        _ctx: &(),
+        model: &TypedModel,
+        node: &TypedNode,
+        _name: &str,
+        op: &tract_transformers::ops::sdpa::Sdpa,
+    ) -> TractResult<Option<TypedModelPatch>> {
+        op.patch_sdpa(model, node)
     }
 }
