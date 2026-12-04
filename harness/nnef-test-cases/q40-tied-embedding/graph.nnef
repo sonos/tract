@@ -1,0 +1,11 @@
+version 1.0;
+
+extension tract_registry tract_core;
+
+graph tied_embedding(ids) -> (emb, logits)
+{
+    ids = tract_core_external(shape = [3], datum_type = 'i64');
+    w = variable(label = 'w_q4_0', shape = [16, 96]);
+    emb = tract_core_gather(w, ids, axis = 0, datum_type = 'f32');
+    logits = linear(emb, w, 0.0);
+}

@@ -6,6 +6,7 @@ use cudarc::driver::{CudaStream, LaunchConfig, PushKernelArg};
 use std::fmt;
 use tract_core::internal::*;
 use tract_gpu::tensor::DeviceTensor;
+use tract_gpu::weight_format::GpuWeightFormat;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Gather;
@@ -101,6 +102,46 @@ impl Gather {
     }
 }
 
+/// Gathers rows of the Q4_0 matrix `data`, `rows` rows of `row_blocks` blocks
+/// each, into `output` dequantized: output row `n` is the first `k` values of
+/// row `indices[n]`.
+pub fn dispatch_gather_q40(
+    stream: &TractCudaStream,
+    data: &DeviceTensor,
+    rows: usize,
+    row_blocks: usize,
+    k: usize,
+    indices: &DeviceTensor,
+    output: &DeviceTensor,
+) -> TractResult<()> {
+    ensure!(indices.datum_type() == i64::datum_type());
+    ensure!(k <= row_blocks * 32);
+    let n_indices = indices.len();
+    ensure!(output.len() == n_indices * k);
+    if n_indices == 0 {
+        return Ok(());
+    }
+    let d_view = get_cuda_view(data);
+    let i_view = get_cuda_view(indices);
+    let o_view = get_cuda_view(output);
+    let kernel = format!("gather_q40_{}", DeviceTensor::tname(output.datum_type())?);
+    let func = cuda_context().load_pipeline(LibraryName::Array, kernel)?;
+    let mut launch_args = TractLaunchArgs::new(stream, &func);
+    launch_args.push_view(&d_view);
+    launch_args.push_view(&i_view);
+    launch_args.push_view(&o_view);
+    launch_args.push::<i32>(rows as i32);
+    launch_args.push::<i32>(row_blocks as i32);
+    launch_args.push::<i32>(k as i32);
+    let block_x = k.clamp(32, MAX_THREADS);
+    let cfg = LaunchConfig {
+        grid_dim: (n_indices as _, k.div_ceil(block_x) as _, 1),
+        block_dim: (block_x as _, 1, 1),
+        shared_mem_bytes: 0,
+    };
+    launch_args.launch(cfg)
+}
+
 pub fn cuda_gather_dispatch(
     data: &DeviceTensor,
     indices: &DeviceTensor,
@@ -112,6 +153,15 @@ pub fn cuda_gather_dispatch(
 
 crate::register_cuda_op!(tract_core::ops::array::Gather, |source, node, op| {
     let facts = source.node_input_facts(node.id)?;
+    if let Some(bqf) = crate::utils::as_ggml_q_fact(facts[0])
+        && GpuWeightFormat::of_block_quant(&*bqf.format) == Some(GpuWeightFormat::Q40)
+    {
+        rule_if!(op.axis == 0 && bqf.shape().len() == 2);
+        rule_if!(facts[1].datum_type == i64::datum_type());
+        rule_if_some!(output_dt = op.output_type);
+        rule_if!(matches!(output_dt, DatumType::F32 | DatumType::F16 | DatumType::BF16));
+        return Ok(Some(Box::new(crate::ops::CudaGatherQ40 { k: bqf.shape()[1], output_dt })));
+    }
     // Plain-tensor path only.  The CPU op also handles block-quant and packed
     // matrix storage; those decompose into a dequantization step that the GPU
     // path doesn't (yet) cover.

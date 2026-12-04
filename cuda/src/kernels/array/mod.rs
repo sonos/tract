@@ -18,6 +18,7 @@ pub use diag_gather::cuda_diag_gather_dispatch;
 pub use dispatch::cuda_copy_nd_dispatch;
 pub use gather::Gather;
 pub use gather::cuda_gather_dispatch;
+pub use gather::dispatch_gather_q40;
 pub use gather_nd::cuda_gather_nd_dispatch;
 pub use resize::cuda_resize;
 pub use rotate_half::RotateHalf;
