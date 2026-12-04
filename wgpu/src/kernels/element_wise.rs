@@ -4,18 +4,42 @@ use tract_gpu::tensor::DeviceTensor;
 
 use crate::kernels::shaders::{
     EntryPoint, GRID_LIMIT, LayoutKind, ModuleKey, ModuleKind, PipelineKey, ShaderDtype, WORKGROUP,
-    keys_for, op_in_set, pack_u32s, preamble, unary_ops_wgsl,
+    Width, dtypes, op_in_set, pack_u32s, preamble, unary_ops_vec4_wgsl, unary_ops_wgsl,
 };
 use crate::utils::{element_offset, get_wgpu_buffer};
 use crate::{register_wgpu_op, with_wgpu_queue};
 
 pub fn all_pipeline_keys(shader_f16: bool) -> Vec<PipelineKey> {
-    keys_for(ModuleKind::ElementWise, ELEMENT_WISE_OPS, shader_f16)
+    let mut keys = Vec::new();
+    for dt in dtypes(shader_f16) {
+        for name in ELEMENT_WISE_OPS {
+            for width in [Width::Scalar, Width::Vec4] {
+                keys.push(PipelineKey {
+                    module: ModuleKey { kind: ModuleKind::ElementWise, dtype: *dt },
+                    entry: EntryPoint::wide(name, width, *dt),
+                });
+            }
+        }
+    }
+    keys
 }
 
 pub fn is_supported(mini_op: &dyn ElementWiseMiniOp, dt: DatumType) -> bool {
     let name = mini_op.name().to_lowercase();
     ELEMENT_WISE_OPS.contains(&name.as_str()) && matches!(dt, DatumType::F32 | DatumType::F16)
+}
+
+/// Contiguous layouts with a length multiple of four take four values a thread.
+fn width_for(input: &DeviceTensor, output: &DeviceTensor) -> Width {
+    let natural = Tensor::natural_strides(output.shape());
+    if output.len().is_multiple_of(4)
+        && input.strides() == &natural[..]
+        && output.strides() == &natural[..]
+    {
+        Width::Vec4
+    } else {
+        Width::Scalar
+    }
 }
 
 pub fn wgpu_element_wise_dispatch(
@@ -31,9 +55,10 @@ pub fn wgpu_element_wise_dispatch(
         let name = op_in_set(ELEMENT_WISE_OPS, &mini_op.name()).with_context(|| {
             format!("tract-wgpu has no element-wise kernel for {}", mini_op.name())
         })?;
+        let width = width_for(input, output);
         let key = PipelineKey {
             module: ModuleKey { kind: ModuleKind::ElementWise, dtype: dt },
-            entry: EntryPoint::typed(name, dt),
+            entry: EntryPoint::wide(name, width, dt),
         };
         let pipeline = q.context().pipeline(key)?;
         let in_buf = get_wgpu_buffer(input);
@@ -46,7 +71,8 @@ pub fn wgpu_element_wise_dispatch(
             0,
         ]);
         let dyn_off = q.alloc_uniform(&params)?;
-        q.dispatch("element_wise", &pipeline, &bg, dyn_off, output.len() as u64)
+        let threads = if width == Width::Scalar { output.len() } else { output.len() / 4 };
+        q.dispatch("element_wise", &pipeline, &bg, dyn_off, threads as u64)
     })
 }
 
@@ -90,6 +116,44 @@ fn {name}_{suf}(@builtin(global_invocation_id) gid: vec3<u32>) {{
     let i = gid.y * {GRID_LIMIT}u * {WORKGROUP}u + gid.x;
     if (i >= params.len) {{ return; }}
     outp[params.off_out + i] = op_{name}(inp[params.off_in + i]);
+}}
+"#
+        ));
+    }
+    s.push_str(&element_wise_vec4_entries(t, suf));
+    s
+}
+
+/// Four contiguous values a thread: the kernel is bandwidth-bound, so the
+/// wider load and store are the win. Only generated for layouts that run with
+/// the output element for element.
+fn element_wise_vec4_entries(t: &str, suf: &str) -> String {
+    let mut s = String::new();
+    s.push_str(&format!(
+        r#"
+fn load4(i: u32) -> vec4<{t}> {{
+    let b = params.off_in + i * 4u;
+    return vec4<{t}>(inp[b], inp[b + 1u], inp[b + 2u], inp[b + 3u]);
+}}
+
+fn store4(i: u32, v: vec4<{t}>) {{
+    let b = params.off_out + i * 4u;
+    outp[b] = v.x;
+    outp[b + 1u] = v.y;
+    outp[b + 2u] = v.z;
+    outp[b + 3u] = v.w;
+}}
+"#
+    ));
+    s.push_str(&unary_ops_vec4_wgsl(t));
+    for name in ELEMENT_WISE_OPS {
+        s.push_str(&format!(
+            r#"
+@compute @workgroup_size({WORKGROUP})
+fn {name}_v4_{suf}(@builtin(global_invocation_id) gid: vec3<u32>) {{
+    let i = gid.y * {GRID_LIMIT}u * {WORKGROUP}u + gid.x;
+    if (i * 4u >= params.len) {{ return; }}
+    store4(i, op_{name}_v(load4(i)));
 }}
 "#
         ));
