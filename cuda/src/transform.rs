@@ -268,7 +268,7 @@ fn can_convert_to_cuda_gemm(facts: &[TypedFact]) -> bool {
         && facts[1].is_plain()
         && matches!(
             (facts[0].datum_type, facts[1].datum_type),
-            (F32, F32) | (F16, F16) | (F16, F32) | (BF16, BF16)
+            (F32, F32) | (F16, F16) | (F16, F32) | (F32, BF16) | (BF16, BF16)
         );
 
     regular_types_support
@@ -318,6 +318,10 @@ fn convert_matmul_to_cuda(
             target.wire_node(node.name.clone() + ".in_cast", in_cast_op, &[*act_outlet])?[0];
     } else if act_fact.datum_type == DatumType::F16 && weight_fact.datum_type == DatumType::F32 {
         let in_cast_op = cuda_cast_new(DatumType::F16).unwrap();
+        *weights_outlet =
+            target.wire_node(node.name.clone() + ".in_cast", in_cast_op, &[*weights_outlet])?[0];
+    } else if act_fact.datum_type == DatumType::F32 && weight_fact.datum_type == DatumType::BF16 {
+        let in_cast_op = cuda_cast_new(DatumType::F32).unwrap();
         *weights_outlet =
             target.wire_node(node.name.clone() + ".in_cast", in_cast_op, &[*weights_outlet])?[0];
     } else if act_fact.datum_type == DatumType::BF16
