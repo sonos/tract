@@ -9,6 +9,21 @@
 
 For normal usage we recommend adopting the **`tract` facade crate** (the public API at `api/rs`) instead of wiring `tract-core`, `tract-nnef`, `tract-onnx`, `tract-pulse`, `tract-cuda`, `tract-metal`, etc. directly. The facade exposes one stable surface — `nnef()`, `onnx()`, `runtime_for_name("cpu" | "gpu" | "gpu-or-cpu" | "cuda" | "metal" | ...)`, plus `Model`, `Runnable`, `State`, `Tensor`, `TDim`, and a `SetSymbols` transform builder — with all the backends curated behind it. `impl_ndarray_interop!()` (0.23.0-dev.5) keeps `ndarray` interop opt-in without leaking an `ndarray` version into the public API. Downstream code that pinned `tract-core` + `tract-onnx` directly can usually drop those deps in favour of `tract = "0.23"` and `use tract::prelude::*;`. Examples are now organised around this facade — see `examples/onnx-mobilenet-v2`, `examples/nnef-mobilenet-v2`, and `examples/causal_llm`.
 
+# 0.23.12 - unreleased
+
+### Named weights and lazy loading
+
+- **GPU runtimes stream named weights to the device.** CUDA reads a weight known by its name straight into pinned staging buffers sized to the weights uploaded (up to 64 MB each, two in flight), and wgpu writes it to the queue in pieces under the frame budget: the host never holds the whole weight, nor the whole model. The Nemotron 3.5 ASR encoder peaks at 0.75 GB of host memory on CUDA instead of 4.1 GB; Stable Diffusion 1.5 in the browser needs 580 MB of wasm memory instead of 3.45 GB.
+- **Every weight source reads lazily.** ONNX external tensors loaded with `lazy_external_data` are read from their file when needed, and NNEF reads the `.dat` weights of a directory or an uncompressed tar from their file on request (`Nnef::with_lazy_weights`, `--nnef-lazy-weights`). Small weights, and payloads that need decoding (block-quantized, bit-packed, strings), load as before.
+- **Lazy weights no longer cost speed.** A weight of at most `TRACT_EAGER_WEIGHT_MAX_BYTES` (64 KiB by default; 0 keeps every weight named, as when dumping a graph whose weights live elsewhere) is read when linked or loaded, so declutter folds biases and norm parameters as usual; the larger ones fold at codegen, once a GPU runtime has them on the device, so the prepared model is the one an eager load gives.
+- wgpu's Winograd convolutions compute their transformed weights while uploading them, one convolution at a time, instead of holding all of them, four times their kernels' size, on the host.
+- Constant folding also folds a consumer that shrinks a large constant shared with other consumers, such as a device slice of a weight, instead of computing it at every run.
+- Fixes: `cast_to_dt` returns an error on a weight it cannot read instead of panicking; a lazy scalar weight keeps its stored shape through axis changes; the CLI links named weights before decluttering.
+
+### Examples and web demos
+
+- The README points to [demo.tract.rs](https://demo.tract.rs), the browser demos built from the examples.
+
 # 0.23.11 - 2026-11-27
 
 ### Mixture of experts
