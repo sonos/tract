@@ -57,6 +57,9 @@ impl ParsingContext<'_> {
     pub fn load_tensor(&self, proto: &TensorProto) -> TractResult<Tensor> {
         if self.framework.lazy_external_data
             && let Some(named) = named_external_tensor(proto, self.model_dir)?
+            && (self.model_dir.is_none()
+                || named.len() * named.datum_type().size_of()
+                    > tract_hir::tract_core::transform::TRACT_EAGER_WEIGHT_MAX_BYTES.get())
         {
             return Ok(named);
         }
@@ -342,7 +345,10 @@ impl Onnx {
     /// device), nothing can fold it, and its name survives the model's transformations, so a
     /// graph dumped from it refers to weights it does not carry. A model read from a stream, with
     /// no directory, gets weights with no source. The file is read directly, not through the
-    /// framework's [`ModelDataResolver`].
+    /// framework's [`ModelDataResolver`]. A tensor of at most
+    /// [`TRACT_EAGER_WEIGHT_MAX_BYTES`](tract_hir::tract_core::transform::TRACT_EAGER_WEIGHT_MAX_BYTES)
+    /// is loaded as usual instead, so it folds like any constant; set it to 0 to keep every
+    /// external tensor named, as when dumping a graph whose weights live elsewhere.
     pub fn with_lazy_external_data(self, lazy: bool) -> Onnx {
         Self { lazy_external_data: lazy, ..self }
     }

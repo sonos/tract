@@ -15,6 +15,8 @@ cd `dirname $0`
 
 python export.py $HF
 mkdir -p $OUT
+# Every weight stays named, small ones included: the graphs carry none.
+export TRACT_EAGER_WEIGHT_MAX_BYTES=0
 for c in text_encoder:text_encoder unet:unet vae:vae_decoder
 do
     dir=${c%%:*}
