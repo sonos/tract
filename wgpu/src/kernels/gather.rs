@@ -30,35 +30,60 @@ pub fn wgpu_gather_dispatch(
         return Ok(());
     }
     ensure!(axis_len > 0, "gather from an empty axis");
+    let off_data = element_offset(data, 0);
+    let off_idx = element_offset(indices, 0);
+    let off_out = element_offset(output, 0);
+    let rows = outer * n_idx;
+    let vec4 = inner.is_multiple_of(4) && off_data.is_multiple_of(4) && off_out.is_multiple_of(4);
     with_wgpu_queue(|q| {
         for t in [data, indices, output] {
             q.retain_tensor(t);
         }
         let dt = ShaderDtype::from_datum(data.datum_type())?;
         let layout = LayoutKind::Chain(3);
+        let label = if vec4 { "gather_vec4" } else { "gather" };
         let pipeline = q.context().chain_pipeline(
-            ("gather", dt),
+            (label, dt),
             layout,
-            EntryPoint::typed("gather", dt),
-            || gather_module(dt),
+            EntryPoint::typed(label, dt),
+            || if vec4 { gather_vec4_module(dt) } else { gather_module(dt) },
         )?;
         let bg = q.context().bind_group(
             layout,
             &[get_wgpu_buffer(data), get_wgpu_buffer(indices), get_wgpu_buffer(output)],
             q.uniform(),
         )?;
-        let params = pack_u32s(&[
-            element_offset(data, 0) as u32,
-            element_offset(indices, 0) as u32,
-            element_offset(output, 0) as u32,
-            output.len() as u32,
-            axis_len as u32,
-            n_idx as u32,
-            inner as u32,
-            0,
-        ]);
+        let params = if vec4 {
+            pack_u32s(&[
+                (off_data / 4) as u32,
+                off_idx as u32,
+                (off_out / 4) as u32,
+                rows as u32,
+                axis_len as u32,
+                n_idx as u32,
+                (inner / 4) as u32,
+                0,
+            ])
+        } else {
+            pack_u32s(&[
+                off_data as u32,
+                off_idx as u32,
+                off_out as u32,
+                output.len() as u32,
+                axis_len as u32,
+                n_idx as u32,
+                inner as u32,
+                0,
+            ])
+        };
         let dyn_off = q.alloc_uniform(&params)?;
-        q.dispatch("gather", &pipeline, &bg, dyn_off, output.len() as u64)
+        if vec4 {
+            let x = rows.min(GRID_LIMIT as usize) as u32;
+            let y = rows.div_ceil(GRID_LIMIT as usize) as u32;
+            q.dispatch_grid(label, &pipeline, &bg, dyn_off, [x, y, 1])
+        } else {
+            q.dispatch(label, &pipeline, &bg, dyn_off, output.len() as u64)
+        }
     })
 }
 
@@ -90,6 +115,11 @@ pub fn translate_gather(
 /// one thread per output element. The i64 indices are read as pairs of u32
 /// words, low word first. A negative index counts from the end of the axis; one
 /// still outside the axis, or not fitting in 32 bits, yields 0.
+///
+/// [`gather_vec4_module`] is the same contract when `inner` is a multiple of 4
+/// and the data and output element offsets are 4-aligned: one workgroup per
+/// gathered row decodes that row's index once, then copies the row with vec4
+/// loads and stores. The index arithmetic is unchanged.
 pub fn gather_module(dt: ShaderDtype) -> String {
     let t = dt.wgsl();
     let suf = dt.suffix();
@@ -131,6 +161,71 @@ fn gather_{suf}(@builtin(global_invocation_id) gid: vec3<u32>) {{
         return;
     }}
     outp[params.off_out + i] = data[params.off_data + (o * params.axis_len + u32(ix)) * params.inner + r];
+}}
+"#
+    ));
+    s
+}
+
+/// Vec4 row copy for [`gather_module`]. `inner4` is `inner / 4`. `off_data` and
+/// `off_out` are vec4 indexes. `off_idx` is still an i64-element offset. A row
+/// whose index does not fit yields zeros.
+pub fn gather_vec4_module(dt: ShaderDtype) -> String {
+    let t = dt.wgsl();
+    let suf = dt.suffix();
+    let mut s = preamble(dt);
+    s.push_str(&format!(
+        r#"
+struct Params {{
+    off_data: u32,
+    off_idx: u32,
+    off_out: u32,
+    rows: u32,
+    axis_len: u32,
+    n_idx: u32,
+    inner4: u32,
+    _pad: u32,
+}}
+
+@group(0) @binding(0) var<storage, read> data: array<vec4<{t}>>;
+@group(0) @binding(1) var<storage, read> indices: array<u32>;
+@group(0) @binding(2) var<storage, read_write> outp: array<vec4<{t}>>;
+@group(0) @binding(3) var<uniform> params: Params;
+
+var<workgroup> src4: u32;
+var<workgroup> ok: u32;
+
+@compute @workgroup_size({WORKGROUP})
+fn gather_vec4_{suf}(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_id) lid: vec3<u32>) {{
+    let row = wid.y * {GRID_LIMIT}u + wid.x;
+    if (row >= params.rows) {{ return; }}
+    let n = row % params.n_idx;
+    let o = row / params.n_idx;
+    if (lid.x == 0u) {{
+        var ix = bitcast<i32>(indices[2u * (params.off_idx + n)]);
+        let high = bitcast<i32>(indices[2u * (params.off_idx + n) + 1u]);
+        if (high != (ix >> 31u)) {{
+            ok = 0u;
+        }} else {{
+            if (ix < 0) {{ ix += i32(params.axis_len); }}
+            if (ix < 0 || ix >= i32(params.axis_len)) {{
+                ok = 0u;
+            }} else {{
+                ok = 1u;
+                src4 = params.off_data + (o * params.axis_len + u32(ix)) * params.inner4;
+            }}
+        }}
+    }}
+    workgroupBarrier();
+    let dst4 = params.off_out + row * params.inner4;
+    let zero = vec4<{t}>({t}(0));
+    for (var v = lid.x; v < params.inner4; v += {WORKGROUP}u) {{
+        if (ok == 0u) {{
+            outp[dst4 + v] = zero;
+        }} else {{
+            outp[dst4 + v] = data[src4 + v];
+        }}
+    }}
 }}
 "#
     ));
@@ -181,16 +276,23 @@ mod tests {
     #[test]
     fn gather_out_of_range_indices_yield_zeros() -> TractResult<()> {
         use tract_core::ops::array::Gather;
-        let mut model = TypedModel::default();
-        let indices = model.add_source("indices", i64::fact([6]))?;
-        let table = Tensor::from_shape(&[4, 2], &(1..=8).map(|i| i as f32).collect::<Vec<_>>())?;
-        let table = model.add_const("table", table)?;
-        let y = model.wire_node("gather", Gather::new(0), &[table, indices])?[0];
-        model.select_output_outlets(&[y])?;
-        let out = run_on_wgpu(model, tensor1(&[4i64, -5, 1, i64::MAX, i64::MIN, 1 << 40]))?;
-        let expected =
-            Tensor::from_shape(&[6, 2], &[0f32, 0., 0., 0., 3., 4., 0., 0., 0., 0., 0., 0.])?;
-        expected.close_enough(&out, Approximation::Exact)
+        for inner in [2usize, 4] {
+            let mut model = TypedModel::default();
+            let indices = model.add_source("indices", i64::fact([6]))?;
+            let vals: Vec<f32> = (1..=4 * inner as i32).map(|i| i as f32).collect();
+            let table = Tensor::from_shape(&[4, inner], &vals)?;
+            let table = model.add_const("table", table)?;
+            let y = model.wire_node("gather", Gather::new(0), &[table, indices])?[0];
+            model.select_output_outlets(&[y])?;
+            let out = run_on_wgpu(model, tensor1(&[4i64, -5, 1, i64::MAX, i64::MIN, 1 << 40]))?;
+            let mut expected = vec![0f32; 6 * inner];
+            let row: Vec<f32> = ((inner as i32 + 1)..=2 * inner as i32).map(|i| i as f32).collect();
+            expected[2 * inner..3 * inner].copy_from_slice(&row);
+            Tensor::from_shape(&[6, inner], &expected)?
+                .close_enough(&out, Approximation::Exact)
+                .with_context(|| format!("inner {inner}"))?;
+        }
+        Ok(())
     }
 
     #[test]
