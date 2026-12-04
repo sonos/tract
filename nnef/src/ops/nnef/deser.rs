@@ -574,6 +574,7 @@ fn pool_spec_for_pools(
     invocation: &ResolvedInvocation,
     kernel_shape: &[usize],
     channels: usize,
+    ceil_mode: bool,
 ) -> TractResult<ops::cnn::PoolSpec> {
     let kernel_shape = DataFormat::NCHW.shape(kernel_shape)?;
     let spatial_shape = kernel_shape.hw_dims();
@@ -619,7 +620,7 @@ fn pool_spec_for_pools(
         }
         let spatial_pool_bef = DataFormat::NCHW.shape(&before)?.hw_dims().into();
         let spatial_pool_aft = DataFormat::NCHW.shape(&after)?.hw_dims().into();
-        PaddingSpec::ExplicitOnnxPool(spatial_pool_bef, spatial_pool_aft, false)
+        PaddingSpec::ExplicitOnnxPool(spatial_pool_bef, spatial_pool_aft, ceil_mode)
     };
     Ok(PoolSpec::new(
         DataFormat::NCHW,
@@ -642,6 +643,16 @@ pub fn max_pool_with_index(
     builder: &mut ModelBuilder,
     invocation: &ResolvedInvocation,
 ) -> TractResult<Value> {
+    wire_max_pool(builder, invocation, false, Some(i64::datum_type()))
+}
+
+/// Wires a `MaxPool` from a `max_pool`-shaped invocation over NCHW.
+pub fn wire_max_pool(
+    builder: &mut ModelBuilder,
+    invocation: &ResolvedInvocation,
+    ceil_mode: bool,
+    with_index_outputs: Option<DatumType>,
+) -> TractResult<Value> {
     let input = invocation.named_arg_as(builder, "input")?;
     let size: TVec<usize> = invocation.named_arg_as(builder, "size")?;
     let input_fact = builder.model.outlet_fact(input)?;
@@ -660,8 +671,8 @@ pub fn max_pool_with_index(
     let border: String = invocation.named_arg_as(builder, "border")?;
     assert!(&*border == "ignore" || &*border == "constant");
     //FIXME : constant is not actually supported, but it should be the same in most cases
-    let pool_spec = pool_spec_for_pools(builder, invocation, &size, channels)?;
-    let op = ops::cnn::MaxPool { pool_spec, with_index_outputs: Some(i64::datum_type()) };
+    let pool_spec = pool_spec_for_pools(builder, invocation, &size, channels, ceil_mode)?;
+    let op = ops::cnn::MaxPool { pool_spec, with_index_outputs };
     builder.wire(op, &[input])
 }
 
@@ -672,6 +683,15 @@ pub fn max_pool_with_index(
  */
 
 pub fn sum_pool(builder: &mut ModelBuilder, invocation: &ResolvedInvocation) -> TractResult<Value> {
+    wire_sum_pool(builder, invocation, false)
+}
+
+/// Wires a `SumPool` from a `box`-shaped invocation over NCHW.
+pub fn wire_sum_pool(
+    builder: &mut ModelBuilder,
+    invocation: &ResolvedInvocation,
+    ceil_mode: bool,
+) -> TractResult<Value> {
     let input = invocation.named_arg_as(builder, "input")?;
     let size: TVec<usize> = invocation.named_arg_as(builder, "size")?;
     let input_fact = builder.model.outlet_fact(input)?;
@@ -689,7 +709,7 @@ pub fn sum_pool(builder: &mut ModelBuilder, invocation: &ResolvedInvocation) -> 
         .context("Expect constant channel depth")?;
     let border: String = invocation.named_arg_as(builder, "border")?;
     assert!(&*border == "ignore" || &*border == "constant");
-    let pool_spec = pool_spec_for_pools(builder, invocation, &size, channels)?;
+    let pool_spec = pool_spec_for_pools(builder, invocation, &size, channels, ceil_mode)?;
     let op = ops::cnn::SumPool {
         pool_spec,
         count_include_pad: border == "constant",
