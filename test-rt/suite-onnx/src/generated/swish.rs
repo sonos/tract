@@ -11,7 +11,7 @@ impl Test for SwishCase {
         &self,
         _id: &str,
         runtime: &dyn Runtime,
-        _: Approximation,
+        approx: Approximation,
     ) -> TractResult<()> {
         let values = [-2.0f32, 0.0, 2.0];
         let alpha = self.0.unwrap_or(1.0) as f64;
@@ -38,7 +38,7 @@ impl Test for SwishCase {
             vec![],
             vec![Tensor::from_shape(&[3], &expected)?],
             runtime,
-            Approximation::Custom(1e-6, 1e-6, 0.0),
+            approx,
             24,
         )
     }
