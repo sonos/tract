@@ -177,11 +177,10 @@ impl DeviceTensor {
     /// Reshaped tensor with given shape, sharing this tensor's device bytes.
     ///
     /// A block-quantized tensor can only regroup its outer axes, as
-    /// `AxisOp::change_tensor` does on a `BlockQuantStorage`; any other exotic
-    /// tensor is refused.
+    /// `AxisOp::change_tensor` does on a `BlockQuantStorage`.
     pub fn reshaped(&self, shape: TVec<usize>) -> TractResult<Self> {
-        if self.is_exotic() {
-            return self.block_quant_reshaped(&shape);
+        if let Some(bqf) = self.block_quant_fact() {
+            return self.block_quant_reshaped(bqf, &shape);
         }
         match self {
             Self::Owned(t) => Ok(t.reshaped(shape)?),
@@ -241,16 +240,21 @@ impl DeviceTensor {
         .into())
     }
 
-    /// Blocks run along the last axis, so `shape` must keep it and the row
-    /// count: only the outer axes are regrouped.
-    fn block_quant_reshaped(&self, shape: &[usize]) -> TractResult<DeviceTensor> {
+    fn block_quant_fact(&self) -> Option<&BlockQuantFact> {
         let exotic = match self {
             Self::Owned(owned) => owned.exotic_fact(),
             Self::View(view) => view.exotic_fact(),
         };
-        let bqf = exotic
-            .and_then(|of| of.downcast_ref::<BlockQuantFact>())
-            .context("block_quant_reshaped on a tensor that is not block-quantized")?;
+        exotic?.downcast_ref::<BlockQuantFact>()
+    }
+
+    /// Blocks run along the last axis, so `shape` must keep it and the row
+    /// count: only the outer axes are regrouped.
+    fn block_quant_reshaped(
+        &self,
+        bqf: &BlockQuantFact,
+        shape: &[usize],
+    ) -> TractResult<DeviceTensor> {
         ensure!(
             shape.last() == bqf.shape().last()
                 && shape.iter().product::<usize>() == bqf.shape().iter().product::<usize>(),

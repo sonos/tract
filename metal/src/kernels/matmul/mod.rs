@@ -334,13 +334,13 @@ impl<M: GemmKernel> GemmImpl<M> {
     ) -> TractResult<()> {
         let _retained = stream.retain_for_dispatch(&[a, b, c]);
 
-        let quant_b = match b {
-            DeviceTensor::Owned(t) => t
-                .exotic_fact()
-                .and_then(|of| of.downcast_ref::<BlockQuantFact>())
-                .and_then(|bqf| ggml_quant(&*bqf.format)),
-            DeviceTensor::View(_) => None,
+        let exotic = match b {
+            DeviceTensor::Owned(t) => t.exotic_fact(),
+            DeviceTensor::View(t) => t.exotic_fact(),
         };
+        let quant_b = exotic
+            .and_then(|of| of.downcast_ref::<BlockQuantFact>())
+            .and_then(|bqf| ggml_quant(&*bqf.format));
         // For block-quant weights the tensor shape already carries the full logical
         // dimensions [batch, n, k].  No need to chain with the fact shape.
         let b_shape = b.shape().to_vec();
