@@ -115,18 +115,32 @@ pub const FLASH_SDPA_KEYS: usize = 64;
 /// kernel takes. An f32 head of 64 does not fit the default 16 KiB workgroup
 /// storage with these tiles.
 pub const FLASH_SDPA_MAX_HEAD_DIM: usize = 48;
-/// Largest f16 head dim the flash kernel takes. Heads wider than
-/// [`FLASH_SDPA_MAX_HEAD_DIM`] stage [`FLASH_SDPA_KEYS_F16_WIDE`] keys so the
-/// tiles fit in 16 KiB of workgroup storage.
-pub const FLASH_SDPA_MAX_HEAD_DIM_F16: usize = 64;
-/// Keys staged per step for an f16 head wider than [`FLASH_SDPA_MAX_HEAD_DIM`].
+/// Largest f16 head dim the flash kernel takes. An f16 head wider than
+/// [`FLASH_SDPA_MAX_HEAD_DIM`] stages [`FLASH_SDPA_KEYS_F16_WIDE`] keys. An f16
+/// head wider than [`FLASH_SDPA_TX_CHANNELS`] stages [`FLASH_SDPA_KEYS_F16_D128`]
+/// keys and keeps a second f32 accumulator for the value channels past what
+/// `tx` covers. f32 stays at [`FLASH_SDPA_MAX_HEAD_DIM`].
+pub const FLASH_SDPA_MAX_HEAD_DIM_F16: usize = 128;
+/// Value channels one flash thread owns: `tx` in `0..16`, four lanes each.
+const FLASH_SDPA_TX_CHANNELS: usize = 64;
+/// Keys staged per step for an f16 head wider than [`FLASH_SDPA_MAX_HEAD_DIM`]
+/// and no wider than [`FLASH_SDPA_TX_CHANNELS`].
 const FLASH_SDPA_KEYS_F16_WIDE: usize = 32;
+/// Keys staged per step for an f16 head wider than [`FLASH_SDPA_TX_CHANNELS`].
+/// Sixteen keys, with the query tile, the key or value tile, the probabilities
+/// and the reduction, stay inside 16 KiB at head dim 128.
+const FLASH_SDPA_KEYS_F16_D128: usize = 16;
 
 /// Key tile of one flash workgroup. f16 heads wider than
-/// [`FLASH_SDPA_MAX_HEAD_DIM`] use [`FLASH_SDPA_KEYS_F16_WIDE`]; every other
-/// accepted shape uses [`FLASH_SDPA_KEYS`].
+/// [`FLASH_SDPA_TX_CHANNELS`] use [`FLASH_SDPA_KEYS_F16_D128`]; f16 heads wider
+/// than [`FLASH_SDPA_MAX_HEAD_DIM`] use [`FLASH_SDPA_KEYS_F16_WIDE`]; every
+/// other accepted shape uses [`FLASH_SDPA_KEYS`].
 fn flash_sdpa_keys(dt: ShaderDtype, d: usize, dv: usize) -> usize {
-    if dt == ShaderDtype::F16 && (d > FLASH_SDPA_MAX_HEAD_DIM || dv > FLASH_SDPA_MAX_HEAD_DIM) {
+    if dt != ShaderDtype::F16 {
+        FLASH_SDPA_KEYS
+    } else if d > FLASH_SDPA_TX_CHANNELS || dv > FLASH_SDPA_TX_CHANNELS {
+        FLASH_SDPA_KEYS_F16_D128
+    } else if d > FLASH_SDPA_MAX_HEAD_DIM || dv > FLASH_SDPA_MAX_HEAD_DIM {
         FLASH_SDPA_KEYS_F16_WIDE
     } else {
         FLASH_SDPA_KEYS
@@ -150,11 +164,13 @@ fn flash_sdpa_loader(t: &str, src: &str, len: usize) -> String {
 /// keys [`flash_sdpa_keys`] at a time, keeping a running maximum and sum per
 /// query and rescaling its output accumulators as the maximum grows. Each of the
 /// 128 threads holds a four-by-four block of the scores and four rows by four
-/// value columns of the output, all in f32; the query tile, the key or value
-/// block and the probabilities are staged in workgroup memory in the tensor
-/// type. `d` and `dv` are the query/key and value head dims, at most
-/// [`FLASH_SDPA_MAX_HEAD_DIM`] for f32 and [`FLASH_SDPA_MAX_HEAD_DIM_F16`] for
-/// f16. Q, K, V and the output are read through
+/// value columns of the output, all in f32. A value head wider than
+/// [`FLASH_SDPA_TX_CHANNELS`] keeps a second f32 accumulator for columns
+/// `tx + 16`. The query tile, the key or value block and the probabilities are
+/// staged in workgroup memory in the tensor type. `d` and `dv` are the
+/// query/key and value head dims, at most [`FLASH_SDPA_MAX_HEAD_DIM`] for f32
+/// and [`FLASH_SDPA_MAX_HEAD_DIM_F16`] for f16. Q, K, V and the output are read
+/// through
 /// (batch, head, position, channel) strides. Workgroup `x` tiles the queries,
 /// `y` is the head and `z` the batch.
 pub fn flash_sdpa_module(dt: ShaderDtype, d: usize, dv: usize) -> String {
@@ -163,6 +179,12 @@ pub fn flash_sdpa_module(dt: ShaderDtype, d: usize, dv: usize) -> String {
     let rows = FLASH_SDPA_ROWS;
     let keys = flash_sdpa_keys(dt, d, dv);
     let kgroups = keys / 4;
+    let wide_v = dv > FLASH_SDPA_TX_CHANNELS;
+    let o_hi = if wide_v {
+        "    var o_hi = array<vec4<f32>, 4>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));\n"
+    } else {
+        ""
+    };
     let d4 = d.div_ceil(4);
     let dv4 = dv.div_ceil(4);
     let kv_len = keys * d4.max(dv4);
@@ -221,7 +243,7 @@ fn flash_sdpa_{suf}(@builtin(local_invocation_index) lid: u32, @builtin(workgrou
     var m = array<f32, 4>(-3.0e38, -3.0e38, -3.0e38, -3.0e38);
     var l = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
     var o = array<vec4<f32>, 4>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
-
+{o_hi}
     for (var kb = 0u; kb < params.sk; kb += {keys}u) {{
         for (var i = lid; i < {kd_len}u; i += 128u) {{
             let c = i / {d4}u;
@@ -241,6 +263,7 @@ fn flash_sdpa_{suf}(@builtin(local_invocation_index) lid: u32, @builtin(workgrou
             .collect::<String>(),
         red_len = rows * 16,
         kd_len = keys * d4,
+        o_hi = o_hi,
     ));
     for r in 0..4 {
         for c in 0..4 {
@@ -304,9 +327,11 @@ fn flash_sdpa_{suf}(@builtin(local_invocation_index) lid: u32, @builtin(workgrou
             let p = exp(sr{r} - vec4<f32>(mx));
             l[{r}] = l[{r}] * alpha + p.x + p.y + p.z + p.w;
             o[{r}] *= alpha;
-            if (tx < {kgroups}u) {{ p_tile[(ty * 4u + {r}u) * {kgroups}u + tx] = vec4<{t}>(p); }}
+            {o_hi_scale}if (tx < {kgroups}u) {{ p_tile[(ty * 4u + {r}u) * {kgroups}u + tx] = vec4<{t}>(p); }}
         }}
-"#
+"#,
+            o_hi_scale =
+                if wide_v { format!("o_hi[{r}] *= alpha;\n            ") } else { String::new() },
         );
     }
     let pv: String = ["x", "y", "z", "w"]
@@ -323,6 +348,57 @@ fn flash_sdpa_{suf}(@builtin(local_invocation_index) lid: u32, @builtin(workgrou
             )
         })
         .collect();
+    let pv_hi: String = ["x", "y", "z", "w"]
+        .iter()
+        .enumerate()
+        .map(|(jj, c)| {
+            format!(
+                "                let vh{jj} = vec4<f32>(kv_tile[(j4 * 4u + {jj}u) * {dv4}u + tx + 16u]);
+                o_hi[0] += p0.{c} * vh{jj};
+                o_hi[1] += p1.{c} * vh{jj};
+                o_hi[2] += p2.{c} * vh{jj};
+                o_hi[3] += p3.{c} * vh{jj};
+"
+            )
+        })
+        .collect();
+    let hi_pv = if wide_v {
+        format!(
+            r#"        if (tx + 16u < {dv4}u) {{
+            for (var j4 = 0u; j4 < {kgroups}u; j4++) {{
+                let p0 = vec4<f32>(p_tile[(ty * 4u) * {kgroups}u + j4]);
+                let p1 = vec4<f32>(p_tile[(ty * 4u + 1u) * {kgroups}u + j4]);
+                let p2 = vec4<f32>(p_tile[(ty * 4u + 2u) * {kgroups}u + j4]);
+                let p3 = vec4<f32>(p_tile[(ty * 4u + 3u) * {kgroups}u + j4]);
+{pv_hi}            }}
+        }}
+"#
+        )
+    } else {
+        String::new()
+    };
+    let hi_store = if wide_v {
+        format!(
+            r#"    if (tx + 16u < {dv4}u) {{
+        for (var r = 0u; r < 4u; r++) {{
+            let row = row0 + ty * 4u + r;
+            if (row >= params.sq) {{ continue; }}
+            var sum = 0.0;
+            for (var j = 0u; j < {kgroups}u; j++) {{ sum += red[(ty * 4u + r) * 16u + j]; }}
+            let val = o_hi[r] / sum;
+            for (var j = 0u; j < 4u; j++) {{
+                let c = (tx + 16u) * 4u + j;
+                if (c < {dv}u) {{
+                    outp[o_base + row * params.o_s.z + c * params.o_s.w] = {t}(val[j]);
+                }}
+            }}
+        }}
+    }}
+"#
+        )
+    } else {
+        String::new()
+    };
     s += &format!(
         r#"        workgroupBarrier();
         if (tx < {dv4}u) {{
@@ -334,7 +410,7 @@ fn flash_sdpa_{suf}(@builtin(local_invocation_index) lid: u32, @builtin(workgrou
 {pv}
             }}
         }}
-        workgroupBarrier();
+{hi_pv}        workgroupBarrier();
     }}
 
     for (var r = 0u; r < 4u; r++) {{
@@ -356,7 +432,7 @@ fn flash_sdpa_{suf}(@builtin(local_invocation_index) lid: u32, @builtin(workgrou
             }}
         }}
     }}
-}}
+{hi_store}}}
 "#
     );
     s
@@ -370,13 +446,13 @@ mod tests {
 
     /// Attention shapes: queries and keys off the tile sizes, rank 3 and 4, a value
     /// head dim unlike the query's, the largest f32 head dim the flash kernel takes,
-    /// f16 including a head dim of 64, and an explicit scale; an f32 head dim of 64
-    /// falls back to primitives, still all on the device.
+    /// f16 including head dims of 64 and 128, and an explicit scale; f32 head dims
+    /// of 64 and 128 fall back to primitives, still all on the device.
     #[test]
     fn flash_sdpa_matches_cpu() -> TractResult<()> {
         use tract_transformers::ops::sdpa::Sdpa;
         #[rustfmt::skip]
-        let cases: [(&[usize], usize, usize, usize, usize, bool, Option<f32>, bool); 7] = [
+        let cases: [(&[usize], usize, usize, usize, usize, bool, Option<f32>, bool); 9] = [
             // prefix, sq, sk, d, dv, f16, scale, flash
             (&[2, 3], 70, 77, 40, 40, false, None, true),
             (&[2], 33, 128, 16, 24, false, Some(0.3), true),
@@ -384,7 +460,9 @@ mod tests {
             (&[2, 3], 70, 77, 40, 40, true, None, true),
             (&[1, 2], 40, 200, 8, 8, true, None, true),
             (&[1, 2], 40, 50, 64, 64, true, None, true),
+            (&[1, 2], 40, 50, 128, 128, true, None, true),
             (&[1, 2], 40, 50, 64, 64, false, None, false),
+            (&[1, 2], 40, 50, 128, 128, false, None, false),
         ];
         for (i, (prefix, sq, sk, d, dv, f16_, scale, flash)) in cases.into_iter().enumerate() {
             let dt = if f16_ { f16::datum_type() } else { f32::datum_type() };
@@ -424,7 +502,6 @@ mod tests {
         }
         Ok(())
     }
-
     fn explode_sdpa(
         _ctx: &(),
         model: &TypedModel,
