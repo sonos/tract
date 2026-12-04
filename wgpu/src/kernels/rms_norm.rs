@@ -14,12 +14,17 @@ pub fn wgpu_rms_norm_dispatch(
     input: &DeviceTensor,
     residual: Option<&DeviceTensor>,
     scale: Option<&DeviceTensor>,
-    round_scale_f16: bool,
+    round_scale: Option<DatumType>,
     axis: usize,
     eps: &Tensor,
     output: &DeviceTensor,
     sum_out: Option<&DeviceTensor>,
 ) -> TractResult<()> {
+    ensure!(
+        matches!(round_scale, None | Some(DatumType::F16)),
+        "Unsupported scale rounding {round_scale:?} for wgpu rmsop"
+    );
+    let round_scale_f16 = round_scale.is_some();
     ensure!(residual.is_some() == sum_out.is_some());
     ensure!(output.shape() == input.shape());
     ensure!(!round_scale_f16 || scale.is_some(), "round_scale_f16 requires a scale");
@@ -128,7 +133,7 @@ register_wgpu_op!(tract_transformers::ops::rms_norm::RmsNorm, |source, node, op|
         false,
         false,
         None,
-        false,
+        None,
         "Wgpu",
         wgpu_rms_norm_dispatch,
     ))))
@@ -146,7 +151,7 @@ register_wgpu_op!(tract_core::ops::nn::ScaledRmsNorm, |source, node, op| {
         true,
         false,
         op.out_dt,
-        op.scale_dt == Some(DatumType::F16),
+        op.scale_dt.filter(|dt| *dt == DatumType::F16),
         "Wgpu",
         wgpu_rms_norm_dispatch,
     ))))

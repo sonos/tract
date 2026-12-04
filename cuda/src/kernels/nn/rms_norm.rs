@@ -21,20 +21,24 @@ impl RmsNorm {
         n_cols: usize,
         scaled: bool,
         with_residual: bool,
-        round_scale_f16: bool,
+        round_scale: Option<DatumType>,
     ) -> TractResult<String> {
         ensure!(Self::is_supported_dt(in_dt), "Unsupported dt {:?} for cuda rmsop", in_dt);
         ensure!(Self::is_supported_dt(out_dt), "Unsupported dt {:?} for cuda rmsop", out_dt);
         let iname = DeviceTensor::tname(in_dt)?;
         let oname = DeviceTensor::tname(out_dt)?;
-        ensure!(!round_scale_f16 || scaled, "round_scale_f16 requires a scale");
-        let variant = match (scaled, with_residual, round_scale_f16) {
-            (true, true, false) => "rms_norm_scaled_add",
-            (true, true, true) => "rms_norm_scaled_r16_add",
-            (true, false, false) => "rms_norm_scaled",
-            (true, false, true) => "rms_norm_scaled_r16",
-            (false, true, _) => "rms_norm_add",
-            (false, false, _) => "rms_norm",
+        ensure!(round_scale.is_none() || scaled, "round_scale requires a scale");
+        let round = match round_scale {
+            None => "",
+            Some(DatumType::F16) => "_r16",
+            Some(DatumType::BF16) => "_rbf16",
+            Some(dt) => bail!("Unsupported scale rounding {dt:?} for cuda rmsop"),
+        };
+        let variant = match (scaled, with_residual) {
+            (true, true) => format!("rms_norm_scaled{round}_add"),
+            (true, false) => format!("rms_norm_scaled{round}"),
+            (false, true) => "rms_norm_add".to_string(),
+            (false, false) => "rms_norm".to_string(),
         };
         if n_cols < MAX_THREADS {
             Ok(format!("{variant}_small_{iname}_{oname}"))
@@ -52,7 +56,7 @@ impl RmsNorm {
         eps: &Tensor,
     ) -> TractResult<DeviceTensor> {
         let output = unsafe { DeviceTensor::uninitialized_dt(input.datum_type(), input.shape())? };
-        self.dispatch_eval(stream, input, None, scale, false, axis, eps, &output, None)?;
+        self.dispatch_eval(stream, input, None, scale, None, axis, eps, &output, None)?;
         stream.synchronize()?;
         Ok(output)
     }
@@ -68,7 +72,7 @@ impl RmsNorm {
         input: &DeviceTensor,
         residual: Option<&DeviceTensor>,
         scale: Option<&DeviceTensor>,
-        round_scale_f16: bool,
+        round_scale: Option<DatumType>,
         axis: usize,
         eps: &Tensor,
         output: &DeviceTensor,
@@ -97,7 +101,7 @@ impl RmsNorm {
             shape_nd3[1],
             scale.is_some(),
             residual.is_some(),
-            round_scale_f16,
+            round_scale,
         )?;
 
         let i_view = get_cuda_view(input);
@@ -140,7 +144,7 @@ pub fn cuda_rms_norm_dispatch(
     input: &DeviceTensor,
     residual: Option<&DeviceTensor>,
     scale: Option<&DeviceTensor>,
-    round_scale_f16: bool,
+    round_scale: Option<DatumType>,
     axis: usize,
     eps: &Tensor,
     output: &DeviceTensor,
@@ -152,7 +156,7 @@ pub fn cuda_rms_norm_dispatch(
             input,
             residual,
             scale,
-            round_scale_f16,
+            round_scale,
             axis,
             eps,
             output,
@@ -169,7 +173,7 @@ crate::register_cuda_op!(tract_transformers::ops::rms_norm::RmsNorm, |source, no
         false,
         false,
         None,
-        false,
+        None,
         "Cuda",
         cuda_rms_norm_dispatch,
     ))))
@@ -180,14 +184,17 @@ crate::register_cuda_op!(tract_core::ops::nn::ScaledRmsNorm, |source, node, op| 
     rule_if!(RmsNorm::is_supported_dt(input_facts[0].datum_type));
     rule_if!(op.out_dt.map(RmsNorm::is_supported_dt).unwrap_or(true));
     rule_if!(input_facts[1].datum_type == DatumType::F32);
-    rule_if!(op.scale_dt.is_none_or(|dt| matches!(dt, DatumType::F16 | DatumType::F32)));
+    rule_if!(
+        op.scale_dt
+            .is_none_or(|dt| matches!(dt, DatumType::F16 | DatumType::BF16 | DatumType::F32))
+    );
     Ok(Some(Box::new(tract_gpu::ops::rms_norm::GpuRmsNorm::new(
         op.axis,
         op.eps.clone(),
         true,
         false,
         op.out_dt,
-        op.scale_dt == Some(DatumType::F16),
+        op.scale_dt.filter(|dt| *dt != DatumType::F32),
         "Cuda",
         cuda_rms_norm_dispatch,
     ))))
@@ -362,7 +369,7 @@ mod tests {
                 &input_c,
                 None,
                 Some(&scale_c),
-                scale_dt == Some(DatumType::F16),
+                scale_dt.filter(|dt| *dt != DatumType::F32),
                 axis,
                 &eps,
                 &output_c,
@@ -390,6 +397,20 @@ mod tests {
         cast_test_case(&[2, 1200], 1, DatumType::F32, DatumType::F16, None)?;
         cast_test_case(&[2, 1200], 1, DatumType::F16, DatumType::F32, Some(DatumType::F16))?;
         cast_test_case(&[2, 1200], 1, DatumType::F32, DatumType::F16, Some(DatumType::F16))?;
+        Ok(())
+    }
+
+    /// The Hugging Face bf16 norm: `weight * norm(x.float()).to(bf16)`, with the
+    /// surrounding casts folded so the kernel reads and writes bf16.
+    #[test]
+    fn test_rms_scaled_bf16() -> TractResult<()> {
+        let bf16 = DatumType::BF16;
+        for (shape, axis) in [(&[6usize, 8][..], 1), (&[8, 5][..], 0), (&[2, 1200][..], 1)] {
+            cast_test_case(shape, axis, bf16, bf16, Some(bf16))?;
+            cast_test_case(shape, axis, bf16, bf16, None)?;
+            cast_test_case(shape, axis, bf16, DatumType::F32, Some(bf16))?;
+            cast_test_case(shape, axis, DatumType::F32, bf16, Some(DatumType::F32))?;
+        }
         Ok(())
     }
 
@@ -462,7 +483,7 @@ mod tests {
                 &input_c,
                 Some(&residual_c),
                 with_scale.then_some(&scale_c),
-                false,
+                None,
                 axis,
                 &eps,
                 &output_c,
