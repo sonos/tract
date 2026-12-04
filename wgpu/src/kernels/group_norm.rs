@@ -5,7 +5,11 @@ use tract_gpu::ops::group_norm::{
 };
 use tract_gpu::sync::{DeviceSyncKind, sync_inputs_if_required};
 use tract_gpu::tensor::DeviceTensor;
+use tract_gpu::tensor::DeviceTensorExt;
+use tract_gpu::turn_handler::make_tensor_for_node;
+use tract_gpu::utils::facts_to_device_facts;
 
+use crate::kernels::layer_norm::wgpu_layer_norm_dispatch;
 use crate::kernels::shaders::{
     EntryPoint, GRID_LIMIT, LayoutKind, ShaderDtype, WORKGROUP, pack_u32s, preamble,
 };
@@ -336,7 +340,198 @@ fn group_norm_apply_{suf}(@builtin(global_invocation_id) gid: vec3<u32>) {{
     s
 }
 
-/// Translates a `GroupNorm` the kernels take into the stats and apply passes.
+/// `(rows, k)` when each group is one packed row. Layer norm on axis 1 of a
+/// `[rows, k]` view is that group norm: `pre == 1`, or a single group.
+fn layer_norm_row(view: &GroupNormView) -> Option<(usize, usize)> {
+    if view.groups == 0 || view.channels % view.groups != 0 {
+        return None;
+    }
+    if view.pre != 1 && view.groups != 1 {
+        return None;
+    }
+    let k = view.pre * (view.channels / view.groups) * view.post;
+    Some((view.outer * view.groups, k))
+}
+
+/// One dispatch for `splits == 1`. Packed groups call layer norm. Any other
+/// layout reduces and normalizes the group in one workgroup.
+pub fn wgpu_group_norm_one_dispatch(
+    input: &DeviceTensor,
+    view: &GroupNormView,
+    eps: f32,
+    output: &DeviceTensor,
+) -> TractResult<()> {
+    ensure!(view.splits == 1, "fused group norm is the single-split geometry");
+    ensure!(output.shape() == input.shape() && output.datum_type() == input.datum_type());
+    if let Some((rows, k)) = layer_norm_row(view) {
+        let flat_in = input.reshaped(tvec![rows, k])?;
+        let flat_out = output.reshaped(tvec![rows, k])?;
+        return wgpu_layer_norm_dispatch(&flat_in, None, 1, eps, &flat_out);
+    }
+    ensure!(view.groups > 0 && view.channels % view.groups == 0);
+    let cg = view.channels / view.groups;
+    let len = view.pre * cg * view.post;
+    let rows = view.outer * view.groups;
+    if rows == 0 || len == 0 {
+        return Ok(());
+    }
+    ensure!(
+        rows <= GRID_LIMIT as usize,
+        "group norm over {rows} groups exceeds one grid dimension"
+    );
+    ensure!(len <= u32::MAX as usize, "group norm row of {len} does not fit a dispatch index");
+    with_wgpu_queue(|q| {
+        q.retain_tensor(input);
+        q.retain_tensor(output);
+        let dt = ShaderDtype::from_datum(input.datum_type())?;
+        let layout = LayoutKind::Unary;
+        let pipeline = q.context().chain_pipeline(
+            ("group_norm_one", dt),
+            layout,
+            EntryPoint::typed("group_norm_one", dt),
+            || group_norm_one_module(dt),
+        )?;
+        let bg = q.context().bind_group(
+            layout,
+            &[get_wgpu_buffer(input), get_wgpu_buffer(output)],
+            q.uniform(),
+        )?;
+        let params = pack_u32s(&[
+            element_offset(input, 0) as u32,
+            element_offset(output, 0) as u32,
+            view.pre as u32,
+            view.channels as u32,
+            view.post as u32,
+            view.groups as u32,
+            len as u32,
+            eps.to_bits(),
+        ]);
+        let dyn_off = q.alloc_uniform(&params)?;
+        q.dispatch_grid("group_norm_one", &pipeline, &bg, dyn_off, [rows as u32, 1, 1])
+    })
+}
+
+/// Mean, variance, and normalize of one group, one workgroup per group.
+/// Indexing matches the channel-first statistics kernel, which is also the
+/// channel-last layout (`post == 1`).
+pub fn group_norm_one_module(dt: ShaderDtype) -> String {
+    let t = dt.wgsl();
+    let suf = dt.suffix();
+    let mut s = preamble(dt);
+    s.push_str(&format!(
+        r#"
+struct Params {{
+    off_in: u32,
+    off_out: u32,
+    pre: u32,
+    channels: u32,
+    post: u32,
+    groups: u32,
+    len: u32,
+    eps: f32,
+}}
+
+@group(0) @binding(0) var<storage, read> inp: array<{t}>;
+@group(0) @binding(1) var<storage, read_write> outp: array<{t}>;
+@group(0) @binding(2) var<uniform> params: Params;
+
+var<workgroup> partial: array<f32, {GROUP_NORM_WG}>;
+
+fn workgroup_sum(lid: u32, v: f32) -> f32 {{
+    partial[lid] = v;
+    for (var stride = {GROUP_NORM_WG}u / 2u; stride > 0u; stride /= 2u) {{
+        workgroupBarrier();
+        if (lid < stride) {{
+            partial[lid] += partial[lid + stride];
+        }}
+    }}
+    workgroupBarrier();
+    let total = partial[0];
+    workgroupBarrier();
+    return total;
+}}
+
+fn group_index(o: u32, g: u32, cg: u32, j: u32) -> u32 {{
+    let q = j % params.post;
+    let t = j / params.post;
+    return ((o * params.pre + t / cg) * params.channels + g * cg + t % cg) * params.post + q;
+}}
+
+@compute @workgroup_size({GROUP_NORM_WG})
+fn group_norm_one_{suf}(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) {{
+    if (params.len == 0u || params.post == 0u || params.groups == 0u) {{ return; }}
+    let o = wid.x / params.groups;
+    let g = wid.x % params.groups;
+    let cg = params.channels / params.groups;
+    if (cg == 0u) {{ return; }}
+    var sum = 0.0;
+    for (var j = lid.x; j < params.len; j += {GROUP_NORM_WG}u) {{
+        sum += f32(inp[params.off_in + group_index(o, g, cg, j)]);
+    }}
+    let mean = workgroup_sum(lid.x, sum) / f32(params.len);
+    var sq = 0.0;
+    for (var j = lid.x; j < params.len; j += {GROUP_NORM_WG}u) {{
+        let d = f32(inp[params.off_in + group_index(o, g, cg, j)]) - mean;
+        sq += d * d;
+    }}
+    let inv = inverseSqrt(workgroup_sum(lid.x, sq) / f32(params.len) + params.eps);
+    for (var j = lid.x; j < params.len; j += {GROUP_NORM_WG}u) {{
+        let at = group_index(o, g, cg, j);
+        let y = (f32(inp[params.off_in + at]) - mean) * inv;
+        outp[params.off_out + at] = {t}(y);
+    }}
+}}
+"#
+    ));
+    s
+}
+
+/// Group norm evaluated in one dispatch. Wired when `splits == 1`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct WgpuGroupNorm {
+    params: GroupNormParams,
+    eps: Arc<Tensor>,
+}
+
+impl Op for WgpuGroupNorm {
+    fn name(&self) -> StaticName {
+        "WgpuGroupNorm".into()
+    }
+
+    fn info(&self) -> TractResult<Vec<String>> {
+        Ok(vec![format!("{:?}, eps: {:?}", self.params, self.eps)])
+    }
+
+    op_as_typed_op!();
+}
+
+impl EvalOp for WgpuGroupNorm {
+    op_out_of_plan!();
+
+    fn eval(&self, ctx: &EvalContext, inputs: TVec<TValue>) -> TractResult<TVec<TValue>> {
+        let input_value = args_1!(inputs);
+        let input = input_value.to_device_tensor()?;
+        let view = self.params.view(input.shape());
+        let output = make_tensor_for_node(ctx, input.datum_type(), input.shape())?;
+        let eps = self.eps.cast_to_scalar::<f32>()?;
+        wgpu_group_norm_one_dispatch(input, &view, eps, &output)?;
+        Ok(tvec!(output.into_tensor().into_tvalue()))
+    }
+}
+
+impl TypedOp for WgpuGroupNorm {
+    fn output_facts(&self, inputs: &[&TypedFact]) -> TractResult<TVec<TypedFact>> {
+        facts_to_device_facts(inputs, |facts| {
+            Ok(tvec!(facts[0].datum_type.fact(facts[0].shape.clone())))
+        })
+        .with_context(|| format!("Error while computing facts for {:?}", self.name()))
+    }
+
+    as_op!();
+}
+
+/// Translates a `GroupNorm`. A single statistics chunk (`splits == 1`) is one
+/// device op. More chunks stay on the stats and apply passes.
 pub fn translate_group_norm(
     source: &TypedModel,
     node: &TypedNode,
@@ -348,6 +543,10 @@ pub fn translate_group_norm(
     rule_if!(crate::utils::is_supported_fact(input_facts[0]));
     rule_if_some!(params = GroupNormParams::from_core(op, input_facts[0]));
     let device_inputs = sync_inputs_if_required(target, node, mapping, DeviceSyncKind::ToDevice)?;
+    if params.splits == 1 {
+        let fused = WgpuGroupNorm { params, eps: op.eps.clone() };
+        return target.wire_node(&node.name, fused, &[device_inputs[0]]).map(Some);
+    }
     let stats = GpuGroupNormStats {
         params,
         backend_name: "Wgpu",
@@ -365,21 +564,83 @@ pub fn translate_group_norm(
 #[cfg(test)]
 mod tests {
     use tract_core::internal::*;
+    use tract_core::ops::nn::GroupNorm;
+    use tract_gpu::ops::group_norm::GpuGroupNormApply;
+    use tract_gpu::ops::group_norm::GpuGroupNormStats;
 
+    use super::WgpuGroupNorm;
+    use crate::test_utils::fill;
+    use crate::test_utils::gpu_vs_cpu;
     use crate::test_utils::transformed;
+
+    fn group_norm_model(
+        shape: [usize; 4],
+        axis: usize,
+        groups: usize,
+        reduced_axes: TVec<usize>,
+    ) -> TractResult<TypedModel> {
+        let mut model = TypedModel::default();
+        let x = model.add_source("x", f32::fact(shape))?;
+        let op = GroupNorm { axis, groups, reduced_axes, eps: rctensor0(1e-5f32) };
+        let y = model.wire_node("group_norm", op, &[x])?[0];
+        model.select_output_outlets(&[y])?;
+        Ok(model)
+    }
+
+    fn random_input(shape: [usize; 4]) -> TractResult<Tensor> {
+        let n = shape.iter().product();
+        Tensor::from_shape(&shape, &fill(3, n))
+    }
 
     #[test]
     fn group_norm_runs_on_device() -> TractResult<()> {
-        use tract_core::ops::nn::GroupNorm;
         for (shape, axis, reduced_axes) in
             [([2, 32, 9, 7], 1, tvec![2, 3]), ([2, 9, 7, 32], 3, tvec![1, 2])]
         {
-            let mut model = TypedModel::default();
-            let x = model.add_source("x", f32::fact(shape))?;
-            let op = GroupNorm { axis, groups: 8, reduced_axes, eps: rctensor0(1e-5f32) };
-            let y = model.wire_node("group_norm", op, &[x])?[0];
-            model.select_output_outlets(&[y])?;
+            let model = group_norm_model(shape, axis, 8, reduced_axes)?;
             crate::ensure_wgpu_coverage(&transformed(model)?)?;
+        }
+        Ok(())
+    }
+
+    /// `splits == 1`: packed rows (channel-first) and a strided group (channel-last).
+    #[test]
+    fn group_norm_one_split_matches_cpu() -> TractResult<()> {
+        for (shape, axis, reduced_axes) in
+            [([2, 32, 9, 7], 1, tvec![2, 3]), ([2, 9, 7, 32], 3, tvec![1, 2])]
+        {
+            let model = group_norm_model(shape, axis, 8, reduced_axes)?;
+            let gpu = transformed(model.clone())?;
+            let fused =
+                gpu.nodes().iter().filter_map(|n| n.op_as::<WgpuGroupNorm>()).collect::<Vec<_>>();
+            ensure!(fused.len() == 1, "splits == 1 stayed on the three-dispatch path");
+            ensure!(fused[0].params.splits == 1);
+            ensure!(gpu.nodes().iter().all(|n| !n.op_is::<GpuGroupNormStats>()));
+            gpu_vs_cpu(model, random_input(shape)?)
+                .with_context(|| format!("{shape:?} axis {axis}"))?;
+        }
+        Ok(())
+    }
+
+    /// `splits > 1` keeps the stats and apply passes.
+    #[test]
+    fn group_norm_many_splits_matches_cpu() -> TractResult<()> {
+        for (shape, axis, groups, reduced_axes) in
+            [([1, 16, 128, 64], 1, 4, tvec![2, 3]), ([1, 32, 8, 16], 3, 4, tvec![1, 2])]
+        {
+            let model = group_norm_model(shape, axis, groups, reduced_axes)?;
+            let gpu = transformed(model.clone())?;
+            let stats = gpu
+                .nodes()
+                .iter()
+                .filter_map(|n| n.op_as::<GpuGroupNormStats>())
+                .collect::<Vec<_>>();
+            let apply = gpu.nodes().iter().filter(|n| n.op_is::<GpuGroupNormApply>()).count();
+            ensure!(stats.len() == 1 && apply == 1, "splits > 1 left the stats and apply path");
+            ensure!(stats[0].params.splits > 1);
+            ensure!(gpu.nodes().iter().all(|n| !n.op_is::<WgpuGroupNorm>()));
+            gpu_vs_cpu(model, random_input(shape)?)
+                .with_context(|| format!("{shape:?} axis {axis}"))?;
         }
         Ok(())
     }
