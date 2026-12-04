@@ -7,6 +7,12 @@ panel_extractor!(aarch64; kernel_packed_32_q40_to_f32 as packed_32_q40_to_f32(
     f32::packing(32).align(16)
 ));
 
+// Same dequant into the 128-byte aligned f32 packing the Apple AMX kernels read.
+panel_extractor!(aarch64; kernel_packed_32_q40_to_f32 as packed_32_q40_to_f32_a128(
+    Box::new(super::q40p32z16se()),
+    f32::packing(32).align(128)
+));
+
 #[cfg(target_arch = "aarch64")]
 unsafe fn kernel_packed_32_q40_to_f32(input: *const u8, output: *mut u8, k: usize) {
     unsafe {
