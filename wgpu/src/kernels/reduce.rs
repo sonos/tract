@@ -77,7 +77,8 @@ pub fn wgpu_reduce_launch(
 }
 
 /// Whether a floating point sum or FP16 mean covers a trailing run of axes
-/// large enough for cooperative reduction.
+/// large enough for cooperative reduction. A sum may cover one trailing axis
+/// or several; the f16 mean path still needs exactly two.
 pub fn is_trailing_reduce_run(
     op: &tract_core::ops::nn::Reduce,
     shape: &[TDim],
@@ -87,19 +88,29 @@ pub fn is_trailing_reduce_run(
     let Some(&first) = op.axes.first().filter(|&&axis| axis < shape.len()) else {
         return false;
     };
-    ((op.reducer == Reducer::Sum && dt.is_float())
-        || (op.reducer == Reducer::Mean
-            && dt == DatumType::F16
-            && op.axes.len() == 2
-            && shape[first].to_usize().is_ok_and(|rows| (1..=256).contains(&rows))
-            && shape[..first].iter().product::<TDim>().to_usize().is_ok_and(|n| n <= 65535)))
-        && op.axes.len() > 1
-        && op.axes.iter().copied().eq(first..shape.len())
-        && shape[first..]
-            .iter()
-            .product::<TDim>()
-            .to_usize()
-            .is_ok_and(|k| k >= SUM_RUN_WG as usize / 4)
+    if !op.axes.iter().copied().eq(first..shape.len()) {
+        return false;
+    }
+    let k_ok = shape[first..]
+        .iter()
+        .product::<TDim>()
+        .to_usize()
+        .is_ok_and(|k| k >= SUM_RUN_WG as usize / 4);
+    if !k_ok {
+        return false;
+    }
+    match op.reducer {
+        Reducer::Sum if dt.is_float() => true,
+        Reducer::Mean
+            if dt == DatumType::F16
+                && op.axes.len() == 2
+                && shape[first].to_usize().is_ok_and(|rows| (1..=256).contains(&rows))
+                && shape[..first].iter().product::<TDim>().to_usize().is_ok_and(|n| n <= 65535) =>
+        {
+            true
+        }
+        _ => false,
+    }
 }
 
 /// One workgroup per output value, its threads striding over the reduced
@@ -440,6 +451,77 @@ mod tests {
             gpu_vs_cpu(model, Tensor::from_shape(&shape, &fill(7, n))?)?;
         }
         Ok(())
+    }
+
+    /// A sum over only the last axis also takes the cooperative workgroup.
+    #[test]
+    fn single_axis_trailing_sum_run_matches_cpu() -> TractResult<()> {
+        use tract_core::ops::nn::{Reduce, Reducer};
+        use tract_gpu::ops::reduce::GpuReduce;
+
+        use crate::ops::sum_run::WgpuSumRun;
+        use crate::test_utils::transformed;
+
+        for shape in [[64, 256], [8, 4096], [256, 128]] {
+            let mut model = TypedModel::default();
+            let a = model.add_source("a", f32::fact(shape))?;
+            let y =
+                model.wire_node("sum", Reduce { axes: tvec![1], reducer: Reducer::Sum }, &[a])?[0];
+            model.select_output_outlets(&[y])?;
+            let gpu = transformed(model.clone())?;
+            ensure!(
+                gpu.nodes().iter().any(|n| n.op_is::<WgpuSumRun>()),
+                "single-axis trailing sum stayed on GpuReduce for {shape:?}"
+            );
+            ensure!(
+                gpu.nodes().iter().all(|n| !n.op_is::<GpuReduce>()),
+                "single-axis trailing sum still has a GpuReduce for {shape:?}"
+            );
+            let n: usize = shape.iter().product();
+            gpu_vs_cpu(model, Tensor::from_shape(&shape, &fill(7, n))?)?;
+        }
+        Ok(())
+    }
+
+    /// GPU timestamps: one thread per row versus one workgroup per row.
+    #[test]
+    fn profile_single_axis_sum_run() -> TractResult<()> {
+        use tract_gpu::ops::reduce::Reducer;
+        use tract_gpu::tensor::DeviceTensor;
+
+        use super::{wgpu_reduce_launch, wgpu_sum_run_launch};
+        use crate::with_wgpu_queue;
+
+        with_wgpu_queue(|q| {
+            let (rows, k) = (512usize, 4096usize);
+            let n = rows * k;
+            let input = Tensor::from_shape(&[rows, k], &fill(3, n))?.into_device()?;
+            let out_s = DeviceTensor::uninitialized_dt(DatumType::F32, &[rows, 1])?;
+            let out_c = DeviceTensor::uninitialized_dt(DatumType::F32, &[rows, 1])?;
+            let iters = 32u32;
+            for _ in 0..2 {
+                wgpu_reduce_launch(&Reducer::Sum, &input, 1, &out_s)?;
+                wgpu_sum_run_launch(&input, 1, false, &out_c)?;
+            }
+            q.flush()?;
+            let (_r, profile) = q.profile(|| {
+                for _ in 0..iters {
+                    wgpu_reduce_launch(&Reducer::Sum, &input, 1, &out_s)?;
+                    wgpu_sum_run_launch(&input, 1, false, &out_c)?;
+                }
+                Ok(())
+            })?;
+            let mut lines =
+                vec![format!("timestamps={} shape={rows}x{k}", q.context().timestamps())];
+            for (label, t) in &profile {
+                let us = t.nanos / t.calls.max(1) as f64 / 1_000.0;
+                lines.push(format!("{label}: {us:.1} us/call calls={}", t.calls));
+            }
+            // Parallel vs serial reduction reassociates; CPU match is covered
+            // by single_axis_trailing_sum_run_matches_cpu.
+            std::fs::write("/tmp/wgpu-reduce-times.txt", lines.join("\n")).unwrap();
+            Ok(())
+        })
     }
 
     #[test]
