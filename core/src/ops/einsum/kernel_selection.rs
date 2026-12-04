@@ -23,36 +23,48 @@ fn left_packing(it: &Impl) -> &dyn MMMInputFormat {
     it.2.as_ref().map(|pe| &*pe.from).unwrap_or(&*it.0.packings()[it.1].0)
 }
 
-/// The GEMV that multiplies block-quant weights straight from their packed panels, without
+/// The arch GEMV that multiplies block-quant weights straight from their packed panels, without
 /// a panel extractor, if any.
 fn native_block_quant_gemv(suitable: &[Impl]) -> Option<Impl> {
     suitable
         .iter()
         .filter(|(k, p, pe)| {
-            k.nr() == 1
+            k.arch().is_some()
+                && k.nr() == 1
                 && pe.is_none()
                 && k.packings()[*p].0.downcast_ref::<PackedBlockQuantFormat>().is_some()
         })
-        .max_by_key(|(k, _, _)| (k.arch().is_some(), k.preference(), k.mr()))
+        .max_by_key(|(k, _, _)| (k.preference(), k.mr()))
         .map(|(k, p, pe)| (k.clone(), *p, pe.clone()))
 }
 
-/// For a symbolic `n`: pairs a native block-quant GEMV that `retain_best` dropped with the
-/// widest kept matrix kernel reading the same packed panels through an extractor. A higher tier
-/// (Apple AMX) that reaches block-quant weights only through an extractor otherwise wins both
-/// roles, and re-extracts the whole weight matrix on every single-column call. `None` when the
-/// GEMV survived `retain_best`, or no kept matrix kernel shares its packing: the packing-group
-/// choice then stands.
-fn block_quant_vec_vs_mat(gemv: Option<Impl>, kept: &[Impl]) -> Option<Strat> {
+/// Keeps a native block-quant GEMV that `retain_best` dropped, for an `n` of 1 or symbolic. A
+/// higher tier (Apple AMX, SVE, the Cortex-A53 kernels) that reaches block-quant weights only
+/// through an extractor otherwise wins, and re-extracts the whole weight matrix on every
+/// single-column call. With `n` = 1 the GEMV runs alone; with a symbolic `n` it is paired with
+/// a matrix kernel reading the same packed panels, the widest of the highest-preference arch
+/// kernels that do. `None` when the GEMV survived `retain_best`, or, for a symbolic `n`, no arch
+/// matrix kernel shares its packing: the existing choice then stands.
+fn block_quant_vec_vs_mat(
+    query: &Query,
+    gemv: Option<Impl>,
+    kept: &[Impl],
+    all: &[Impl],
+) -> Option<Strat> {
     let gemv = gemv?;
     if kept.iter().any(|(k, p, _)| k.name() == gemv.0.name() && *p == gemv.1) {
         return None;
     }
+    if query.n == Some(1) {
+        return Some(single_strat(gemv));
+    }
     let left = left_packing(&gemv);
-    let mat = kept
+    let mat = all
         .iter()
-        .filter(|it| it.0.nr() > 1 && left_packing(it).merge_with(left).is_some())
-        .max_by_key(|it| (it.0.nr() * it.0.mr(), it.0.nr()))?;
+        .filter(|it| {
+            it.0.arch().is_some() && it.0.nr() > 1 && left_packing(it).merge_with(left).is_some()
+        })
+        .max_by_key(|it| (it.0.preference(), it.0.nr() * it.0.mr(), it.0.nr()))?;
     let packing = clone_box(left_packing(mat).merge_with(left)?);
     let mat = (mat.0.clone(), mat.1, mat.2.clone());
     Some((ModePicker::VecVsMat, packing, vec![gemv, mat]))
@@ -131,9 +143,15 @@ pub fn strategize(model: &TypedModel, node: &TypedNode, op: &EinSumMatMul) -> Tr
             return Ok(single_strat(chosen));
         }
     }
-    let gemv = native_block_quant_gemv(&suitable);
+    let gemv =
+        matches!(query.n, None | Some(1)).then(|| native_block_quant_gemv(&suitable)).flatten();
+    let all = if gemv.is_some() {
+        suitable.iter().map(|(k, p, pe)| (k.clone(), *p, pe.clone())).collect()
+    } else {
+        vec![]
+    };
     retain_best(&mut suitable);
-    if let Some(strat) = block_quant_vec_vs_mat(gemv, &suitable) {
+    if let Some(strat) = block_quant_vec_vs_mat(&query, gemv, &suitable, &all) {
         return Ok(strat);
     }
     if suitable.len() == 1 {
@@ -392,12 +410,15 @@ mod ggml_weights {
     }
 
     #[test]
-    fn symbolic_n_keeps_native_block_quant_gemv() -> TractResult<()> {
+    fn single_or_symbolic_n_keeps_native_block_quant_gemv() -> TractResult<()> {
         let (k, n) = (512, 64);
         let w: Vec<f32> = (0..n * k).map(|i| ((i * 13 % 29) as f32 - 14.0) / 14.0).collect();
-        for bq in [&Q4_0 as &dyn BlockQuant, &Q4_K] {
+        for (bq, symbolic) in
+            [(&Q4_0 as &dyn BlockQuant, true), (&Q4_0, false), (&Q4_K, true), (&Q4_K, false)]
+        {
             let native_gemv = tract_linalg::MmmDispatch::native().runnable().iter().any(|mmm| {
-                mmm.nr() == 1
+                mmm.arch().is_some()
+                    && mmm.nr() == 1
                     && mmm.packings().iter().any(|(a, _)| {
                         a.downcast_ref::<PackedBlockQuantFormat>().is_some_and(|f| *f.bq == *bq)
                     })
@@ -411,7 +432,8 @@ mod ggml_weights {
                 .into_tensor_with_shape(f32::datum_type(), &[1, n, k]);
             let mut model = TypedModel::default();
             let s = model.symbols.sym("S");
-            let x = model.add_source("x", f32::fact(dims![s, k]))?;
+            let rows = if symbolic { s.to_dim() } else { 1.to_dim() };
+            let x = model.add_source("x", f32::fact(dims![rows, k]))?;
             let konst = Const::new_with_exotic_fact(w.into_arc_tensor(), Box::new(fact))?;
             let w = model.wire_node("w", konst, &[])?[0];
             let out = model.wire_node(
@@ -428,7 +450,10 @@ mod ggml_weights {
                     if packings.iter().zip(&mm.mmm).any(|((_, pe), mmm)| mmm.nr() == 1 && pe.is_none()))
             });
             let names = mm.mmm.iter().map(|m| m.name().to_string()).collect::<Vec<_>>();
-            ensure!(native_vec, "{bq} with symbolic n runs on {names:?} without its native GEMV");
+            ensure!(
+                native_vec,
+                "{bq} (symbolic n: {symbolic}) runs on {names:?} without its native GEMV"
+            );
         }
         Ok(())
     }
