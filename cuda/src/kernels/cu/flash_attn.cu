@@ -664,6 +664,7 @@ static __device__ void attention_kernel(const T *__restrict__ Q, // [bs, len_q, 
     INSTANTIATE_FLASH_ATTN_FOR_D(T, tname, 64, 32, 64, 64)                                         \
     INSTANTIATE_FLASH_ATTN_FOR_D(T, tname, 64, 32, 128, 128)                                       \
     INSTANTIATE_FLASH_ATTN_FOR_D(T, tname, 64, 32, 80, 128)                                        \
+    INSTANTIATE_FLASH_ATTN_FOR_D(T, tname, 64, 32, 256, 256)                                       \
     INSTANTIATE_FLASH_ATTN_FOR_MASK_STRATEGY(T, tname, 64, 32, 40, 64, nomask)                     \
     INSTANTIATE_FLASH_ATTN_FOR_MASK_STRATEGY(T, tname, 64, 32, 160, 256, nomask)
 
