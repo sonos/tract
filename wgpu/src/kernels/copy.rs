@@ -22,8 +22,8 @@ pub fn all_pipeline_keys(shader_f16: bool) -> Vec<PipelineKey> {
 
 /// Copies `input` into `output` under the given strides. A copy that is a
 /// batch of 2-D transposes (see [`transpose_launch`]) goes through the tiled
-/// transpose. Aligned contiguous FP16 copies move four values per invocation;
-/// other copies run one invocation per element.
+/// transpose. Aligned contiguous f16 or f32 copies move four values per
+/// invocation; other copies run one invocation per element.
 pub fn wgpu_copy_nd_dispatch(
     input: &DeviceTensor,
     input_offset: usize,
@@ -71,7 +71,7 @@ pub fn wgpu_copy_nd_dispatch(
         let n: u64 = output_shape.iter().map(|d| *d as u64).product();
         let off_in = element_offset(input, input_offset);
         let off_out = element_offset(output, output_offset);
-        if dt == ShaderDtype::F16
+        if matches!(dt, ShaderDtype::F16 | ShaderDtype::F32)
             && output_shape.len() == 1
             && input_strides == [1]
             && output_strides == [1]

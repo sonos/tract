@@ -215,11 +215,12 @@ fn gemv_kc_applies(
     prefix: usize,
     gemv_small: bool,
     b_k_stride: isize,
+    max_m: usize,
 ) -> bool {
     !gemv_small
         && prefix > 0
         && n > 0
-        && ((1..=MATMUL_GEMV_KC_MAX_M).contains(&m) && b_k_stride == 1 && k >= MATMUL_GEMV_KC_MIN_K
+        && ((1..=max_m).contains(&m) && b_k_stride == 1 && k >= MATMUL_GEMV_KC_MIN_K
             || (m == 1 && k >= 256 && prefix * n.div_ceil(MATMUL_GEMV_WG as usize) < 16))
 }
 
@@ -285,7 +286,7 @@ pub fn wgpu_matmul_dispatch(
     output: &DeviceTensor,
     f16_accumulation: bool,
 ) -> TractResult<()> {
-    wgpu_matmul_dispatch_impl(t, epilogue, a, b, extras, output, f16_accumulation, None, None)
+    wgpu_matmul_dispatch_impl(t, epilogue, a, b, extras, output, f16_accumulation, None, None, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -299,6 +300,7 @@ fn wgpu_matmul_dispatch_impl(
     f16_accumulation: bool,
     small_gemv_override: Option<bool>,
     column_first_override: Option<bool>,
+    kc_max_m: Option<usize>,
 ) -> TractResult<()> {
     if crate::kernels::matmul_bq::is_block_quant_weight(b) {
         return crate::kernels::matmul_bq::wgpu_bq_dispatch(t, epilogue, a, b, extras, output);
@@ -315,6 +317,7 @@ fn wgpu_matmul_dispatch_impl(
             f16_accumulation,
             small_gemv_override,
             column_first_override,
+            kc_max_m,
         );
     }
     let (transpose_a, transpose_b, transpose_c) = (t.a, t.b, t.c);
@@ -448,7 +451,15 @@ fn wgpu_matmul_dispatch_impl(
             && element_offset(b, 0).is_multiple_of(4)
             && small_gemv_override.unwrap_or_else(|| apple_webgpu(q.context().device()));
         let b_k_stride = b.strides()[b.rank() - if t.b { 1 } else { 2 }];
-        let gemv_kc = gemv_kc_applies(m, k, n, prefix, gemv_small, b_k_stride);
+        let gemv_kc = gemv_kc_applies(
+            m,
+            k,
+            n,
+            prefix,
+            gemv_small,
+            b_k_stride,
+            kc_max_m.unwrap_or(MATMUL_GEMV_KC_MAX_M),
+        );
         let gemv_kc4 = gemv_kc
             && k.is_multiple_of(4)
             && vec4_along_k(a, if t.a { a.rank() - 2 } else { a.rank() - 1 })
@@ -609,7 +620,10 @@ const MATMUL_GEMV_KC_THREADS: u32 = 64;
 /// Weight loads each lane of the vec4 lane-parallel GEMV issues per step.
 const MATMUL_GEMV_KC_UNROLL: usize = 4;
 /// Rows of `a` the lane-parallel GEMV kernel serves, each `b` load feeding all of them.
-const MATMUL_GEMV_KC_MAX_M: usize = 8;
+/// Rows one lane-parallel GEMV workgroup owns. 9..15 used to miss both this
+/// kernel and the tiled GEMM (which starts at 16) and fall through to one
+/// thread per output.
+const MATMUL_GEMV_KC_MAX_M: usize = 15;
 /// Shortest `k` the lane-parallel GEMV kernel takes for a `b` contiguous along `k`: below it
 /// a product is too small for coalescing to pay for the per-column reduction.
 const MATMUL_GEMV_KC_MIN_K: usize = 128;
@@ -1882,6 +1896,8 @@ mod tests {
             (2, 8, 3000, 11, false, false, false, false),
             (1, 7, 4100, 9, true, false, false, false),
             (1, 3, 2051, 13, false, false, false, false),
+            (1, 12, 256, 17, false, false, false, false),
+            (1, 15, 128, 9, false, false, false, false),
         ] {
             let dt = if f16_ { f16::datum_type() } else { f32::datum_type() };
             let a_shape = [prefix, if ta { k } else { m }, if ta { m } else { k }];
@@ -2078,6 +2094,7 @@ mod tests {
                 true,
                 None,
                 Some(false),
+                None,
             )?;
             let (_result, profile) = crate::with_wgpu_queue(|queue| {
                 queue.profile(|| {
@@ -2091,6 +2108,7 @@ mod tests {
                         true,
                         None,
                         Some(true),
+                        None,
                     )
                 })
             })?;
@@ -2426,11 +2444,11 @@ mod tests {
         use tract_core::ops::einsum::prefix_matmul::PrefixMatMul;
         let (k, n) = (960usize, 64usize);
         ensure!(
-            super::gemv_kc_applies(1, k, n, 1, false, n as isize),
+            super::gemv_kc_applies(1, k, n, 1, false, n as isize, super::MATMUL_GEMV_KC_MAX_M),
             "a thin product should ride gemv_kc"
         );
         ensure!(
-            !super::gemv_kc_applies(1, k, 4096, 1, false, 4096),
+            !super::gemv_kc_applies(1, k, 4096, 1, false, 4096, super::MATMUL_GEMV_KC_MAX_M),
             "a full grid should keep the plain kernel"
         );
         let mut model = TypedModel::default();
@@ -2497,6 +2515,7 @@ mod tests {
                     false,
                     Some(new),
                     None,
+                    None,
                 )?;
             }
             crate::with_wgpu_queue(|q| q.flush())?;
@@ -2508,6 +2527,81 @@ mod tests {
                 "k={k} n={n}"
             );
         }
+        Ok(())
+    }
+
+    /// m in 9..15 used to miss both lane-parallel GEMV and the tiled kernel.
+    #[test]
+    fn profile_gemm_hole_m12() -> TractResult<()> {
+        use tract_gpu::tensor::DeviceTensor;
+        use tract_gpu::tensor::IntoDevice;
+
+        use super::Transposes;
+        use super::wgpu_matmul_dispatch_impl;
+
+        crate::context::wgpu_context();
+        let (m, k, n) = (12usize, 1024usize, 64usize);
+        let a = Tensor::from_shape(&[1, m, k], &fill(1, m * k))?.into_device()?;
+        let b = Tensor::from_shape(&[1, n, k], &fill(2, n * k))?.into_device()?;
+        let out_old = DeviceTensor::uninitialized_dt(DatumType::F32, &[1, m, n])?;
+        let out_new = DeviceTensor::uninitialized_dt(DatumType::F32, &[1, m, n])?;
+        let t = Transposes { a: false, b: true, c: false };
+        let iters = 16u32;
+        crate::with_wgpu_queue(|q| {
+            for _ in 0..2 {
+                wgpu_matmul_dispatch_impl(
+                    t,
+                    &[],
+                    &a,
+                    &b,
+                    &[],
+                    &out_old,
+                    false,
+                    None,
+                    None,
+                    Some(8),
+                )?;
+                wgpu_matmul_dispatch_impl(t, &[], &a, &b, &[], &out_new, false, None, None, None)?;
+            }
+            q.flush()
+        })?;
+        let (_r, profile) = crate::with_wgpu_queue(|q| {
+            q.profile(|| {
+                for _ in 0..iters {
+                    wgpu_matmul_dispatch_impl(
+                        t,
+                        &[],
+                        &a,
+                        &b,
+                        &[],
+                        &out_old,
+                        false,
+                        None,
+                        None,
+                        Some(8),
+                    )?;
+                    wgpu_matmul_dispatch_impl(
+                        t,
+                        &[],
+                        &a,
+                        &b,
+                        &[],
+                        &out_new,
+                        false,
+                        None,
+                        None,
+                        None,
+                    )?;
+                }
+                Ok(())
+            })
+        })?;
+        let mut lines = vec![format!("timestamps shape m={m} k={k} n={n}")];
+        for (label, time) in &profile {
+            let us = time.nanos / time.calls.max(1) as f64 / 1_000.0;
+            lines.push(format!("{label}: {us:.1} us/call calls={}", time.calls));
+        }
+        std::fs::write("/tmp/wgpu-gemm-hole.txt", lines.join("\n")).unwrap();
         Ok(())
     }
 }

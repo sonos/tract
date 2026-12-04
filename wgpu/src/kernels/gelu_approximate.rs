@@ -9,7 +9,8 @@ use crate::{register_wgpu_op, with_wgpu_queue};
 
 /// Tanh-form GELU for a contiguous f16 or f32 tensor. `fast_impl` uses `x^2`
 /// inside the tanh; the canonical form uses `x^3`. The input is read from its
-/// byte offset as a flat run of `len` elements.
+/// byte offset as a flat run of `len` elements. Contiguous lengths that are a
+/// multiple of four take four values a thread.
 pub fn wgpu_gelu_approximate_dispatch(
     fast_impl: bool,
     input: &DeviceTensor,
@@ -20,10 +21,16 @@ pub fn wgpu_gelu_approximate_dispatch(
         q.retain_tensor(input);
         q.retain_tensor(output);
         let dt = ShaderDtype::from_datum(input.datum_type())?;
-        let stem = if fast_impl { "gelu_approx_fast" } else { "gelu_approx" };
+        let vec4 = input.len().is_multiple_of(4);
+        let stem = match (fast_impl, vec4) {
+            (true, true) => "gelu_approx_fast_v4",
+            (true, false) => "gelu_approx_fast",
+            (false, true) => "gelu_approx_v4",
+            (false, false) => "gelu_approx",
+        };
         let layout = LayoutKind::Unary;
         let pipeline = q.context().chain_pipeline(
-            ("gelu_approximate", dt, fast_impl),
+            ("gelu_approximate", dt, fast_impl, vec4),
             layout,
             EntryPoint::typed(stem, dt),
             || gelu_approximate_module(dt),
@@ -40,7 +47,8 @@ pub fn wgpu_gelu_approximate_dispatch(
             0,
         ]);
         let dyn_off = q.alloc_uniform(&params)?;
-        q.dispatch(stem, &pipeline, &bg, dyn_off, input.len() as u64)
+        let threads = if vec4 { input.len() / 4 } else { input.len() };
+        q.dispatch(stem, &pipeline, &bg, dyn_off, threads as u64)
     })
 }
 
@@ -115,6 +123,22 @@ fn gelu_body(x: f32, cubic: bool, accurate: bool) -> f32 {{
     return 0.5 * x * (1.0 + th);
 }}
 
+fn store4(o: u32, v: vec4<{t}>) {{
+    outp[o] = v.x;
+    outp[o + 1u] = v.y;
+    outp[o + 2u] = v.z;
+    outp[o + 3u] = v.w;
+}}
+
+fn gelu4(b: u32, cubic: bool, accurate: bool) -> vec4<{t}> {{
+    return vec4<{t}>(
+        {t}(gelu_body(f32(inp[b]), cubic, accurate)),
+        {t}(gelu_body(f32(inp[b + 1u]), cubic, accurate)),
+        {t}(gelu_body(f32(inp[b + 2u]), cubic, accurate)),
+        {t}(gelu_body(f32(inp[b + 3u]), cubic, accurate)),
+    );
+}}
+
 @compute @workgroup_size({WORKGROUP})
 fn gelu_approx_{suf}(@builtin(global_invocation_id) gid: vec3<u32>) {{
     let i = gid.y * {GRID_LIMIT}u * {WORKGROUP}u + gid.x;
@@ -127,6 +151,20 @@ fn gelu_approx_fast_{suf}(@builtin(global_invocation_id) gid: vec3<u32>) {{
     let i = gid.y * {GRID_LIMIT}u * {WORKGROUP}u + gid.x;
     if (i >= params.len) {{ return; }}
     outp[params.off_out + i] = {t}(gelu_body(f32(inp[params.off_in + i]), false, false));
+}}
+
+@compute @workgroup_size({WORKGROUP})
+fn gelu_approx_v4_{suf}(@builtin(global_invocation_id) gid: vec3<u32>) {{
+    let i = gid.y * {GRID_LIMIT}u * {WORKGROUP}u + gid.x;
+    if (i * 4u >= params.len) {{ return; }}
+    store4(params.off_out + i * 4u, gelu4(params.off_in + i * 4u, true, {accurate}));
+}}
+
+@compute @workgroup_size({WORKGROUP})
+fn gelu_approx_fast_v4_{suf}(@builtin(global_invocation_id) gid: vec3<u32>) {{
+    let i = gid.y * {GRID_LIMIT}u * {WORKGROUP}u + gid.x;
+    if (i * 4u >= params.len) {{ return; }}
+    store4(params.off_out + i * 4u, gelu4(params.off_in + i * 4u, false, false));
 }}
 "#
     ));
