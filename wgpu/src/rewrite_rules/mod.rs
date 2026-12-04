@@ -17,5 +17,6 @@ pub use fuse_epilogue::{fuse_conv_epilogue, fuse_deconv_epilogue, fuse_gemm_epil
 pub use fuse_gemv_pair::{fuse_gemv_pair, fuse_gemv_pair_tail};
 pub use fuse_window_into_gemm::fuse_window_into_gemm;
 pub use lift_above_slices::lift_elementwise_above_slices;
+pub use winograd::WinogradWeights;
 pub use winograd::conv_to_winograd_f43;
 pub use winograd::winograd_conv;

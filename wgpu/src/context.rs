@@ -999,6 +999,12 @@ impl DeviceContext for WgpuContext {
         }
         let buffer = if let Some(named) = tensor.storage_as::<NamedStorage>() {
             Arc::new(self.wrap_storage(self.upload_named(named)?))
+        } else if let Some(winograd) = tensor.storage_as::<crate::rewrite_rules::WinogradWeights>()
+        {
+            let u = winograd.compute()?;
+            let buffer = Arc::new(self.wrap_storage(self.create_storage_buffer(u.as_bytes())));
+            with_wgpu_queue(|q| q.count_upload(u.as_bytes().len() as u64))?;
+            buffer
         } else {
             let data_bytes = tensor.as_bytes();
             let buffer = Arc::new(self.wrap_storage(self.create_storage_buffer(data_bytes)));

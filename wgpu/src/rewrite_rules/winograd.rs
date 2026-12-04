@@ -89,8 +89,6 @@ fn transformed_weights(
     co: usize,
     ci: usize,
 ) -> TractResult<Tensor> {
-    // `cast_to` panics on a named weight it cannot load; this read fails instead.
-    kernel.try_as_plain_ram()?;
     let kernel = kernel.cast_to::<f32>()?;
     let kernel = kernel.try_as_plain_ram()?.as_slice::<f32>()?;
     let mut u = Tensor::zero_dt(dt, &[36, 1, co, ci])?;
@@ -101,6 +99,143 @@ fn transformed_weights(
         _ => transform_kernels(kernel, &mut u, |u: &mut [f32], v| u.copy_from_slice(v))?,
     }
     Ok(u)
+}
+
+/// The kernel's bytes as a plain tensor of its own. A named weight streams them, so its own
+/// cache stays empty and the bytes go when the caller drops them.
+fn read_kernel(kernel: &Tensor) -> TractResult<Tensor> {
+    let Some(named) = kernel.storage_as::<NamedStorage>() else {
+        return Ok(kernel.clone());
+    };
+    struct Fill<'a>(&'a mut [u8], usize);
+    impl WeightSink for Fill<'_> {
+        fn buffer(&mut self, _remaining: usize) -> TractResult<&mut [u8]> {
+            Ok(&mut self.0[self.1..])
+        }
+        fn filled(&mut self, len: usize) -> TractResult<()> {
+            self.1 += len;
+            Ok(())
+        }
+    }
+    let mut plain = Tensor::zero_dt(kernel.datum_type(), kernel.shape())?;
+    let mut fill = Fill(plain.as_bytes_mut(), 0);
+    named.stream_bytes(&mut fill)?;
+    ensure!(fill.1 == fill.0.len(), "Weight {:?} streamed short", named.name());
+    Ok(plain)
+}
+
+/// The Winograd-transformed weights of a 3x3 kernel, `[36, 1, co, ci]` in `dt`, computed only
+/// when needed: a GPU upload computes, uploads and drops them, one convolution at a time, and
+/// a host read computes them once and keeps them. Lazy, so nothing folds them and a kernel
+/// that is itself a lazy weight is only read then.
+#[derive(Debug)]
+pub struct WinogradWeights {
+    kernel: Arc<Tensor>,
+    dt: DatumType,
+    co: usize,
+    ci: usize,
+    host: std::sync::OnceLock<Arc<Tensor>>,
+}
+
+impl WinogradWeights {
+    fn new(kernel: Arc<Tensor>, dt: DatumType, co: usize, ci: usize) -> WinogradWeights {
+        WinogradWeights { kernel, dt, co, ci, host: Default::default() }
+    }
+
+    fn into_tensor(self) -> Tensor {
+        let (dt, co, ci) = (self.dt, self.co, self.ci);
+        Tensor::from_storage(dt, &[36, 1, co, ci], self)
+    }
+
+    /// The transformed weights, computed afresh and not kept.
+    pub fn compute(&self) -> TractResult<Tensor> {
+        if let Some(host) = self.host.get() {
+            return Ok((**host).clone());
+        }
+        transformed_weights(&read_kernel(&self.kernel)?, self.dt, self.co, self.ci)
+    }
+
+    fn materialize(&self) -> TractResult<&Arc<Tensor>> {
+        if let Some(host) = self.host.get() {
+            return Ok(host);
+        }
+        let u = self.compute()?.into_arc_tensor();
+        Ok(self.host.get_or_init(|| u))
+    }
+}
+
+impl PartialEq for WinogradWeights {
+    fn eq(&self, other: &Self) -> bool {
+        self.kernel == other.kernel && self.dt == other.dt
+    }
+}
+
+impl Eq for WinogradWeights {}
+
+impl std::fmt::Display for WinogradWeights {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Winograd({:?} {}x{})", self.dt, self.co, self.ci)
+    }
+}
+
+impl TensorStorage for WinogradWeights {
+    fn byte_len(&self) -> usize {
+        36 * self.co * self.ci * self.dt.size_of()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.byte_len() == 0
+    }
+
+    fn deep_clone(&self) -> Box<dyn TensorStorage> {
+        let copy = WinogradWeights::new(self.kernel.clone(), self.dt, self.co, self.ci);
+        if let Some(h) = self.host.get() {
+            let _ = copy.host.set(Arc::clone(h));
+        }
+        Box::new(copy)
+    }
+
+    fn as_plain_ram(&self) -> Option<&PlainStorage> {
+        self.host.get().and_then(|h| h.as_plain_ram_storage())
+    }
+
+    fn as_plain_ram_mut(&mut self) -> Option<&mut PlainStorage> {
+        self.materialize().ok()?;
+        Arc::make_mut(self.host.get_mut()?).as_plain_ram_storage_mut()
+    }
+
+    fn into_plain_ram(self: Box<Self>) -> Option<PlainStorage> {
+        let me = *self;
+        me.materialize().ok()?;
+        let host = me.host.into_inner()?;
+        let host = Arc::try_unwrap(host).unwrap_or_else(|shared| (*shared).clone());
+        host.into_blob().ok().map(PlainStorage::from)
+    }
+
+    fn dyn_hash(&self, mut state: &mut dyn std::hash::Hasher) {
+        self.kernel.hash(&mut state);
+        self.dt.hash(&mut state);
+    }
+
+    fn exotic_fact(&self, _shape: &[usize]) -> TractResult<Option<Box<dyn ExoticFact>>> {
+        Ok(None)
+    }
+
+    fn is_exotic(&self) -> bool {
+        false
+    }
+
+    fn in_ram(&self) -> bool {
+        self.host.get().is_some()
+    }
+
+    fn stays_lazy(&self) -> bool {
+        true
+    }
+
+    fn materialize_plain_ram(&self) -> TractResult<&PlainStorage> {
+        self.materialize()?.as_plain_ram_storage().context("Winograd weights are not plain")
+    }
 }
 
 /// `G v`, written out to share the sums `G`'s rows have in common: it runs nine times per
@@ -254,8 +389,10 @@ pub fn conv_to_winograd_f43(
         input_transform_weights(ci)?.cast_to_dt(dt)?.into_owned(),
     )?;
     let zero = patch.add_const(format!("{name}.wino.zero"), Tensor::zero_dt(dt, &[ci * 36])?)?;
-    let w_u =
-        patch.add_const(format!("{name}.wino.g"), transformed_weights(kernel, dt, co, ci)?)?;
+    let w_u = patch.add_const(
+        format!("{name}.wino.g"),
+        WinogradWeights::new(kernel.clone(), dt, co, ci).into_tensor(),
+    )?;
     let w_at = patch
         .add_const(format!("{name}.wino.at"), output_transform()?.cast_to_dt(dt)?.into_owned())?;
 
