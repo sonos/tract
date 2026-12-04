@@ -67,7 +67,7 @@ tract_core::declare_knob!(
      is created, so a device opened without it cannot use the feature later, and read again at \
      dispatch. Sizes and tiles come from the adapter: Chrome, Dawn, native wgpu, and WebKit each \
      advertise a different set. f16 matrix tiles that accumulate in f16 also require \
-     TRACT_WGPU_ALLOW_F16_ACCUMULATION."
+     TRACT_WGPU_ALLOW_F16_ACCUMULATION. A mixed f16 tile that accumulates in f32 does not."
 );
 
 tract_core::declare_knob!(

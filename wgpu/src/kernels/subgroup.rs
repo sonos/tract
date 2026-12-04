@@ -16,6 +16,10 @@
 //! `enable chromium_experimental_subgroup_matrix;`. Naga 30 rejects
 //! `enable subgroups;`, so the native shader uses `enable wgpu_cooperative_matrix;`
 //! and only the square `coop_mat8x8` / `coop_mat16x16` tiles Naga can parse.
+//! An f16 product uses the device's mixed tile when that store can keep the
+//! f32 accumulator. Dawn has no extract from an f32 result matrix into an f16
+//! buffer, so its matrix path keeps the f16 tile and only behind
+//! `TRACT_WGPU_ALLOW_F16_ACCUMULATION`.
 //! The matrix tile runs only when the subgroup size is one value. Equal
 //! adapter bounds are that value. A range is probed: one workgroup writes
 //! `subgroup_size`, and a single power of two inside the range becomes the
@@ -595,10 +599,42 @@ struct GemvPlan {
 
 struct MatrixPlan {
     tile: MatrixTile,
+    /// Component type of the hardware accumulator. `f32` for a mixed f16 tile.
+    acc: ShaderDtype,
     size: u32,
     pin: bool,
     major: [AxisMajor; 3],
     block: OutputBlock,
+}
+
+/// Hardware tile and the type it accumulates in. An f16 product takes the
+/// mixed tile (f16 operands, f32 accumulator) when the device lists one and
+/// this backend can write that accumulator back to an f16 buffer. Dawn cannot
+/// extract an f32 result matrix, so it keeps the matching f16 tile, and only
+/// when `f16_accumulation` is set.
+pub(crate) fn matrix_operand_tile(
+    caps: &SubgroupCaps,
+    dt: ShaderDtype,
+    f16_accumulation: bool,
+) -> Option<(MatrixTile, ShaderDtype)> {
+    match dt {
+        ShaderDtype::F32 => caps.f32_tile.map(|tile| (tile, ShaderDtype::F32)),
+        ShaderDtype::F16 => f16_matrix_tile(caps, f16_accumulation),
+    }
+}
+
+fn f16_matrix_tile(
+    caps: &SubgroupCaps,
+    f16_accumulation: bool,
+) -> Option<(MatrixTile, ShaderDtype)> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(tile) = caps.f16_mixed_tile {
+        return Some((tile, ShaderDtype::F32));
+    }
+    if !f16_accumulation {
+        return None;
+    }
+    caps.f16_tile.map(|tile| (tile, ShaderDtype::F16))
 }
 
 /// How many hardware tiles one subgroup owns, how the subgroups tile the
@@ -845,15 +881,7 @@ fn matrix_plan(
     if !knob_on(caps) || !caps.matrix {
         return None;
     }
-    let tile = match dt {
-        ShaderDtype::F32 => caps.f32_tile?,
-        ShaderDtype::F16 => {
-            if !f16_accumulation {
-                return None;
-            }
-            caps.f16_tile?
-        }
-    };
+    let (tile, acc) = matrix_operand_tile(caps, dt, f16_accumulation)?;
     let choice = chosen_subgroup(caps)?;
     // Every subgroup participates. Returning the extras before a cooperative
     // op is `UniformityRequirements(COOP_OPS)`.
@@ -896,6 +924,7 @@ fn matrix_plan(
     }
     Some(MatrixPlan {
         tile,
+        acc,
         size: choice.size,
         pin: choice.pin,
         major: [a_major, b_major, o_major],
@@ -1105,6 +1134,8 @@ fn stage_base(sg_m: u32, sg_n: u32, sg_k: u32, span: u32) -> String {
 #[allow(clippy::too_many_arguments)]
 fn matrix_body(
     tile: MatrixTile,
+    ab: &str,
+    cr: &str,
     major: [AxisMajor; 3],
     tm: u32,
     tn: u32,
@@ -1149,6 +1180,11 @@ fn matrix_body(
     strides.push_str(&origin);
     #[cfg(target_arch = "wasm32")]
     {
+        // `subgroupMatrixStore` writes the result component type. There is no
+        // extract, so an f32 accumulator cannot land in the f16 output.
+        if ab != cr {
+            return None;
+        }
         let a_layout = match a_major {
             AxisMajor::Row => "row_major",
             AxisMajor::Col => "col_major",
@@ -1168,20 +1204,20 @@ fn matrix_body(
         for i in 0..tm {
             for j in 0..tn {
                 decls.push_str(&format!(
-                    "    var acc_{i}_{j} = subgroup_matrix_result<{{ty}}, {n}, {m}>();\n"
+                    "    var acc_{i}_{j} = subgroup_matrix_result<{{cr}}, {n}, {m}>();\n"
                 ));
             }
         }
         for i in 0..tm {
             let row = i * m;
             loads.push_str(&format!(
-                "        let a_{i} = subgroupMatrixLoad<subgroup_matrix_left<{{ty}}, {k}, {m}>, {a_layout}>(&a, a_i + (row0 + {row}u) * a_row_s + k0 * a_col_s, {a_stride});\n"
+                "        let a_{i} = subgroupMatrixLoad<subgroup_matrix_left<{{ab}}, {k}, {m}>, {a_layout}>(&a, a_i + (row0 + {row}u) * a_row_s + k0 * a_col_s, {a_stride});\n"
             ));
         }
         for j in 0..tn {
             let col = j * n;
             loads.push_str(&format!(
-                "        let b_{j} = subgroupMatrixLoad<subgroup_matrix_right<{{ty}}, {n}, {k}>, {b_layout}>(&b, b_i + k0 * b_row_s + (col0 + {col}u) * b_col_s, {b_stride});\n"
+                "        let b_{j} = subgroupMatrixLoad<subgroup_matrix_right<{{ab}}, {n}, {k}>, {b_layout}>(&b, b_i + k0 * b_row_s + (col0 + {col}u) * b_col_s, {b_stride});\n"
             ));
         }
         for i in 0..tm {
@@ -1216,6 +1252,9 @@ fn matrix_body(
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
+        if ab != cr && !stage {
+            return None;
+        }
         let name = match (tile.m, tile.n, tile.k) {
             (8, 8, 8) => "coop_mat8x8",
             (16, 16, 16) => "coop_mat16x16",
@@ -1239,19 +1278,19 @@ fn matrix_body(
         let mut stores = String::new();
         for i in 0..tm {
             for j in 0..tn {
-                decls.push_str(&format!("    var acc_{i}_{j} = {name}<{{ty}}, C>();\n"));
+                decls.push_str(&format!("    var acc_{i}_{j} = {name}<{{cr}}, C>();\n"));
             }
         }
         for i in 0..tm {
             let row = i * m;
             loads.push_str(&format!(
-                "        let a_{i} = {a_load}<{name}<{{ty}}, A>>(&a[a_i + (row0 + {row}u) * a_row_s + k0 * a_col_s], {a_stride});\n"
+                "        let a_{i} = {a_load}<{name}<{{ab}}, A>>(&a[a_i + (row0 + {row}u) * a_row_s + k0 * a_col_s], {a_stride});\n"
             ));
         }
         for j in 0..tn {
             let col = j * n;
             loads.push_str(&format!(
-                "        let b_{j} = {b_load}<{name}<{{ty}}, B>>(&b[b_i + k0 * b_row_s + (col0 + {col}u) * b_col_s], {b_stride});\n"
+                "        let b_{j} = {b_load}<{name}<{{ab}}, B>>(&b[b_i + k0 * b_row_s + (col0 + {col}u) * b_col_s], {b_stride});\n"
             ));
         }
         for i in 0..tm {
@@ -1291,6 +1330,7 @@ fn matrix_body(
 /// it: a branch on `subgroup_id` before a cooperative op is rejected.
 fn k_split_reduce(
     dt: ShaderDtype,
+    acc: ShaderDtype,
     epilogue: &[ChainStep],
     rows: u32,
     cols: u32,
@@ -1303,6 +1343,12 @@ fn k_split_reduce(
         .map(|s| format!("f32(stage[{s}u * span + cc * {rows}u + rr])"))
         .collect::<Vec<_>>()
         .join(" + ");
+    let (body, stored) = if acc == dt {
+        (body, "v".to_string())
+    } else {
+        (widen_epilogue(&body), format!("{t}(v)"))
+    };
+    let value = if acc == dt { format!("{t}({sum})") } else { sum };
     format!(
         r#"    workgroupBarrier();
     if (sg == 0u) {{
@@ -1313,26 +1359,45 @@ fn k_split_reduce(
             let row = row0 + rr;
             let col = col0 + cc;
             let oe = o_i - params.off_out + row * o_row_s + col * o_col_s;
-            var v = {t}({sum});
-{body}            outp[o_i + row * o_row_s + col * o_col_s] = v;
+            var v = {value};
+{body}            outp[o_i + row * o_row_s + col * o_col_s] = {stored};
         }}
     }}
 "#
     )
 }
 
+/// Epilogue loads of an f16 operand, evaluated in the f32 accumulator.
+fn widen_epilogue(body: &str) -> String {
+    body.lines()
+        .map(|line| {
+            if line.trim_start().starts_with("let e") {
+                format!("{}\n", line.replacen(" = ", " = f32(", 1).replace("];", "]);"))
+            } else {
+                format!("{line}\n")
+            }
+        })
+        .collect()
+}
+
 fn matrix_epilogue(
     dt: ShaderDtype,
+    acc: ShaderDtype,
     epilogue: &[ChainStep],
     rows: u32,
     cols: u32,
     size: u32,
 ) -> String {
-    if epilogue.is_empty() {
+    if epilogue.is_empty() && acc == dt {
         return String::new();
     }
     let t = dt.wgsl();
     let body = epilogue_body_at(epilogue, "col", "oe");
+    let (value, body, stored) = if acc == dt {
+        (format!("{t}(stage[base + cc * {rows}u + rr])"), body, "v".to_string())
+    } else {
+        (format!("stage[base + cc * {rows}u + rr]"), widen_epilogue(&body), format!("{t}(v)"))
+    };
     format!(
         r#"    workgroupBarrier();
     let span = {rows}u * {cols}u;
@@ -1342,8 +1407,8 @@ fn matrix_epilogue(
         let row = row0 + rr;
         let col = col0 + cc;
         let oe = o_i - params.off_out + row * o_row_s + col * o_col_s;
-        var v = {t}(stage[base + cc * {rows}u + rr]);
-{body}        outp[o_i + row * o_row_s + col * o_col_s] = v;
+        var v = {value};
+{body}        outp[o_i + row * o_row_s + col * o_col_s] = {stored};
     }}
 "#
     )
@@ -1352,6 +1417,7 @@ fn matrix_epilogue(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn matrix_shader(
     dt: ShaderDtype,
+    acc: ShaderDtype,
     epilogue: &[ChainStep],
     extras: usize,
     tile: MatrixTile,
@@ -1366,10 +1432,23 @@ pub(crate) fn matrix_shader(
     unroll: bool,
     k_limit: u32,
 ) -> Option<String> {
-    let stage = !epilogue.is_empty() || sg_k > 1;
-    let body = matrix_body(tile, major, tm, tn, sg_m, sg_n, sg_k, stage, unroll, k_limit)?;
-    let body = body.replace("{ty}", dt.wgsl());
-    if !body.contains(dt.wgsl()) {
+    let stage = !epilogue.is_empty() || sg_k > 1 || acc != dt;
+    let body = matrix_body(
+        tile,
+        dt.wgsl(),
+        acc.wgsl(),
+        major,
+        tm,
+        tn,
+        sg_m,
+        sg_n,
+        sg_k,
+        stage,
+        unroll,
+        k_limit,
+    )?;
+    let body = body.replace("{ab}", dt.wgsl()).replace("{cr}", acc.wgsl());
+    if !body.contains(dt.wgsl()) || !body.contains(acc.wgsl()) {
         return None;
     }
     let threads = size.checked_mul(sg_m)?.checked_mul(sg_n)?.checked_mul(sg_k)?;
@@ -1398,9 +1477,10 @@ pub(crate) fn matrix_shader(
         // The tile is stored here, the bias is applied, and device memory is
         // written once. Reloading the product from device memory was slower
         // than split-K on the biased convs.
-        source.push_str(&format!("var<workgroup> stage: array<{}, {stage_len}>;\n", dt.wgsl()));
-        source.push_str(&unary_ops_wgsl(dt.wgsl()));
-        source.push_str(&binary_ops_wgsl(dt.wgsl()));
+        source.push_str(&format!("var<workgroup> stage: array<{}, {stage_len}>;\n", acc.wgsl()));
+        let ops = if epilogue.is_empty() { dt.wgsl() } else { acc.wgsl() };
+        source.push_str(&unary_ops_wgsl(ops));
+        source.push_str(&binary_ops_wgsl(ops));
     }
     source.push_str(&format!(
         "{attr}@compute @workgroup_size({threads}) fn matmul_sgemm_{suf}({}) {{\n",
@@ -1410,9 +1490,9 @@ pub(crate) fn matrix_shader(
     source.push_str(PREFIX_DECODE);
     source.push_str(&body);
     if sg_k > 1 {
-        source.push_str(&k_split_reduce(dt, epilogue, tile.m * tm, tile.n * tn, size, sg_k));
+        source.push_str(&k_split_reduce(dt, acc, epilogue, tile.m * tm, tile.n * tn, size, sg_k));
     } else {
-        source.push_str(&matrix_epilogue(dt, epilogue, tile.m * tm, tile.n * tn, size));
+        source.push_str(&matrix_epilogue(dt, acc, epilogue, tile.m * tm, tile.n * tn, size));
     }
     source.push_str("}\n");
     Some(source)
@@ -1514,6 +1594,7 @@ pub fn try_dispatch(
         let source = |tm, tn, sg_m, sg_n, sg_k| {
             matrix_shader(
                 dt,
+                plan.acc,
                 epilogue,
                 extras.len(),
                 plan.tile,
@@ -1535,6 +1616,7 @@ pub fn try_dispatch(
             (
                 "matmul_sgemm",
                 dt,
+                plan.acc,
                 plan.tile.m,
                 plan.tile.n,
                 plan.tile.k,
@@ -1562,6 +1644,7 @@ pub fn try_dispatch(
                 (
                     "matmul_sgemm",
                     dt,
+                    plan.acc,
                     plan.tile.m,
                     plan.tile.n,
                     plan.tile.k,
@@ -1809,6 +1892,7 @@ mod tests {
         );
         let wide = matrix_shader(
             ShaderDtype::F16,
+            ShaderDtype::F16,
             &[],
             0,
             tile,
@@ -1831,6 +1915,7 @@ mod tests {
         assert!(!wide.contains("if (sg"));
         let occupied = matrix_shader(
             ShaderDtype::F16,
+            ShaderDtype::F16,
             &[],
             0,
             tile,
@@ -1852,6 +1937,7 @@ mod tests {
         assert!(occupied.contains("wid.y * 2u + srow"));
         assert!(!occupied.contains("if (sg"));
         let split = matrix_shader(
+            ShaderDtype::F16,
             ShaderDtype::F16,
             &[],
             0,
@@ -1876,6 +1962,7 @@ mod tests {
         assert!(split.contains("f32(stage[0u * span"));
         assert!(!split.contains("let srow"));
         let piped = matrix_shader(
+            ShaderDtype::F16,
             ShaderDtype::F16,
             &[],
             0,
@@ -1963,6 +2050,134 @@ mod tests {
     }
 
     #[test]
+    fn mixed_f16_tile_is_selected_only_when_advertised() {
+        let tile = MatrixTile { m: 8, n: 8, k: 8 };
+        let wide = MatrixTile { m: 16, n: 16, k: 16 };
+        let bare = SubgroupCaps {
+            subgroups: true,
+            matrix: true,
+            min_size: 32,
+            max_size: 32,
+            fixed_size: 32,
+            f32_tile: Some(wide),
+            f16_tile: Some(wide),
+            ..Default::default()
+        };
+        assert_eq!(matrix_operand_tile(&bare, ShaderDtype::F16, false), None);
+        assert_eq!(
+            matrix_operand_tile(&bare, ShaderDtype::F16, true),
+            Some((wide, ShaderDtype::F16))
+        );
+        assert_eq!(
+            matrix_operand_tile(&bare, ShaderDtype::F32, false),
+            Some((wide, ShaderDtype::F32))
+        );
+        let advertised = SubgroupCaps { f16_mixed_tile: Some(tile), ..bare };
+        let selected = matrix_operand_tile(&advertised, ShaderDtype::F16, false);
+        let selected_with_knob = matrix_operand_tile(&advertised, ShaderDtype::F16, true);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            assert_eq!(selected, Some((tile, ShaderDtype::F32)));
+            assert_eq!(selected_with_knob, Some((tile, ShaderDtype::F32)));
+            let source = matrix_shader(
+                ShaderDtype::F16,
+                ShaderDtype::F32,
+                &[],
+                0,
+                tile,
+                32,
+                false,
+                [AxisMajor::Row; 3],
+                2,
+                2,
+                1,
+                1,
+                1,
+                false,
+                0,
+            )
+            .expect("mixed tile shader");
+            assert!(source.contains("coop_mat8x8<f16, A>"));
+            assert!(source.contains("coop_mat8x8<f16, B>"));
+            assert!(source.contains("coop_mat8x8<f32, C>()"));
+            assert!(source.contains("var<workgroup> stage: array<f32"));
+            assert!(source.contains("= f16(v);"));
+            assert!(!source.contains("coop_mat8x8<f16, C>"));
+            assert!(!source.contains("coopStoreT"));
+            let bias = [ChainStep::Binary { op: "add".into(), rhs: 1, swapped: false }];
+            let fused = matrix_shader(
+                ShaderDtype::F16,
+                ShaderDtype::F32,
+                &bias,
+                1,
+                tile,
+                32,
+                false,
+                [AxisMajor::Row; 3],
+                1,
+                2,
+                1,
+                1,
+                1,
+                false,
+                0,
+            )
+            .expect("mixed tile with bias");
+            assert!(fused.contains("let e0 = f32(extra0["));
+            assert!(fused.contains("fn op_add(a: f32, b: f32)"));
+            assert!(fused.contains("= f16(v);"));
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            assert_eq!(selected, None);
+            assert_eq!(selected_with_knob, Some((wide, ShaderDtype::F16)));
+            assert!(
+                matrix_shader(
+                    ShaderDtype::F16,
+                    ShaderDtype::F32,
+                    &[],
+                    0,
+                    tile,
+                    32,
+                    false,
+                    [AxisMajor::Row; 3],
+                    2,
+                    2,
+                    1,
+                    1,
+                    1,
+                    false,
+                    0,
+                )
+                .is_none()
+            );
+        }
+        let no_subgroups = SubgroupCaps { subgroups: false, ..advertised };
+        let no_matrix = SubgroupCaps { matrix: false, ..advertised };
+        let dispatches = |caps: &SubgroupCaps| {
+            knob_on(caps)
+                && caps.matrix
+                && matrix_operand_tile(caps, ShaderDtype::F16, false).is_some()
+        };
+        tract_data::knobs::KnobScope::new([("TRACT_WGPU_SUBGROUPS", "true")]).unwrap().enter(
+            || {
+                assert!(!dispatches(&bare));
+                assert!(!dispatches(&no_subgroups));
+                assert!(!dispatches(&no_matrix));
+                #[cfg(not(target_arch = "wasm32"))]
+                assert!(dispatches(&advertised));
+                #[cfg(target_arch = "wasm32")]
+                assert!(!dispatches(&advertised));
+            },
+        );
+        tract_data::knobs::KnobScope::new([("TRACT_WGPU_SUBGROUPS", "false")]).unwrap().enter(
+            || {
+                assert!(!dispatches(&advertised));
+            },
+        );
+    }
+
+    #[test]
     fn shader_dialect_matches_the_backend() {
         let gemv = gemv_shader(ShaderDtype::F32, 0, 32, 8, false, false);
         assert!(gemv.contains("subgroupAdd"));
@@ -1971,9 +2186,24 @@ mod tests {
         assert!(!gemv.contains("enable subgroup_size_control;"));
         let tile = MatrixTile { m: 8, n: 8, k: 8 };
         let row = [AxisMajor::Row; 3];
-        let matrix =
-            matrix_shader(ShaderDtype::F32, &[], 0, tile, 32, false, row, 1, 1, 1, 1, 1, false, 0)
-                .expect("8x8 shader");
+        let matrix = matrix_shader(
+            ShaderDtype::F32,
+            ShaderDtype::F32,
+            &[],
+            0,
+            tile,
+            32,
+            false,
+            row,
+            1,
+            1,
+            1,
+            1,
+            1,
+            false,
+            0,
+        )
+        .expect("8x8 shader");
         assert!(!matrix.contains("sgid"));
         assert!(!matrix.contains("subgroup_id"));
         assert!(!matrix.contains("if (sgid != 0u)"));
@@ -2012,6 +2242,7 @@ mod tests {
             assert!(
                 matrix_shader(
                     ShaderDtype::F32,
+                    ShaderDtype::F32,
                     &[],
                     0,
                     MatrixTile { m: 32, n: 32, k: 32 },
@@ -2029,6 +2260,7 @@ mod tests {
                 .is_none()
             );
             let wide = matrix_shader(
+                ShaderDtype::F16,
                 ShaderDtype::F16,
                 &[],
                 0,
@@ -2059,6 +2291,7 @@ mod tests {
         assert!(!major_fits(AxisMajor::Col, 1, 4, 8, 8));
         let bias = [ChainStep::Binary { op: "add".into(), rhs: 1, swapped: false }];
         let matrix = matrix_shader(
+            ShaderDtype::F16,
             ShaderDtype::F16,
             &bias,
             1,
@@ -2118,6 +2351,7 @@ mod tests {
         let bias = [ChainStep::Binary { op: "add".into(), rhs: 1, swapped: false }];
         let col_major = matrix_shader(
             ShaderDtype::F16,
+            ShaderDtype::F16,
             &bias,
             1,
             MatrixTile { m: 8, n: 8, k: 8 },
@@ -2141,6 +2375,7 @@ mod tests {
         )
         .context("column-major bias shader did not compile")?;
         let k_split = matrix_shader(
+            ShaderDtype::F16,
             ShaderDtype::F16,
             &bias,
             1,
@@ -2207,6 +2442,7 @@ mod tests {
                     tile.m, tile.n, tile.k, caps.min_size, caps.max_size
                 );
                 let source = matrix_shader(
+                    ShaderDtype::F32,
                     ShaderDtype::F32,
                     &[],
                     0,
