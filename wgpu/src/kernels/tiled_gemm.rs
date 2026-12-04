@@ -155,7 +155,9 @@ pub(crate) fn tiled_gemm_core_with_accumulator(
 /// [`tiled_gemm_core`]. The vector paths read the same elements the scalar
 /// loads would, so results are unchanged. Expects `a4`/`b4` `array<vec4<t>>`
 /// bindings aliasing the operand buffers and the `a_i`, `a_row_s`, `a_col_s`,
-/// `b_i`, `b_row_s`, `b_col_s` offset/stride locals in scope.
+/// `b_i`, `b_row_s`, `b_col_s` offset/stride locals in scope. `k_prologue`,
+/// when not empty, runs at the top of each `k` slice (`k0` its first index)
+/// ahead of a barrier, before either load path.
 ///
 /// [`tiled_gemm_core`]: tiled_gemm_core
 #[allow(clippy::too_many_arguments)]
@@ -164,6 +166,7 @@ pub(crate) fn tiled_gemm_core_vec4(
     a_k_fast: &str,
     b_n_fast: &str,
     store_args: &str,
+    k_prologue: &str,
     tile_m: usize,
     accumulator: &str,
     flags: [&str; 4],
@@ -192,10 +195,15 @@ pub(crate) fn tiled_gemm_core_vec4(
         let zero = if accumulator == "f32" { "vec4<f32>(0.0)" } else { "vec4<f16>(0.0)" };
         s += &format!("    var c{i} = {zero};\n");
     }
+    let k_prologue = if k_prologue.is_empty() {
+        String::new()
+    } else {
+        format!("{k_prologue}        workgroupBarrier();\n")
+    };
     s += &format!(
         "    for (var k0 = 0u; k0 < k_len; k0 += {tk}u) {{
         let guard = !interior || k0 + {tk}u > k_len;
-        if (!guard && (a_v4k || a_v4m)) {{
+{k_prologue}        if (!guard && (a_v4k || a_v4m)) {{
             if (a_v4k) {{
                 for (var i = lid; i < {aq}u; i += {threads}u) {{
                     let r = i / {tk4}u;
