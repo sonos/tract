@@ -69,12 +69,16 @@ static __device__ void pad_constant(
   extern "C" __global__ void rotate_half_nd2_##name(                           \
       const T *input, T *output, int32_t shape_0, int32_t shape_1, int32_t strides_0,      \
       int32_t strides_1) {                                                         \
-    int thread_idx_x = blockIdx.x * blockDim.x + threadIdx.x;                  \
-    int thread_idx_y = blockIdx.y * blockDim.y + threadIdx.y;                  \
+    int half = shape_1 / 2;                                                    \
+    int flat = blockIdx.x * blockDim.x + threadIdx.x;                          \
+    if (flat >= shape_0 * half) {                                              \
+      return;                                                                  \
+    }                                                                          \
+    int row = flat / half;                                                     \
+    int col = flat % half;                                                     \
                                                                                \
-    int rotated_idx =                                                          \
-        (thread_idx_x + shape_1 / 2) * strides_1 + thread_idx_y * strides_0;   \
-    int idx = thread_idx_x * strides_1 + thread_idx_y * strides_0;             \
+    int rotated_idx = (col + half) * strides_1 + row * strides_0;              \
+    int idx = col * strides_1 + row * strides_0;                               \
                                                                                \
     output[idx] = -input[rotated_idx];                                         \
     output[rotated_idx] = input[idx];                                          \
