@@ -1,0 +1,9 @@
+version 1.0;
+extension tract_registry tract_core;
+
+graph net(p, v) -> (y)
+{
+    p = tract_core_external(shape = [2, 8, 32], datum_type = 'f32');
+    v = tract_core_external(shape = [2, 32, 64], datum_type = 'bf16');
+    y = matmul(p, v);
+}
