@@ -5,8 +5,10 @@ set -ex
 
 : ${TRACT_RUN:=cargo run -p tract-cli $CARGO_OPTS --}
 
-# The weights live in a weights.safetensors this case does not carry: loaded lazily, they are
-# never read, and the dump refers to them by name and datum type.
+# The weights live in a weights.safetensors this case does not carry: loaded lazily, small ones
+# included (eager size 0), they are never read, and the dump refers to them by name and datum
+# type.
+export TRACT_EAGER_WEIGHT_MAX_BYTES=0
 $TRACT_RUN model.onnx --onnx-lazy-external-data --nnef-tract-core dump -q --nnef-graph found
 
 version=`cargo metadata --format-version 1 | jq -r '.packages | map(select( (.name) == "tract-core") | .version) | .[] '`
