@@ -1,0 +1,9 @@
+version 1.0;
+
+extension tract_registry tract_core;
+
+graph network(x) -> (y) {
+  x = tract_core_external(shape = [4, 512], datum_type = "F32");
+  w = tract_core_named_weight(label = "w", shape = [64, 512], datum_type = "F32");
+  y = matmul(x, transpose(w, axes = [1, 0]));
+}

@@ -15,10 +15,21 @@ use crate::optim::{CONST_FOLD_MEM_BUDGET, OptimizerSession};
 /// successors, so a large weight is not duplicated once per consumer; a
 /// sole-consumer input, or any input of a `Slice`, is exempt whatever its size.
 /// Every fold, including each step of the walk, must additionally keep its output
-/// within the allowance. A constant whose storage [stays lazy](TensorStorage::stays_lazy)
-/// is never an input to a fold: it is left for when its bytes are loaded.
+/// within the allowance.
+///
+/// A constant whose storage [stays lazy](TensorStorage::stays_lazy) is never an
+/// input to a fold, unless the pass is built [reading lazy weights](Self::reading_lazy):
+/// declutter leaves such weights unread, codegen reads them, as by then a GPU runtime
+/// has moved its weights to the device and the CPU needs the bytes anyway.
 #[derive(Clone, Debug, Default)]
-pub struct PropConst(usize);
+pub struct PropConst(usize, bool);
+
+impl PropConst {
+    /// A `PropConst` that folds lazy weights too, loading their bytes.
+    pub fn reading_lazy() -> PropConst {
+        PropConst(0, true)
+    }
+}
 
 impl super::TypedPass for PropConst {
     fn reset(&mut self) -> TractResult<()> {
@@ -44,7 +55,7 @@ impl super::TypedPass for PropConst {
                 && !node.op_is::<Dummy>()
                 && !node.op_is::<TypedSource>()
                 && inputs.iter().zip(&node.inputs).all(|(fact, outlet)| {
-                    fact.konst.as_ref().is_some_and(|k| !k.stays_lazy())
+                    fact.konst.as_ref().is_some_and(|k| self.1 || !k.stays_lazy())
                         && (model.node(outlet.node).outputs[outlet.slot].successors.len() == 1
                             || node.op_is::<Slice>()
                             || (fact.datum_type.is_number()
