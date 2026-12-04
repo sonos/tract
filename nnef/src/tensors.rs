@@ -1,4 +1,5 @@
 use std::io::{Read, Write};
+use std::path::PathBuf;
 
 use byteorder::{LE, ReadBytesExt, WriteBytesExt};
 use tract_core::internal::*;
@@ -61,8 +62,8 @@ impl Header {
     }
 }
 
-pub fn read_tensor(mut reader: impl Read) -> TractResult<Tensor> {
-    let header = Header::read(&mut reader)?;
+/// The shape of the tensor a file's header describes, checked against its payload size.
+fn header_shape(header: &Header) -> TractResult<TVec<usize>> {
     let shape: TVec<usize> = header.dims[0..header.rank as usize].iter().map(|d| *d as _).collect();
     let Some(len) = shape.iter().try_fold(1usize, |acc, &d| acc.checked_mul(d)) else {
         bail!("Tensor shape product overflows usize: {:?}", shape);
@@ -93,7 +94,11 @@ pub fn read_tensor(mut reader: impl Read) -> TractResult<Tensor> {
     if header.item_type_vendor != 0 && header.item_type_vendor != TRACT_ITEM_TYPE_VENDOR {
         bail!("Unknownn item type vendor {}", header.item_type_vendor);
     }
+    Ok(shape)
+}
 
+/// The datum type of the payload a header describes, or None for a block-quantized one.
+fn header_dt(header: &Header) -> TractResult<Option<DatumType>> {
     // last checked with spec 1.0.5: https://registry.khronos.org/NNEF/specs/1.0/nnef-1.0.5.html
     //
     // Quantized types are not instanciated as DatumType::Q* here since
@@ -149,13 +154,87 @@ pub fn read_tensor(mut reader: impl Read) -> TractResult<Tensor> {
         (TRACT_ITEM_TYPE_VENDOR, it, _)
             if ((it & 0x2000) == 0x2000) || ((it & 0x3000) == 0x3000) =>
         {
-            return read_block_quant_value(&mut reader, &header);
+            return Ok(None);
         }
         _ => bail!(
             "Unsupported type in tensor type:{} bits_per_item:{}",
             header.item_type,
             header.bits_per_item
         ),
+    };
+    Ok(Some(dt))
+}
+
+/// The datum type and shape of a tensor file from its 128-byte header, when the payload after
+/// the header is the tensor's bytes as they lie in memory, so it can be read in place. None for
+/// the payloads that need decoding: bit-packed bools, strings, block-quantized weights.
+pub fn plain_payload_layout(header: &[u8; 128]) -> TractResult<Option<(DatumType, TVec<usize>)>> {
+    let header = Header::read(&mut &header[..])?;
+    let shape = header_shape(&header)?;
+    let Some(dt) = header_dt(&header)? else { return Ok(None) };
+    let len = shape.iter().product::<usize>();
+    let in_place = dt.is_copy()
+        && dt.size_of() * 8 == header.bits_per_item as usize
+        && len * dt.size_of() == header.data_size_bytes as usize;
+    Ok(in_place.then_some((dt, shape)))
+}
+
+/// The payload of a tensor file laid out in place (see [`plain_payload_layout`]), read from
+/// `path` at `offset`, the start of the payload: in a directory, the file itself past its
+/// header; in an uncompressed tar, the same within the archive.
+#[derive(Debug)]
+pub struct DatPayloadSource {
+    pub path: PathBuf,
+    pub offset: u64,
+}
+
+impl DatPayloadSource {
+    fn open(&self) -> TractResult<std::fs::File> {
+        use std::io::Seek;
+        let mut file =
+            std::fs::File::open(&self.path).with_context(|| format!("Opening {:?}", self.path))?;
+        file.seek(std::io::SeekFrom::Start(self.offset))?;
+        Ok(file)
+    }
+}
+
+impl WeightSource for DatPayloadSource {
+    fn load(&self, name: &str, dt: DatumType, shape: &[usize]) -> TractResult<Tensor> {
+        let mut tensor = Tensor::zero_dt(dt, shape)?;
+        self.open()?
+            .read_exact(tensor.as_bytes_mut())
+            .with_context(|| format!("Reading {name:?} from {:?}", self.path))?;
+        Ok(tensor)
+    }
+
+    fn stream(
+        &self,
+        name: &str,
+        dt: DatumType,
+        shape: &[usize],
+        sink: &mut dyn WeightSink,
+    ) -> TractResult<()> {
+        let len = shape.iter().product::<usize>() * dt.size_of();
+        let mut file = self.open()?;
+        let mut done = 0;
+        while done < len {
+            let buffer = sink.buffer(len - done)?;
+            ensure!(!buffer.is_empty(), "Weight sink handed out an empty buffer");
+            let piece = buffer.len().min(len - done);
+            file.read_exact(&mut buffer[..piece])
+                .with_context(|| format!("Reading {name:?} from {:?}", self.path))?;
+            sink.filled(piece)?;
+            done += piece;
+        }
+        Ok(())
+    }
+}
+
+pub fn read_tensor(mut reader: impl Read) -> TractResult<Tensor> {
+    let header = Header::read(&mut reader)?;
+    let shape = header_shape(&header)?;
+    let Some(dt) = header_dt(&header)? else {
+        return read_block_quant_value(&mut reader, &header);
     };
     if dt.is_copy() {
         let mut tensor = unsafe { Tensor::uninitialized_dt(dt, &shape)? };

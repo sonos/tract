@@ -3,13 +3,15 @@ use tract_core::tract_data::itertools::Itertools;
 
 use crate::ast::quant::write_quant_format;
 use crate::ast::{Identifier, ProtoModel, QuantFormat};
-use crate::resource::GraphNnef;
+use crate::resource::{GraphNnef, resource_path_to_id};
+use crate::tensors::DatPayloadSource;
 use crate::{internal::*, nnef};
-use std::io::Read;
+use std::io::{Read, Seek};
 #[cfg(target_family = "unix")]
 use std::os::unix::prelude::OsStrExt;
 use std::path::Path;
 use std::str::FromStr;
+use tract_core::transform::TRACT_EAGER_WEIGHT_MAX_BYTES;
 
 /// Checks a label can be used as a path inside a serialized model, relative to its root.
 ///
@@ -36,6 +38,7 @@ pub struct Nnef {
     pub resource_loaders: Vec<Box<dyn ResourceLoader + 'static>>,
     pub allow_extended_identifier_syntax: bool,
     pub extern_all_constants: bool,
+    pub lazy_weights: bool,
 }
 
 impl Default for Nnef {
@@ -53,6 +56,7 @@ impl Default for Nnef {
             ],
             allow_extended_identifier_syntax: false,
             extern_all_constants: false,
+            lazy_weights: false,
         }
     }
 }
@@ -92,6 +96,19 @@ impl Nnef {
 
     pub fn extern_all_constants(&mut self, value: bool) {
         self.extern_all_constants = value;
+    }
+
+    /// Load the `.dat` weights of a model read from a directory or an uncompressed tar file as
+    /// weights known by their label, without reading their bytes: they are read from the file
+    /// when needed (a GPU runtime streams them to the device), and nothing folds them before
+    /// codegen. Applies to payloads laid out in place (see
+    /// [`plain_payload_layout`](crate::tensors::plain_payload_layout)) over
+    /// [`TRACT_EAGER_WEIGHT_MAX_BYTES`]; smaller and encoded ones load as usual, and so does
+    /// everything in a compressed or streamed model. The file must stay in place while the model
+    /// lives, and a graph dumped from such a model refers to its weights by label instead of
+    /// carrying them.
+    pub fn with_lazy_weights(self, lazy: bool) -> Nnef {
+        Nnef { lazy_weights: lazy, ..self }
     }
 
     #[allow(clippy::result_large_err)]
@@ -299,6 +316,17 @@ impl tract_core::prelude::Framework<ProtoModel, TypedModel> for Nnef {
         let path = path.as_ref();
         if path.is_file() {
             let mut f = std::fs::File::open(path)?;
+            if self.lazy_weights {
+                let mut magic = [0u8; 2];
+                let gzipped = f.read_exact(&mut magic).is_ok() && magic == [0x1f, 0x8b];
+                f.seek(std::io::SeekFrom::Start(0))?;
+                if !gzipped {
+                    let mut resources = Default::default();
+                    let mut tar = tar::Archive::new(f);
+                    read_tar_entries(tar.entries_with_seek()?, Some(path), &mut resources, self)?;
+                    return proto_model_from_resources(resources);
+                }
+            }
             return self.proto_model_for_read(&mut f);
         }
 
@@ -319,7 +347,7 @@ impl tract_core::prelude::Framework<ProtoModel, TypedModel> for Nnef {
                 .skip(path.components().count())
                 .collect::<std::path::PathBuf>();
             let mut stream = std::fs::File::open(entry.path())?;
-            read_stream(&subpath, &mut stream, &mut resources, self)?;
+            read_stream(&subpath, &mut stream, Some((entry.path(), 0)), &mut resources, self)?;
         }
         proto_model_from_resources(resources)
     }
@@ -342,14 +370,7 @@ impl tract_core::prelude::Framework<ProtoModel, TypedModel> for Nnef {
         } else {
             tar::Archive::new(Box::new(stream) as Box<dyn Read>)
         };
-        for entry in tar.entries()? {
-            let mut entry = entry?;
-            let mut path = entry.path()?.to_path_buf();
-            if path.starts_with("./") {
-                path = path.strip_prefix("./")?.to_path_buf();
-            }
-            read_stream(&path, &mut entry, &mut resources, self)?;
-        }
+        read_tar_entries(tar.entries()?, None, &mut resources, self)?;
         proto_model_from_resources(resources)
     }
 
@@ -462,9 +483,32 @@ fn proto_model_from_resources(
     Ok(proto)
 }
 
-fn read_stream<R: std::io::Read>(
+/// Reads the entries of a tar archive, which is the file `archive` when it is one (for lazy
+/// weights).
+fn read_tar_entries<R: Read>(
+    entries: tar::Entries<R>,
+    archive: Option<&Path>,
+    resources: &mut HashMap<String, Arc<dyn Resource>>,
+    framework: &Nnef,
+) -> TractResult<()> {
+    for entry in entries {
+        let mut entry = entry?;
+        let mut path = entry.path()?.to_path_buf();
+        if path.starts_with("./") {
+            path = path.strip_prefix("./")?.to_path_buf();
+        }
+        let location = archive.map(|a| (a, entry.raw_file_position()));
+        read_stream(&path, &mut entry, location, resources, framework)?;
+    }
+    Ok(())
+}
+
+/// Reads the resource at `path` in the model from `reader`. `location` is the file and offset
+/// its bytes start at, when they lie in a file as they are, so a lazy weight can be read later.
+fn read_stream(
     path: &Path,
-    reader: &mut R,
+    reader: &mut dyn Read,
+    location: Option<(&Path, u64)>,
     resources: &mut HashMap<String, Arc<dyn Resource>>,
     framework: &Nnef,
 ) -> TractResult<()> {
@@ -473,6 +517,34 @@ fn read_stream<R: std::io::Read>(
     if path.components().any(|name| name.as_os_str().as_bytes().first() == Some(&b'.')) {
         return Ok(());
     }
+    if framework.lazy_weights
+        && let Some((file, offset)) = location
+        && path.extension().is_some_and(|e| e == "dat")
+    {
+        let mut header = [0u8; 128];
+        reader.read_exact(&mut header).with_context(|| format!("Reading header of {path:?}"))?;
+        if let Some((dt, shape)) = crate::tensors::plain_payload_layout(&header)
+            .with_context(|| format!("Reading header of {path:?}"))?
+            && shape.iter().product::<usize>() * dt.size_of() > TRACT_EAGER_WEIGHT_MAX_BYTES.get()
+        {
+            let id = resource_path_to_id(path)?;
+            ensure!(!resources.contains_key(&id), "Resource {id:?} loaded twice");
+            let source = DatPayloadSource { path: file.to_owned(), offset: offset + 128 };
+            let tensor = NamedStorage::new(&id, dt, &shape, Some(Arc::new(source))).into_tensor();
+            resources.insert(id, Arc::new(tensor));
+            return Ok(());
+        }
+        return load_resource(path, &mut (&header[..]).chain(reader), resources, framework);
+    }
+    load_resource(path, reader, resources, framework)
+}
+
+fn load_resource(
+    path: &Path,
+    reader: &mut dyn Read,
+    resources: &mut HashMap<String, Arc<dyn Resource>>,
+    framework: &Nnef,
+) -> TractResult<()> {
     let mut last_loader_name;
     for loader in framework.resource_loaders.iter() {
         last_loader_name = Some(loader.name());

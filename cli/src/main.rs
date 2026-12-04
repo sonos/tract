@@ -232,6 +232,7 @@ fn main() -> TractResult<()> {
         .arg(arg!(--"nnef-tract-transformers" "Allow usage of tract-transformers extension in NNEF dump and load"))
         .arg(arg!(--"nnef-extended-identifier" "Allow usage of the i\"...\" syntax to escape identifier names"))
         .arg(arg!(--"nnef-extern-all-constants" "Do not inline small tensors"))
+        .arg(arg!(--"nnef-lazy-weights" "Read the large .dat weights of an NNEF directory or uncompressed tar only when needed"))
         .arg(arg!(--opl "Activates all NNEF tract extensions (like --nnef-tract-*)"))
 
 
@@ -1239,6 +1240,9 @@ fn nnef(matches: &clap::ArgMatches) -> tract_nnef::internal::Nnef {
     }
     if matches.get_flag("nnef-extern-all-constants") {
         fw.extern_all_constants(true);
+    }
+    if matches.get_flag("nnef-lazy-weights") {
+        fw = fw.with_lazy_weights(true);
     }
     fw
 }
