@@ -13,6 +13,7 @@ use num_traits::AsPrimitive;
 use std::ffi::c_void;
 use std::fmt::Display;
 use tract_core::internal::*;
+use tract_core::tract_linalg::block_quant::BlockQuantFact;
 use tract_data::itertools::Itertools;
 
 use crate::device::{DeviceBuffer, get_context};
@@ -173,8 +174,15 @@ impl DeviceTensor {
         Ok(copy)
     }
 
-    /// Reshaped tensor with given shape.
+    /// Reshaped tensor with given shape, sharing this tensor's device bytes.
+    ///
+    /// A block-quantized tensor can only regroup its outer axes, as
+    /// `AxisOp::change_tensor` does on a `BlockQuantStorage`; any other exotic
+    /// tensor is refused.
     pub fn reshaped(&self, shape: TVec<usize>) -> TractResult<Self> {
+        if self.is_exotic() {
+            return self.block_quant_reshaped(&shape);
+        }
         match self {
             Self::Owned(t) => Ok(t.reshaped(shape)?),
             Self::View(t) => Ok(Self::View(t.reshaped(shape)?)),
@@ -229,6 +237,38 @@ impl DeviceTensor {
             strides: self.strides().into(),
             offset_bytes,
             exotic_fact: None,
+        }
+        .into())
+    }
+
+    /// Blocks run along the last axis, so `shape` must keep it and the row
+    /// count: only the outer axes are regrouped.
+    fn block_quant_reshaped(&self, shape: &[usize]) -> TractResult<DeviceTensor> {
+        let exotic = match self {
+            Self::Owned(owned) => owned.exotic_fact(),
+            Self::View(view) => view.exotic_fact(),
+        };
+        let bqf = exotic
+            .and_then(|of| of.downcast_ref::<BlockQuantFact>())
+            .context("block_quant_reshaped on a tensor that is not block-quantized")?;
+        ensure!(
+            shape.last() == bqf.shape().last()
+                && shape.iter().product::<usize>() == bqf.shape().iter().product::<usize>(),
+            "block-quantized {:?} can not be viewed as {shape:?}",
+            bqf.shape()
+        );
+        let (buffer, offset_bytes) = match self {
+            Self::Owned(owned) => (Arc::new(tract_core::dyn_clone::clone_box(&**owned)), 0),
+            Self::View(view) => (Arc::clone(&view.buffer), view.offset_bytes),
+        };
+        Ok(DeviceView {
+            buffer,
+            dt: self.datum_type(),
+            len: shape.iter().product(),
+            shape: shape.into(),
+            strides: Tensor::natural_strides(shape),
+            offset_bytes,
+            exotic_fact: Some(Box::new(BlockQuantFact::new(bqf.format.clone(), shape.into()))),
         }
         .into())
     }

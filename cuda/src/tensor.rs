@@ -345,8 +345,10 @@ mod tests {
     use std::ops::Range;
 
     use super::*;
+    use tract_core::tract_linalg::block_quant::{BlockQuant, Q4_0};
     use tract_gpu::device::get_context;
     use tract_gpu::memory::{DeviceMemoryPool, DeviceResolvedMemSchema};
+    use tract_gpu::ops::change_axes::GpuAxisOp;
     use tract_gpu::ops::dyn_kv_cache::{GpuDynKVCache, GpuDynKVCacheState};
     use tract_gpu::tensor::{DeviceTensorExt, IntoDevice, LazyHostStorage};
 
@@ -565,6 +567,26 @@ mod tests {
             assert!(matches!(window, DeviceTensor::View(_)));
             assert_eq!(window.shape(), &[2, 3, 5, 4]);
             window.to_host()?.close_enough(&input.slice(2, 0, 5)?, Approximation::Exact)
+        })
+    }
+
+    /// An axis op on a block-quantized weight already on the device regroups
+    /// its outer axes over the same bytes, as it does on the host.
+    #[test]
+    fn axis_op_on_a_block_quant_device_tensor() -> TractResult<()> {
+        crate::with_cuda_stream(|_| {
+            let values = (0..16 * 96).map(|i| (i % 17) as f32 - 8.0).collect::<Vec<_>>();
+            let blob = Arc::new(Q4_0.quant_f32(&values)?);
+            let weight = BlockQuantStorage::new(Box::new(Q4_0), 16, 96, blob.clone())?
+                .into_tensor_with_shape(f32::datum_type(), &[16, 96]);
+            let device = weight.into_device()?.into_tensor().into_tvalue();
+            let op = GpuAxisOp::new(AxisOp::Add(0));
+            let out = op.eval(&EvalContext::out_of_plan(), tvec!(device))?;
+            let host = out[0].to_device_tensor()?.to_host()?;
+            assert_eq!(host.shape(), &[1, 16, 96]);
+            let bqs = host.try_storage_as::<BlockQuantStorage>()?;
+            assert_eq!(bqs.value().as_bytes(), blob.as_bytes());
+            Ok(())
         })
     }
 }
