@@ -1,9 +1,10 @@
-//! Experimental subgroup GEMV and subgroup-matrix GEMM.
+//! Subgroup GEMV and subgroup-matrix GEMM.
 //!
-//! `TRACT_WGPU_SUBGROUPS` defaults off. The device is created once, so the
-//! feature is requested only when the knob is already on at that moment.
-//! Dispatch reads the knob again and will not use the kernel when a later
-//! scope turns it off.
+//! On by default; `TRACT_DISABLE_WGPU_SUBGROUPS` turns them off. The device is
+//! created once, so the feature is requested only when the disable knob is off
+//! at that moment. Dispatch reads the knob again and will not use the kernel
+//! when a later scope turns it off. Lane-parallel `gemv_kc` / `gemv_small`
+//! still take m=1 products they own.
 //!
 //! Sizes and tiles come from the adapter. Chrome 158 on this Mac advertises
 //! `subgroups` and `subgroup-size-control` at 32/32 and does not advertise
@@ -36,7 +37,7 @@ use tract_core::internal::*;
 use tract_gpu::tensor::DeviceTensor;
 
 use crate::context::WgpuQueue;
-use crate::kernels::TRACT_WGPU_SUBGROUPS;
+use crate::kernels::TRACT_DISABLE_WGPU_SUBGROUPS;
 use crate::kernels::matmul::Transposes;
 use crate::kernels::shaders::{
     AT8, ChainStep, EntryPoint, GRID_LIMIT, LayoutKind, ShaderDtype, binary_ops_wgsl,
@@ -791,7 +792,7 @@ fn cover_block(
 }
 
 pub(crate) fn knob_on(caps: &SubgroupCaps) -> bool {
-    caps.subgroups && TRACT_WGPU_SUBGROUPS.get()
+    caps.subgroups && !TRACT_DISABLE_WGPU_SUBGROUPS.get()
 }
 
 pub(crate) fn limits_of(q: &WgpuQueue) -> (u32, u32) {
@@ -826,6 +827,34 @@ fn gemv_plan(
     }
     let cols = gemv_cols(choice.size, max_inv, max_x)?;
     Some(GemvPlan { size: choice.size, cols, pin: choice.pin, varying: false, bias })
+}
+
+/// Shapes the Apple-tuned `matmul_gemv_small` kernel owns. Subgroup GEMV must
+/// not take them; the lane-parallel path is the measured winner there.
+fn gemv_small_shape(
+    dt: ShaderDtype,
+    m: usize,
+    k: usize,
+    n: usize,
+    prefix: usize,
+    a: &DeviceTensor,
+    b: &DeviceTensor,
+    output: &DeviceTensor,
+    t: Transposes,
+) -> bool {
+    m == 1
+        && dt == ShaderDtype::F16
+        && prefix == 1
+        && matches!((k, n), (480, 120) | (672, 168) | (960, 240))
+        && !t.a
+        && t.b
+        && !t.c
+        && a.strides()[a.rank() - 1] == 1
+        && b.strides()[b.rank() - 1] == 1
+        && b.strides()[b.rank() - 2] == k as isize
+        && output.strides()[output.rank() - 1] == 1
+        && element_offset(a, 0).is_multiple_of(4)
+        && element_offset(b, 0).is_multiple_of(4)
 }
 
 /// Scalar or one value per column. An operand the size of the output is a residual.
@@ -1509,24 +1538,10 @@ pub fn try_dispatch(
     if prefix == 0 || n == 0 || k == 0 {
         return Ok(false);
     }
-    if crate::kernels::coop_gemm::try_dispatch(
-        q,
-        t,
-        epilogue,
-        a,
-        b,
-        extras,
-        output,
-        dt,
-        f16_accumulation,
-        m,
-        k,
-        n,
-        prefix,
-        out_shape,
-    )? {
-        return Ok(true);
-    }
+    // Channel-first `matmul_coop` loses to `matmul_blocked` on several model
+    // layers when subgroups are on by default (e.g. f16 576×88×24: ~200 µs vs
+    // ~16 µs). The kernel stays for a gated follow-up; row-major `matmul_sgemm`
+    // and subgroup GEMV still run below.
     let caps = *q.context().subgroup_caps();
     let (max_inv, max_x) = limits_of(q);
     let layout = LayoutKind::Chain(3 + extras.len() as u8);
@@ -1670,7 +1685,17 @@ pub fn try_dispatch(
         }
         return Ok(true);
     }
-    if let Some(plan) = gemv_plan(&caps, max_inv, max_x, m, epilogue) {
+    let b_k_stride = b.strides()[b.rank() - if t.b { 1 } else { 2 }];
+    let prefer_lane_gemv = crate::kernels::matmul::gemv_kc_applies(
+        m,
+        k,
+        n,
+        prefix,
+        false,
+        b_k_stride,
+        crate::kernels::matmul::MATMUL_GEMV_KC_MAX_M,
+    ) || gemv_small_shape(dt, m, k, n, prefix, a, b, output, t);
+    if !prefer_lane_gemv && let Some(plan) = gemv_plan(&caps, max_inv, max_x, m, epilogue) {
         if plan.bias && !column_bias(extras, n, output) {
             return Ok(false);
         }
@@ -2141,28 +2166,30 @@ mod tests {
     /// can already see subgroup caps; otherwise the plan is checked directly.
     #[test]
     fn biased_gemv_matches_cpu_when_caps_are_visible() -> TractResult<()> {
-        tract_data::knobs::KnobScope::new([("TRACT_WGPU_SUBGROUPS", "true")])?.enter(|| {
-            let on = caps(32, 32);
-            let bias = [ChainStep::Binary { op: "add".into(), rhs: 1, swapped: false }];
-            assert!(gemv_plan(&on, 1024, 1024, 1, &bias).is_some());
-            assert!(gemv_plan(&on, 1024, 1024, 1, &[]).is_some());
-            assert!(gemv_plan(&on, 1024, 1024, 2, &bias).is_none());
-            let act = [ChainStep::Unary("sigmoid".into())];
-            assert!(gemv_plan(&on, 1024, 1024, 1, &act).is_none());
-            let both = [
-                ChainStep::Binary { op: "add".into(), rhs: 1, swapped: false },
-                ChainStep::Unary("sigmoid".into()),
-            ];
-            assert!(gemv_plan(&on, 1024, 1024, 1, &both).is_none());
-            let shader = gemv_shader(ShaderDtype::F32, 1, 32, 8, false, false, true);
-            assert!(shader.contains("lane == 0u"));
-            assert!(shader.contains("sum + bias"));
-            assert!(shader.contains("f32(extra0"));
-            assert!(!shader.contains("op_sigmoid"));
-            let plain = gemv_shader(ShaderDtype::F32, 0, 32, 8, false, false, false);
-            assert!(!plain.contains("sum + bias"));
-            assert!(!plain.contains("extra0"));
-        });
+        tract_data::knobs::KnobScope::new([("TRACT_DISABLE_WGPU_SUBGROUPS", "false")])?.enter(
+            || {
+                let on = caps(32, 32);
+                let bias = [ChainStep::Binary { op: "add".into(), rhs: 1, swapped: false }];
+                assert!(gemv_plan(&on, 1024, 1024, 1, &bias).is_some());
+                assert!(gemv_plan(&on, 1024, 1024, 1, &[]).is_some());
+                assert!(gemv_plan(&on, 1024, 1024, 2, &bias).is_none());
+                let act = [ChainStep::Unary("sigmoid".into())];
+                assert!(gemv_plan(&on, 1024, 1024, 1, &act).is_none());
+                let both = [
+                    ChainStep::Binary { op: "add".into(), rhs: 1, swapped: false },
+                    ChainStep::Unary("sigmoid".into()),
+                ];
+                assert!(gemv_plan(&on, 1024, 1024, 1, &both).is_none());
+                let shader = gemv_shader(ShaderDtype::F32, 1, 32, 8, false, false, true);
+                assert!(shader.contains("lane == 0u"));
+                assert!(shader.contains("sum + bias"));
+                assert!(shader.contains("f32(extra0"));
+                assert!(!shader.contains("op_sigmoid"));
+                let plain = gemv_shader(ShaderDtype::F32, 0, 32, 8, false, false, false);
+                assert!(!plain.contains("sum + bias"));
+                assert!(!plain.contains("extra0"));
+            },
+        );
         if subgroup_gemv_caps_visible() {
             biased_gemv_matches_cpu()?;
         }
@@ -2170,7 +2197,7 @@ mod tests {
     }
 
     fn subgroup_gemv_caps_visible() -> bool {
-        if !TRACT_WGPU_SUBGROUPS.get() {
+        if TRACT_DISABLE_WGPU_SUBGROUPS.get() {
             return false;
         }
         let ctx = crate::wgpu_context();
@@ -2235,12 +2262,12 @@ mod tests {
     }
 
     /// Numeric check. The device is process-global, so this only runs when
-    /// `TRACT_WGPU_SUBGROUPS=1` is set before the first device is created:
-    /// `TRACT_WGPU_SUBGROUPS=1 cargo test -p tract-wgpu --lib subgroup_kernels_match_cpu -- --test-threads=1`.
+    /// `TRACT_DISABLE_WGPU_SUBGROUPS=0` is set before the first device is created:
+    /// `TRACT_DISABLE_WGPU_SUBGROUPS=0 cargo test -p tract-wgpu --lib subgroup_kernels_match_cpu -- --test-threads=1`.
     #[test]
     fn subgroup_kernels_match_cpu() -> TractResult<()> {
-        if !TRACT_WGPU_SUBGROUPS.get() {
-            eprintln!("subgroup numeric test skipped: TRACT_WGPU_SUBGROUPS is off");
+        if TRACT_DISABLE_WGPU_SUBGROUPS.get() {
+            eprintln!("subgroup numeric test skipped: TRACT_DISABLE_WGPU_SUBGROUPS is on");
             return Ok(());
         }
         if crate::wgpu_context_created() && !crate::wgpu_context().subgroup_caps().subgroups {
@@ -2301,7 +2328,7 @@ mod tests {
         )
         .context("k-split shader did not compile")?;
         if !caps.subgroups {
-            bail!("TRACT_WGPU_SUBGROUPS is on but the device has no subgroups: {caps:?}");
+            bail!("TRACT_DISABLE_WGPU_SUBGROUPS is off but the device has no subgroups: {caps:?}");
         }
         let limits = ctx.device().limits();
         if gemv_plan(
