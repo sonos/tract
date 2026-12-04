@@ -97,6 +97,73 @@ unsafe fn kernel_packed_32_q40_to_f32(input: *const u8, output: *mut u8, k: usiz
 
 bail_stub!(aarch64; unsafe fn kernel_packed_32_q40_to_f32(*const u8, *mut u8, usize));
 
+panel_extractor!(aarch64; kernel_packed_32_q4k_to_f32 as packed_32_q4k_to_f32(
+    Box::new(super::q4kp32z16()),
+    f32::packing(32).align(16)
+));
+
+// NEON dequant of a zipped (r=32, zip=16) Q4_K panel into an f32 packing(32) panel. Lanes
+// compute `(d * sc) * q - dmin * m` in the same order as `dequant_q4_k`.
+#[cfg(target_arch = "aarch64")]
+unsafe fn kernel_packed_32_q4k_to_f32(input: *const u8, output: *mut u8, k: usize) {
+    use std::arch::aarch64::*;
+    unsafe {
+        debug_assert!(k % 256 == 0);
+        let mask = vdupq_n_u8(0x0F);
+        let bytes_to_f32 = |p: *const u8| {
+            let w = vmovl_u8(vld1_u8(p));
+            [vcvtq_f32_u32(vmovl_u16(vget_low_u16(w))), vcvtq_f32_u32(vmovl_high_u16(w))]
+        };
+        let mut i = input;
+        let mut o = output as *mut f32;
+        for _ in 0..k / 256 {
+            let mut d = [0f32; 64];
+            for (r, v) in d.iter_mut().enumerate() {
+                *v = (i as *const f16).add(r).read_unaligned().to_f32();
+            }
+            i = i.add(128);
+            for _ in 0..8 {
+                let mut scale = [vdupq_n_f32(0.); 8];
+                let mut min = [vdupq_n_f32(0.); 8];
+                for g in 0..4 {
+                    let sc = bytes_to_f32(i.add(8 * g));
+                    let m = bytes_to_f32(i.add(32 + 8 * g));
+                    for h in 0..2 {
+                        let q = 2 * g + h;
+                        scale[q] = vmulq_f32(vld1q_f32(d.as_ptr().add(4 * q)), sc[h]);
+                        min[q] = vmulq_f32(vld1q_f32(d.as_ptr().add(32 + 4 * q)), m[h]);
+                    }
+                }
+                i = i.add(64);
+                for _ in 0..32 {
+                    let codes = vld1q_u8(i);
+                    for (half, nibbles) in
+                        [vandq_u8(codes, mask), vshrq_n_u8(codes, 4)].into_iter().enumerate()
+                    {
+                        let lo = vmovl_u8(vget_low_u8(nibbles));
+                        let hi = vmovl_high_u8(nibbles);
+                        let quads = [
+                            vmovl_u16(vget_low_u16(lo)),
+                            vmovl_high_u16(lo),
+                            vmovl_u16(vget_low_u16(hi)),
+                            vmovl_high_u16(hi),
+                        ];
+                        for (t, quad) in quads.into_iter().enumerate() {
+                            let q = 4 * half + t;
+                            let v = vmulq_f32(scale[q], vcvtq_f32_u32(quad));
+                            vst1q_f32(o, vsubq_f32(v, min[q]));
+                            o = o.add(4);
+                        }
+                    }
+                    i = i.add(16);
+                }
+            }
+        }
+    }
+}
+
+bail_stub!(aarch64; unsafe fn kernel_packed_32_q4k_to_f32(*const u8, *mut u8, usize));
+
 panel_extractor!(aarch64; kernel_packed_32_q20t_to_f32 as packed_32_q20t_to_f32(
     Box::new(super::q20tp32()),
     f32::packing(32).align(16)
