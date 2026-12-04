@@ -136,6 +136,7 @@ pub fn wgpu_rotate_half_dispatch(input: &DeviceTensor, output: &DeviceTensor) ->
 
 register_wgpu_op!(tract_transformers::ops::apply_rope::ApplyRope, |source, node, _op| {
     let facts = source.node_input_facts(node.id)?;
+    rule_if!(matches!(facts[0].datum_type, DatumType::F32 | DatumType::F16));
     rule_if!(facts.iter().all(|f| f.datum_type == facts[0].datum_type));
     rule_if!(facts[0].rank() <= MAX_RANK && facts.iter().all(|f| f.rank() <= facts[0].rank()));
     Ok(Some(Box::new(tract_gpu::ops::apply_rope::GpuApplyRope::new(

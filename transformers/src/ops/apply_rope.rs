@@ -172,7 +172,7 @@ pub struct ApplyRope;
 
 impl ApplyRope {
     pub fn is_supported_dt(dt: DatumType) -> bool {
-        matches!(dt, DatumType::F32 | DatumType::F16)
+        matches!(dt, DatumType::F32 | DatumType::F16 | DatumType::BF16)
     }
 }
 

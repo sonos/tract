@@ -1,0 +1,15 @@
+version 1.0;
+extension tract_registry tract_core;
+extension tract_symbol S;
+graph rotate_half_rope(x, c, s) -> (output) {
+    x = tract_core_external(shape = [1, 4, S, 64], datum_type = 'bf16');
+    c = tract_core_external(shape = [1, 1, S, 64], datum_type = 'bf16');
+    s = tract_core_external(shape = [1, 1, S, 64], datum_type = 'bf16');
+    lo = slice(x, axes = [3], begin = [0], end = [32]);
+    hi = slice(x, axes = [3], begin = [32], end = [64]);
+    neg_hi = neg(hi);
+    rotated = concat([neg_hi, lo], axis = 3);
+    xc = mul(x, c);
+    rs = mul(rotated, s);
+    output = add(xc, rs);
+}
