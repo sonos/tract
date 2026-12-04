@@ -118,7 +118,7 @@ impl Optimizer {
 
     pub fn codegen() -> Optimizer {
         Optimizer::passes(vec![
-            Box::<PropConst>::default(),
+            Box::new(PropConst::reading_lazy()),
             Box::<MergeConsecutiveSameRoleAxes>::default(),
             Box::new(OpOptim(
                 "codegen",
