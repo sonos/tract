@@ -1,0 +1,14 @@
+version 1.0;
+
+extension tract_registry tract_core;
+extension tract_symbol P;
+
+graph net(x, w, xb, wb) -> (y, yb)
+{
+    x = tract_core_external(shape = [32, P], datum_type = 'f32');
+    w = tract_core_external(shape = [P, 24], datum_type = 'f32');
+    xb = tract_core_external(shape = [32, P], datum_type = 'bf16');
+    wb = tract_core_external(shape = [P, 24], datum_type = 'bf16');
+    y = matmul(x, w);
+    yb = matmul(xb, wb);
+}

@@ -342,7 +342,7 @@ where
                 &act_view.transmute::<F>(act_view.len() / size_of::<F>()).unwrap(),
                 &mut c_view.transmute_mut::<F>(c_view.len() / size_of::<F>()).unwrap(),
             )
-        };
+        }?;
     }
 
     if let Some((start, end)) = events {
@@ -756,6 +756,13 @@ impl GgmlGemm {
             &act_shape,
             out.shape(),
         )?;
+
+        if params.k == 0 {
+            ensure!(bias.is_none(), "GEMM with an empty contraction and a bias");
+            let len = out.len() * out.datum_type().size_of();
+            stream.memset_zeros(&mut get_sliced_cuda_view_mut(out, 0, len)?)?;
+            return Ok(());
+        }
 
         if let Some(bias) = bias {
             ensure!(get_ggml_q_fact(weights).is_none());
