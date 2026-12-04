@@ -591,6 +591,7 @@ struct GemvPlan {
     cols: u32,
     pin: bool,
     varying: bool,
+    bias: bool,
 }
 
 struct MatrixPlan {
@@ -798,14 +799,22 @@ pub(crate) fn limits_of(q: &WgpuQueue) -> (u32, u32) {
     (limits.max_compute_invocations_per_workgroup, limits.max_compute_workgroup_size_x)
 }
 
+/// One-row subgroup GEMV. The epilogue is empty, or one bias add of extra 0.
+/// An activation or any other step is `None`. A residual operand is declined
+/// later, once its layout is known.
 fn gemv_plan(
     caps: &SubgroupCaps,
     max_inv: u32,
     max_x: u32,
     m: usize,
-    epilogue_empty: bool,
+    epilogue: &[ChainStep],
 ) -> Option<GemvPlan> {
-    if !epilogue_empty || m != 1 || !knob_on(caps) {
+    let bias = match epilogue {
+        [] => false,
+        [ChainStep::Binary { op, rhs: 1, .. }] if op == "add" => true,
+        _ => return None,
+    };
+    if m != 1 || !knob_on(caps) {
         return None;
     }
     let choice = chosen_subgroup(caps)?;
@@ -813,10 +822,21 @@ fn gemv_plan(
         if choice.size > max_inv || choice.size > max_x {
             return None;
         }
-        return Some(GemvPlan { size: choice.size, cols: 1, pin: false, varying: true });
+        return Some(GemvPlan { size: choice.size, cols: 1, pin: false, varying: true, bias });
     }
     let cols = gemv_cols(choice.size, max_inv, max_x)?;
-    Some(GemvPlan { size: choice.size, cols, pin: choice.pin, varying: false })
+    Some(GemvPlan { size: choice.size, cols, pin: choice.pin, varying: false, bias })
+}
+
+/// Scalar or one value per column. An operand the size of the output is a residual.
+fn column_bias(extras: &[&DeviceTensor], n: usize, output: &DeviceTensor) -> bool {
+    if extras.len() != 1 {
+        return false;
+    }
+    matches!(
+        crate::kernels::matmul::gemm_epilogue_mode(extras[0], n, output),
+        Ok(mode) if mode < 2
+    )
 }
 
 pub(crate) fn stride_pair(tensor: &DeviceTensor, transpose: bool) -> (isize, isize) {
@@ -1009,6 +1029,7 @@ pub(crate) fn gemv_shader(
     cols: u32,
     pin: bool,
     varying: bool,
+    bias: bool,
 ) -> String {
     let t = dt.wgsl();
     let suf = dt.suffix();
@@ -1032,6 +1053,13 @@ pub(crate) fn gemv_shader(
 {vary_gate}"#
     ));
     source.push_str(PREFIX_DECODE);
+    let store = if bias {
+        format!(
+            "        let bias = f32(extra0[params.off_extra[0u] + select(0u, col, params.mode_extra[0u] == 1u)]);\n        outp[o_i + col * o_n_s] = {t}(sum + bias);\n"
+        )
+    } else {
+        format!("        outp[o_i + col * o_n_s] = {t}(sum);\n")
+    };
     source.push_str(&format!(
         r#"    let a_k_s = select(at8(params.a_s0, params.a_s1, 7u), at8(params.a_s0, params.a_s1, 6u), params.ta != 0u);
     let b_k_s = select(at8(params.b_s0, params.b_s1, 6u), at8(params.b_s0, params.b_s1, 7u), params.tb != 0u);
@@ -1046,8 +1074,7 @@ pub(crate) fn gemv_shader(
     }}
     let sum = subgroupAdd(acc);
     if (lane == 0u && col < params.n) {{
-        outp[o_i + col * o_n_s] = {t}(sum);
-    }}
+{store}    }}
 }}
 "#
     ));
@@ -1502,7 +1529,6 @@ pub fn try_dispatch(
     }
     let caps = *q.context().subgroup_caps();
     let (max_inv, max_x) = limits_of(q);
-    let empty = epilogue.is_empty();
     let layout = LayoutKind::Chain(3 + extras.len() as u8);
     if let Some(plan) =
         matrix_plan(&caps, max_inv, max_x, dt, f16_accumulation, m, k, n, prefix, a, b, output, t)
@@ -1644,12 +1670,25 @@ pub fn try_dispatch(
         }
         return Ok(true);
     }
-    if let Some(plan) = gemv_plan(&caps, max_inv, max_x, m, empty) {
+    if let Some(plan) = gemv_plan(&caps, max_inv, max_x, m, epilogue) {
+        if plan.bias && !column_bias(extras, n, output) {
+            return Ok(false);
+        }
         let pipeline = q.context().chain_pipeline(
-            ("matmul_gemv_sg", dt, plan.size, plan.cols, extras.len()),
+            ("matmul_gemv_sg", dt, plan.size, plan.cols, extras.len(), plan.bias),
             layout,
             EntryPoint::typed("matmul_gemv_sg", dt),
-            || gemv_shader(dt, extras.len(), plan.size, plan.cols, plan.pin, plan.varying),
+            || {
+                gemv_shader(
+                    dt,
+                    extras.len(),
+                    plan.size,
+                    plan.cols,
+                    plan.pin,
+                    plan.varying,
+                    plan.bias,
+                )
+            },
         )?;
         let tiles = prefix * n.div_ceil(plan.cols as usize);
         let x = tiles.min(GRID_LIMIT as usize) as u32;
@@ -1964,7 +2003,7 @@ mod tests {
 
     #[test]
     fn shader_dialect_matches_the_backend() {
-        let gemv = gemv_shader(ShaderDtype::F32, 0, 32, 8, false, false);
+        let gemv = gemv_shader(ShaderDtype::F32, 0, 32, 8, false, false, false);
         assert!(gemv.contains("subgroupAdd"));
         assert!(gemv.contains("subgroup_invocation_id"));
         assert!(gemv.contains("@workgroup_size(256)"));
@@ -1988,7 +2027,7 @@ mod tests {
             );
             assert!(matrix.contains("subgroupMatrixMultiplyAccumulate"));
             assert!(!matrix.contains("wgpu_cooperative_matrix"));
-            let pinned = gemv_shader(ShaderDtype::F16, 0, 32, 8, true, false);
+            let pinned = gemv_shader(ShaderDtype::F16, 0, 32, 8, true, false, false);
             assert!(pinned.contains("enable subgroup_size_control;"));
             assert!(pinned.contains("@subgroup_size(32)"));
             assert!(pinned.contains("enable f16;"));
@@ -2004,7 +2043,7 @@ mod tests {
             assert!(matrix.contains("coopStoreT"));
             assert!(!matrix.contains("enable subgroups;"));
             assert!(!matrix.contains("chromium_experimental"));
-            let varying = gemv_shader(ShaderDtype::F32, 0, 64, 1, false, true);
+            let varying = gemv_shader(ShaderDtype::F32, 0, 64, 1, false, true, false);
             assert!(varying.contains("@builtin(subgroup_size) sg_size"));
             assert!(varying.contains("k += sg_size"));
             assert!(varying.contains("if (sg != 0u) { return; }"));
@@ -2098,6 +2137,103 @@ mod tests {
         }
     }
 
+    /// m = 1 with one bias. The subgroup GEMV is required only when this process
+    /// can already see subgroup caps; otherwise the plan is checked directly.
+    #[test]
+    fn biased_gemv_matches_cpu_when_caps_are_visible() -> TractResult<()> {
+        tract_data::knobs::KnobScope::new([("TRACT_WGPU_SUBGROUPS", "true")])?.enter(|| {
+            let on = caps(32, 32);
+            let bias = [ChainStep::Binary { op: "add".into(), rhs: 1, swapped: false }];
+            assert!(gemv_plan(&on, 1024, 1024, 1, &bias).is_some());
+            assert!(gemv_plan(&on, 1024, 1024, 1, &[]).is_some());
+            assert!(gemv_plan(&on, 1024, 1024, 2, &bias).is_none());
+            let act = [ChainStep::Unary("sigmoid".into())];
+            assert!(gemv_plan(&on, 1024, 1024, 1, &act).is_none());
+            let both = [
+                ChainStep::Binary { op: "add".into(), rhs: 1, swapped: false },
+                ChainStep::Unary("sigmoid".into()),
+            ];
+            assert!(gemv_plan(&on, 1024, 1024, 1, &both).is_none());
+            let shader = gemv_shader(ShaderDtype::F32, 1, 32, 8, false, false, true);
+            assert!(shader.contains("lane == 0u"));
+            assert!(shader.contains("sum + bias"));
+            assert!(shader.contains("f32(extra0"));
+            assert!(!shader.contains("op_sigmoid"));
+            let plain = gemv_shader(ShaderDtype::F32, 0, 32, 8, false, false, false);
+            assert!(!plain.contains("sum + bias"));
+            assert!(!plain.contains("extra0"));
+        });
+        if subgroup_gemv_caps_visible() {
+            biased_gemv_matches_cpu()?;
+        }
+        Ok(())
+    }
+
+    fn subgroup_gemv_caps_visible() -> bool {
+        if !TRACT_WGPU_SUBGROUPS.get() {
+            return false;
+        }
+        let ctx = crate::wgpu_context();
+        let caps = *ctx.subgroup_caps();
+        if !caps.subgroups {
+            return false;
+        }
+        let limits = ctx.device().limits();
+        let bias = [ChainStep::Binary { op: "add".into(), rhs: 1, swapped: false }];
+        gemv_plan(
+            &caps,
+            limits.max_compute_invocations_per_workgroup,
+            limits.max_compute_workgroup_size_x,
+            1,
+            &bias,
+        )
+        .is_some()
+    }
+
+    fn biased_gemv_matches_cpu() -> TractResult<()> {
+        use tract_core::ops::einsum::prefix_matmul::PrefixMatMul;
+        use tract_core::ops::math::add;
+        let (k, n) = (96usize, 13usize);
+        let op = PrefixMatMul {
+            transpose_a: false,
+            transpose_b: false,
+            transpose_c: false,
+            quantize_output: None,
+            operating_dt: None,
+        };
+        let mut model = TypedModel::default();
+        let a = model.add_source("a", f32::fact([1, k]))?;
+        let b = model
+            .add_const("b", Tensor::from_shape(&[k, n], &crate::test_utils::fill(1, k * n))?)?;
+        let y = model.wire_node("gemv", op, &[a, b])?[0];
+        let bias_t = model
+            .add_const("bias", Tensor::from_shape(&[1, n], &crate::test_utils::fill(3, n))?)?;
+        let y = model.wire_node("bias_add", add(), &[y, bias_t])?[0];
+        model.select_output_outlets(&[y])?;
+        let fused = crate::test_utils::transformed(model.clone())?;
+        let gemm = fused
+            .nodes()
+            .iter()
+            .find_map(|node| node.op_as::<crate::ops::matmul::WgpuGemm>())
+            .context("biased gemv left the gemm")?;
+        ensure!(
+            gemm.epilogue.len() == 1,
+            "bias should be the gemm epilogue, got {:?}",
+            gemm.epilogue
+        );
+        crate::set_dispatch_capture(true);
+        let _ = crate::take_dispatch_labels();
+        crate::test_utils::gpu_vs_cpu(
+            model,
+            Tensor::from_shape(&[1, k], &crate::test_utils::fill(2, k))?,
+        )?;
+        let labels = crate::take_dispatch_labels();
+        crate::set_dispatch_capture(false);
+        let shown = labels.join(" ");
+        ensure!(labels.contains(&"matmul_gemv_sg"), "biased gemv ran [{shown}]");
+        Ok(())
+    }
+
     /// Numeric check. The device is process-global, so this only runs when
     /// `TRACT_WGPU_SUBGROUPS=1` is set before the first device is created:
     /// `TRACT_WGPU_SUBGROUPS=1 cargo test -p tract-wgpu --lib subgroup_kernels_match_cpu -- --test-threads=1`.
@@ -2173,7 +2309,7 @@ mod tests {
             limits.max_compute_invocations_per_workgroup,
             limits.max_compute_workgroup_size_x,
             1,
-            true,
+            &[],
         )
         .is_none()
         {
