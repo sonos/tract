@@ -15,7 +15,7 @@ fn js_error(error: anyhow::Error) -> JsValue {
 /// [`Segmenter`] is created: the GPU device is asked for them once.
 #[wasm_bindgen]
 pub fn use_cooperative_matrices() -> Result<(), JsValue> {
-    set_config_global("TRACT_WGPU_SUBGROUPS", "true")
+    set_config_global("TRACT_DISABLE_WGPU_SUBGROUPS", "false")
         .map_err(|error| JsValue::from_str(&format!("{error:#}")))
 }
 

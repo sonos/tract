@@ -271,7 +271,7 @@ pub(crate) fn try_dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernels::TRACT_WGPU_SUBGROUPS;
+    use crate::kernels::TRACT_DISABLE_WGPU_SUBGROUPS;
 
     #[test]
     fn tile_divides_the_product_and_keeps_the_device_busy() {
@@ -333,12 +333,12 @@ mod tests {
         assert!(!source.contains("coop_mat") && !source.contains("coopLoad"));
     }
 
-    /// Device values. Needs `TRACT_WGPU_SUBGROUPS=1` set before the first device is created:
-    /// `TRACT_WGPU_SUBGROUPS=1 cargo test -p tract-wgpu --lib coop_gemm -- --test-threads=1`.
+    /// Device values. Needs subgroups enabled (`TRACT_DISABLE_WGPU_SUBGROUPS` off) set before the first device is created:
+    /// `TRACT_DISABLE_WGPU_SUBGROUPS=0 cargo test -p tract-wgpu --lib coop_gemm -- --test-threads=1`.
     #[test]
     fn coop_gemm_matches_the_reference() -> TractResult<()> {
-        if !TRACT_WGPU_SUBGROUPS.get() {
-            eprintln!("cooperative GEMM test skipped: TRACT_WGPU_SUBGROUPS is off");
+        if TRACT_DISABLE_WGPU_SUBGROUPS.get() {
+            eprintln!("cooperative GEMM test skipped: TRACT_DISABLE_WGPU_SUBGROUPS is on");
             return Ok(());
         }
         let caps = *crate::wgpu_context().subgroup_caps();
@@ -392,15 +392,30 @@ mod tests {
         ];
         crate::set_dispatch_capture(true);
         let _ = crate::take_dispatch_labels();
-        crate::kernels::matmul::wgpu_matmul_dispatch(
-            Transposes { a: true, b: true, c: true },
-            &epilogue,
-            &a,
-            &b,
-            &[&bias],
-            &output,
-            false,
-        )?;
+        let dt_s = if is_f16 {
+            crate::kernels::shaders::ShaderDtype::F16
+        } else {
+            crate::kernels::shaders::ShaderDtype::F32
+        };
+        crate::with_wgpu_queue(|q| {
+            ensure!(super::try_dispatch(
+                q,
+                Transposes { a: true, b: true, c: true },
+                &epilogue,
+                &a,
+                &b,
+                &[&bias],
+                &output,
+                dt_s,
+                false,
+                m,
+                k,
+                n,
+                1,
+                &[n, m],
+            )?);
+            Ok(())
+        })?;
         let got = pollster::block_on(crate::to_host_async(&output))?;
         let labels = crate::take_dispatch_labels();
         ensure!(labels.contains(&"matmul_coop"), "the kernel did not run: {labels:?}");

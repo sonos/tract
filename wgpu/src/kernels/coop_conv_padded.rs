@@ -271,7 +271,7 @@ pub(crate) fn try_dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernels::TRACT_WGPU_SUBGROUPS;
+    use crate::kernels::TRACT_DISABLE_WGPU_SUBGROUPS;
     use crate::kernels::coop_dialect::accumulator;
     use crate::with_wgpu_queue;
     use tract_core::ops::cnn::{KernelFormat, PaddingSpec, PoolSpec};
@@ -305,7 +305,7 @@ mod tests {
     }
 
     fn engages(dt: ShaderDtype) -> bool {
-        TRACT_WGPU_SUBGROUPS.get()
+        !TRACT_DISABLE_WGPU_SUBGROUPS.get()
             && accumulator(crate::wgpu_context().subgroup_caps(), dt, false).is_some()
     }
 
@@ -403,8 +403,8 @@ mod tests {
         Ok(())
     }
 
-    /// Device values. Needs `TRACT_WGPU_SUBGROUPS=1` set before the first device is created:
-    /// `TRACT_WGPU_SUBGROUPS=1 cargo test -p tract-wgpu --lib coop_conv -- --test-threads=1`.
+    /// Device values. Needs subgroups enabled (`TRACT_DISABLE_WGPU_SUBGROUPS` off) set before the first device is created:
+    /// `TRACT_DISABLE_WGPU_SUBGROUPS=0 cargo test -p tract-wgpu --lib coop_conv -- --test-threads=1`.
     #[test]
     fn padded_coop_conv_matches_a_plain_convolution() -> TractResult<()> {
         if !engages(ShaderDtype::F16) {
