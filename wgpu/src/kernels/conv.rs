@@ -37,6 +37,74 @@ fn as_u32_i32(v: i32) -> u32 {
     v as u32
 }
 
+/// An NCHW 1×1 convolution with no padding is `Y[n, co, hw] = W[co, ci] · X[n, ci, hw]`.
+/// The views share the conv buffers, so the matmul kernels run them with no copy.
+fn try_pointwise_nchw_gemm(
+    op: &Conv,
+    epilogue: &[ChainStep],
+    input: &DeviceTensor,
+    weights: &DeviceTensor,
+    extras: &[&DeviceTensor],
+    output: &DeviceTensor,
+    f16_accumulation: bool,
+) -> TractResult<bool> {
+    if std::env::var("TRACT_DISABLE_WGPU_CONV_1X1_GEMM").is_ok() || !epilogue.is_empty() {
+        return Ok(false);
+    }
+    use tract_core::ops::cnn::KernelFormat;
+    use tract_core::ops::nn::DataFormat;
+    let spec = &op.pool_spec;
+    if op.group != 1
+        || op.kernel_fmt != KernelFormat::OIHW
+        || spec.data_format != DataFormat::NCHW
+        || spec.kernel_shape[..] != [1, 1]
+        || spec.strides()[..] != [1, 1]
+        || spec.dilations()[..] != [1, 1]
+    {
+        return Ok(false);
+    }
+    let &[n, ci, ih, iw] = input.shape() else { return Ok(false) };
+    let &[on, co, oh, ow] = output.shape() else { return Ok(false) };
+    if n != on || ci != spec.input_channels || co != spec.output_channels || oh != ih || ow != iw {
+        return Ok(false);
+    }
+    let pad = spec.computed_padding(&[ih, iw]);
+    if pad.iter().any(|axis| axis.pad_before != 0 || axis.pad_after != 0) {
+        return Ok(false);
+    }
+    let hw = ih * iw;
+    if n == 0 || ci == 0 || co == 0 || hw == 0 {
+        return Ok(false);
+    }
+    let dt = ShaderDtype::from_datum(input.datum_type())?;
+    let pixels = n * hw;
+    if conv_splitk::slices(dt, 1, co, pixels, ci, tile_rows(co)).is_some() {
+        return Ok(false);
+    }
+    let packed = |tensor: &DeviceTensor, shape: &[usize]| {
+        tensor.shape() == shape && tensor.strides() == Tensor::natural_strides(shape).as_slice()
+    };
+    if !packed(input, &[n, ci, ih, iw])
+        || !packed(output, &[n, co, oh, ow])
+        || !packed(weights, &[co, ci, 1, 1])
+    {
+        return Ok(false);
+    }
+    let a = weights.reshaped(tvec![1, co, ci])?;
+    let b = input.reshaped(tvec![n, ci, hw])?;
+    let c = output.reshaped(tvec![n, co, hw])?;
+    crate::kernels::matmul::wgpu_matmul_dispatch(
+        crate::kernels::matmul::Transposes { a: false, b: false, c: false },
+        epilogue,
+        &a,
+        &b,
+        extras,
+        &c,
+        f16_accumulation,
+    )?;
+    Ok(true)
+}
+
 /// Channels-last, ungrouped 3x3, dilation 1, stride 1 or 2, `co <= 20`, and a
 /// pixel count that fits one dispatch dimension.
 #[allow(clippy::too_many_arguments)]
@@ -276,6 +344,10 @@ pub fn wgpu_conv_dispatch(
                 output,
                 f16_accumulation,
             );
+        }
+        if try_pointwise_nchw_gemm(op, epilogue, input, weights, extras, output, f16_accumulation)?
+        {
+            return Ok(());
         }
         let dt = ShaderDtype::from_datum(input.datum_type())?;
         if packed_weights.is_none()
@@ -2626,6 +2698,106 @@ mod tests {
                 "expected a plain WgpuConv for {ci}->{co} {h}x{w} s{stride}"
             );
         }
+        Ok(())
+    }
+
+    /// NCHW 1×1 with no padding is a matmul on the conv buffers.
+    #[test]
+    fn conv_pointwise_nchw_matches_cpu() -> TractResult<()> {
+        use tract_core::ops::cnn::{Conv, KernelFormat, PaddingSpec, PoolSpec};
+        use tract_core::ops::nn::DataFormat;
+        for (n, ci, co, h, w) in [
+            (1usize, 1152usize, 320usize, 5usize, 8usize),
+            (1, 16, 96, 80, 128),
+            (1, 96, 576, 24, 24),
+            (1, 16, 16, 96, 96),
+            (2, 8, 12, 7, 9),
+        ] {
+            let mut model = TypedModel::default();
+            let x = model.add_source("x", f32::fact([n, ci, h, w]))?;
+            let k =
+                model.add_const("k", Tensor::from_shape(&[co, ci, 1, 1], &fill(3, co * ci))?)?;
+            let b = model.add_const("b", Tensor::zero::<f32>(&[co])?)?;
+            let conv = Conv {
+                pool_spec: PoolSpec {
+                    data_format: DataFormat::NCHW,
+                    kernel_shape: tvec![1, 1],
+                    padding: PaddingSpec::Valid,
+                    dilations: None,
+                    strides: None,
+                    input_channels: ci,
+                    output_channels: co,
+                },
+                kernel_fmt: KernelFormat::OIHW,
+                group: 1,
+                q_params: None,
+            };
+            let y = model.wire_node("conv", conv, &[x, k, b])?[0];
+            model.select_output_outlets(&[y])?;
+            gpu_vs_cpu(model, Tensor::from_shape(&[n, ci, h, w], &fill(5, n * ci * h * w))?)
+                .with_context(|| format!("{n}x{ci}->{co} {h}x{w}"))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn profile_pointwise_nchw() -> TractResult<()> {
+        use tract_core::ops::cnn::{Conv, KernelFormat, PaddingSpec, PoolSpec};
+        use tract_core::ops::nn::DataFormat;
+
+        crate::wgpu_context();
+        let cases = [
+            ("deep", 1usize, 1152usize, 320usize, 5usize, 8usize),
+            ("shallow", 1, 16, 96, 80, 128),
+            ("mid", 1, 96, 576, 24, 24),
+        ];
+        let iters = 8u32;
+        let mut lines = Vec::new();
+        for (name, n, ci, co, h, w) in cases {
+            let mut model = TypedModel::default();
+            let x = model.add_source("x", f32::fact([n, ci, h, w]))?;
+            let k =
+                model.add_const("k", Tensor::from_shape(&[co, ci, 1, 1], &fill(3, co * ci))?)?;
+            let b = model.add_const("b", Tensor::zero::<f32>(&[co])?)?;
+            let conv = Conv {
+                pool_spec: PoolSpec {
+                    data_format: DataFormat::NCHW,
+                    kernel_shape: tvec![1, 1],
+                    padding: PaddingSpec::Valid,
+                    dilations: None,
+                    strides: None,
+                    input_channels: ci,
+                    output_channels: co,
+                },
+                kernel_fmt: KernelFormat::OIHW,
+                group: 1,
+                q_params: None,
+            };
+            let y = model.wire_node("conv", conv, &[x, k, b])?[0];
+            model.select_output_outlets(&[y])?;
+            let rt = tract_core::runtime::runtime_for_name("wgpu")?.unwrap();
+            let runnable = rt.prepare(model)?;
+            let input = Tensor::from_shape(&[n, ci, h, w], &fill(5, n * ci * h * w))?;
+            for _ in 0..2 {
+                runnable.run(tvec!(input.clone().into()))?;
+            }
+            let (_r, profile) = crate::with_wgpu_queue(|q| {
+                q.profile(|| {
+                    for _ in 0..iters {
+                        runnable.run(tvec!(input.clone().into()))?;
+                    }
+                    Ok(())
+                })
+            })?;
+            for (label, time) in &profile {
+                let us = time.nanos / time.calls.max(1) as f64 / 1_000.0;
+                lines.push(format!(
+                    "{name} {ci}->{co} {h}x{w} {label}: {us:.1} us calls={}",
+                    time.calls
+                ));
+            }
+        }
+        std::fs::write("/tmp/wgpu-nchw-1x1.txt", lines.join("\n")).unwrap();
         Ok(())
     }
 
