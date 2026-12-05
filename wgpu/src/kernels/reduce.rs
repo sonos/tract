@@ -76,8 +76,10 @@ pub fn wgpu_reduce_launch(
     })
 }
 
-/// Whether a floating point sum or FP16 mean covers a trailing run of axes
-/// large enough for cooperative reduction.
+/// Whether a floating point sum or mean covers a trailing run of axes large
+/// enough for cooperative reduction. An f16 mean is the rounded two-pass
+/// kernel and keeps its height limit. An f32 mean is one cooperative sum
+/// divided by the reduced length.
 pub fn is_trailing_reduce_run(
     op: &tract_core::ops::nn::Reduce,
     shape: &[TDim],
@@ -87,19 +89,27 @@ pub fn is_trailing_reduce_run(
     let Some(&first) = op.axes.first().filter(|&&axis| axis < shape.len()) else {
         return false;
     };
-    ((op.reducer == Reducer::Sum && dt.is_float())
-        || (op.reducer == Reducer::Mean
-            && dt == DatumType::F16
-            && op.axes.len() == 2
-            && shape[first].to_usize().is_ok_and(|rows| (1..=256).contains(&rows))
-            && shape[..first].iter().product::<TDim>().to_usize().is_ok_and(|n| n <= 65535)))
-        && op.axes.len() > 1
-        && op.axes.iter().copied().eq(first..shape.len())
-        && shape[first..]
-            .iter()
-            .product::<TDim>()
-            .to_usize()
-            .is_ok_and(|k| k >= SUM_RUN_WG as usize / 4)
+    let trailing = op.axes.len() > 1 && op.axes.iter().copied().eq(first..shape.len());
+    let k_ok = shape[first..]
+        .iter()
+        .product::<TDim>()
+        .to_usize()
+        .is_ok_and(|k| k >= SUM_RUN_WG as usize / 4);
+    if !trailing || !k_ok {
+        return false;
+    }
+    if op.reducer == Reducer::Sum && dt.is_float() {
+        return true;
+    }
+    if op.reducer == Reducer::Mean && dt == DatumType::F32 {
+        return !crate::kernels::TRACT_DISABLE_WGPU_MEAN_F32.get()
+            && shape[..first].iter().product::<TDim>().to_usize().is_ok_and(|n| n <= 65535);
+    }
+    op.reducer == Reducer::Mean
+        && dt == DatumType::F16
+        && op.axes.len() == 2
+        && shape[first].to_usize().is_ok_and(|rows| (1..=256).contains(&rows))
+        && shape[..first].iter().product::<TDim>().to_usize().is_ok_and(|n| n <= 65535)
 }
 
 /// One workgroup per output value, its threads striding over the reduced
@@ -132,17 +142,25 @@ pub fn wgpu_sum_run_launch(
             && offset.is_multiple_of(4)
             && input.strides() == &Tensor::natural_strides(input.shape())[..];
         let wg = if vec4 && height <= 32 { 32 } else { 64 };
-        let name = match (mean, vec4) {
-            (true, true) => "mean_run_vec4",
-            (true, false) => "mean_run",
-            (false, _) => "sum_run",
+        let f32_mean = mean && dt == ShaderDtype::F32;
+        let name = match (mean, vec4, f32_mean) {
+            (true, _, true) => "mean_run_f32",
+            (true, true, false) => "mean_run_vec4",
+            (true, false, false) => "mean_run",
+            (false, _, _) => "sum_run",
         };
         let pipeline = q.context().chain_pipeline(
             (name, dt, wg),
             layout,
             EntryPoint::typed(name, dt),
             || {
-                if mean { rounded_mean_wgsl(name, vec4, wg) } else { sum_run_module(dt) }
+                if f32_mean {
+                    sum_run_module(dt, true)
+                } else if mean {
+                    rounded_mean_wgsl(name, vec4, wg)
+                } else {
+                    sum_run_module(dt, false)
+                }
             },
         )?;
         let bg = q.context().bind_group(
@@ -150,12 +168,16 @@ pub fn wgpu_sum_run_launch(
             &[get_wgpu_buffer(input), get_wgpu_buffer(output)],
             q.uniform(),
         )?;
-        let params = pack_u32s(&[
-            offset as u32,
-            element_offset(output, 0) as u32,
-            width as u32,
-            height as u32,
-        ]);
+        let params = if f32_mean {
+            pack_u32s(&[offset as u32, element_offset(output, 0) as u32, k as u32, 0])
+        } else {
+            pack_u32s(&[
+                offset as u32,
+                element_offset(output, 0) as u32,
+                width as u32,
+                height as u32,
+            ])
+        };
         let dyn_off = q.alloc_uniform(&params)?;
         q.dispatch_grid(name, &pipeline, &bg, dyn_off, [outer as u32, 1, 1])
     })
@@ -184,9 +206,12 @@ pub const SUM_RUN_WG: u32 = 256;
 
 /// A sum over trailing values: one workgroup per output,
 /// threads striding over its `k` values, then a tree over workgroup memory.
-fn sum_run_module(dt: ShaderDtype) -> String {
+fn sum_run_module(dt: ShaderDtype, mean: bool) -> String {
     let t = dt.wgsl();
     let suf = dt.suffix();
+    let entry = if mean { "mean_run_f32" } else { "sum_run" };
+    let store =
+        if mean { format!("{t}(partial[0] / f32(params.k))") } else { format!("{t}(partial[0])") };
     let mut s = preamble(dt);
     s.push_str(&format!(
         r#"
@@ -204,7 +229,7 @@ struct Params {{
 var<workgroup> partial: array<f32, {SUM_RUN_WG}>;
 
 @compute @workgroup_size({SUM_RUN_WG})
-fn sum_run_{suf}(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) {{
+fn {entry}_{suf}(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) {{
     let base = params.off_in + wid.x * params.k;
     var acc = 0.0;
     for (var i = lid.x; i < params.k; i += {SUM_RUN_WG}u) {{
@@ -218,7 +243,7 @@ fn sum_run_{suf}(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgrou
         }}
     }}
     if (lid.x == 0u) {{
-        outp[params.off_out + wid.x] = {t}(partial[0]);
+        outp[params.off_out + wid.x] = {store};
     }}
 }}
 "#
@@ -490,6 +515,62 @@ mod tests {
                 .into_tensor()
                 .close_enough(&split.to_host()?.into_tensor(), Approximation::Close)?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn f32_trailing_mean_matches_cpu() -> TractResult<()> {
+        use tract_core::ops::nn::{Reduce, Reducer};
+
+        use crate::test_utils::{fill, gpu_vs_cpu};
+        for shape in [[1usize, 16, 72, 128], [1, 32, 9, 16], [2, 8, 7, 13]] {
+            let mut model = TypedModel::default();
+            let x = model.add_source("x", f32::fact(shape))?;
+            let y = model.wire_node(
+                "mean",
+                Reduce { axes: tvec![2, 3], reducer: Reducer::Mean },
+                &[x],
+            )?[0];
+            model.select_output_outlets(&[y])?;
+            gpu_vs_cpu(model, Tensor::from_shape(&shape, &fill(3, shape.iter().product()))?)
+                .with_context(|| format!("{shape:?}"))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn profile_f32_trailing_mean() -> TractResult<()> {
+        use tract_core::ops::nn::{Reduce, Reducer};
+
+        use crate::test_utils::fill;
+        crate::wgpu_context();
+        let shape = [1usize, 64, 72, 128];
+        let mut model = TypedModel::default();
+        let x = model.add_source("x", f32::fact(shape))?;
+        let y =
+            model.wire_node("mean", Reduce { axes: tvec![2, 3], reducer: Reducer::Mean }, &[x])?[0];
+        model.select_output_outlets(&[y])?;
+        let rt = tract_core::runtime::runtime_for_name("wgpu")?.unwrap();
+        let runnable = rt.prepare(model)?;
+        let input = Tensor::from_shape(&shape, &fill(3, shape.iter().product()))?;
+        let iters = 16u32;
+        for _ in 0..2 {
+            let _ = runnable.run(tvec!(input.clone().into()))?;
+        }
+        let (_r, profile) = crate::with_wgpu_queue(|q| {
+            q.profile(|| {
+                for _ in 0..iters {
+                    let _ = runnable.run(tvec!(input.clone().into()))?;
+                }
+                Ok(())
+            })
+        })?;
+        let mut lines = vec![format!("timestamps shape={shape:?} iters={iters}")];
+        for (label, time) in &profile {
+            let us = time.nanos / time.calls.max(1) as f64 / 1_000.0;
+            lines.push(format!("{label}: {us:.1} us/call calls={}", time.calls));
+        }
+        std::fs::write("/tmp/wgpu-mean-f32.txt", lines.join("\n")).unwrap();
         Ok(())
     }
 }
