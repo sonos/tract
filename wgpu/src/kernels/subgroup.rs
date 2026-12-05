@@ -1629,10 +1629,24 @@ pub fn try_dispatch(
     if prefix == 0 || n == 0 || k == 0 {
         return Ok(false);
     }
-    // Channel-first `matmul_coop` loses to `matmul_blocked` on several model
-    // layers when subgroups are on by default (e.g. f16 576×88×24: ~200 µs vs
-    // ~16 µs). The kernel stays for a gated follow-up; row-major `matmul_sgemm`
-    // and subgroup GEMV still run below.
+    if crate::kernels::coop_gemm::try_dispatch(
+        q,
+        t,
+        epilogue,
+        a,
+        b,
+        extras,
+        output,
+        dt,
+        f16_accumulation,
+        m,
+        k,
+        n,
+        prefix,
+        out_shape,
+    )? {
+        return Ok(true);
+    }
     let caps = *q.context().subgroup_caps();
     let (max_inv, max_x) = limits_of(q);
     let layout = LayoutKind::Chain(3 + extras.len() as u8);
