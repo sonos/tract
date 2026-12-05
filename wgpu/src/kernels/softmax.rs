@@ -42,7 +42,7 @@ pub fn wgpu_softmax_dispatch(
         let rows = nd3[2] == 1 && nd3[1] >= ROW_MIN_K;
         let strided = nd3[2] > 1
             && nd3[1] >= ROW_MIN_K
-            && std::env::var("TRACT_DISABLE_WGPU_SOFTMAX_STRIDED").is_err();
+            && !crate::kernels::TRACT_DISABLE_WGPU_SOFTMAX_STRIDED.get();
         let entry = if rows {
             "softmax_rows"
         } else if strided {
