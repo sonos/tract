@@ -13,15 +13,15 @@ element_wise!(silu, Silu,
     declutter: detect_silu
 );
 
-/// Search pattern => A = A * SIGMOID(A)
+/// Search pattern => A = A * SIGMOID(A), A in F32, F16 or BF16. BF16 is evaluated in F32 and
+/// rounded once, like every BF16 element-wise op.
 pub fn detect_silu(model: &TypedModel, node: &TypedNode) -> TractResult<Option<TypedModelPatch>> {
     rule_if!(node.op_as::<ElementWiseOp>().is_some_and(|op| op.0.is::<Sigmoid>()));
 
     let in_fact = model.node_input_facts(node.id)?[0];
     let dt = in_fact.datum_type;
 
-    // Only F16 and F32 is supported.
-    rule_if!(matches!(dt, DatumType::F32 | DatumType::F16));
+    rule_if!(matches!(dt, DatumType::F32 | DatumType::F16 | DatumType::BF16));
 
     // Identify Mul successor: Sigmoid(A) * A
     rule_if_some!(mul_succ = model.find_succ_bin_with_outlet::<Mul>(node, &node.inputs[0]));
