@@ -1,0 +1,10 @@
+version 1.0;
+
+extension tract_registry tract_core;
+
+# A bf16 SiLU written as x * sigmoid(x), as exporters emit it.
+graph network( x ) -> ( output )
+{
+    x = tract_core_external(shape = [4, 256], datum_type = 'bf16');
+    output = mul(x, sigmoid(x));
+}
