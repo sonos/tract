@@ -1,4 +1,5 @@
 use crate::encoder::EncoderExt;
+use crate::kernels::is_metal_bf16;
 use crate::{LibraryName, MetalStream};
 use metal::MTLSize;
 use tract_core::internal::*;
@@ -9,7 +10,7 @@ pub struct Silu;
 
 impl Silu {
     pub fn is_supported_dt(dt: DatumType) -> bool {
-        matches!(dt, DatumType::F32 | DatumType::F16)
+        matches!(dt, DatumType::F32 | DatumType::F16) || is_metal_bf16(dt)
     }
 
     pub fn kernel_name(&self, dt: DatumType, use_silu_4: bool) -> TractResult<String> {

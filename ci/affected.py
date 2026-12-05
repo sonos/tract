@@ -293,7 +293,7 @@ def legs():
     leg(crates, "cuda", host, [Spec(p, dev=True) for p in ["tract-gpu", "tract-cuda", "test-cuda", "test-cuda-bf16"]])
     leg(crates, "wgpu", host, [Spec(p, dev=True) for p in ["tract-wgpu", "test-wgpu"]])
     leg(crates, "metal", "aarch64-apple-darwin",
-        [Spec(p, dev=True) for p in ["tract-gpu", "tract-metal", "test-metal"]])
+        [Spec(p, dev=True) for p in ["tract-gpu", "tract-metal", "test-metal", "test-metal-bf16"]])
     leg(crates, "fmt, clippy, etc", host,
         [Spec(None, dev=True), cli_spec("bench-suite", True)],
         paths=["**/*.rs", "**/Cargo.toml", "rustfmt.toml", "clippy.toml", ".rustfmt.toml"],

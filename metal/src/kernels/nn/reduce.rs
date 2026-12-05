@@ -1,5 +1,6 @@
 use crate::LibraryName;
 use crate::encoder::EncoderExt;
+use crate::kernels::is_metal_bf16;
 use crate::kernels::utils;
 use metal::MTLSize;
 use tract_core::internal::*;
@@ -10,7 +11,9 @@ pub use tract_gpu::ops::reduce::Reducer;
 /// Name of the `reduce_nd3` kernel for `reducer` over `dt`. `large` selects the variant indexing
 /// with 64-bit arithmetic, required once a tensor holds more than `u32::MAX` elements.
 fn metal_reduce_is_supported_dt(reducer: &Reducer, dt: DatumType) -> bool {
-    reducer.is_supported_dt(dt) || (reducer.is_arg() && (dt.is::<f32>() || dt.is::<f16>()))
+    reducer.is_supported_dt(dt)
+        || (reducer.is_arg() && (dt.is::<f32>() || dt.is::<f16>()))
+        || (!reducer.is_logic() && is_metal_bf16(dt))
 }
 
 pub fn kernel_name(reducer: &Reducer, dt: DatumType, large: bool) -> TractResult<String> {

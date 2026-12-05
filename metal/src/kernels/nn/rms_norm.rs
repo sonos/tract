@@ -1,4 +1,5 @@
 use crate::encoder::EncoderExt;
+use crate::kernels::is_metal_bf16;
 use crate::kernels::utils;
 use crate::{LibraryName, MetalStream};
 use metal::MTLSize;
@@ -10,7 +11,7 @@ pub struct RmsNorm;
 
 impl RmsNorm {
     pub fn is_supported_dt(dt: DatumType) -> bool {
-        matches!(dt, DatumType::F32 | DatumType::F16)
+        matches!(dt, DatumType::F32 | DatumType::F16) || is_metal_bf16(dt)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -25,6 +26,13 @@ impl RmsNorm {
     ) -> TractResult<String> {
         ensure!(Self::is_supported_dt(in_dt), "Unsupported dt {:?} for metal rmsop", in_dt);
         ensure!(Self::is_supported_dt(out_dt), "Unsupported out dt {:?} for metal rmsop", out_dt);
+        ensure!(
+            !matches!(
+                (in_dt, out_dt),
+                (DatumType::F16, DatumType::BF16) | (DatumType::BF16, DatumType::F16)
+            ),
+            "No metal rmsop between f16 and bf16"
+        );
         let iname = DeviceTensor::tname(in_dt)?;
         let oname = DeviceTensor::tname(out_dt)?;
         ensure!(!round_scale_f16 || scaled, "round_scale_f16 requires a scale");

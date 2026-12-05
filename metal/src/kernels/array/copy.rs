@@ -1,4 +1,5 @@
 use crate::encoder::EncoderExt;
+use crate::kernels::is_metal_bf16;
 use crate::{LibraryName, MetalStream};
 use derive_new::new;
 use metal::{MTLSize, NSUInteger};
@@ -38,7 +39,7 @@ impl Memcpy {
                 | DatumType::I32
                 | DatumType::I64
                 | DatumType::Bool
-        )
+        ) || is_metal_bf16(dt)
     }
 
     pub fn kernel_name(&self, dt: DatumType) -> TractResult<String> {

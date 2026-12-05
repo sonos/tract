@@ -1,4 +1,5 @@
 use crate::encoder::EncoderExt;
+use crate::kernels::is_metal_bf16;
 use crate::{LibraryName, MetalStream};
 use anyhow::ensure;
 use metal::{MTLSize, NSUInteger};
@@ -59,7 +60,7 @@ pub fn is_supported(mini_op: &dyn ElementWiseMiniOp, dt: DatumType) -> bool {
         && match name.as_str() {
             "bitnot" => dt.is_integer() || dt.is::<bool>(),
             "not" => dt.is::<bool>(),
-            _ => matches!(dt, DatumType::F32 | DatumType::F16),
+            _ => matches!(dt, DatumType::F32 | DatumType::F16) || is_metal_bf16(dt),
         }
 }
 

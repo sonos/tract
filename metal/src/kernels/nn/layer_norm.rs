@@ -1,5 +1,6 @@
 use crate::LibraryName;
 use crate::encoder::EncoderExt;
+use crate::kernels::is_metal_bf16;
 use metal::MTLSize;
 use tract_core::internal::*;
 use tract_gpu::tensor::DeviceTensor;
@@ -7,7 +8,7 @@ use tract_gpu::tensor::DeviceTensor;
 const MAX_THREADS: usize = 256;
 
 pub fn is_supported_dt(dt: DatumType) -> bool {
-    matches!(dt, DatumType::F32 | DatumType::F16)
+    matches!(dt, DatumType::F32 | DatumType::F16) || is_metal_bf16(dt)
 }
 
 pub fn kernel_names() -> Vec<String> {

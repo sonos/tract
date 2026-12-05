@@ -350,7 +350,7 @@ fn try_make_metal_op(
     });
 
     let input_facts = source.node_input_facts(node.id)?;
-    rule_if!(input_facts.iter().all(|f| DeviceTensor::is_supported_dt(f.datum_type)));
+    rule_if!(input_facts.iter().all(|f| is_metal_dt(f.datum_type)));
 
     // Copy-based ops are fully generic (no backend-specific dispatch needed).
     if let Some(op) = tract_gpu::ops::copy_based::try_make_copy_based_op(source, node)? {
@@ -457,7 +457,7 @@ impl Translate<TypedFact, Box<dyn TypedOp>, TypedFact, Box<dyn TypedOp>> for Met
         }
         // Const: inline conversion, not a GPU op
         if let Some(op) = node.op_as::<Const>()
-            && DeviceTensor::is_supported_dt(op.val().datum_type())
+            && is_metal_dt(op.val().datum_type())
         {
             let device_inputs =
                 sync_inputs_if_required(target, node, mapping, DeviceSyncKind::ToDevice)?;
@@ -804,4 +804,10 @@ fn bypass_host_axis_roundtrip(
     }
     patch.shunt_outside(model, node.id.into(), output)?;
     Ok(Some(patch))
+}
+
+/// Types Metal kernels compute on: the shared device types, and bf16 where the device compiles
+/// `bfloat`. Each op's own gate still decides whether it has a kernel for the type.
+pub(crate) fn is_metal_dt(dt: DatumType) -> bool {
+    DeviceTensor::is_supported_dt(dt) || crate::kernels::is_metal_bf16(dt)
 }

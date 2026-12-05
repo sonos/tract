@@ -1,4 +1,5 @@
 use crate::encoder::EncoderExt;
+use crate::kernels::is_metal_bf16;
 use crate::kernels::utils;
 use crate::{LibraryName, MetalStream};
 use anyhow::ensure;
@@ -26,7 +27,7 @@ impl RotateHalf {
                 | DatumType::I16
                 | DatumType::I32
                 | DatumType::I64
-        )
+        ) || is_metal_bf16(dt)
     }
 
     pub fn kernel_name(&self, dt: DatumType) -> TractResult<String> {

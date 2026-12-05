@@ -1,5 +1,6 @@
 use crate::encoder::EncoderExt;
 
+use crate::kernels::is_metal_bf16;
 use crate::{LibraryName, MetalStream};
 use derive_new::new;
 use metal::{MTLSize, NSUInteger};
@@ -31,7 +32,7 @@ impl Cast {
                 | DatumType::I32
                 | DatumType::I64
                 | DatumType::Bool
-        )
+        ) || is_metal_bf16(dt)
     }
 
     pub fn kernel_name(&self, from_dt: DatumType, to_dt: DatumType) -> TractResult<String> {

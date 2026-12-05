@@ -19,7 +19,7 @@ use crate::func_constants::{ConstantValues, Value};
 use crate::kernels::LibraryName;
 pub use crate::kernels::matmul::MetalGemmImplKind;
 
-pub use crate::context::{MetalContext, MetalStream, with_metal_stream};
+pub use crate::context::{MetalContext, MetalStream, metal_supports_bf16, with_metal_stream};
 pub use crate::profile::MetalProfile;
 pub use crate::transform::MetalTransform;
 

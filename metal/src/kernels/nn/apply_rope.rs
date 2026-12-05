@@ -1,4 +1,5 @@
 use crate::encoder::EncoderExt;
+use crate::kernels::is_metal_bf16;
 use crate::kernels::utils::compute_broadcast_strides;
 use crate::kernels::{BroadcastKind, utils};
 use crate::{LibraryName, MetalStream};
@@ -18,7 +19,7 @@ impl fmt::Display for ApplyRope {
 
 impl ApplyRope {
     pub fn is_supported_dt(dt: DatumType) -> bool {
-        matches!(dt, DatumType::F32 | DatumType::F16)
+        matches!(dt, DatumType::F32 | DatumType::F16) || is_metal_bf16(dt)
     }
 
     pub fn is_supported_broadcast(broadcast_kind: BroadcastKind) -> bool {

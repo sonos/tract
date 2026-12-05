@@ -104,3 +104,8 @@ impl LibraryName {
 }
 
 pub use tract_gpu::utils::BroadcastKind;
+
+/// Whether `dt` is bf16 and the device compiles the kernels' bf16 instances.
+pub fn is_metal_bf16(dt: DatumType) -> bool {
+    dt == DatumType::BF16 && crate::metal_supports_bf16()
+}
