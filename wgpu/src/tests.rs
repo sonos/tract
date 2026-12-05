@@ -293,6 +293,52 @@ fn conv_split_relu_lifts_into_the_epilogue() -> TractResult<()> {
     gpu_vs_cpu(model, Tensor::from_shape(&[1, 8, 8, 8], &fill(5, 512))?)
 }
 
+/// Four scalar binaries, the HardSigmoid shape (mul, add, min, max), fit in the
+/// conv store. The uniform already holds four operand offsets.
+#[test]
+fn conv_epilogue_holds_four_scalar_ops() -> TractResult<()> {
+    use tract_core::ops::cnn::{Conv, KernelFormat, PaddingSpec, PoolSpec};
+    use tract_core::ops::math::{add, max, min, mul};
+    use tract_core::ops::nn::DataFormat;
+    use tract_gpu::ops::binary::GpuBinOp;
+    let mut model = TypedModel::default();
+    let x = model.add_source("x", f32::fact([1, 4, 8, 8]))?;
+    let k = model.add_const("k", Tensor::from_shape(&[4, 4, 1, 1], &fill(3, 16))?)?;
+    let bias = model.add_const("bias", rctensor0(0f32))?;
+    let conv = Conv {
+        pool_spec: PoolSpec {
+            data_format: DataFormat::NCHW,
+            kernel_shape: tvec![1, 1],
+            padding: PaddingSpec::Valid,
+            dilations: None,
+            strides: None,
+            input_channels: 4,
+            output_channels: 4,
+        },
+        kernel_fmt: KernelFormat::OIHW,
+        group: 1,
+        q_params: None,
+    };
+    let mut y = model.wire_node("conv", conv, &[x, k, bias])?[0];
+    for (name, op, value) in
+        [("mul", mul(), 0.2f32), ("add", add(), 0.5), ("min", min(), 1.0), ("max", max(), 0.0)]
+    {
+        let c =
+            model.add_const(format!("{name}_c"), Tensor::from_shape(&[1, 1, 1, 1], &[value])?)?;
+        y = model.wire_node(name, op, &[y, c])?[0];
+    }
+    model.select_output_outlets(&[y])?;
+    let fused = transformed(model.clone())?;
+    ensure!(fused.nodes().iter().all(|n| !n.op_is::<GpuBinOp>()), "a scalar binary was left over");
+    let conv = fused
+        .nodes()
+        .iter()
+        .find_map(|n| n.op_as::<crate::ops::conv::WgpuConv>())
+        .context("conv left the device")?;
+    ensure!(conv.epilogue.len() == 4, "epilogue {:?}", conv.epilogue);
+    gpu_vs_cpu(model, Tensor::from_shape(&[1, 4, 8, 8], &fill(5, 256))?)
+}
+
 /// Halves fed different ops keep their own dispatches.
 #[test]
 fn conv_split_different_ops_do_not_lift() -> TractResult<()> {
