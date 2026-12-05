@@ -72,6 +72,9 @@ them on any conflict.
   opt-out named `TRACT_DISABLE_*`. Numeric knobs are tuning values: they default
   to the tuned value, state their unit in the name or doc, and keep `0` for
   "off" where an off makes sense.
+- Runtime switches and tuning values are knobs: declare them with
+  `declare_knob!` and read them through it, never `std::env::var` directly.
+  Tests set them with `KnobScope`, not by mutating the environment.
 
 ## Numerical precision
 Applies to every backend and kernel. Judge against the model's declared types.
