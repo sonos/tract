@@ -107,10 +107,11 @@ impl ReduceRunKind {
     }
 }
 
-/// Whether a floating point sum/max/min or FP16 mean covers a trailing run of
-/// axes large enough for cooperative reduction. A sum may cover one trailing
-/// axis or several; max and min need several; the f16 mean path needs exactly
-/// two.
+/// Whether a floating point sum/max/min or mean covers a trailing run of axes
+/// large enough for cooperative reduction. A sum may cover one trailing axis or
+/// several; max, min and an f32 mean need several. An f32 mean is one
+/// cooperative sum divided by the reduced length. An f16 mean is the rounded
+/// two-pass kernel: exactly two axes and its height limit.
 pub fn is_trailing_reduce_run(
     op: &tract_core::ops::nn::Reduce,
     shape: &[TDim],
@@ -134,6 +135,11 @@ pub fn is_trailing_reduce_run(
     match op.reducer {
         Reducer::Sum if dt.is_float() => true,
         Reducer::Max | Reducer::Min if dt.is_float() => op.axes.len() > 1,
+        Reducer::Mean if dt == DatumType::F32 => {
+            op.axes.len() > 1
+                && !crate::kernels::TRACT_DISABLE_WGPU_MEAN_F32.get()
+                && shape[..first].iter().product::<TDim>().to_usize().is_ok_and(|n| n <= 65535)
+        }
         Reducer::Mean
             if dt == DatumType::F16
                 && op.axes.len() == 2
@@ -163,8 +169,13 @@ pub fn wgpu_sum_run_launch(
         ensure!(outer <= 65535, "sum run over {outer} outputs exceeds one grid dimension");
         let layout = LayoutKind::Unary;
         let mean = kind == ReduceRunKind::Mean;
-        let (width, height) =
-            if mean { (input.shape()[first_axis + 1], input.shape()[first_axis]) } else { (k, 0) };
+        let f32_mean = mean && dt == ShaderDtype::F32;
+        let rounded_mean = mean && !f32_mean;
+        let (width, height) = if rounded_mean {
+            (input.shape()[first_axis + 1], input.shape()[first_axis])
+        } else {
+            (k, 0)
+        };
         let offset = element_offset(input, 0);
         // Any four-aligned width keeps the same left-to-right f32 sum as the
         // scalar loop. The old shape list was the Longpipe maps this was timed
@@ -178,6 +189,7 @@ pub fn wgpu_sum_run_launch(
             && input.strides() == &Tensor::natural_strides(input.shape())[..];
         let wg = if vec4 && height <= 32 { 32 } else { 64 };
         let name = match (kind, vec4) {
+            (ReduceRunKind::Mean, _) if f32_mean => "mean_run_f32",
             (ReduceRunKind::Mean, true) => "mean_run_vec4",
             (ReduceRunKind::Mean, false) => "mean_run",
             (kind, _) => kind.entry_name(),
@@ -187,7 +199,11 @@ pub fn wgpu_sum_run_launch(
             layout,
             EntryPoint::typed(name, dt),
             || {
-                if mean { rounded_mean_wgsl(name, vec4, wg) } else { reduce_run_module(dt, kind) }
+                if rounded_mean {
+                    rounded_mean_wgsl(name, vec4, wg)
+                } else {
+                    reduce_run_module(dt, kind)
+                }
             },
         )?;
         let bg = q.context().bind_group(
@@ -229,14 +245,20 @@ register_wgpu_op!(tract_core::ops::nn::Reduce, |source, node, op| {
 /// Threads in a cooperative sum: each output gets one workgroup this wide.
 pub const SUM_RUN_WG: u32 = 256;
 
-/// A sum/max/min over trailing values: one workgroup per output, threads
-/// striding over its `k` values, then a tree over workgroup memory.
+/// A sum/max/min, or an f32 mean, over trailing values: one workgroup per
+/// output, threads striding over its `k` values, then a tree over workgroup
+/// memory. The mean is the sum divided by `k` at the store.
 fn reduce_run_module(dt: ShaderDtype, kind: ReduceRunKind) -> String {
     let t = dt.wgsl();
     let suf = dt.suffix();
-    let name = kind.entry_name();
+    let name = if kind == ReduceRunKind::Mean { "mean_run_f32" } else { kind.entry_name() };
+    let store = if kind == ReduceRunKind::Mean {
+        format!("{t}(partial[0] / f32(params.k))")
+    } else {
+        format!("{t}(partial[0])")
+    };
     let (init, combine, tree) = match kind {
-        ReduceRunKind::Sum => {
+        ReduceRunKind::Sum | ReduceRunKind::Mean => {
             ("0.0", "acc += f32(inp[base + i]);", "partial[lid.x] += partial[lid.x + stride];")
         }
         ReduceRunKind::Max => (
@@ -249,7 +271,6 @@ fn reduce_run_module(dt: ShaderDtype, kind: ReduceRunKind) -> String {
             "acc = min(acc, f32(inp[base + i]));",
             "partial[lid.x] = min(partial[lid.x], partial[lid.x + stride]);",
         ),
-        ReduceRunKind::Mean => unreachable!("mean uses rounded_mean_wgsl"),
     };
     let mut s = preamble(dt);
     s.push_str(&format!(
@@ -282,7 +303,7 @@ fn {name}_{suf}(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup
         }}
     }}
     if (lid.x == 0u) {{
-        outp[params.off_out + wid.x] = {t}(partial[0]);
+        outp[params.off_out + wid.x] = {store};
     }}
 }}
 "#
@@ -679,6 +700,62 @@ mod tests {
             lines.push(format!("{label}: {us:.1} us/call calls={}", time.calls));
         }
         std::fs::write("/tmp/wgpu-reduce-max-min.txt", lines.join("\n")).unwrap();
+        Ok(())
+    }
+
+    #[test]
+    fn f32_trailing_mean_matches_cpu() -> TractResult<()> {
+        use tract_core::ops::nn::{Reduce, Reducer};
+
+        use crate::test_utils::{fill, gpu_vs_cpu};
+        for shape in [[1usize, 16, 72, 128], [1, 32, 9, 16], [2, 8, 7, 13]] {
+            let mut model = TypedModel::default();
+            let x = model.add_source("x", f32::fact(shape))?;
+            let y = model.wire_node(
+                "mean",
+                Reduce { axes: tvec![2, 3], reducer: Reducer::Mean },
+                &[x],
+            )?[0];
+            model.select_output_outlets(&[y])?;
+            gpu_vs_cpu(model, Tensor::from_shape(&shape, &fill(3, shape.iter().product()))?)
+                .with_context(|| format!("{shape:?}"))?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn profile_f32_trailing_mean() -> TractResult<()> {
+        use tract_core::ops::nn::{Reduce, Reducer};
+
+        use crate::test_utils::fill;
+        crate::wgpu_context();
+        let shape = [1usize, 64, 72, 128];
+        let mut model = TypedModel::default();
+        let x = model.add_source("x", f32::fact(shape))?;
+        let y =
+            model.wire_node("mean", Reduce { axes: tvec![2, 3], reducer: Reducer::Mean }, &[x])?[0];
+        model.select_output_outlets(&[y])?;
+        let rt = tract_core::runtime::runtime_for_name("wgpu")?.unwrap();
+        let runnable = rt.prepare(model)?;
+        let input = Tensor::from_shape(&shape, &fill(3, shape.iter().product()))?;
+        let iters = 16u32;
+        for _ in 0..2 {
+            let _ = runnable.run(tvec!(input.clone().into()))?;
+        }
+        let (_r, profile) = crate::with_wgpu_queue(|q| {
+            q.profile(|| {
+                for _ in 0..iters {
+                    let _ = runnable.run(tvec!(input.clone().into()))?;
+                }
+                Ok(())
+            })
+        })?;
+        let mut lines = vec![format!("timestamps shape={shape:?} iters={iters}")];
+        for (label, time) in &profile {
+            let us = time.nanos / time.calls.max(1) as f64 / 1_000.0;
+            lines.push(format!("{label}: {us:.1} us/call calls={}", time.calls));
+        }
+        std::fs::write("/tmp/wgpu-mean-f32.txt", lines.join("\n")).unwrap();
         Ok(())
     }
 }
