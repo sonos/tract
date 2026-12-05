@@ -14,6 +14,7 @@ that is harder to derive from reading the source.
 * [`allocator.md`](allocator.md) — which allocator to link, and how to configure it
 * [`pgo.md`](pgo.md) — profile-guided optimization build recipe
 * [`kernel-notes.md`](kernel-notes.md) — tract-linalg kernels and debugging
+* [`bf16.md`](bf16.md) — bf16 semantics, loading, backend coverage and transformer fusions
 * [`pgo-bolt.md`](pgo-bolt.md) — profile-guided optimization and BOLT release builds
 * [`nnef/`](nnef/) — reference schemas for the `tract_*` NNEF extensions
 
