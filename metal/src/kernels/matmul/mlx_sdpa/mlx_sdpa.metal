@@ -3714,6 +3714,7 @@ using namespace metal;
 
 instantiate_sdpa_vector_heads(float)
 instantiate_sdpa_vector_heads(float16_t)
+instantiate_sdpa_vector_heads(bfloat16_t)
 
 // Steel full-attention instantiations
 #define instantiate_attn(tname, dtype, bq, bk, bd, wm, wn, mname, mtype) \
@@ -3733,4 +3734,5 @@ instantiate_sdpa_vector_heads(float16_t)
 
 instantiate_attn_mask_helper(float16, half);
 instantiate_attn_mask_helper(float32, float);
+instantiate_attn_mask_helper(bfloat16, bfloat16_t);
 // clang-format on

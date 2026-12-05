@@ -7,6 +7,7 @@
 //! explode path via the chooser translator at the bottom of this file.
 
 use crate::encoder::EncoderExt;
+use crate::kernels::is_metal_bf16;
 use crate::{ConstantValues, LibraryName, MetalStream, Value};
 use anyhow::ensure;
 use metal::{MTLSize, NSUInteger};
@@ -77,6 +78,7 @@ fn vector_tname(dt: DatumType) -> TractResult<&'static str> {
     match dt {
         DatumType::F32 => Ok("float"),
         DatumType::F16 => Ok("float16_t"),
+        DatumType::BF16 => Ok("bfloat16_t"),
         _ => bail!("MLX sdpa_vector: unsupported dt {dt:?}"),
     }
 }
@@ -85,6 +87,7 @@ fn steel_tname(dt: DatumType) -> TractResult<&'static str> {
     match dt {
         DatumType::F32 => Ok("float32"),
         DatumType::F16 => Ok("float16"),
+        DatumType::BF16 => Ok("bfloat16"),
         _ => bail!("MLX steel attention: unsupported dt {dt:?}"),
     }
 }
@@ -445,7 +448,10 @@ fn dispatch_mlx_sdpa_with_sinks(
     out: &DeviceTensor,
 ) -> TractResult<()> {
     let dt = q.datum_type();
-    ensure!(matches!(dt, DatumType::F32 | DatumType::F16), "MLX SDPA: F32/F16 only");
+    ensure!(
+        matches!(dt, DatumType::F32 | DatumType::F16 | DatumType::BF16),
+        "MLX SDPA: F32/F16/BF16 only"
+    );
     ensure!(q.rank() == 4 && k.rank() == 4 && v.rank() == 4, "MLX SDPA expects rank-4 inputs");
     let (b, hq, ql, d) = (q.shape()[0], q.shape()[1], q.shape()[2], q.shape()[3]);
     let (hkv, kl) = (k.shape()[1], k.shape()[2]);
@@ -579,7 +585,9 @@ pub fn mlx_sdpa_supported(
         return false;
     }
     let (q, k, v) = (in_facts[0], in_facts[1], in_facts[2]);
-    if !matches!(q.datum_type, DatumType::F16 | DatumType::F32) || !op.acc_datum_type.is_float() {
+    if !(matches!(q.datum_type, DatumType::F16 | DatumType::F32) || is_metal_bf16(q.datum_type))
+        || !op.acc_datum_type.is_float()
+    {
         return false;
     }
     if let Some(sinks) = in_facts.get(4)
@@ -701,6 +709,18 @@ mod tests {
         Tensor::from_shape(shape, &data).unwrap()
     }
 
+    fn pseudo_dt(dt: DatumType, shape: &[usize], seed: i64) -> Tensor {
+        pseudo::<f32>(shape, seed).cast_to_dt(dt).unwrap().into_owned()
+    }
+
+    fn tolerance(dt: DatumType) -> Approximation {
+        if dt == DatumType::BF16 {
+            Approximation::VeryApproximate
+        } else {
+            Approximation::Approximate
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn run_case(
         dt: DatumType,
@@ -712,19 +732,11 @@ mod tests {
         d: usize,
         is_causal: bool,
     ) -> TractResult<()> {
-        let (q, k, v) = if dt == f16::datum_type() {
-            (
-                pseudo::<f16>(&[b, hq, ql, d], 1),
-                pseudo::<f16>(&[b, hkv, kl, d], 2),
-                pseudo::<f16>(&[b, hkv, kl, d], 3),
-            )
-        } else {
-            (
-                pseudo::<f32>(&[b, hq, ql, d], 1),
-                pseudo::<f32>(&[b, hkv, kl, d], 2),
-                pseudo::<f32>(&[b, hkv, kl, d], 3),
-            )
-        };
+        let (q, k, v) = (
+            pseudo_dt(dt, &[b, hq, ql, d], 1),
+            pseudo_dt(dt, &[b, hkv, kl, d], 2),
+            pseudo_dt(dt, &[b, hkv, kl, d], 3),
+        );
         let reference = cpu_reference(dt, is_causal, &q, &k, &v)?;
         let scale = (d as f32).recip().sqrt();
         let metal = with_borrowed_metal_stream(|stream| {
@@ -736,7 +748,7 @@ mod tests {
             stream.wait_until_completed()?;
             Ok(out.to_host()?.into_tensor())
         })?;
-        reference.close_enough(&metal, Approximation::Approximate).with_context(|| {
+        reference.close_enough(&metal, tolerance(dt)).with_context(|| {
             format!("dt={dt:?} b={b} hq={hq} hkv={hkv} ql={ql} kl={kl} d={d} causal={is_causal}")
         })
     }
@@ -754,19 +766,11 @@ mod tests {
         d: usize,
         is_causal: bool,
     ) -> TractResult<()> {
-        let (q, k, v) = if dt == f16::datum_type() {
-            (
-                pseudo::<f16>(&[b, hq, ql, d], 1),
-                pseudo::<f16>(&[b, hkv, kl, d], 2),
-                pseudo::<f16>(&[b, hkv, kl, d], 3),
-            )
-        } else {
-            (
-                pseudo::<f32>(&[b, hq, ql, d], 1),
-                pseudo::<f32>(&[b, hkv, kl, d], 2),
-                pseudo::<f32>(&[b, hkv, kl, d], 3),
-            )
-        };
+        let (q, k, v) = (
+            pseudo_dt(dt, &[b, hq, ql, d], 1),
+            pseudo_dt(dt, &[b, hkv, kl, d], 2),
+            pseudo_dt(dt, &[b, hkv, kl, d], 3),
+        );
         let reference = cpu_reference(dt, is_causal, &q, &k, &v)?;
         let scale = (d as f32).recip().sqrt();
         let metal = with_borrowed_metal_stream(|stream| {
@@ -790,7 +794,7 @@ mod tests {
             stream.wait_until_completed()?;
             Ok(out.to_host()?.into_tensor())
         })?;
-        reference.close_enough(&metal, Approximation::Approximate).with_context(|| {
+        reference.close_enough(&metal, tolerance(dt)).with_context(|| {
             format!("2pass dt={dt:?} b={b} hq={hq} hkv={hkv} ql={ql} kl={kl} d={d}")
         })
     }
@@ -808,19 +812,11 @@ mod tests {
         d: usize,
         mask_heads: usize,
     ) -> TractResult<()> {
-        let (q, k, v) = if dt == f16::datum_type() {
-            (
-                pseudo::<f16>(&[b, hq, ql, d], 1),
-                pseudo::<f16>(&[b, hkv, kl, d], 2),
-                pseudo::<f16>(&[b, hkv, kl, d], 3),
-            )
-        } else {
-            (
-                pseudo::<f32>(&[b, hq, ql, d], 1),
-                pseudo::<f32>(&[b, hkv, kl, d], 2),
-                pseudo::<f32>(&[b, hkv, kl, d], 3),
-            )
-        };
+        let (q, k, v) = (
+            pseudo_dt(dt, &[b, hq, ql, d], 1),
+            pseudo_dt(dt, &[b, hkv, kl, d], 2),
+            pseudo_dt(dt, &[b, hkv, kl, d], 3),
+        );
         let mut m = vec![0f32; mask_heads * ql * kl];
         for h in 0..mask_heads {
             for i in 0..ql {
@@ -860,9 +856,28 @@ mod tests {
             stream.wait_until_completed()?;
             Ok(out.to_host()?.into_tensor())
         })?;
-        reference.close_enough(&got, Approximation::Approximate).with_context(|| {
+        reference.close_enough(&got, tolerance(dt)).with_context(|| {
             format!("masked dt={dt:?} b={b} hq={hq} hkv={hkv} ql={ql} kl={kl} d={d}")
         })
+    }
+
+    #[test]
+    fn bf16_cases() -> TractResult<()> {
+        if !crate::metal_supports_bf16() {
+            return Ok(());
+        }
+        let bf16 = DatumType::BF16;
+        for d in [64, 96, 128, 256] {
+            run_case(bf16, 1, 8, 2, 1, 200, d, false)?;
+            run_two_pass_case(bf16, 1, 8, 2, 1, 1100, d, false)?;
+            run_masked_case(bf16, 1, 8, 2, 1, 150, d, 1)?;
+        }
+        for d in [64, 80, 128] {
+            run_case(bf16, 1, 4, 4, 33, 33, d, true)?;
+            run_case(bf16, 2, 8, 2, 70, 90, d, false)?;
+            run_masked_case(bf16, 1, 8, 2, 48, 70, d, 1)?;
+        }
+        Ok(())
     }
 
     #[test]
