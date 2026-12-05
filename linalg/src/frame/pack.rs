@@ -1357,6 +1357,138 @@ impl MMMInputFormat for PackedI8K4 {
     }
 }
 
+/// bf16 packed by K pairs, the operand layout of pair dot products (VDPBF16PS, BFDOT):
+/// `out[(k/2)*r*2 + m*2 + k%2] = src[m,k]`, an odd K padded with a zero. Lossless: the
+/// precursor is bf16 and the bits are copied.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub struct PackedBf16Pairs {
+    pub r: usize,
+    pub align: usize,
+}
+
+impl PackedBf16Pairs {
+    pub fn new(r: usize) -> Self {
+        PackedBf16Pairs { r, align: 64 }
+    }
+
+    pub fn single_panel_len(&self, k: usize) -> usize {
+        k.div_ceil(2) * 2 * self.r
+    }
+
+    pub fn pack_view(
+        &self,
+        t: &TensorView,
+        k_axis: usize,
+        mn_axis: usize,
+    ) -> TractResult<Box<dyn MMMInputValue>> {
+        ensure!(t.datum_type() == DatumType::BF16, "{self} packs bf16, got {:?}", t.datum_type());
+        ensure!(k_axis != mn_axis, "k_axis and mn_axis must differ (both are {k_axis})");
+        let k = t.shape()[k_axis];
+        let mn = t.shape()[mn_axis];
+        let pl = self.single_panel_len(k);
+        let panels = mn.div_ceil(self.r);
+        let (ks, ms) = (t.strides()[k_axis], t.strides()[mn_axis]);
+        let mut blob = unsafe { Blob::new_for_size_and_align(panels * pl * 2, self.align) };
+        blob.as_bytes_mut().fill(0);
+        unsafe {
+            let src = t.as_ptr_unchecked::<u16>();
+            let dst = blob.as_mut_ptr() as *mut u16;
+            for p in 0..panels {
+                let panel = dst.add(p * pl);
+                let mn0 = (p * self.r) as isize;
+                for lm in 0..self.r.min(mn - p * self.r) {
+                    let row = src.offset((mn0 + lm as isize) * ms);
+                    for kk in 0..k {
+                        *panel.add((kk / 2) * self.r * 2 + lm * 2 + kk % 2) =
+                            *row.offset(kk as isize * ks);
+                    }
+                }
+            }
+        }
+        Ok(Box::new(EagerPackedInput {
+            fact: PackedExoticFact { format: Box::new(self.clone()), mn: mn.to_dim(), k },
+            packed: blob.into(),
+            panel_bytes: pl * 2,
+            mn,
+        }))
+    }
+
+    fn extract_at_mn(&self, data: &EagerPackedInput, mn: usize) -> TractResult<Vec<bf16>> {
+        ensure!(data.format().dyn_eq(self));
+        ensure!(mn < data.mn());
+        let panel = (mn / self.r) * self.single_panel_len(data.k());
+        let lm = mn % self.r;
+        let bytes = data.packed.as_bytes();
+        Ok((0..data.k())
+            .map(|kk| {
+                let at = 2 * (panel + (kk / 2) * self.r * 2 + lm * 2 + kk % 2);
+                bf16::from_bits(u16::from_ne_bytes([bytes[at], bytes[at + 1]]))
+            })
+            .collect())
+    }
+}
+
+impl std::fmt::Display for PackedBf16Pairs {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "Bf16Pairs[{}]", self.r)
+    }
+}
+
+impl MMMInputFormat for PackedBf16Pairs {
+    fn prepare_tensor(&self, t: &Tensor, k_axis: usize, mn_axis: usize) -> TractResult<Tensor> {
+        Ok(PackedMatrixStorage::new(self.prepare_one(t, k_axis, mn_axis)?)
+            .into_tensor(t.datum_type()))
+    }
+    fn prepare_one_view(
+        &self,
+        t: &TensorView,
+        k_axis: usize,
+        mn_axis: usize,
+    ) -> TractResult<Box<dyn MMMInputValue>> {
+        self.pack_view(t, k_axis, mn_axis)
+    }
+    fn precursor(&self) -> WeightType {
+        WeightType::Plain(DatumType::BF16)
+    }
+    fn r(&self) -> usize {
+        self.r
+    }
+    fn k_alignment(&self) -> usize {
+        2
+    }
+    fn merge_with<'o, 'a: 'o, 'b: 'o>(
+        &'a self,
+        o: &'b dyn MMMInputFormat,
+    ) -> Option<&'o dyn MMMInputFormat> {
+        o.downcast_ref::<PackedBf16Pairs>().filter(|x| x.r == self.r).map(|_| self as _)
+    }
+    fn mem_size(&self, k: TDim, mn: TDim) -> TDim {
+        mn.divceil(self.r) * self.single_panel_len(k.to_usize().unwrap_or(0)) * 2
+    }
+    fn extract_at_mn_f16(
+        &self,
+        data: &EagerPackedInput,
+        mn: usize,
+        slice: &mut [f16],
+    ) -> TractResult<()> {
+        for (slot, v) in slice.iter_mut().zip(self.extract_at_mn(data, mn)?) {
+            *slot = f16::from_f32(v.to_f32());
+        }
+        Ok(())
+    }
+    fn extract_at_mn_f32(
+        &self,
+        data: &EagerPackedInput,
+        mn: usize,
+        slice: &mut [f32],
+    ) -> TractResult<()> {
+        for (slot, v) in slice.iter_mut().zip(self.extract_at_mn(data, mn)?) {
+            *slot = v.to_f32();
+        }
+        Ok(())
+    }
+}
+
 pub trait Packing {
     fn packing(r: usize) -> PackedFormat;
 }
@@ -1376,6 +1508,41 @@ mod test {
     use tract_data::internal::tract_ndarray::Zip;
     use tract_data::internal::*;
     use tract_ndarray::prelude::*;
+
+    #[test]
+    fn bf16_pairs_layout_and_extract() -> TractResult<()> {
+        use crate::frame::mmm::{EagerPackedInput, MMMInputFormat};
+        let (mn, k, r) = (13, 7, 8);
+        let values = Array2::from_shape_fn((mn, k), |(m, kk)| bf16::from_f32((m * 10 + kk) as f32));
+        let format = super::PackedBf16Pairs::new(r);
+        for is_a in [true, false] {
+            let t = if is_a { values.clone() } else { values.t().to_owned() };
+            let (k_axis, mn_axis) = if is_a { (1, 0) } else { (0, 1) };
+            let packed = format.prepare_one(&t.into_tensor(), k_axis, mn_axis)?;
+            let packed = packed.downcast_ref::<EagerPackedInput>().unwrap();
+            let bits: Vec<u16> = packed
+                .packed
+                .as_bytes()
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| u16::from_ne_bytes(*b))
+                .collect();
+            assert_eq!(bits.len(), mn.div_ceil(r) * k.div_ceil(2) * 2 * r);
+            let panel_len = format.single_panel_len(k);
+            for m in 0..mn.div_ceil(r) * r {
+                for kk in 0..k.div_ceil(2) * 2 {
+                    let got = bits[(m / r) * panel_len + (kk / 2) * r * 2 + (m % r) * 2 + kk % 2];
+                    let want = if m < mn && kk < k { values[(m, kk)].to_bits() } else { 0 };
+                    assert_eq!(got, want, "is_a={is_a} m={m} k={kk}");
+                }
+            }
+            let mut row = vec![0f32; k];
+            format.extract_at_mn_f32(packed, 9, &mut row)?;
+            assert_eq!(row, (0..k).map(|kk| (90 + kk) as f32).collect::<Vec<_>>());
+        }
+        Ok(())
+    }
 
     #[test]
     fn even_8_of_16_x16_matches_reference() {
