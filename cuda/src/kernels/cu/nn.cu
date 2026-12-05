@@ -315,84 +315,34 @@ arg_reduce(const T *input, int64_t *output, const int32_t shape_0,
     INSTANTIATE_ARG_REDUCE_1(argmin_last, name, T, false, true, bname,         \
                              block_size)
 
-extern "C" __global__ void gelu_approx_f32(const float *input, float *output,
-                                           int32_t len) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < len) {
-        float x = input[i];
-        float output_f32 = 0.5 * x *
-                           (1.0 + tanhf(SQRT_2_OVER_PI *
-                                        (x + GELU_COEF_A * powf(x, (float)3))));
-        output[i] = output_f32;
-    }
-}
-
-extern "C" __global__ void gelu_approx_f16(const __half *input, __half *output,
-                                           int32_t len) {
+template <typename T, bool FAST>
+static __device__ __forceinline__ void gelu_approx(const T *input, T *output, int32_t len) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < len) {
         float x = (float)input[i];
-        float output_f32 = 0.5 * x *
-                           (1.0 + tanhf(SQRT_2_OVER_PI *
-                                        (x + GELU_COEF_A * powf(x, (float)3))));
-        output[i] = (__half)output_f32;
+        float p = FAST ? x * x : x * x * x;
+        output[i] = (T)(0.5f * x * (1.0f + tanhf(SQRT_2_OVER_PI * (x + GELU_COEF_A * p))));
     }
 }
 
-extern "C" __global__ void gelu_approx_fast_f32(const float *input,
-                                                float *output, int32_t len) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < len) {
-        float x = input[i];
-        float output_f32 = 0.5 * x *
-                           (1.0 + tanhf(SQRT_2_OVER_PI *
-                                        (x + GELU_COEF_A * powf(x, (float)2))));
-        output[i] = output_f32;
+#define INSTANTIATE_GELU_APPROX(tname, T)                                                          \
+    extern "C" __global__ void gelu_approx_##tname(const T *input, T *output, int32_t len) {       \
+        gelu_approx<T, false>(input, output, len);                                                 \
+    }                                                                                              \
+    extern "C" __global__ void gelu_approx_fast_##tname(const T *input, T *output, int32_t len) {  \
+        gelu_approx<T, true>(input, output, len);                                                  \
     }
-}
 
-extern "C" __global__ void gelu_approx_fast_f16(const __half *input,
-                                                __half *output, int32_t len) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < len) {
-        float x = (float)input[i];
-        float output_f32 = 0.5 * x *
-                           (1.0 + tanhf(SQRT_2_OVER_PI *
-                                        (x + GELU_COEF_A * powf(x, (float)2))));
-        output[i] = (__half)output_f32;
-    }
-}
-
-extern "C" __global__ void gelu_approx_bf16(const __nv_bfloat16 *input,
-                                           __nv_bfloat16 *output, int32_t len) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < len) {
-        float x = (float)input[i];
-        float output_f32 = 0.5 * x *
-                           (1.0 + tanhf(SQRT_2_OVER_PI *
-                                        (x + GELU_COEF_A * powf(x, (float)3))));
-        output[i] = (__nv_bfloat16)output_f32;
-    }
-}
-
-extern "C" __global__ void gelu_approx_fast_bf16(const __nv_bfloat16 *input,
-                                           __nv_bfloat16 *output, int32_t len) {
-    int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < len) {
-        float x = (float)input[i];
-        float output_f32 = 0.5 * x *
-                           (1.0 + tanhf(SQRT_2_OVER_PI *
-                                        (x + GELU_COEF_A * powf(x, (float)2))));
-        output[i] = (__nv_bfloat16)output_f32;
-    }
-}
+INSTANTIATE_GELU_APPROX(f32, float)
+INSTANTIATE_GELU_APPROX(f16, __half)
+INSTANTIATE_GELU_APPROX(bf16, __nv_bfloat16)
 
 extern "C" __global__ void leaky_relu_f32(const float *input, float *output,
                                           int32_t len, float alpha) {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i < len) {
         float x = input[i];
-        output[i] = x * (x < 0 ? alpha : 1.0);
+        output[i] = x * (x < 0 ? alpha : 1.0f);
     }
 }
 
