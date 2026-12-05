@@ -71,6 +71,14 @@ tract_core::declare_knob!(
 );
 
 tract_core::declare_knob!(
+    TRACT_DISABLE_WGPU_GEMV_N_V4_K,
+    bool,
+    false,
+    "Keep n=1 products with k past the workgroup on scalar gemv_n. By default those products \
+     use gemv_n_v4 when the m axis is contiguous and four-aligned."
+);
+
+tract_core::declare_knob!(
     scopable TRACT_WGPU_ALLOW_F16_ACCUMULATION,
     bool,
     false,
