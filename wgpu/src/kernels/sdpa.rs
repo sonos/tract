@@ -6,12 +6,71 @@ use crate::kernels::shaders::{EntryPoint, LayoutKind, ShaderDtype, pack_u32s, pr
 use crate::utils::{element_offset, get_wgpu_buffer};
 use crate::{register_wgpu_op, with_wgpu_queue};
 
-/// Whether the flash kernel takes this `Sdpa`: unmasked and not causal, f16 or
-/// f32 throughout, rank 3 or 4 Q, K and V with the same leading dims, and
-/// concrete head dims within [`FLASH_SDPA_MAX_HEAD_DIM`] for f32 or
-/// [`FLASH_SDPA_MAX_HEAD_DIM_F16`] for f16.
+/// How the flash kernel applies an optional score mask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum FlashMaskKind {
+    None,
+    Additive,
+    Bool,
+}
+
+impl FlashMaskKind {
+    fn from_mask(mask: Option<&DeviceTensor>) -> Self {
+        match mask.map(|m| m.datum_type()) {
+            None => Self::None,
+            Some(dt) if dt == bool::datum_type() => Self::Bool,
+            Some(_) => Self::Additive,
+        }
+    }
+
+    fn stem(self) -> &'static str {
+        match self {
+            Self::None => "flash_sdpa",
+            Self::Additive => "flash_sdpa_mask",
+            Self::Bool => "flash_sdpa_bool_mask",
+        }
+    }
+
+    fn binding_count(self) -> u8 {
+        if self == Self::None { 4 } else { 5 }
+    }
+}
+
+/// Whether an additive or bool mask broadcasts onto the score matrix
+/// `[batch, head, sq, sk]`.
+fn mask_flash_ok(q: &TypedFact, k: &TypedFact, mask: &TypedFact) -> bool {
+    let rank = q.rank();
+    let dtype_ok = mask.datum_type == q.datum_type || mask.datum_type == bool::datum_type();
+    if mask.rank() != rank || !dtype_ok {
+        return false;
+    }
+    let (Ok(sq), Ok(sk)) = (q.shape[rank - 2].to_usize(), k.shape[rank - 2].to_usize()) else {
+        return false;
+    };
+    if mask.shape[rank - 2].to_usize().ok() != Some(sq)
+        || mask.shape[rank - 1].to_usize().ok() != Some(sk)
+    {
+        return false;
+    }
+    (0..rank - 2).all(|axis| match (mask.shape[axis].to_usize(), q.shape[axis].to_usize()) {
+        (Ok(1), Ok(_)) => true,
+        (Ok(m), Ok(q)) => m == q,
+        _ => false,
+    })
+}
+
+/// Whether the flash kernel takes this `Sdpa`: not causal, f16 or f32 throughout,
+/// rank 3 or 4 Q, K and V with the same leading dims, an optional additive or
+/// bool mask that broadcasts onto the scores, and concrete head dims within
+/// [`FLASH_SDPA_MAX_HEAD_DIM`] for f32 or [`FLASH_SDPA_MAX_HEAD_DIM_F16`] for f16.
 pub fn flash_sdpa_supported(facts: &[&TypedFact], op: &Sdpa) -> bool {
-    if facts.len() != 3 || op.is_causal {
+    if op.is_causal || crate::kernels::TRACT_DISABLE_WGPU_FLASH.get() {
+        return false;
+    }
+    if facts.len() == 4 && !mask_flash_ok(facts[0], facts[1], facts[3]) {
+        return false;
+    }
+    if !matches!(facts.len(), 3 | 4) {
         return false;
     }
     let [qf, kf, vf] = [facts[0], facts[1], facts[2]];
@@ -51,16 +110,32 @@ fn bhsd_strides(t: &DeviceTensor) -> [u32; 4] {
     }
 }
 
+/// Score strides `[batch, head, query, key]`. A mask dimension of 1 broadcasts.
+fn mask_score_strides(mask: &DeviceTensor, q: &DeviceTensor) -> [u32; 4] {
+    let ms = mask.strides();
+    let msh = mask.shape();
+    let stride = |axis: usize| if msh[axis] == 1 { 0 } else { ms[axis] as u32 };
+    if q.rank() == 4 {
+        [stride(0), stride(1), stride(2), stride(3)]
+    } else {
+        [stride(0), 0, stride(1), stride(2)]
+    }
+}
+
 pub fn wgpu_flash_sdpa_dispatch(
     scale: f32,
     q: &DeviceTensor,
     k: &DeviceTensor,
     v: &DeviceTensor,
+    mask: Option<&DeviceTensor>,
     output: &DeviceTensor,
 ) -> TractResult<()> {
     with_wgpu_queue(|queue| {
         for t in [q, k, v, output] {
             queue.retain_tensor(t);
+        }
+        if let Some(mask) = mask {
+            queue.retain_tensor(mask);
         }
         let dt = ShaderDtype::from_datum(q.datum_type())?;
         let rank = q.rank();
@@ -68,15 +143,20 @@ pub fn wgpu_flash_sdpa_dispatch(
         let (sk, dv) = (k.shape()[rank - 2], v.shape()[rank - 1]);
         let (batch, heads) =
             if rank == 4 { (q.shape()[0], q.shape()[1]) } else { (q.shape()[0], 1) };
-        let layout = LayoutKind::Chain(4);
+        let kind = FlashMaskKind::from_mask(mask);
+        let layout = LayoutKind::Chain(kind.binding_count());
+        let stem = kind.stem();
         let pipeline = queue.context().chain_pipeline(
-            ("flash_sdpa", dt, d, dv),
+            (stem, dt, d, dv),
             layout,
-            EntryPoint::typed("flash_sdpa", dt),
-            || flash_sdpa_module(dt, d, dv),
+            EntryPoint::typed(stem, dt),
+            || flash_sdpa_module(dt, d, dv, kind),
         )?;
-        let buffers =
-            [get_wgpu_buffer(q), get_wgpu_buffer(k), get_wgpu_buffer(v), get_wgpu_buffer(output)];
+        let mut buffers = vec![get_wgpu_buffer(q), get_wgpu_buffer(k), get_wgpu_buffer(v)];
+        if let Some(mask) = mask {
+            buffers.push(get_wgpu_buffer(mask));
+        }
+        buffers.push(get_wgpu_buffer(output));
         let bg = queue.context().bind_group(layout, &buffers, queue.uniform())?;
         let mut vals = vec![
             element_offset(q, 0) as u32,
@@ -90,6 +170,10 @@ pub fn wgpu_flash_sdpa_dispatch(
         ];
         for t in [q, k, v, output] {
             vals.extend_from_slice(&bhsd_strides(t));
+        }
+        if let Some(mask) = mask {
+            vals.extend_from_slice(&[element_offset(mask, 0) as u32, 0, 0, 0]);
+            vals.extend_from_slice(&mask_score_strides(mask, q));
         }
         let dyn_off = queue.alloc_uniform(&pack_u32s(&vals))?;
         let grid = [sq.div_ceil(FLASH_SDPA_ROWS) as u32, heads as u32, batch as u32];
@@ -145,19 +229,20 @@ fn flash_sdpa_loader(t: &str, src: &str, len: usize) -> String {
     )
 }
 
-/// Unmasked attention, softmax(scale Q Kᵀ) V, without the score matrix: one
-/// workgroup per [`FLASH_SDPA_ROWS`] queries of one (batch, head) walks the
-/// keys [`flash_sdpa_keys`] at a time, keeping a running maximum and sum per
-/// query and rescaling its output accumulators as the maximum grows. Each of the
-/// 128 threads holds a four-by-four block of the scores and four rows by four
-/// value columns of the output, all in f32; the query tile, the key or value
-/// block and the probabilities are staged in workgroup memory in the tensor
-/// type. `d` and `dv` are the query/key and value head dims, at most
-/// [`FLASH_SDPA_MAX_HEAD_DIM`] for f32 and [`FLASH_SDPA_MAX_HEAD_DIM_F16`] for
-/// f16. Q, K, V and the output are read through
-/// (batch, head, position, channel) strides. Workgroup `x` tiles the queries,
-/// `y` is the head and `z` the batch.
-pub fn flash_sdpa_module(dt: ShaderDtype, d: usize, dv: usize) -> String {
+/// Unmasked or masked attention, softmax(scale Q Kᵀ) V, without the score
+/// matrix: one workgroup per [`FLASH_SDPA_ROWS`] queries of one (batch, head)
+/// walks the keys [`flash_sdpa_keys`] at a time, keeping a running maximum and
+/// sum per query and rescaling its output accumulators as the maximum grows.
+/// Each of the 128 threads holds a four-by-four block of the scores and four
+/// rows by four value columns of the output, all in f32; the query tile, the
+/// key or value block and the probabilities are staged in workgroup memory in
+/// the tensor type. An additive mask is added after the scale; a bool mask
+/// (bytes packed four to a word) drops a score when false. `d` and `dv` are the
+/// query/key and value head dims, at most [`FLASH_SDPA_MAX_HEAD_DIM`] for f32
+/// and [`FLASH_SDPA_MAX_HEAD_DIM_F16`] for f16. Q, K, V and the output are read
+/// through (batch, head, position, channel) strides. Workgroup `x` tiles the
+/// queries, `y` is the head and `z` the batch.
+fn flash_sdpa_module(dt: ShaderDtype, d: usize, dv: usize, kind: FlashMaskKind) -> String {
     let t = dt.wgsl();
     let suf = dt.suffix();
     let rows = FLASH_SDPA_ROWS;
@@ -166,6 +251,12 @@ pub fn flash_sdpa_module(dt: ShaderDtype, d: usize, dv: usize) -> String {
     let d4 = d.div_ceil(4);
     let dv4 = dv.div_ceil(4);
     let kv_len = keys * d4.max(dv4);
+    let masked = kind != FlashMaskKind::None;
+    let mask_ty = match kind {
+        FlashMaskKind::Bool => "u32",
+        FlashMaskKind::Additive => t,
+        FlashMaskKind::None => t,
+    };
     let mut s = preamble(dt);
     s.push_str(&format!(
         r#"
@@ -182,13 +273,13 @@ struct Params {{
     k_s: vec4<u32>,
     v_s: vec4<u32>,
     o_s: vec4<u32>,
+    {mask_fields}
 }}
 
 @group(0) @binding(0) var<storage, read> q: array<{t}>;
 @group(0) @binding(1) var<storage, read> k: array<{t}>;
 @group(0) @binding(2) var<storage, read> v: array<{t}>;
-@group(0) @binding(3) var<storage, read_write> outp: array<{t}>;
-@group(0) @binding(4) var<uniform> params: Params;
+{bindings}
 
 var<workgroup> q_tile: array<vec4<{t}>, {q_len}>;
 var<workgroup> kv_tile: array<vec4<{t}>, {kv_len}>;
@@ -198,7 +289,7 @@ var<workgroup> red: array<f32, {red_len}>;
 {loaders}
 
 @compute @workgroup_size(128)
-fn flash_sdpa_{suf}(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wid: vec3<u32>) {{
+fn {entry}_{suf}(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_id) wid: vec3<u32>) {{
     let row0 = wid.x * {rows}u;
     let h = wid.y;
     let b = wid.z;
@@ -234,6 +325,21 @@ fn flash_sdpa_{suf}(@builtin(local_invocation_index) lid: u32, @builtin(workgrou
         workgroupBarrier();
 "#,
         q_len = rows * d4,
+        entry = kind.stem(),
+        mask_fields = if masked {
+            "off_m: u32,\n    _m0: u32,\n    _m1: u32,\n    _m2: u32,\n    m_s: vec4<u32>,"
+        } else {
+            ""
+        },
+        bindings = if masked {
+            format!(
+                "@group(0) @binding(3) var<storage, read> mask: array<{mask_ty}>;\n@group(0) @binding(4) var<storage, read_write> outp: array<{t}>;\n@group(0) @binding(5) var<uniform> params: Params;"
+            )
+        } else {
+            format!(
+                "@group(0) @binding(3) var<storage, read_write> outp: array<{t}>;\n@group(0) @binding(4) var<uniform> params: Params;"
+            )
+        },
         p_len = rows * keys / 4,
         loaders = [("q", d), ("k", d), ("v", dv)]
             .iter()
@@ -267,9 +373,49 @@ fn flash_sdpa_{suf}(@builtin(local_invocation_index) lid: u32, @builtin(workgrou
         s += "        }\n";
     }
     for r in 0..4 {
-        let score = format!(
-            "select(vec4<f32>(-3.0e38), vec4<f32>(s{r}_0, s{r}_1, s{r}_2, s{r}_3) * params.scale, vec4<u32>(kb + tx * 4u) + vec4<u32>(0u, 1u, 2u, 3u) < vec4<u32>(params.sk))"
-        );
+        if masked {
+            s += &format!(
+                r#"        let qrow{r} = row0 + ty * 4u + {r}u;
+        let k0{r} = kb + tx * 4u;
+        let qsafe{r} = min(qrow{r}, params.sq - 1u);
+        let mb{r} = params.off_m + b * params.m_s.x + h * params.m_s.y + qsafe{r} * params.m_s.z;
+"#
+            );
+            if kind == FlashMaskKind::Bool {
+                s += &format!(
+                    r#"        let i0{r} = mb{r} + min(k0{r}, params.sk - 1u) * params.m_s.w;
+        let i1{r} = mb{r} + min(k0{r} + 1u, params.sk - 1u) * params.m_s.w;
+        let i2{r} = mb{r} + min(k0{r} + 2u, params.sk - 1u) * params.m_s.w;
+        let i3{r} = mb{r} + min(k0{r} + 3u, params.sk - 1u) * params.m_s.w;
+        let keep{r} = vec4<bool>(
+            ((mask[i0{r} / 4u] >> ((i0{r} % 4u) * 8u)) & 0xffu) != 0u,
+            ((mask[i1{r} / 4u] >> ((i1{r} % 4u) * 8u)) & 0xffu) != 0u,
+            ((mask[i2{r} / 4u] >> ((i2{r} % 4u) * 8u)) & 0xffu) != 0u,
+            ((mask[i3{r} / 4u] >> ((i3{r} % 4u) * 8u)) & 0xffu) != 0u);
+"#
+                );
+            } else {
+                s += &format!(
+                    r#"        let mk{r} = vec4<f32>(
+            f32(mask[mb{r} + min(k0{r}, params.sk - 1u) * params.m_s.w]),
+            f32(mask[mb{r} + min(k0{r} + 1u, params.sk - 1u) * params.m_s.w]),
+            f32(mask[mb{r} + min(k0{r} + 2u, params.sk - 1u) * params.m_s.w]),
+            f32(mask[mb{r} + min(k0{r} + 3u, params.sk - 1u) * params.m_s.w]));
+"#
+                );
+            }
+        }
+        let score = match kind {
+            FlashMaskKind::Additive => format!(
+                "select(vec4<f32>(-3.0e38), vec4<f32>(s{r}_0, s{r}_1, s{r}_2, s{r}_3) * params.scale + mk{r}, (vec4<u32>(k0{r}) + vec4<u32>(0u, 1u, 2u, 3u) < vec4<u32>(params.sk)) & vec4<bool>(qrow{r} < params.sq))"
+            ),
+            FlashMaskKind::Bool => format!(
+                "select(vec4<f32>(-3.0e38), vec4<f32>(s{r}_0, s{r}_1, s{r}_2, s{r}_3) * params.scale, (vec4<u32>(k0{r}) + vec4<u32>(0u, 1u, 2u, 3u) < vec4<u32>(params.sk)) & vec4<bool>(qrow{r} < params.sq) & keep{r})"
+            ),
+            FlashMaskKind::None => format!(
+                "select(vec4<f32>(-3.0e38), vec4<f32>(s{r}_0, s{r}_1, s{r}_2, s{r}_3) * params.scale, vec4<u32>(kb + tx * 4u) + vec4<u32>(0u, 1u, 2u, 3u) < vec4<u32>(params.sk))"
+            ),
+        };
         if kgroups < 16 {
             s += &format!(
                 "        let raw{r} = {score};\n        let sr{r} = select(vec4<f32>(-3.0e38), raw{r}, vec4<bool>(tx < {kgroups}u));\n"
@@ -425,13 +571,77 @@ mod tests {
         Ok(())
     }
 
-    fn explode_sdpa(
-        _ctx: &(),
-        model: &TypedModel,
-        node: &TypedNode,
-        _name: &str,
-        op: &tract_transformers::ops::sdpa::Sdpa,
-    ) -> TractResult<Option<TypedModelPatch>> {
-        op.patch_sdpa(model, node)
+    /// Additive mask, broadcast over heads. Same graph with and without flash.
+    #[test]
+    fn flash_sdpa_mask_matches_cpu() -> TractResult<()> {
+        use tract_transformers::ops::sdpa::Sdpa;
+        let dt = f32::datum_type();
+        let (b, h, sq, sk, d) = (1usize, 2, 40, 50, 16);
+        let q = Tensor::from_shape(&[b, h, sq, d], &fill(1, b * h * sq * d))?;
+        let k = Tensor::from_shape(&[b, h, sk, d], &fill(2, b * h * sk * d))?;
+        let v = Tensor::from_shape(&[b, h, sk, d], &fill(3, b * h * sk * d))?;
+        let mask = Tensor::from_shape(&[1, 1, sq, sk], &fill(4, sq * sk))?;
+        let mut model = TypedModel::default();
+        let wires = ["q", "k", "v", "mask"]
+            .iter()
+            .zip([&q, &k, &v, &mask])
+            .map(|(name, t)| model.add_source(*name, dt.fact(t.shape())))
+            .collect::<TractResult<Vec<_>>>()?;
+        let y = model.wire_node(
+            "sdpa",
+            Sdpa {
+                scale: None,
+                datum_type: dt,
+                acc_datum_type: f32::datum_type(),
+                is_causal: false,
+            },
+            &wires,
+        )?[0];
+        model.select_output_outlets(&[y])?;
+        let translated = transformed(model.clone())?;
+        ensure!(translated.nodes().iter().any(|n| n.op_is::<crate::ops::sdpa::WgpuFlashSdpa>()));
+        let rt = tract_core::runtime::runtime_for_name("wgpu")?.context("no wgpu runtime")?;
+        let inputs = tvec![q.into(), k.into(), v.into(), mask.into()];
+        let g = rt.prepare(model.clone())?.run(inputs.clone())?.remove(0).into_tensor();
+        let c = Arc::new(SimplePlan::new(model)?).run(inputs)?.remove(0).into_tensor();
+        g.close_enough(&c, Approximation::Approximate)
+    }
+
+    /// Bool mask, broadcast over heads. Keep where true; drop where false.
+    #[test]
+    fn flash_sdpa_bool_mask_matches_cpu() -> TractResult<()> {
+        use tract_transformers::ops::sdpa::Sdpa;
+        let dt = f32::datum_type();
+        let (b, h, sq, sk, d) = (1usize, 2, 40, 50, 16);
+        let q = Tensor::from_shape(&[b, h, sq, d], &fill(1, b * h * sq * d))?;
+        let k = Tensor::from_shape(&[b, h, sk, d], &fill(2, b * h * sk * d))?;
+        let v = Tensor::from_shape(&[b, h, sk, d], &fill(3, b * h * sk * d))?;
+        let mask_vals: Vec<bool> = (0..sq * sk).map(|i| (i % 3) != 0).collect();
+        let mask = Tensor::from_shape(&[1, 1, sq, sk], &mask_vals)?;
+        let mut model = TypedModel::default();
+        let wires = [
+            model.add_source("q", dt.fact(q.shape()))?,
+            model.add_source("k", dt.fact(k.shape()))?,
+            model.add_source("v", dt.fact(v.shape()))?,
+            model.add_source("mask", bool::fact(mask.shape()))?,
+        ];
+        let y = model.wire_node(
+            "sdpa",
+            Sdpa {
+                scale: None,
+                datum_type: dt,
+                acc_datum_type: f32::datum_type(),
+                is_causal: false,
+            },
+            &wires,
+        )?[0];
+        model.select_output_outlets(&[y])?;
+        let translated = transformed(model.clone())?;
+        ensure!(translated.nodes().iter().any(|n| n.op_is::<crate::ops::sdpa::WgpuFlashSdpa>()));
+        let rt = tract_core::runtime::runtime_for_name("wgpu")?.context("no wgpu runtime")?;
+        let inputs = tvec![q.into(), k.into(), v.into(), mask.into()];
+        let g = rt.prepare(model.clone())?.run(inputs.clone())?.remove(0).into_tensor();
+        let c = Arc::new(SimplePlan::new(model)?).run(inputs)?.remove(0).into_tensor();
+        g.close_enough(&c, Approximation::Approximate)
     }
 }
