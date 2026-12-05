@@ -39,9 +39,10 @@ pub fn wgpu_softmax_dispatch(
         if n == 0 || nd3[1] == 0 {
             return Ok(());
         }
-        let coop = nd3[1] >= ROW_MIN_K && std::env::var("TRACT_DISABLE_WGPU_SOFTMAX_COOP").is_err();
-        let rows = coop && nd3[2] == 1;
-        let strided = coop && nd3[2] > 1;
+        let rows = nd3[2] == 1 && nd3[1] >= ROW_MIN_K;
+        let strided = nd3[2] > 1
+            && nd3[1] >= ROW_MIN_K
+            && std::env::var("TRACT_DISABLE_WGPU_SOFTMAX_STRIDED").is_err();
         let entry = if rows {
             "softmax_rows"
         } else if strided {
