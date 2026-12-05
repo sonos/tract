@@ -48,12 +48,12 @@ pub fn wgpu_pool_dispatch(
         let global_average = matches!(kind, PoolKind::Sum { normalize: true, .. }) && global;
         let global_max = matches!(kind, PoolKind::Max)
             && global
-            && std::env::var("TRACT_DISABLE_WGPU_GLOBAL_MAX_POOL").is_err();
+            && !crate::kernels::TRACT_DISABLE_WGPU_GLOBAL_MAX_POOL.get();
         let nchw_vec4 = (global_average || global_max)
             && !g.channels_last
             && (g.ih * g.iw).is_multiple_of(4)
             && element_offset(input, 0).is_multiple_of(4)
-            && std::env::var("TRACT_DISABLE_WGPU_POOL_VEC4").is_err();
+            && !crate::kernels::TRACT_DISABLE_WGPU_POOL_VEC4.get();
         let stem = if global_average && nchw_vec4 {
             "global_avg_pool_2d_v4"
         } else if global_average {
