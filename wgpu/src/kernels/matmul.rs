@@ -226,8 +226,8 @@ fn gemv_kc_applies(
 
 /// Whether the four-rows-a-thread `gemv_n` kernel applies: a vec4 of `a` is one
 /// load and a vec4 of the output one store, which needs the `m` axis
-/// contiguous and four-aligned on both sides. One staging pass of `b` covers
-/// `k`, so `k` may not exceed the workgroup.
+/// contiguous and four-aligned on both sides. The shader stages `b` in
+/// workgroup-sized chunks, so `k` may exceed the workgroup.
 fn gemv_n_v4_applies(
     prefix: usize,
     m: usize,
@@ -237,11 +237,13 @@ fn gemv_n_v4_applies(
     transpose_a: bool,
     transpose_c: bool,
 ) -> bool {
+    let k_ok =
+        std::env::var("TRACT_DISABLE_WGPU_GEMV_N_V4_K").is_err() || k <= MATMUL_GEMV_N_WG as usize;
     let a_m_stride = a.strides()[a.rank() - if transpose_a { 1 } else { 2 }];
     let a_k_stride = a.strides()[a.rank() - if transpose_a { 2 } else { 1 }];
     let o_m_stride = output.strides()[output.rank() - if transpose_c { 1 } else { 2 }];
     prefix == 1
-        && k <= MATMUL_GEMV_N_WG as usize
+        && k_ok
         && a_m_stride == 1
         && a_k_stride % 4 == 0
         && o_m_stride == 1
@@ -2398,7 +2400,7 @@ mod tests {
         use tract_core::ops::math::max;
         use tract_core::ops::math::min;
         use tract_gpu::tensor::IntoDevice;
-        for (m, k, v4) in [(256usize, 16usize, true), (130, 16, false), (256, 100, false)] {
+        for (m, k, v4) in [(256usize, 16usize, true), (130, 16, false), (256, 100, true)] {
             let mut model = TypedModel::default();
             let a = model.add_source("a", f32::fact([1, k, m]))?;
             let b = model.add_const("b", Tensor::from_shape(&[1, k, 1], &fill(1, k))?)?;
@@ -2434,6 +2436,44 @@ mod tests {
             gpu_vs_cpu(model, Tensor::from_shape(&[1, k, m], &fill(5, k * m))?)
                 .with_context(|| format!("m={m} k={k} v4={v4}"))?;
         }
+        Ok(())
+    }
+
+    #[test]
+    fn profile_gemv_n_v4_large_k() -> TractResult<()> {
+        use tract_gpu::tensor::DeviceTensor;
+        use tract_gpu::tensor::IntoDevice;
+
+        use super::Transposes;
+        use super::wgpu_matmul_dispatch_impl;
+
+        crate::context::wgpu_context();
+        let (m, k, n) = (1024usize, 256usize, 1usize);
+        let a = Tensor::from_shape(&[1, k, m], &fill(1, k * m))?.into_device()?;
+        let b = Tensor::from_shape(&[1, k, n], &fill(2, k * n))?.into_device()?;
+        let out = DeviceTensor::uninitialized_dt(DatumType::F32, &[1, m, n])?;
+        let t = Transposes { a: true, b: false, c: false };
+        let iters = 16u32;
+        crate::with_wgpu_queue(|q| {
+            for _ in 0..2 {
+                wgpu_matmul_dispatch_impl(t, &[], &a, &b, &[], &out, false, None, None, None)?;
+            }
+            Ok(())
+        })?;
+        let (_r, profile) = crate::with_wgpu_queue(|q| {
+            q.profile(|| {
+                for _ in 0..iters {
+                    wgpu_matmul_dispatch_impl(t, &[], &a, &b, &[], &out, false, None, None, None)?;
+                }
+                Ok(())
+            })
+        })?;
+        let mut lines = vec![format!("timestamps m={m} k={k} n={n} iters={iters}")];
+        for (label, time) in &profile {
+            let us = time.nanos / time.calls.max(1) as f64 / 1_000.0;
+            lines.push(format!("{label}: {us:.1} us/call calls={}", time.calls));
+        }
+        std::fs::write("/tmp/wgpu-gemv-n-v4-k.txt", lines.join("\n")).unwrap();
         Ok(())
     }
 
