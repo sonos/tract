@@ -130,6 +130,9 @@ impl ModelTransform for WgpuTransform {
             .rewrite(&(), model)?;
         *model = self.translate_model(model)?;
         Rewriter::default()
+            .with_rule_for("fuse_guided_upsample", crate::rewrite_rules::fuse_guided_upsample)
+            .rewrite(&(), model)?;
+        Rewriter::default()
             .with_rule_for("fuse_decoder_gate", crate::rewrite_rules::fuse_decoder_gate)
             .rewrite(&shader_f16, model)?;
         Rewriter::default()

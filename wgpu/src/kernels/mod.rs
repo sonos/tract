@@ -19,6 +19,7 @@ pub mod gather_nd;
 pub mod gelu_approximate;
 pub mod gemv_pair;
 pub mod group_norm;
+pub mod guided_upsample;
 pub mod ingest;
 pub mod layer_norm;
 pub mod leaky_relu;
@@ -93,4 +94,12 @@ tract_core::declare_knob!(
     "Let f16 convolutions and matrix products accumulate in f16 in the blocked, split-K and \
      direct kernels instead of widening to f32: faster, but sums can lose precision or overflow. \
      Read when a model is prepared."
+);
+
+tract_core::declare_knob!(
+    scopable TRACT_DISABLE_WGPU_GUIDED_UPSAMPLE,
+    bool,
+    false,
+    "Leave an RVM refiner tail as separate bilinear resizes and elementwise dispatches. Read \
+     while the model is prepared."
 );
