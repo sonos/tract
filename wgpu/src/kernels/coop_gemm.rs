@@ -64,8 +64,14 @@ fn tile(m: usize, n: usize) -> Option<(usize, usize)> {
     None
 }
 
+/// A short `k` feeding a wide `n` over many rows, where `matmul_blocked` is faster: with so few
+/// `k` steps, staging the tile through workgroup memory costs more than the matrix units save.
+fn blocked_wins(m: usize, k: usize, n: usize) -> bool {
+    k <= 40 && n >= 120 && m >= 2048
+}
+
 fn plan(m: usize, k: usize, n: usize) -> Option<Plan> {
-    if m == 0 || n == 0 || k < MIN_K {
+    if m == 0 || n == 0 || k < MIN_K || blocked_wins(m, k, n) {
         return None;
     }
     if !m.is_multiple_of(BLOCK) || !k.is_multiple_of(BLOCK) || !n.is_multiple_of(BLOCK) {
@@ -270,6 +276,18 @@ pub(crate) fn try_dispatch(
 mod tests {
     use super::*;
     use crate::kernels::TRACT_DISABLE_WGPU_SUBGROUPS;
+
+    #[test]
+    fn short_k_into_wide_n_over_many_rows_stays_blocked() {
+        for (m, k, n) in [(9216, 24, 144), (2560, 24, 144), (14400, 40, 240), (3840, 32, 192)] {
+            assert!(plan(m, k, n).is_none(), "{m}x{k}x{n}");
+        }
+        for (m, k, n) in
+            [(576, 88, 24), (1344, 32, 192), (9216, 144, 24), (3600, 80, 480), (640, 24, 144)]
+        {
+            assert!(plan(m, k, n).is_some(), "{m}x{k}x{n}");
+        }
+    }
 
     #[test]
     fn tile_divides_the_product_and_keeps_the_device_busy() {
