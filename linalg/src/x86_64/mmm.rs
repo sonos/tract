@@ -5,6 +5,8 @@ use crate::isa::Isa;
 use crate::isa::IsaSet;
 use crate::mmm::{Query, Suitable};
 use crate::mmm_tiers::MmmTier;
+#[cfg(tract_avx512bf16)]
+use crate::pack::PackedBf16Pairs;
 use crate::pack::PackedFormat;
 #[cfg(any(tract_avx512vnni, tract_avxvnni, tract_amx_int8))]
 use crate::pack::PackedI8K4;
@@ -138,6 +140,53 @@ MMMExternKernel!(x86_64; avx512_mmm_f32_32x6 <f32>( 32, 6)@(512,4) isa(X86_64Avx
 MMMExternKernel!(x86_64; avx512_mmm_f32_32x5 <f32>( 32, 5)@(512,4) isa(X86_64Avx512f));
 MMMExternKernel!(x86_64; avx512_mmm_f32_48x4 <f32>( 48, 4)@(512,4) isa(X86_64Avx512f));
 MMMExternKernel!(x86_64; avx512_mmm_f32_64x3 <f32>( 64, 3)@(512,4) isa(X86_64Avx512f));
+
+// bf16 x bf16 into f32 accumulators with VDPBF16PS, both operands packed by K pairs. The
+// instruction treats bf16 subnormals as zero and flushes subnormal results: that is the
+// platform's native bf16 behaviour, as for any bf16 hardware path. Packing 0 is the plain f32
+// loop of the avx512 kernel of the same shape, never preferred over it: these kernels only
+// win the bf16 queries no other kernel can serve.
+#[cfg(tract_avx512bf16)]
+MMMExternKernel! { x86_64; avx512bf16_mmm_f32_32x6<f32>(32, 6)@(512,4) isa(X86_64Avx512f, X86_64Avx512Bf16)
+    packing[1] = bf16bf16 => |k| k.with_packing(PackedBf16Pairs::new(32), PackedBf16Pairs::new(6));
+    boost(|| crate::isa::NEVER_PREFERRED)
+}
+#[cfg(tract_avx512bf16)]
+MMMExternKernel! { x86_64; avx512bf16_mmm_f32_128x1<f32>(128, 1)@(512,4) isa(X86_64Avx512f, X86_64Avx512Bf16)
+    packing[1] = bf16bf16 => |k| k.with_packing(PackedBf16Pairs::new(128), PackedBf16Pairs::new(1));
+    boost(|| crate::isa::NEVER_PREFERRED)
+}
+
+/// bf16 weights against bf16 activations: the VDPBF16PS GEMV for a single column, the tile
+/// otherwise.
+#[cfg(tract_avx512bf16)]
+fn avx512bf16_preferred(
+    _isa: &IsaSet,
+    dt: DatumType,
+    query: &Query,
+    _suitable: &[Suitable],
+) -> Option<&'static str> {
+    let bf16_weights = query.weight == crate::WeightType::Plain(DatumType::BF16);
+    if dt != DatumType::F32 || !bf16_weights || query.activation != DatumType::BF16 {
+        return None;
+    }
+    Some(if query.n == Some(1) {
+        avx512bf16_mmm_f32_128x1.name.as_str()
+    } else {
+        avx512bf16_mmm_f32_32x6.name.as_str()
+    })
+}
+
+#[cfg(tract_avx512bf16)]
+inventory::submit! {
+    MmmTier {
+        arch: Some(Arch::X86_64),
+        precedence: 9,
+        name: "avx512bf16",
+        applies: |isa| isa.has(Isa::X86_64Avx512f) && isa.has(Isa::X86_64Avx512Bf16),
+        preferred: avx512bf16_preferred,
+    }
+}
 MMMExternKernel!(x86_64; avx512_mmm_f32_80x2 <f32>( 80, 2)@(512,4) isa(X86_64Avx512f));
 
 // 128-bit VEX i32 sibling of avx2_mmm_i32_8x8 for the avx-without-avx2 tier:
@@ -683,6 +732,72 @@ mod tests {
 
     /// bf16 weights against f32 activations reach an f32 kernel through the bf16 panel
     /// extractor, and the product matches the f32 one on bf16-exact weights.
+    /// bf16 weights against bf16 activations pick the VDPBF16PS GEMV at n=1 and its tile
+    /// otherwise, odd K included, and match the f32 product of the same bf16 values. Plain f32
+    /// matmuls never pick them.
+    #[cfg(tract_avx512bf16)]
+    #[test]
+    fn bf16_activations_run_on_vdpbf16ps() -> TractResult<()> {
+        if !crate::isa::native().has(Isa::X86_64Avx512Bf16) {
+            return Ok(());
+        }
+        let dispatch = crate::MmmDispatch::native();
+        let (m, k) = (150usize, 45usize);
+        for (n, expected) in [
+            (1usize, avx512bf16_mmm_f32_128x1.name.as_str()),
+            (8, avx512bf16_mmm_f32_32x6.name.as_str()),
+        ] {
+            let query = |weight: DatumType, activation| Query {
+                weight: weight.into(),
+                activation,
+                accumulators: tvec!(DatumType::F32),
+                store: Some(DatumType::F32),
+                allow_extractor: true,
+                m: Some(m),
+                k: Some(k),
+                n: Some(n),
+            };
+            let f32_pick = dispatch.pick(&query(DatumType::F32, DatumType::F32)).unwrap();
+            assert!(!f32_pick.0.name().starts_with("avx512bf16"), "f32 got {}", f32_pick.0.name());
+            let (mmm, packing, pe) = dispatch
+                .pick(&query(DatumType::BF16, DatumType::BF16))
+                .context("no kernel for bf16 x bf16")?;
+            assert_eq!(mmm.name(), expected);
+            assert!(pe.is_none());
+            let a: Vec<f32> = (0..m * k).map(|i| ((i * 7 % 23) as f32 - 11.0) / 8.0).collect();
+            let b: Vec<f32> = (0..k * n).map(|i| ((i * 5 % 13) as f32 - 6.0) / 4.0).collect();
+            let a = tract_ndarray::Array2::from_shape_vec((m, k), a)?.into_tensor();
+            let b = tract_ndarray::Array2::from_shape_vec((k, n), b)?.into_tensor();
+            let (pack_a, pack_b) = &mmm.packings()[packing];
+            let pa = pack_a.prepare_one(&*a.cast_to_dt(DatumType::BF16)?, 1, 0)?;
+            let pb = pack_b.prepare_one(&*b.cast_to_dt(DatumType::BF16)?, 0, 1)?;
+            let mut c = Tensor::zero::<f32>(&[m, n])?;
+            unsafe {
+                let store = mmm.c_view(Some(0), Some(1)).wrap(&mut c.view_mut());
+                mmm.run(
+                    m,
+                    n,
+                    &[
+                        FusedSpec::AddMatMul {
+                            a: AsInputValue::Borrowed(&*pa),
+                            b: AsInputValue::Borrowed(&*pb),
+                            packing,
+                        },
+                        FusedSpec::Store(store),
+                    ],
+                )?;
+            }
+            let expected = a
+                .to_plain_array_view::<f32>()?
+                .into_dimensionality::<tract_ndarray::Ix2>()?
+                .dot(&b.to_plain_array_view::<f32>()?.into_dimensionality::<tract_ndarray::Ix2>()?)
+                .into_tensor();
+            c.close_enough(&expected, Approximation::Close)
+                .with_context(|| format!("n={n} {}", mmm.name()))?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn bf16_weights_run_through_extractor() -> TractResult<()> {
         if !is_x86_feature_detected!("avx2") {
