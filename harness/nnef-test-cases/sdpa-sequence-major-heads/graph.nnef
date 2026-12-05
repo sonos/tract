@@ -1,0 +1,18 @@
+version 1.0;
+
+extension tract_registry tract_core;
+extension tract_registry tract_transformers;
+
+# Q, K and V come out of their projections as [batch, sequence, heads, head dim] and are moved to
+# [batch, heads, sequence, head dim] for the attention.
+graph attention( q, k, v ) -> ( output )
+{
+    q = tract_core_external(shape = [1, 70, 2, 64], datum_type = 'bf16');
+    k = tract_core_external(shape = [1, 40, 2, 64], datum_type = 'bf16');
+    v = tract_core_external(shape = [1, 40, 2, 64], datum_type = 'bf16');
+    output = tract_transformers_sdpa(
+        transpose(q, axes = [0, 2, 1, 3]),
+        transpose(k, axes = [0, 2, 1, 3]),
+        transpose(v, axes = [0, 2, 1, 3]),
+        scale = 0.125, datum_type = 'bf16', acc_datum_type = 'f32', is_causal = false);
+}

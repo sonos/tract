@@ -155,26 +155,19 @@ impl CudaFlashAttn {
         let m_view = mask.map(get_cuda_view).unwrap_or_else(|| null_ptr.as_view());
         let o_view = get_cuda_view(out);
 
-        // K and V may be a [B, H, L, D] window of a [B, H, C, D] buffer with spare
-        // capacity on the sequence axis, which is what a KV cache growing in
-        // place hands out. The kernel walks a head plane by its capacity and
-        // bounds every read on len_kv, so only the shape of the striding is
-        // constrained.
-        let capacity = |t: &DeviceTensor, what: &str| -> TractResult<i32> {
-            let (shape, strides) = (t.shape(), t.strides());
-            let head_stride = strides[1];
+        let qkv_strides = |t: &DeviceTensor, what: &str| -> TractResult<[i64; 3]> {
+            let strides = t.strides();
+            let segment = 16 / dt.size_of() as isize;
             ensure!(
                 strides[3] == 1
-                    && strides[2] == d as isize
-                    && head_stride >= (shape[2] * d) as isize
-                    && head_stride % d as isize == 0
-                    && strides[0] == shape[1] as isize * head_stride,
-                "CUDA flash attention expects {what} packed, or a sequence window of a buffer that is, got shape {shape:?} strides {strides:?}"
+                    && strides[..3].iter().all(|s| *s >= 0 && s % segment == 0)
+                    && t.buffer_offset::<usize>().is_multiple_of(16),
+                "CUDA flash attention expects {what} with a contiguous, 16-byte aligned head dim, got shape {:?} strides {strides:?}",
+                t.shape()
             );
-            Ok((head_stride / d as isize) as i32)
+            Ok([strides[0] as i64, strides[1] as i64, strides[2] as i64])
         };
-        let k_cap = capacity(k, "K")?;
-        let v_cap = capacity(v, "V")?;
+        let strides = [qkv_strides(q, "Q")?, qkv_strides(k, "K")?, qkv_strides(v, "V")?];
 
         let mask_strides = if let Some(m) = mask {
             let strides = compute_broadcast_strides(m.shape(), m.strides())?;
@@ -203,8 +196,9 @@ impl CudaFlashAttn {
             launch_args.push_i32(head_ratio);
             launch_args.push_i32(len_q);
             launch_args.push_i32(k.shape()[2]);
-            launch_args.push_i32(k_cap);
-            launch_args.push_i32(v_cap);
+            for stride in strides.iter().flatten() {
+                launch_args.push::<i64>(*stride);
+            }
             launch_args.push_i32(mask_strides.0);
             launch_args.push_i32(mask_strides.1);
             launch_args.push_i32(mask_strides.2);
@@ -337,6 +331,48 @@ mod tests {
     /// K and V as the live prefix of a buffer with spare capacity: what a KV
     /// cache growing in place offers. The answer must not change, and the
     /// garbage filling the tail must not reach it.
+    /// Q, K and V handed over as [B, H, L, D] views of [B, L, H, D] buffers, as a head
+    /// split fused into the attention leaves them, give the same result as packed inputs.
+    #[test]
+    fn attention_over_sequence_major_heads() -> TractResult<()> {
+        crate::with_cuda_stream(|stream| {
+            for (d, is_causal) in [(128, false), (128, true), (80, false)] {
+                let (b, qh, kvh, ql, kl) = (2, 4, 2, 70, 100);
+                let f16s = |n: usize, off: usize| {
+                    (0..n)
+                        .map(|i| f16::from_f32((((i * 7 + off) % 23) as f32 - 11.0) / 8.0))
+                        .collect::<Vec<_>>()
+                };
+                let q = Tensor::from_shape(&[b, qh, ql, d], &f16s(b * qh * ql * d, 0))?;
+                let k = Tensor::from_shape(&[b, kvh, kl, d], &f16s(b * kvh * kl * d, 1))?;
+                let v = Tensor::from_shape(&[b, kvh, kl, d], &f16s(b * kvh * kl * d, 2))?;
+
+                let sequence_major = |t: &Tensor| -> TractResult<DeviceTensor> {
+                    let bshd = t.clone().move_axis(1, 2)?.into_device()?;
+                    let mut strides: TVec<isize> = bshd.strides().into();
+                    strides.swap(1, 2);
+                    bshd.reshaped(t.shape().into())?.restrided(strides)
+                };
+                let views = [sequence_major(&q)?, sequence_major(&k)?, sequence_major(&v)?];
+                assert_ne!(views[0].strides(), q.strides());
+
+                let packed = CudaFlashAttn.eval(
+                    stream,
+                    &q.into_device()?,
+                    &k.into_device()?,
+                    &v.into_device()?,
+                    None,
+                    0.125,
+                    is_causal,
+                )?;
+                let strided = CudaFlashAttn
+                    .eval(stream, &views[0], &views[1], &views[2], None, 0.125, is_causal)?;
+                strided.to_host()?.close_enough(&*packed.to_host()?, Approximation::Exact)?;
+            }
+            Ok(())
+        })
+    }
+
     #[test]
     fn attention_over_a_kv_cache_with_spare_capacity() -> TractResult<()> {
         crate::with_cuda_stream(|stream| {
