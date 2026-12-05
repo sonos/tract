@@ -13,7 +13,7 @@ const ROW_WG: u32 = 256;
 const ROW_MIN_K: usize = 128;
 
 pub fn all_pipeline_keys(shader_f16: bool) -> Vec<PipelineKey> {
-    keys_for(ModuleKind::Softmax, &["softmax", "softmax_rows"], shader_f16)
+    keys_for(ModuleKind::Softmax, &["softmax", "softmax_rows", "softmax_strided"], shader_f16)
 }
 
 fn reshape_to_rank_3(shape: &[usize], axis: usize) -> [usize; 3] {
@@ -52,6 +52,9 @@ fn softmax_dispatch(
         let off_in = element_offset(input, 0);
         let off_out = element_offset(output, 0);
         let rows = nd3[2] == 1 && nd3[1] >= ROW_MIN_K;
+        let strided = nd3[2] > 1
+            && nd3[1] >= ROW_MIN_K
+            && !crate::kernels::TRACT_DISABLE_WGPU_SOFTMAX_STRIDED.get();
         let aligned = nd3[2] == 1
             && nd3[1].is_multiple_of(4)
             && input.strides()[axis] == 1
@@ -75,7 +78,13 @@ fn softmax_dispatch(
                 || softmax_vec4_wgsl(dt, rows),
             )?
         } else {
-            let entry = if rows { "softmax_rows" } else { "softmax" };
+            let entry = if rows {
+                "softmax_rows"
+            } else if strided {
+                "softmax_strided"
+            } else {
+                "softmax"
+            };
             q.context().pipeline(PipelineKey {
                 module: ModuleKey { kind: ModuleKind::Softmax, dtype: dt },
                 entry: EntryPoint::typed(entry, dt),
@@ -95,10 +104,16 @@ fn softmax_dispatch(
             0,
         ]);
         let dyn_off = q.alloc_uniform(&params)?;
-        if rows {
+        if rows || strided {
             let x = n.min(GRID_LIMIT as u64) as u32;
             let y = n.div_ceil(GRID_LIMIT as u64) as u32;
-            let label = if wide { "softmax_rows_v4" } else { "softmax_rows" };
+            let label = if wide {
+                "softmax_rows_v4"
+            } else if strided {
+                "softmax_strided"
+            } else {
+                "softmax_rows"
+            };
             q.dispatch_grid(label, &pipeline, &bg, dyn_off, [x, y, 1])
         } else {
             let label = if wide { "softmax_v4" } else { "softmax" };
@@ -216,6 +231,48 @@ fn softmax_rows_{suf}(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(wor
         var y = exp(x - mx) * inv;
         if (params.log_out != 0u) {{ y = x - shift; }}
         outp[dst + i] = {t}(y);
+    }}
+}}
+
+@compute @workgroup_size({ROW_WG})
+fn softmax_strided_{suf}(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) {{
+    let line = wid.y * {GRID_LIMIT}u + wid.x;
+    let n = params.outer * params.inner;
+    if (line >= n) {{ return; }}
+    let o = line / params.inner;
+    let r = line % params.inner;
+    let src = params.off_in + o * params.k * params.inner + r;
+    let dst = params.off_out + o * params.k * params.inner + r;
+    var neg_inf_bits = 0xff800000u;
+    var m = bitcast<f32>(neg_inf_bits);
+    var s = 0.0;
+    for (var i = lid.x; i < params.k; i += {ROW_WG}u) {{
+        let x = f32(inp[src + i * params.inner]);
+        if (x > m) {{ s = rescaled(s, m, x); m = x; }}
+        if (!is_neg_inf(m)) {{ s += exp(x - m); }}
+    }}
+    part_max[lid.x] = m;
+    part_sum[lid.x] = s;
+    for (var stride = {ROW_WG}u / 2u; stride > 0u; stride /= 2u) {{
+        workgroupBarrier();
+        if (lid.x < stride) {{
+            let m0 = part_max[lid.x];
+            let m1 = part_max[lid.x + stride];
+            let mm = max(m0, m1);
+            part_sum[lid.x] = rescaled(part_sum[lid.x], m0, mm) + rescaled(part_sum[lid.x + stride], m1, mm);
+            part_max[lid.x] = mm;
+        }}
+    }}
+    workgroupBarrier();
+    let mx = part_max[0];
+    let sum = part_sum[0];
+    let inv = 1.0 / sum;
+    let shift = mx + log(sum);
+    for (var i = lid.x; i < params.k; i += {ROW_WG}u) {{
+        let x = f32(inp[src + i * params.inner]);
+        var y = exp(x - mx) * inv;
+        if (params.log_out != 0u) {{ y = x - shift; }}
+        outp[dst + i * params.inner] = {t}(y);
     }}
 }}
 "#
@@ -360,4 +417,67 @@ struct Params {{
 {body}"#
     ));
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use tract_core::internal::*;
+
+    use crate::test_utils::{fill, gpu_vs_cpu};
+
+    #[test]
+    fn softmax_strided_matches_cpu() -> TractResult<()> {
+        use tract_core::ops::nn::{Softmax, SoftmaxKind};
+        for shape in [[2usize, 256, 8], [1, 512, 16], [4, 128, 4]] {
+            let mut model = TypedModel::default();
+            let a = model.add_source("a", f32::fact(shape))?;
+            let y = model.wire_node(
+                "sm",
+                Softmax { axes: tvec![1], quant_output_dt: None, kind: SoftmaxKind::Softmax },
+                &[a],
+            )?[0];
+            model.select_output_outlets(&[y])?;
+            let n: usize = shape.iter().product();
+            gpu_vs_cpu(model, Tensor::from_shape(&shape, &fill(7, n))?)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn profile_softmax_strided() -> TractResult<()> {
+        use tract_core::ops::nn::{Softmax, SoftmaxKind};
+
+        crate::wgpu_context();
+        let shape = [32usize, 1024, 16];
+        let mut model = TypedModel::default();
+        let a = model.add_source("a", f32::fact(shape))?;
+        let y = model.wire_node(
+            "sm",
+            Softmax { axes: tvec![1], quant_output_dt: None, kind: SoftmaxKind::Softmax },
+            &[a],
+        )?[0];
+        model.select_output_outlets(&[y])?;
+        let rt = tract_core::runtime::runtime_for_name("wgpu")?.unwrap();
+        let runnable = rt.prepare(model)?;
+        let input = Tensor::from_shape(&shape, &fill(3, shape.iter().product()))?;
+        let iters = 16u32;
+        for _ in 0..2 {
+            let _ = runnable.run(tvec!(input.clone().into()))?;
+        }
+        let (_r, profile) = crate::with_wgpu_queue(|q| {
+            q.profile(|| {
+                for _ in 0..iters {
+                    let _ = runnable.run(tvec!(input.clone().into()))?;
+                }
+                Ok(())
+            })
+        })?;
+        let mut lines = vec![format!("timestamps shape={shape:?} iters={iters}")];
+        for (label, time) in &profile {
+            let us = time.nanos / time.calls.max(1) as f64 / 1_000.0;
+            lines.push(format!("{label}: {us:.1} us/call calls={}", time.calls));
+        }
+        std::fs::write("/tmp/wgpu-softmax-strided.txt", lines.join("\n")).unwrap();
+        Ok(())
+    }
 }
