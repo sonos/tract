@@ -76,9 +76,41 @@ pub fn wgpu_reduce_launch(
     })
 }
 
-/// Whether a floating point sum or FP16 mean covers a trailing run of axes
-/// large enough for cooperative reduction. A sum may cover one trailing axis
-/// or several; the f16 mean path still needs exactly two.
+/// Which reducer a trailing cooperative run implements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ReduceRunKind {
+    Sum,
+    Mean,
+    Max,
+    Min,
+}
+
+impl ReduceRunKind {
+    fn from_reducer(r: tract_core::ops::nn::Reducer) -> Option<Self> {
+        use tract_core::ops::nn::Reducer::*;
+        match r {
+            Sum => Some(Self::Sum),
+            Mean => Some(Self::Mean),
+            Max => Some(Self::Max),
+            Min => Some(Self::Min),
+            _ => None,
+        }
+    }
+
+    fn entry_name(self) -> &'static str {
+        match self {
+            Self::Sum => "sum_run",
+            Self::Mean => "mean_run",
+            Self::Max => "max_run",
+            Self::Min => "min_run",
+        }
+    }
+}
+
+/// Whether a floating point sum/max/min or FP16 mean covers a trailing run of
+/// axes large enough for cooperative reduction. A sum may cover one trailing
+/// axis or several; max and min need several; the f16 mean path needs exactly
+/// two.
 pub fn is_trailing_reduce_run(
     op: &tract_core::ops::nn::Reduce,
     shape: &[TDim],
@@ -101,6 +133,7 @@ pub fn is_trailing_reduce_run(
     }
     match op.reducer {
         Reducer::Sum if dt.is_float() => true,
+        Reducer::Max | Reducer::Min if dt.is_float() => op.axes.len() > 1,
         Reducer::Mean
             if dt == DatumType::F16
                 && op.axes.len() == 2
@@ -118,7 +151,7 @@ pub fn is_trailing_reduce_run(
 pub fn wgpu_sum_run_launch(
     input: &DeviceTensor,
     first_axis: usize,
-    mean: bool,
+    kind: ReduceRunKind,
     output: &DeviceTensor,
 ) -> TractResult<()> {
     with_wgpu_queue(|q| {
@@ -129,6 +162,7 @@ pub fn wgpu_sum_run_launch(
         let k: usize = input.shape()[first_axis..].iter().product();
         ensure!(outer <= 65535, "sum run over {outer} outputs exceeds one grid dimension");
         let layout = LayoutKind::Unary;
+        let mean = kind == ReduceRunKind::Mean;
         let (width, height) =
             if mean { (input.shape()[first_axis + 1], input.shape()[first_axis]) } else { (k, 0) };
         let offset = element_offset(input, 0);
@@ -143,17 +177,17 @@ pub fn wgpu_sum_run_launch(
             && offset.is_multiple_of(4)
             && input.strides() == &Tensor::natural_strides(input.shape())[..];
         let wg = if vec4 && height <= 32 { 32 } else { 64 };
-        let name = match (mean, vec4) {
-            (true, true) => "mean_run_vec4",
-            (true, false) => "mean_run",
-            (false, _) => "sum_run",
+        let name = match (kind, vec4) {
+            (ReduceRunKind::Mean, true) => "mean_run_vec4",
+            (ReduceRunKind::Mean, false) => "mean_run",
+            (kind, _) => kind.entry_name(),
         };
         let pipeline = q.context().chain_pipeline(
             (name, dt, wg),
             layout,
             EntryPoint::typed(name, dt),
             || {
-                if mean { rounded_mean_wgsl(name, vec4, wg) } else { sum_run_module(dt) }
+                if mean { rounded_mean_wgsl(name, vec4, wg) } else { reduce_run_module(dt, kind) }
             },
         )?;
         let bg = q.context().bind_group(
@@ -176,9 +210,11 @@ register_wgpu_op!(tract_core::ops::nn::Reduce, |source, node, op| {
     let fact = &source.node_input_facts(node.id)?[0];
     let dt = fact.datum_type;
     if is_trailing_reduce_run(op, fact.shape.dims(), dt) {
+        let kind = ReduceRunKind::from_reducer(op.reducer)
+            .expect("is_trailing_reduce_run only accepts Sum/Mean/Max/Min");
         return Ok(Some(Box::new(crate::ops::sum_run::WgpuSumRun {
             first_axis: op.axes[0],
-            mean: op.reducer == tract_core::ops::nn::Reducer::Mean,
+            kind,
         })));
     }
     if let Ok(gpu_op) =
@@ -193,11 +229,28 @@ register_wgpu_op!(tract_core::ops::nn::Reduce, |source, node, op| {
 /// Threads in a cooperative sum: each output gets one workgroup this wide.
 pub const SUM_RUN_WG: u32 = 256;
 
-/// A sum over trailing values: one workgroup per output,
-/// threads striding over its `k` values, then a tree over workgroup memory.
-fn sum_run_module(dt: ShaderDtype) -> String {
+/// A sum/max/min over trailing values: one workgroup per output, threads
+/// striding over its `k` values, then a tree over workgroup memory.
+fn reduce_run_module(dt: ShaderDtype, kind: ReduceRunKind) -> String {
     let t = dt.wgsl();
     let suf = dt.suffix();
+    let name = kind.entry_name();
+    let (init, combine, tree) = match kind {
+        ReduceRunKind::Sum => {
+            ("0.0", "acc += f32(inp[base + i]);", "partial[lid.x] += partial[lid.x + stride];")
+        }
+        ReduceRunKind::Max => (
+            "-3.40282347e+38",
+            "acc = max(acc, f32(inp[base + i]));",
+            "partial[lid.x] = max(partial[lid.x], partial[lid.x + stride]);",
+        ),
+        ReduceRunKind::Min => (
+            "3.40282347e+38",
+            "acc = min(acc, f32(inp[base + i]));",
+            "partial[lid.x] = min(partial[lid.x], partial[lid.x + stride]);",
+        ),
+        ReduceRunKind::Mean => unreachable!("mean uses rounded_mean_wgsl"),
+    };
     let mut s = preamble(dt);
     s.push_str(&format!(
         r#"
@@ -215,17 +268,17 @@ struct Params {{
 var<workgroup> partial: array<f32, {SUM_RUN_WG}>;
 
 @compute @workgroup_size({SUM_RUN_WG})
-fn sum_run_{suf}(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) {{
+fn {name}_{suf}(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) wid: vec3<u32>) {{
     let base = params.off_in + wid.x * params.k;
-    var acc = 0.0;
+    var acc = {init};
     for (var i = lid.x; i < params.k; i += {SUM_RUN_WG}u) {{
-        acc += f32(inp[base + i]);
+        {combine}
     }}
     partial[lid.x] = acc;
     for (var stride = {SUM_RUN_WG}u / 2u; stride > 0u; stride /= 2u) {{
         workgroupBarrier();
         if (lid.x < stride) {{
-            partial[lid.x] += partial[lid.x + stride];
+            {tree}
         }}
     }}
     if (lid.x == 0u) {{
@@ -433,22 +486,20 @@ mod tests {
 
     use crate::test_utils::{f16_vs_f32, fill, gpu_vs_cpu};
 
-    /// A sum over both trailing axes at once, as a global pooling is: one
-    /// cooperative launch instead of one per axis.
+    /// A sum/max/min over both trailing axes at once, as a global pooling is:
+    /// one cooperative launch instead of one per axis.
     #[test]
-    fn trailing_sum_run_matches_cpu() -> TractResult<()> {
+    fn trailing_reduce_run_matches_cpu() -> TractResult<()> {
         use tract_core::ops::nn::{Reduce, Reducer};
-        for shape in [[3, 20, 17], [16, 9, 16], [2, 1000, 3]] {
-            let mut model = TypedModel::default();
-            let a = model.add_source("a", f32::fact(shape))?;
-            let y = model.wire_node(
-                "sum",
-                Reduce { axes: tvec![1, 2], reducer: Reducer::Sum },
-                &[a],
-            )?[0];
-            model.select_output_outlets(&[y])?;
-            let n: usize = shape.iter().product();
-            gpu_vs_cpu(model, Tensor::from_shape(&shape, &fill(7, n))?)?;
+        for reducer in [Reducer::Sum, Reducer::Max, Reducer::Min] {
+            for shape in [[3, 20, 17], [16, 9, 16], [2, 1000, 3]] {
+                let mut model = TypedModel::default();
+                let a = model.add_source("a", f32::fact(shape))?;
+                let y = model.wire_node("reduce", Reduce { axes: tvec![1, 2], reducer }, &[a])?[0];
+                model.select_output_outlets(&[y])?;
+                let n: usize = shape.iter().product();
+                gpu_vs_cpu(model, Tensor::from_shape(&shape, &fill(7, n))?)?;
+            }
         }
         Ok(())
     }
@@ -489,7 +540,7 @@ mod tests {
         use tract_gpu::ops::reduce::Reducer;
         use tract_gpu::tensor::DeviceTensor;
 
-        use super::{wgpu_reduce_launch, wgpu_sum_run_launch};
+        use super::{ReduceRunKind, wgpu_reduce_launch, wgpu_sum_run_launch};
         use crate::with_wgpu_queue;
 
         with_wgpu_queue(|q| {
@@ -501,13 +552,13 @@ mod tests {
             let iters = 32u32;
             for _ in 0..2 {
                 wgpu_reduce_launch(&Reducer::Sum, &input, 1, &out_s)?;
-                wgpu_sum_run_launch(&input, 1, false, &out_c)?;
+                wgpu_sum_run_launch(&input, 1, ReduceRunKind::Sum, &out_c)?;
             }
             q.flush()?;
             let (_r, profile) = q.profile(|| {
                 for _ in 0..iters {
                     wgpu_reduce_launch(&Reducer::Sum, &input, 1, &out_s)?;
-                    wgpu_sum_run_launch(&input, 1, false, &out_c)?;
+                    wgpu_sum_run_launch(&input, 1, ReduceRunKind::Sum, &out_c)?;
                 }
                 Ok(())
             })?;
@@ -545,7 +596,7 @@ mod tests {
 
     #[test]
     fn fp16_trailing_mean_preserves_two_pass_rounding() -> TractResult<()> {
-        use super::{wgpu_reduce_launch, wgpu_sum_run_launch};
+        use super::{ReduceRunKind, wgpu_reduce_launch, wgpu_sum_run_launch};
         use tract_gpu::ops::reduce::Reducer;
         crate::wgpu_context();
         for shape @ [n, c, h, _] in [
@@ -565,13 +616,69 @@ mod tests {
             let fused = Tensor::zero::<f16>(&[n, c, 1, 1])?.into_device()?;
             wgpu_reduce_launch(&Reducer::Mean, &input, 3, &rows)?;
             wgpu_reduce_launch(&Reducer::Mean, &rows, 2, &split)?;
-            wgpu_sum_run_launch(&input, 2, true, &fused)?;
+            wgpu_sum_run_launch(&input, 2, ReduceRunKind::Mean, &fused)?;
             // WGSL f32 division is not correctly rounded: kernels may differ by an f16 ulp.
             fused
                 .to_host()?
                 .into_tensor()
                 .close_enough(&split.to_host()?.into_tensor(), Approximation::Close)?;
         }
+        Ok(())
+    }
+
+    /// Scalar two-pass Max/Min vs one cooperative trailing launch.
+    #[test]
+    fn profile_trailing_max_min_run() -> TractResult<()> {
+        use super::{ReduceRunKind, wgpu_reduce_launch, wgpu_sum_run_launch};
+        use tract_gpu::ops::reduce::Reducer;
+        use tract_gpu::tensor::IntoDevice;
+
+        crate::wgpu_context();
+        let shape = [32usize, 64, 64];
+        let n: usize = shape.iter().product();
+        let input = Tensor::from_shape(&shape, &fill(5, n))?.into_device()?;
+        let mid = Tensor::zero::<f32>(&[shape[0], shape[1], 1])?.into_device()?;
+        let scalar = Tensor::zero::<f32>(&[shape[0], 1, 1])?.into_device()?;
+        let coop = Tensor::zero::<f32>(&[shape[0], 1, 1])?.into_device()?;
+        let iters = 16u32;
+        crate::with_wgpu_queue(|q| {
+            for _ in 0..2 {
+                for kind in [ReduceRunKind::Max, ReduceRunKind::Min] {
+                    let r = match kind {
+                        ReduceRunKind::Max => Reducer::Max,
+                        ReduceRunKind::Min => Reducer::Min,
+                        _ => unreachable!(),
+                    };
+                    wgpu_reduce_launch(&r, &input, 2, &mid)?;
+                    wgpu_reduce_launch(&r, &mid, 1, &scalar)?;
+                    wgpu_sum_run_launch(&input, 1, kind, &coop)?;
+                }
+            }
+            q.flush()
+        })?;
+        let (_r, profile) = crate::with_wgpu_queue(|q| {
+            q.profile(|| {
+                for _ in 0..iters {
+                    for kind in [ReduceRunKind::Max, ReduceRunKind::Min] {
+                        let r = match kind {
+                            ReduceRunKind::Max => Reducer::Max,
+                            ReduceRunKind::Min => Reducer::Min,
+                            _ => unreachable!(),
+                        };
+                        wgpu_reduce_launch(&r, &input, 2, &mid)?;
+                        wgpu_reduce_launch(&r, &mid, 1, &scalar)?;
+                        wgpu_sum_run_launch(&input, 1, kind, &coop)?;
+                    }
+                }
+                Ok(())
+            })
+        })?;
+        let mut lines = vec![format!("timestamps shape={shape:?} iters={iters}")];
+        for (label, time) in &profile {
+            let us = time.nanos / time.calls.max(1) as f64 / 1_000.0;
+            lines.push(format!("{label}: {us:.1} us/call calls={}", time.calls));
+        }
+        std::fs::write("/tmp/wgpu-reduce-max-min.txt", lines.join("\n")).unwrap();
         Ok(())
     }
 }
