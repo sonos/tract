@@ -103,6 +103,14 @@ tract_core::declare_knob!(
 );
 
 tract_core::declare_knob!(
+    TRACT_DISABLE_WGPU_CONV_1X1_GEMM,
+    bool,
+    false,
+    "Keep a packed NCHW 1x1 convolution on the implicit-GEMM conv kernel. By default it runs as a \
+     matmul, except where the conv would already split K."
+);
+
+tract_core::declare_knob!(
     scopable TRACT_WGPU_ALLOW_F16_ACCUMULATION,
     bool,
     false,

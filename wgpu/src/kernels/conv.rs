@@ -48,7 +48,7 @@ fn try_pointwise_nchw_gemm(
     output: &DeviceTensor,
     f16_accumulation: bool,
 ) -> TractResult<bool> {
-    if std::env::var("TRACT_DISABLE_WGPU_CONV_1X1_GEMM").is_ok() || !epilogue.is_empty() {
+    if crate::kernels::TRACT_DISABLE_WGPU_CONV_1X1_GEMM.get() || !epilogue.is_empty() {
         return Ok(false);
     }
     use tract_core::ops::cnn::KernelFormat;
