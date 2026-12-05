@@ -14,7 +14,7 @@ use crate::ops::deconv::WgpuDeconv;
 use crate::ops::matmul::WgpuGemm;
 
 /// Epilogue operands ride in one `vec4` of offsets.
-const MAX_EPILOGUE_OPERANDS: usize = 3;
+const MAX_EPILOGUE_OPERANDS: usize = 4;
 
 fn shape_of(model: &TypedModel, outlet: OutletId) -> TractResult<TVec<TDim>> {
     let fact = model.outlet_fact(outlet)?;
