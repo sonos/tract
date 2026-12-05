@@ -1468,3 +1468,6 @@ template <
 
 instantiate_gemm_transpose_helper(f32, float, f32, float, float, 32, 32, 16, 2, 2)
 instantiate_gemm_transpose_helper(f16, half, f16, half, half, 32, 32, 16, 2, 2)
+#if __METAL_VERSION__ >= 310
+instantiate_gemm_transpose_helper(bf16, bfloat, bf16, bfloat, float, 32, 32, 16, 2, 2)
+#endif

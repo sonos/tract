@@ -34,17 +34,9 @@ fn ignore_unit(t: &[String], _case: &dyn Test) -> bool {
     if ["q_flavours", "routed_linear", "routed_combine", "route_topk"].contains(&&**section) {
         return true;
     }
-    // Ops that take f16 or f32 only, on CPU and Metal. Block-quantized weights against bf16
-    // activations stay on CPU as a PrefixMatMul, which accumulates in f16 or f32 only.
-    if [
-        "moe_ffn",
-        "mamba2_recurrent",
-        "clamped_swiglu",
-        "causal_conv1d_update",
-        "matmul_q40",
-        "matmul_q20t",
-    ]
-    .contains(&&**section)
+    // Ops that take f16 or f32 only, on CPU and Metal.
+    if ["moe_ffn", "mamba2_recurrent", "clamped_swiglu", "causal_conv1d_update"]
+        .contains(&&**section)
     {
         return true;
     }

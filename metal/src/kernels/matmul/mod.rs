@@ -244,7 +244,7 @@ pub trait GemmKernel:
     }
 
     fn output_dt(&self, a_dt: DatumType, b_dt: DatumType) -> TractResult<DatumType> {
-        ensure!([DatumType::F16, DatumType::F32].contains(&a_dt));
+        ensure!([DatumType::F16, DatumType::F32, DatumType::BF16].contains(&a_dt));
         ensure!(a_dt == b_dt);
         Ok(a_dt)
     }
@@ -302,7 +302,7 @@ impl<M: GemmKernel> GemmImpl<M> {
         b_dt: DatumType,
     ) -> TractResult<TVec<TypedFact>> {
         let out_dt = self.matmul.output_dt(a_dt, b_dt)?;
-        ensure!([DatumType::F16, DatumType::F32].contains(&out_dt));
+        ensure!([DatumType::F16, DatumType::F32, DatumType::BF16].contains(&out_dt));
         Ok(tvec!(out_dt.fact(shape)))
     }
 
@@ -460,6 +460,13 @@ mod tests {
                         .collect::<Vec<_>>(),
                 )?
             };
+
+            if a_dt == DatumType::BF16 {
+                a = a.cast_to_dt(DatumType::BF16)?.into_owned();
+            }
+            if b_dt == DatumType::BF16 {
+                b = b.cast_to_dt(DatumType::BF16)?.into_owned();
+            }
 
             let metal_output = GemmImpl::<K>::new(transpose_a, transpose_b).eval(
                 stream,
@@ -890,6 +897,22 @@ mod tests {
         fn mmm_mpp_prop_f16(pb in any::<MmmProblem<MppGemm, f16>>()) {
             let output = pb.run().unwrap();
             prop_assert!(output.close_enough(&pb.reference().unwrap(), Approximation::VeryApproximate).is_ok())
+        }
+
+        #[test]
+        fn mmm_mlx_prop_bf16(pb in any::<MmmProblem<MlxGemm, bf16>>()) {
+            if crate::metal_supports_bf16() {
+                let output = pb.run().unwrap();
+                prop_assert!(output.close_enough(&pb.reference().unwrap(), Approximation::VeryApproximate).is_ok())
+            }
+        }
+
+        #[test]
+        fn mmm_mpp_prop_bf16(pb in any::<MmmProblem<MppGemm, bf16>>()) {
+            if crate::metal_supports_bf16() && MppGemm::is_available() {
+                let output = pb.run().unwrap();
+                prop_assert!(output.close_enough(&pb.reference().unwrap(), Approximation::VeryApproximate).is_ok())
+            }
         }
 
         #[test]

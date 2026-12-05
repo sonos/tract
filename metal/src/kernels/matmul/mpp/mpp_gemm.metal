@@ -62,3 +62,4 @@ template <typename T, bool TA, bool TB>
 
 INSTANTIATE_MPP_GEMM_ALL(f32, float)
 INSTANTIATE_MPP_GEMM_ALL(f16, half)
+INSTANTIATE_MPP_GEMM_ALL(bf16, bfloat)
