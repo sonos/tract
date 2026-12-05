@@ -5,6 +5,7 @@
 //! the direct kernel by `mlx_conv_supported`.
 
 use crate::encoder::EncoderExt;
+use crate::transform::is_metal_float;
 use crate::{ConstantValues, LibraryName, MetalStream, Value};
 use anyhow::ensure;
 use metal::MTLSize;
@@ -85,7 +86,7 @@ pub fn mlx_conv_eligible(op: &Conv, in_facts: &[&TypedFact]) -> bool {
     if op.group != 1 || op.q_params.is_some() {
         return false;
     }
-    if !matches!(in_facts[0].datum_type, DatumType::F16 | DatumType::F32) {
+    if !is_metal_float(in_facts[0].datum_type) {
         return false;
     }
     if in_facts[0].datum_type != in_facts[1].datum_type {
@@ -136,7 +137,8 @@ fn mlx_tname(dt: DatumType) -> TractResult<&'static str> {
     match dt {
         DatumType::F32 => Ok("float32"),
         DatumType::F16 => Ok("float16"),
-        _ => bail!("MLX conv: F32/F16 only, got {dt:?}"),
+        DatumType::BF16 => Ok("bfloat16"),
+        _ => bail!("MLX conv: F32/F16/BF16 only, got {dt:?}"),
     }
 }
 
@@ -351,9 +353,7 @@ pub fn mlx_conv_dispatchable(op: &Conv, input: &DeviceTensor, weights: &DeviceTe
     if op.group != 1 || op.q_params.is_some() || op.kernel_fmt != KernelFormat::OHWI {
         return false;
     }
-    if !matches!(input.datum_type(), DatumType::F16 | DatumType::F32)
-        || input.datum_type() != weights.datum_type()
-    {
+    if !is_metal_float(input.datum_type()) || input.datum_type() != weights.datum_type() {
         return false;
     }
     if !op.pool_spec.data_format.c_is_last() || input.rank() != 4 || weights.rank() != 4 {
@@ -381,9 +381,7 @@ pub fn mlx_depthwise_eligible(op: &Conv, in_facts: &[&TypedFact]) -> bool {
     if c != o || op.group != c || !c.is_multiple_of(16) {
         return false;
     }
-    if !matches!(in_facts[0].datum_type, DatumType::F16 | DatumType::F32)
-        || in_facts[0].datum_type != in_facts[1].datum_type
-    {
+    if !is_metal_float(in_facts[0].datum_type) || in_facts[0].datum_type != in_facts[1].datum_type {
         return false;
     }
     if !op.pool_spec.data_format.c_is_last() || in_facts[0].rank() != 4 {
@@ -410,7 +408,7 @@ pub fn mlx_depthwise_dispatchable(op: &Conv, input: &DeviceTensor, weights: &Dev
         && op.pool_spec.output_channels == c
         && c.is_multiple_of(16)
         && op.kernel_fmt == KernelFormat::OIHW
-        && matches!(input.datum_type(), DatumType::F16 | DatumType::F32)
+        && is_metal_float(input.datum_type())
         && input.datum_type() == weights.datum_type()
         && op.pool_spec.data_format.c_is_last()
         && input.rank() == 4
@@ -433,7 +431,8 @@ pub fn dispatch_mlx_depthwise_conv_2d(
     let tname = match dt {
         DatumType::F32 => "float32",
         DatumType::F16 => "float16",
-        _ => bail!("MLX depthwise conv: F32/F16 only, got {dt:?}"),
+        DatumType::BF16 => "bfloat16",
+        _ => bail!("MLX depthwise conv: F32/F16/BF16 only, got {dt:?}"),
     };
     let in_shape = op.pool_spec.data_format.shape(input.shape())?;
     let out_shape = op.pool_spec.data_format.shape(output.shape())?;

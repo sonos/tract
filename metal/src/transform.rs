@@ -394,8 +394,8 @@ impl Translate<TypedFact, Box<dyn TypedOp>, TypedFact, Box<dyn TypedOp>> for Met
             }
         }
         if let Some(conv) = node.op_as::<Conv>()
-            && input_facts.iter().all(|f| DeviceTensor::is_supported_dt(f.datum_type))
-            && matches!(input_facts[0].datum_type, DatumType::F16 | DatumType::F32)
+            && input_facts.iter().all(|f| is_metal_dt(f.datum_type))
+            && is_metal_float(input_facts[0].datum_type)
         {
             let device_inputs =
                 sync_inputs_if_required(target, node, mapping, DeviceSyncKind::ToDevice)?;
@@ -425,7 +425,8 @@ impl Translate<TypedFact, Box<dyn TypedOp>, TypedFact, Box<dyn TypedOp>> for Met
             return sync_model_outputs_if_required(source, node, target, outlet_ids);
         }
         if let Some(op) = node.op_as::<Deconv>()
-            && GpuDeconv::is_supported(op, &input_facts)
+            && GpuDeconv::is_supported_layout(op, &input_facts)
+            && is_metal_float(input_facts[0].datum_type)
         {
             let device_inputs =
                 sync_inputs_if_required(target, node, mapping, DeviceSyncKind::ToDevice)?;
@@ -593,6 +594,7 @@ fn convert_matmul_to_metal(
                     metal_cast_new(acc).with_context(|| format!("No metal cast to {acc:?}"))?,
                     &[inputs[i]],
                 )?[0];
+                owned_facts[i] = owned_facts[i].without_value();
                 owned_facts[i].datum_type = acc;
             }
         }
@@ -603,6 +605,7 @@ fn convert_matmul_to_metal(
             metal_cast_new(DatumType::F32).context("No metal cast to F32")?,
             &[inputs[ix]],
         )?[0];
+        owned_facts[ix] = owned_facts[ix].without_value();
         owned_facts[ix].datum_type = DatumType::F32;
     }
 
@@ -616,6 +619,7 @@ fn convert_matmul_to_metal(
                     metal_cast_new(DatumType::F32).context("No metal cast to F32")?,
                     &[inputs[ix]],
                 )?[0];
+                owned_facts[ix] = owned_facts[ix].without_value();
                 owned_facts[ix].datum_type = DatumType::F32;
             }
         }
@@ -845,6 +849,11 @@ fn bypass_host_axis_roundtrip(
 
 /// Types Metal kernels compute on: the shared device types, and bf16 where the device compiles
 /// `bfloat`. Each op's own gate still decides whether it has a kernel for the type.
+/// F32, F16, or BF16 where the device compiles `bfloat`.
+pub(crate) fn is_metal_float(dt: DatumType) -> bool {
+    matches!(dt, DatumType::F16 | DatumType::F32) || kernels::is_metal_bf16(dt)
+}
+
 pub(crate) fn is_metal_dt(dt: DatumType) -> bool {
     DeviceTensor::is_supported_dt(dt) || crate::kernels::is_metal_bf16(dt)
 }

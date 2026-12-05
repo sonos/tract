@@ -1869,6 +1869,14 @@ template [[host_name("nn_ops::group_norm_apply_f32")]] [[kernel]]
     group_norm_apply_t group_norm_apply<float>;
 template [[host_name("nn_ops::group_norm_apply_f16")]] [[kernel]]
     group_norm_apply_t group_norm_apply<half>;
+#if __METAL_VERSION__ >= 310
+template [[host_name("nn_ops::group_norm_stats_bf16")]] [[kernel]]
+    group_norm_stats_t group_norm_stats<bfloat>;
+template [[host_name("nn_ops::group_norm_stats_channel_last_bf16")]] [[kernel]]
+    group_norm_stats_channel_last_t group_norm_stats_channel_last<bfloat>;
+template [[host_name("nn_ops::group_norm_apply_bf16")]] [[kernel]]
+    group_norm_apply_t group_norm_apply<bfloat>;
+#endif
 
 static inline float layer_norm_threadgroup_sum(float v, threadgroup float *shared, uint nsg,
                                                uint sgitg, uint tiisg) {

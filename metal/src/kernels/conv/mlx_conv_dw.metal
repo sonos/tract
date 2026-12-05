@@ -1456,7 +1456,7 @@ template <typename T>
       }
       auto inv = ins_ptr[h * span_w * TGC + w * TGC];
       auto wtv = wt[wt_h * ker_w + wt_w];
-      o += inv * wtv;
+      o += float(inv) * float(wtv);
     }
   }
   threadgroup_barrier(mem_flags::mem_none);
@@ -1475,6 +1475,7 @@ template <typename T>
 
 instantiate_depthconv2d(float32, float);
 instantiate_depthconv2d(float16, half);
+instantiate_depthconv2d(bfloat16, bfloat16_t);
 
 
 template <typename T, typename IdxT>

@@ -175,6 +175,13 @@ CONV_ENTRY(2, f16, half)
 CONV_ENTRY(3, f16, half)
 CONV_ENTRY(4, f16, half)
 
+#if __METAL_VERSION__ >= 310
+CONV_ENTRY(1, bf16, bfloat)
+CONV_ENTRY(2, bf16, bfloat)
+CONV_ENTRY(3, bf16, bfloat)
+CONV_ENTRY(4, bf16, bfloat)
+#endif
+
 // Gather-based 2D transposed convolution: one thread per output element sums the
 // kernel taps that land on it, accumulating in float. A 1D deconv runs as 2D with a
 // unit height. Weights are OIHW: [group * co_per_group, ci_per_group, kh, kw].
@@ -254,3 +261,6 @@ kernel void deconv2d_##tname(                                                   
 
 DECONV_ENTRY(f32, float)
 DECONV_ENTRY(f16, half)
+#if __METAL_VERSION__ >= 310
+DECONV_ENTRY(bf16, bfloat)
+#endif

@@ -212,3 +212,6 @@ template <typename T>
 
 INSTANTIATE_WINOGRAD(f32, float)
 INSTANTIATE_WINOGRAD(f16, half)
+#if __METAL_VERSION__ >= 310
+INSTANTIATE_WINOGRAD(bf16, bfloat)
+#endif

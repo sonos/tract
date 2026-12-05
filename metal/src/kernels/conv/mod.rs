@@ -10,7 +10,7 @@ use tract_gpu::ops::deconv::DeconvGeometry;
 use tract_gpu::tensor::DeviceTensor;
 
 pub fn kernel_name(hw_rank: usize, dt: DatumType) -> TractResult<String> {
-    let dt_name = if dt == DatumType::F16 { "f16" } else { "f32" };
+    let dt_name = DeviceTensor::tname(dt)?;
     Ok(format!("conv{hw_rank}d_{dt_name}_generic"))
 }
 
@@ -149,7 +149,7 @@ fn metal_conv_dispatch_inner(
     Ok(())
 }
 
-/// Launches `deconv2d_{f32,f16}` over `output`, one thread per output element.
+/// Launches `deconv2d_{f32,f16,bf16}` over `output`, one thread per output element.
 pub fn metal_deconv_launch(
     geometry: &DeconvGeometry,
     input: &DeviceTensor,
@@ -162,7 +162,7 @@ pub fn metal_deconv_launch(
         stream.retain_tensor(output);
         let len = geometry.output_len();
         ensure!(len <= i32::MAX as usize, "Metal deconv indexes its output with i32");
-        let dt = if input.datum_type() == DatumType::F16 { "f16" } else { "f32" };
+        let dt = DeviceTensor::tname(input.datum_type())?;
         let pipeline = stream.load_pipeline(LibraryName::ConvOps, &format!("deconv2d_{dt}"))?;
         let args = geometry.args();
         let threads_per_group = 256usize;
@@ -215,6 +215,19 @@ mod mlx_conv_tests {
         Ok(Tensor::from_shape(shape, &v)?.cast_to_dt(dt)?.into_owned())
     }
 
+    /// CPU reference type: bf16 cases are checked against f32 on the same rounded inputs.
+    fn reference_dt(dt: DatumType) -> DatumType {
+        if dt == DatumType::BF16 { DatumType::F32 } else { dt }
+    }
+
+    fn tolerance(dt: DatumType) -> Approximation {
+        if dt == DatumType::BF16 {
+            Approximation::VeryApproximate
+        } else {
+            Approximation::Approximate
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn check_conv(
         dt: DatumType,
@@ -241,11 +254,11 @@ mod mlx_conv_tests {
         let op = Conv { pool_spec, kernel_fmt: KernelFormat::OHWI, group: 1, q_params: None };
         let input = ramp(dt, &[n, ih, iw, c], 1)?;
         let weights = ramp(dt, &[o, kh, kw, c], 2)?;
-        let bias = Tensor::zero_dt(dt, &[o])?;
+        let bias = Tensor::zero_dt(reference_dt(dt), &[o])?;
         let expected = op
             .eval_out_of_plan(tvec![
-                input.clone().into_tvalue(),
-                weights.clone().into_tvalue(),
+                input.cast_to_dt(reference_dt(dt))?.into_owned().into_tvalue(),
+                weights.cast_to_dt(reference_dt(dt))?.into_owned().into_tvalue(),
                 bias.into_tvalue()
             ])?
             .unwrap()
@@ -259,9 +272,9 @@ mod mlx_conv_tests {
             stream.wait_until_completed()?;
             Ok(out.to_host()?.into_tensor())
         })?;
-        expected.close_enough(&got, Approximation::Approximate).with_context(|| {
-            format!("dt={dt:?} n={n} {ih}x{iw}x{c} -> {o} k={kh}x{kw} s={stride} d={dil}")
-        })
+        expected.close_enough(&*got.cast_to_dt(reference_dt(dt))?, tolerance(dt)).with_context(
+            || format!("dt={dt:?} n={n} {ih}x{iw}x{c} -> {o} k={kh}x{kw} s={stride} d={dil}"),
+        )
     }
 
     #[test]
@@ -292,6 +305,16 @@ mod mlx_conv_tests {
     #[test]
     fn mlx_conv_f16() -> TractResult<()> {
         check_conv(DatumType::F16, 1, 12, 12, 32, 64, 3, 3, 1, 1, PaddingSpec::SameUpper)
+    }
+
+    #[test]
+    fn mlx_conv_bf16() -> TractResult<()> {
+        if !crate::metal_supports_bf16() {
+            return Ok(());
+        }
+        check_conv(DatumType::BF16, 1, 12, 12, 32, 64, 3, 3, 1, 1, PaddingSpec::SameUpper)?;
+        check_conv(DatumType::BF16, 1, 16, 16, 16, 32, 3, 3, 2, 1, PaddingSpec::SameUpper)?;
+        check_conv(DatumType::BF16, 1, 8, 8, 5, 7, 3, 3, 1, 1, PaddingSpec::Valid)
     }
 
     #[test]
@@ -663,11 +686,11 @@ mod mlx_conv_tests {
         let op = Conv { pool_spec, kernel_fmt: KernelFormat::OIHW, group: c, q_params: None };
         let input = ramp(dt, &[n, ih, iw, c], 1)?;
         let weights = ramp(dt, &[c, 1, kh, kw], 2)?;
-        let bias = Tensor::zero_dt(dt, &[c])?;
+        let bias = Tensor::zero_dt(reference_dt(dt), &[c])?;
         let expected = op
             .eval_out_of_plan(tvec![
-                input.clone().into_tvalue(),
-                weights.clone().into_tvalue(),
+                input.cast_to_dt(reference_dt(dt))?.into_owned().into_tvalue(),
+                weights.cast_to_dt(reference_dt(dt))?.into_owned().into_tvalue(),
                 bias.into_tvalue()
             ])?
             .unwrap()
@@ -681,9 +704,9 @@ mod mlx_conv_tests {
             stream.wait_until_completed()?;
             Ok(out.to_host()?.into_tensor())
         })?;
-        expected.close_enough(&got, Approximation::Approximate).with_context(|| {
-            format!("depthwise dt={dt:?} {n}x{ih}x{iw}x{c} k={kh}x{kw} s={stride}")
-        })
+        expected.close_enough(&*got.cast_to_dt(reference_dt(dt))?, tolerance(dt)).with_context(
+            || format!("depthwise dt={dt:?} {n}x{ih}x{iw}x{c} k={kh}x{kw} s={stride}"),
+        )
     }
 
     #[test]
@@ -704,6 +727,15 @@ mod mlx_conv_tests {
     #[test]
     fn depthwise_f16() -> TractResult<()> {
         check_depthwise(DatumType::F16, 1, 14, 14, 144, 3, 3, 1, PaddingSpec::SameUpper)
+    }
+
+    #[test]
+    fn depthwise_bf16() -> TractResult<()> {
+        if !crate::metal_supports_bf16() {
+            return Ok(());
+        }
+        check_depthwise(DatumType::BF16, 1, 14, 14, 144, 3, 3, 1, PaddingSpec::SameUpper)?;
+        check_depthwise(DatumType::BF16, 1, 16, 16, 64, 5, 5, 2, PaddingSpec::SameUpper)
     }
 
     #[test]

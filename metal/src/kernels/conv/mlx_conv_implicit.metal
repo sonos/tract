@@ -4152,4 +4152,5 @@ implicit_gemm_conv_2d(
 
 instantiate_implicit_2d_blocks(float32, float);
 instantiate_implicit_2d_blocks(float16, half);
+instantiate_implicit_2d_blocks(bfloat16, bfloat16_t);
 // clang-format on

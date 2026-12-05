@@ -34,10 +34,10 @@ struct PoolParams {
     normalize: i32,
 }
 
-/// Whether the kernel covers this pooling: f16/f32 over one or two spatial axes with a static
+/// Whether the kernel covers this pooling: f16/f32/bf16 over one or two spatial axes with a static
 /// shape and no index output, in any data format, with or without a batch axis.
 pub fn metal_pool_supported(pool_spec: &PoolSpec, fact: &TypedFact) -> bool {
-    matches!(fact.datum_type, DatumType::F16 | DatumType::F32)
+    crate::transform::is_metal_float(fact.datum_type)
         && matches!(pool_spec.kernel_shape.len(), 1 | 2)
         && fact.shape.as_concrete().is_some()
 }
@@ -52,7 +52,8 @@ pub fn dispatch_metal_pool(
     let tname = match dt {
         DatumType::F32 => "f32",
         DatumType::F16 => "f16",
-        _ => bail!("Metal pool: F32/F16 only, got {dt:?}"),
+        DatumType::BF16 => "bf16",
+        _ => bail!("Metal pool: F32/F16/BF16 only, got {dt:?}"),
     };
     let g = PoolGeometry2d::new(pool_spec, input.shape(), output.shape())?
         .context("Metal pool is 1D or 2D")?;
@@ -164,6 +165,19 @@ mod tests {
         PoolSpec::new(data_format, tvec![k, k], padding, None, Some(tvec![stride, stride]), c, c)
     }
 
+    /// CPU reference type: bf16 cases are checked against f32 on the same rounded inputs.
+    fn reference_dt(dt: DatumType) -> DatumType {
+        if dt == DatumType::BF16 { DatumType::F32 } else { dt }
+    }
+
+    fn tolerance(dt: DatumType) -> Approximation {
+        if dt == DatumType::BF16 {
+            Approximation::VeryApproximate
+        } else {
+            Approximation::Approximate
+        }
+    }
+
     /// Run the CPU op and the Metal kernel over the same input.
     fn check(
         dt: DatumType,
@@ -174,14 +188,14 @@ mod tests {
     ) -> TractResult<()> {
         let input = ramp(dt, shape)?;
         let mut model = TypedModel::default();
-        let i = model.add_source("i", dt.fact(shape))?;
+        let i = model.add_source("i", reference_dt(dt).fact(shape))?;
         let out = model.wire_node("pool", cpu, &[i])?;
         model.select_output_outlets(&out)?;
         let expected = model
             .clone()
             .into_optimized()?
             .into_runnable()?
-            .run(tvec![input.clone().into_tvalue()])?[0]
+            .run(tvec![input.cast_to_dt(reference_dt(dt))?.into_owned().into_tvalue()])?[0]
             .clone()
             .into_tensor();
         let got = with_borrowed_metal_stream(|stream| {
@@ -193,7 +207,7 @@ mod tests {
             Ok(o.to_host()?.into_tensor())
         })?;
         expected
-            .close_enough(&got, Approximation::Approximate)
+            .close_enough(&*got.cast_to_dt(reference_dt(dt))?, tolerance(dt))
             .with_context(|| format!("{kind:?} dt={dt:?} shape={shape:?}"))
     }
 
@@ -290,6 +304,34 @@ mod tests {
             s.clone(),
             PoolKind::Max,
             Box::new(MaxPool::new(s, None)),
+        )
+    }
+
+    #[test]
+    fn pool_bf16() -> TractResult<()> {
+        if !crate::metal_supports_bf16() {
+            return Ok(());
+        }
+        let dt = DatumType::BF16;
+        let s = spec(3, 2, PaddingSpec::SameUpper, 96);
+        check(dt, &[1, 14, 14, 96], s.clone(), PoolKind::Max, Box::new(MaxPool::new(s, None)))?;
+        let s = spec(3, 1, PaddingSpec::SameUpper, 64);
+        check(
+            dt,
+            &[1, 12, 12, 64],
+            s.clone(),
+            PoolKind::Sum { count_include_pad: false, normalize: true },
+            Box::new(SumPool::new(s, false, true)),
+        )?;
+        let s = spec_fmt(DataFormat::NCHW, 3, 2, PaddingSpec::SameUpper, 12);
+        check(dt, &[2, 12, 11, 13], s.clone(), PoolKind::Max, Box::new(MaxPool::new(s, None)))?;
+        let s = spec_fmt(DataFormat::NCHW, 2, 2, PaddingSpec::Valid, 24);
+        check(
+            dt,
+            &[1, 24, 16, 16],
+            s.clone(),
+            PoolKind::Sum { count_include_pad: false, normalize: true },
+            Box::new(SumPool::new(s, false, true)),
         )
     }
 

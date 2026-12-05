@@ -51,7 +51,7 @@ template <typename T>
 
     // An all-padding window has no value to take, and tract's CPU op leaves
     // -inf there too.
-    T best = T(-INFINITY);
+    float best = -INFINITY;
     for (int kh = 0; kh < p.kh; ++kh) {
         const int ih = h_start + kh * p.dil_h;
         if (ih < 0 || ih >= p.ih) {
@@ -64,11 +64,11 @@ template <typename T>
             }
             const int64_t idx =
                 ((int64_t(n) * p.ih + ih) * p.iw + iw) * p.c + c;
-            best = max(best, input[idx]);
+            best = max(best, float(input[idx]));
         }
     }
     const int64_t out_idx = ((int64_t(n) * p.oh + oh) * p.ow + ow) * p.c + c;
-    output[out_idx] = best;
+    output[out_idx] = T(best);
 }
 
 template <typename T>
@@ -136,7 +136,7 @@ template <typename T>
     const int w_start = ow * p.stride_w - p.pad_w;
     const int64_t plane = (int64_t(n) * p.c + c);
 
-    T best = T(-INFINITY);
+    float best = -INFINITY;
     for (int kh = 0; kh < p.kh; ++kh) {
         const int ih = h_start + kh * p.dil_h;
         if (ih < 0 || ih >= p.ih) {
@@ -147,10 +147,10 @@ template <typename T>
             if (iw < 0 || iw >= p.iw) {
                 continue;
             }
-            best = max(best, input[(plane * p.ih + ih) * p.iw + iw]);
+            best = max(best, float(input[(plane * p.ih + ih) * p.iw + iw]));
         }
     }
-    output[(plane * p.oh + oh) * p.ow + ow] = best;
+    output[(plane * p.oh + oh) * p.ow + ow] = T(best);
 }
 
 // Channels-first sum, laid out as max_pool_2d_nchw.
@@ -211,3 +211,9 @@ instantiate_pool(max_pool_2d_nchw, f32, float)
 instantiate_pool(max_pool_2d_nchw, f16, half)
 instantiate_pool(sum_pool_2d_nchw, f32, float)
 instantiate_pool(sum_pool_2d_nchw, f16, half)
+#if __METAL_VERSION__ >= 310
+instantiate_pool(max_pool_2d, bf16, bfloat)
+instantiate_pool(sum_pool_2d, bf16, bfloat)
+instantiate_pool(max_pool_2d_nchw, bf16, bfloat)
+instantiate_pool(sum_pool_2d_nchw, bf16, bfloat)
+#endif
