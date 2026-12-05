@@ -16,7 +16,7 @@ pub fn fuse_layer_norm_epilogue(
     node_name: &str,
     op: &WgpuLayerNorm,
 ) -> TractResult<Option<TypedModelPatch>> {
-    rule_ensure!(std::env::var("TRACT_DISABLE_WGPU_LN_FUSE").is_err());
+    rule_ensure!(!crate::kernels::TRACT_DISABLE_WGPU_LN_FUSE.get());
     rule_ensure!(op.epilogue.is_empty());
     let Some(succ) = model.single_succ(node.id)? else { return Ok(None) };
     rule_ensure!(succ.inputs.len() == 1 && succ.inputs[0].node == node.id);

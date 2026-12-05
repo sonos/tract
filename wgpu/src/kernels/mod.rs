@@ -71,6 +71,14 @@ tract_core::declare_knob!(
 );
 
 tract_core::declare_knob!(
+    scopable TRACT_DISABLE_WGPU_LN_FUSE,
+    bool,
+    false,
+    "Leave a unary after LayerNorm as its own kernel. By default that unary is fused into the \
+     LayerNorm store. Read when a model is prepared."
+);
+
+tract_core::declare_knob!(
     scopable TRACT_WGPU_ALLOW_F16_ACCUMULATION,
     bool,
     false,
