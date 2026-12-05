@@ -3039,6 +3039,7 @@ mod tests {
 
         use super::wgpu_conv_dispatch;
 
+        crate::context::wgpu_context();
         let (n, ci, co, h, w) = (1usize, 64usize, 64usize, 8usize, 8usize);
         let shape = DataFormat::NHWC.from_n_c_hw(n, ci, [h, w])?.shape.to_vec();
         let k_shape = [co, ci, 1, 1];
