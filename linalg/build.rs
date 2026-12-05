@@ -338,7 +338,15 @@ fn main() {
             files.retain(|f| {
                 !f.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains("avx512vnni"))
             });
-            files.extend(preprocess_files("x86_64/avx512", &[], &suffix, false));
+            // The VDPBF16PS kernels need an assembler that knows AVX512_BF16: compiled below,
+            // behind its probe.
+            files.extend(
+                preprocess_files("x86_64/avx512", &[], &suffix, false).into_iter().filter(|f| {
+                    !f.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.contains("avx512bf16"))
+                }),
+            );
 
             // Pull the AMX kernel templates out of the generic fma bulk-compile
             // so they can be gated behind assembler probes below. All AMX
@@ -452,7 +460,15 @@ fn main() {
                 println!("cargo:rustc-cfg=tract_avx512vnni");
             }
 
-            if assembler_supports_avx512bf16() {
+            if !use_masm() && assembler_supports_avx512bf16() {
+                let mut build = cc::Build::new();
+                for size in ["32x6", "128x1"] {
+                    let tmpl = format!("x86_64/avx512/avx512bf16_mmm_f32_{size}.S.j2");
+                    let out = out_dir.join(format!("avx512bf16_mmm_f32_{size}_{suffix}.S"));
+                    preprocess_file(&tmpl, &out, &[], &suffix, false);
+                    build.file(&out);
+                }
+                build.compile("x86_64_avx512bf16");
                 println!("cargo:rustc-cfg=tract_avx512bf16");
             }
 
