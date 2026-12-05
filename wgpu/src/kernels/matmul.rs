@@ -238,7 +238,7 @@ fn gemv_n_v4_applies(
     transpose_c: bool,
 ) -> bool {
     let k_ok =
-        std::env::var("TRACT_DISABLE_WGPU_GEMV_N_V4_K").is_err() || k <= MATMUL_GEMV_N_WG as usize;
+        !crate::kernels::TRACT_DISABLE_WGPU_GEMV_N_V4_K.get() || k <= MATMUL_GEMV_N_WG as usize;
     let a_m_stride = a.strides()[a.rank() - if transpose_a { 1 } else { 2 }];
     let a_k_stride = a.strides()[a.rank() - if transpose_a { 2 } else { 1 }];
     let o_m_stride = output.strides()[output.rank() - if transpose_c { 1 } else { 2 }];
