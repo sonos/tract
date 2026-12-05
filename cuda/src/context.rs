@@ -250,6 +250,9 @@ impl TractCudaContext {
         for ew_func in crate::kernels::element_wise::all_functions() {
             let _ = self.load_pipeline(LibraryName::ElementWise, ew_func);
         }
+        for func in crate::kernels::silu_mul::SiluMul::all_functions() {
+            let _ = self.load_pipeline(LibraryName::ElementWise, func);
+        }
 
         for bin_func in crate::kernels::binary::all_functions() {
             let _ = self.load_pipeline(LibraryName::Binary, bin_func);

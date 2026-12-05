@@ -183,3 +183,48 @@ DEFINE_UNARY_KERNEL(element_wise_bitnot, i64, int64_t, op_bitnot);
 static __device__ __forceinline__ bool op_not_bool(bool x) { return !x; }
 DEFINE_UNARY_KERNEL(element_wise_bitnot, bool, bool, op_not_bool);
 DEFINE_UNARY_KERNEL(element_wise_not, bool, bool, op_not_bool);
+
+/* out = silu(a) * b over packed tensors of n elements, in f32 and rounded once.
+   With `vectorized`, a, b and out are 16-byte aligned and each thread takes one
+   16-byte segment; otherwise one element. */
+template <typename T>
+static __device__ __forceinline__ void silu_mul(const T *__restrict__ a, const T *__restrict__ b,
+                                                T *__restrict__ out, int64_t n, int32_t vectorized) {
+    constexpr int VEC = 16 / sizeof(T);
+    const int64_t tid = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    if (vectorized) {
+        const int64_t base = tid * VEC;
+        if (base + VEC <= n) {
+            uint4 va = *reinterpret_cast<const uint4 *>(a + base);
+            uint4 vb = *reinterpret_cast<const uint4 *>(b + base);
+            uint4 vo;
+            const T *pa = reinterpret_cast<const T *>(&va);
+            const T *pb = reinterpret_cast<const T *>(&vb);
+            T *po = reinterpret_cast<T *>(&vo);
+#pragma unroll
+            for (int k = 0; k < VEC; k++) {
+                const float x = (float)pa[k];
+                po[k] = (T)(x / (1.0f + expf(-x)) * (float)pb[k]);
+            }
+            *reinterpret_cast<uint4 *>(out + base) = vo;
+        } else {
+            for (int64_t i = base; i < n; i++) {
+                const float x = (float)a[i];
+                out[i] = (T)(x / (1.0f + expf(-x)) * (float)b[i]);
+            }
+        }
+    } else if (tid < n) {
+        const float x = (float)a[tid];
+        out[tid] = (T)(x / (1.0f + expf(-x)) * (float)b[tid]);
+    }
+}
+
+#define DEFINE_SILU_MUL(tname, T)                                                                  \
+    extern "C" __global__ void silu_mul_##tname(const T *a, const T *b, T *out, int64_t n,         \
+                                                int32_t vectorized) {                              \
+        silu_mul<T>(a, b, out, n, vectorized);                                                     \
+    }
+
+DEFINE_SILU_MUL(f32, float)
+DEFINE_SILU_MUL(f16, __half)
+DEFINE_SILU_MUL(bf16, __nv_bfloat16)

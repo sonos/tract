@@ -1,0 +1,11 @@
+version 1.0;
+
+extension tract_registry tract_core;
+
+# The gate of a SwiGLU feed-forward: silu(x) * g.
+graph network( x, g ) -> ( output )
+{
+    x = tract_core_external(shape = [4, 1027], datum_type = 'f16');
+    g = tract_core_external(shape = [4, 1027], datum_type = 'f16');
+    output = mul(mul(x, sigmoid(x)), g);
+}

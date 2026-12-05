@@ -16,6 +16,7 @@ pub(crate) mod launch_args;
 pub mod matmul;
 pub mod nn;
 pub mod routing;
+pub mod silu_mul;
 pub(crate) mod utils;
 
 use std::env;
