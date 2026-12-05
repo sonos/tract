@@ -78,6 +78,7 @@ members = [
     "test-rt/test-f16",
     "test-rt/test-bf16",
     "test-rt/test-metal",
+    "test-rt/test-metal-bf16",
     "test-rt/test-cuda",
     "test-rt/test-cuda-bf16",
     "test-rt/test-wgpu",

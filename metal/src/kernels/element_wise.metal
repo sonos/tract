@@ -348,9 +348,26 @@ uint tpig[[thread_position_in_grid]]                       \
 );
 
 
+// bf16 evaluates in f32 and rounds once. `bfloat` needs MSL 3.1; below it, no bf16 kernel exists
+// and the Rust side keeps bf16 nodes off the device.
+template <typename Op>
+struct ViaF32 {
+    template <typename T>
+    T operator()(T x) {
+        return T(Op()(float(x)));
+    }
+};
+
+#if __METAL_VERSION__ >= 310
+#define INSTANTIATE_BF16(name, op) INSTANTIATE_ELEMENT_WISE_OP(name, ViaF32<op>, bf16, bfloat)
+#else
+#define INSTANTIATE_BF16(name, op)
+#endif
+
 #define INSTANTIATE_FLOAT(name, op)                      \
 INSTANTIATE_ELEMENT_WISE_OP(name, op, f32,  float)       \
 INSTANTIATE_ELEMENT_WISE_OP(name, op, f16, half)         \
+INSTANTIATE_BF16(name, op)                               \
 
 #define INSTANTIATE_INTEGER_SIGNED(name, op)             \
 INSTANTIATE_ELEMENT_WISE_OP(name, op, i8,  int8_t)       \

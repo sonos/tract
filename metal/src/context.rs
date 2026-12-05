@@ -55,6 +55,19 @@ pub fn metal_context() -> MetalContext {
         .clone()
 }
 
+/// Whether the system Metal device compiles `bfloat` (MSL 3.1, macOS 14 / iOS 17 and later).
+/// The kernel sources instantiate their bf16 variants under `__METAL_VERSION__ >= 310`, so bf16
+/// translation rules check this before admitting a bf16 node. Probed once per process.
+pub fn metal_supports_bf16() -> bool {
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        let Some(device) = Device::system_default() else { return false };
+        let source = "#include <metal_stdlib>\n\
+            kernel void bf16_probe(device bfloat *x [[buffer(0)]]) { x[0] = bfloat(float(x[0]) + 1.0f); }";
+        device.new_library_with_source(source, &CompileOptions::new()).is_ok()
+    })
+}
+
 #[derive(Debug, Clone)]
 pub struct MetalContext {
     device: Device,
@@ -196,7 +209,7 @@ impl DeviceContext for MetalContext {
     fn tensor_to_device(&self, tensor: TValue) -> TractResult<Box<dyn OwnedDeviceTensor>> {
         let tensor = tensor.into_arc_tensor();
         ensure!(
-            DeviceTensor::is_supported_dt(tensor.datum_type()),
+            DeviceTensor::is_storable_dt(tensor.datum_type()),
             "Tensor of {:?} is not copied. No device buffer can be allocated for it.",
             tensor.datum_type(),
         );

@@ -178,7 +178,7 @@ jobs:
     - name: Check all targets
       run: |
         ROOT=$(pwd) ./ci/ci-system-setup.sh
-        cargo check --all-targets --workspace --exclude test-metal --exclude tract-metal
+        cargo check --all-targets --workspace --exclude test-metal --exclude test-metal-bf16 --exclude tract-metal
 
   feature-configs-apple:
     runs-on: macos-latest

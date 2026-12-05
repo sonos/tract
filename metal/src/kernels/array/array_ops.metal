@@ -47,6 +47,16 @@ template <typename In, typename Out>
 
 typedef decltype(cast<float, float>) cast_t;
 
+// `bfloat` converts to and from the other types through f32.
+template <typename In, typename Out>
+[[kernel]] void cast_via_f32(device const void *input_b [[buffer(0)]],
+                             device void *output_b [[buffer(1)]],
+                             uint tpig [[thread_position_in_grid]]) {
+    device const In *input = (device const In *)input_b;
+    device Out *output = (device Out *)output_b;
+    output[tpig] = static_cast<Out>(static_cast<float>(input[tpig]));
+}
+
 template <typename T>
 [[kernel]] void copy_unicast(device const void *input_b [[buffer(0)]],
                              device void *output_b [[buffer(1)]],
@@ -430,6 +440,34 @@ INSTANTIATE_CAST_FROM(u8, uint8_t)
 INSTANTIATE_CAST_FROM(u16, uint16_t)
 INSTANTIATE_CAST_FROM(u32, uint32_t)
 INSTANTIATE_CAST_FROM(u64, uint64_t)
+
+#if __METAL_VERSION__ >= 310
+#define INSTANTIATE_CAST_VIA_F32(tname, itype, otype)                          \
+    template [[host_name("array_ops::cast_" #tname)]] [[kernel]] cast_t        \
+        cast_via_f32<itype, otype>;
+
+#define INSTANTIATE_CAST_BF16(tname, type)                                     \
+    INSTANTIATE_CAST_VIA_F32(tname##_bf16, type, bfloat)                       \
+    INSTANTIATE_CAST_VIA_F32(bf16_##tname, bfloat, type)
+
+INSTANTIATE_CAST_BF16(bool, bool)
+INSTANTIATE_CAST_BF16(f32, float)
+INSTANTIATE_CAST_BF16(f16, half)
+INSTANTIATE_CAST_BF16(i8, int8_t)
+INSTANTIATE_CAST_BF16(i16, int16_t)
+INSTANTIATE_CAST_BF16(i32, int32_t)
+INSTANTIATE_CAST_BF16(i64, int64_t)
+INSTANTIATE_CAST_BF16(u8, uint8_t)
+INSTANTIATE_CAST_BF16(u16, uint16_t)
+INSTANTIATE_CAST_BF16(u32, uint32_t)
+INSTANTIATE_CAST_BF16(u64, uint64_t)
+INSTANTIATE_CAST_VIA_F32(bf16_bf16, bfloat, bfloat)
+
+INSTANTIATE_ROTATE_HALF_OP(bf16, bfloat)
+INSTANTIATE_DIAG_GATHER(bf16, bfloat)
+INSTANTIATE_GATHER(bf16, bfloat)
+INSTANTIATE_GATHER_ND(bf16, bfloat)
+#endif
 
 // Rotate half: only float types
 INSTANTIATE_ROTATE_HALF_OP(f32, float)

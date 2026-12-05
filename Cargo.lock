@@ -4998,6 +4998,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "test-metal-bf16"
+version = "0.1.0"
+dependencies = [
+ "home",
+ "infra",
+ "lazy_static",
+ "log",
+ "pastey 0.2.3",
+ "regex",
+ "suite-onnx",
+ "suite-pulse",
+ "suite-unit",
+ "tract-core",
+ "tract-gpu",
+ "tract-metal",
+ "tract-onnx-opl",
+]
+
+[[package]]
 name = "test-nnef-cycle"
 version = "0.1.0"
 dependencies = [

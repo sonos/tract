@@ -5,7 +5,7 @@ set -ex
 rustup update
 
 cargo update
-cargo check --all-targets --workspace --exclude test-tflite --exclude test-metal --exclude tract-metal
+cargo check --all-targets --workspace --exclude test-tflite --exclude test-metal --exclude test-metal-bf16 --exclude tract-metal
 
 ./ci/onnx-tests.sh
 ./ci/regular-tests.sh
