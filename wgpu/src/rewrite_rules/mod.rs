@@ -1,4 +1,5 @@
 mod decoder_gate;
+mod fold_pad_into_conv;
 mod fuse_axis_op;
 mod fuse_concat_resize;
 mod fuse_elementwise;
@@ -9,6 +10,7 @@ mod lift_above_slices;
 mod winograd;
 
 pub use decoder_gate::fuse_decoder_gate;
+pub use fold_pad_into_conv::fold_zero_pad_into_stride2_conv;
 pub use fuse_axis_op::{fuse_axis_op, fuse_move_axis};
 pub use fuse_concat_resize::fuse_concat_resize;
 pub use fuse_concat_resize::fuse_resize_concat_output;
