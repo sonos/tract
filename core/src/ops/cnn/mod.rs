@@ -115,6 +115,44 @@ pub fn rewrite_conv_1d_to_2d(
     Ok(Some(patch))
 }
 
+/// A convolution over more than two spatial axes, one of which is one wide in the input, the
+/// output and the kernel with unit stride and dilation, as one over the other axes: the input
+/// and the kernel drop that axis, which the output takes back. For backends whose convolution
+/// kernels take at most two spatial axes in some precisions.
+pub fn rewrite_conv_drop_unit_spatial_axis(
+    _ctx: &(),
+    model: &TypedModel,
+    node: &TypedNode,
+    name: &str,
+    conv: &Conv,
+) -> TractResult<Option<TypedModelPatch>> {
+    let spec = &conv.pool_spec;
+    rule_if!(spec.rank() > 2);
+    let input = spec.data_format.shape(model.outlet_fact(node.inputs[0])?.shape.to_tvec())?;
+    let output = spec.data_format.shape(node.outputs[0].fact.shape.to_tvec())?;
+    rule_if_some!(
+        geo = (0..spec.rank()).find(|&g| {
+            input.hw_dims()[g].is_one()
+                && output.hw_dims()[g].is_one()
+                && spec.kernel_shape[g] == 1
+                && spec.stride(g) == 1
+                && spec.dilation(g) == 1
+        })
+    );
+    let mut new = conv.clone();
+    new.pool_spec = spec.change_geo_axes(&AxisOp::Rm(geo))?;
+    let mut patch = TypedModelPatch::default();
+    let mut wire = patch.taps(model, &node.inputs)?;
+    let pos_data = spec.data_format.h_axis() + geo;
+    wire[0] = patch.wire_node(format!("{name}.rm_dim"), AxisOp::Rm(pos_data), &[wire[0]])?[0];
+    let pos_kernel = conv.kernel_fmt.h_axis() + geo;
+    wire[1] = patch.wire_node(format!("{name}.rm_dim_k"), AxisOp::Rm(pos_kernel), &[wire[1]])?[0];
+    wire = patch.wire_node(name, new, &wire)?;
+    wire = patch.wire_node(format!("{name}.add_dim"), AxisOp::Add(pos_data), &wire)?;
+    patch.shunt_outside(model, node.id.into(), wire[0])?;
+    Ok(Some(patch))
+}
+
 pub fn rewrite_deconv_with_n_axis(
     _ctx: &(),
     model: &TypedModel,
