@@ -64,7 +64,7 @@ fn mask_flash_ok(q: &TypedFact, k: &TypedFact, mask: &TypedFact) -> bool {
 /// bool mask that broadcasts onto the scores, and concrete head dims within
 /// [`FLASH_SDPA_MAX_HEAD_DIM`] for f32 or [`FLASH_SDPA_MAX_HEAD_DIM_F16`] for f16.
 pub fn flash_sdpa_supported(facts: &[&TypedFact], op: &Sdpa) -> bool {
-    if op.is_causal || std::env::var("TRACT_DISABLE_WGPU_FLASH").is_ok() {
+    if op.is_causal || crate::kernels::TRACT_DISABLE_WGPU_FLASH.get() {
         return false;
     }
     if facts.len() == 4 && !mask_flash_ok(facts[0], facts[1], facts[3]) {
