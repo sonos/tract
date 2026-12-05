@@ -9,11 +9,11 @@ const THREADS: usize = 256;
 const MOMENTS_BYTES: u64 = 3 * 4;
 
 pub fn is_supported_dt(dt: DatumType) -> bool {
-    matches!(dt, DatumType::F32 | DatumType::F16)
+    crate::transform::is_metal_float(dt)
 }
 
 pub fn kernel_names() -> Vec<String> {
-    ["f32", "f16"]
+    ["f32", "f16", "bf16"]
         .into_iter()
         .flat_map(|t| {
             [
