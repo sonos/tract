@@ -133,6 +133,8 @@ impl MMMInputFormat for PackedFormat {
                     *(ptr as *const f16)
                 } else if self.dt == f32::datum_type() {
                     f16::from_f32(*(ptr as *const f32))
+                } else if self.dt == DatumType::BF16 {
+                    f16::from_f32((*(ptr as *const bf16)).to_f32())
                 } else {
                     bail!("Unexpected DT {:?}", self.dt)
                 }
@@ -159,6 +161,8 @@ impl MMMInputFormat for PackedFormat {
                     (*(ptr as *const f16)).to_f32()
                 } else if self.dt == f32::datum_type() {
                     *(ptr as *const f32)
+                } else if self.dt == DatumType::BF16 {
+                    (*(ptr as *const bf16)).to_f32()
                 } else {
                     bail!("Unexpected DT {:?}", self.dt)
                 }
