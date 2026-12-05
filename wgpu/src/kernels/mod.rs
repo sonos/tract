@@ -71,6 +71,22 @@ tract_core::declare_knob!(
 );
 
 tract_core::declare_knob!(
+    TRACT_DISABLE_WGPU_GLOBAL_MAX_POOL,
+    bool,
+    false,
+    "Keep a global max pool on the serial reduce. By default it is one cooperative workgroup per \
+     channel."
+);
+
+tract_core::declare_knob!(
+    TRACT_DISABLE_WGPU_POOL_VEC4,
+    bool,
+    false,
+    "Keep NCHW global pools on scalar loads. By default a spatial size that is a multiple of four \
+     is reduced four values at a time."
+);
+
+tract_core::declare_knob!(
     scopable TRACT_WGPU_ALLOW_F16_ACCUMULATION,
     bool,
     false,
