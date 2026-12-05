@@ -1,6 +1,6 @@
 //! Cooperative-matrix GEMM for channel-first products, `out[n][m] = sum_k b[n][k] * a[k][m]`.
 //!
-//! One 32-lane subgroup owns a tile of 8x8 blocks. The operands are indexed as nested arrays so
+//! One subgroup owns a tile of 8x8 blocks. Its size is the device's, 8, 16, 32, or 64. The operands are indexed as nested arrays so
 //! that every constant offset is its own dimension, which the Metal compiler turns into an address
 //! immediate; a constant added to a `u32` index is computed at run time instead. A short product
 //! with a long `k` splits `k` over several subgroups of one workgroup. An `f16` product accumulates
@@ -20,11 +20,10 @@ use crate::kernels::shaders::{
     unary_ops_wgsl,
 };
 use crate::kernels::subgroup::{
-    bindings, chosen_subgroup, dispatch_groups, enables, knob_on, limits_of, stride_pair,
+    bindings, dispatch_groups, enables, knob_on, limits_of, matrix_subgroup, stride_pair,
 };
 use crate::utils::element_offset;
 
-const LANES: u32 = 32;
 const BLOCK: usize = 8;
 const MIN_K: usize = 24;
 /// Workgroups the larger register tile must still leave.
@@ -106,6 +105,7 @@ fn shader(
     plan: Plan,
     m: usize,
     k: usize,
+    lanes: usize,
 ) -> String {
     let Plan { tm, tn, step, split } = plan;
     let (t, st) = (dt.wgsl(), acc.wgsl());
@@ -130,12 +130,11 @@ fn shader(
     let subgroup_id = if split > 1 { ", @builtin(subgroup_id) sg: u32" } else { "" };
     writeln!(
         s,
-        "@compute @workgroup_size({})\nfn matmul_coop_{}(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32{subgroup_id}) {{",
-        LANES as usize * split,
+        "@compute @workgroup_size({})\nfn matmul_coop_{}(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32, @builtin(subgroup_invocation_id) lane: u32{subgroup_id}) {{",
+        lanes * split,
         dt.suffix()
     )
     .unwrap();
-    s.push_str("    let lane = li & 31u;\n");
     for (i, j) in blocks(tm, tn) {
         writeln!(s, "    var acc_{i}_{j} = {};", dialect.accumulator(st)).unwrap();
     }
@@ -170,21 +169,23 @@ fn shader(
         let store = dialect.store(&format!("acc_{i}_{j}"), "stage", &offset, BLOCK);
         writeln!(s, "    {store}").unwrap();
     }
-    s.push_str("    workgroupBarrier();\n    if (li < 32u) {\n");
+    let steps = 64 / lanes;
+    writeln!(s, "    workgroupBarrier();\n    if (li < {lanes}u) {{").unwrap();
     let body = epilogue_body_at(epilogue, "col", "oe");
     let body = if acc != dt { widened(&body) } else { body };
     let store = if acc != dt { "f16(v)" } else { "v" };
     for (i, j) in blocks(tm, tn) {
-        for half in 0..2 {
-            let at = (j * tm + i) * 64 + 32 * half;
+        for step in 0..steps {
+            let at = (j * tm + i) * 64 + step * lanes;
             let sum = (0..split)
                 .map(|q| format!("stage[{}u + lane]", at + q * span))
                 .collect::<Vec<_>>()
                 .join(" + ");
             write!(
                 s,
-                "    {{\n        let col = wid.x * {bn}u + {}u + (lane >> 3u);\n        let row = wid.y * {bm}u + {}u + (lane & 7u);\n        let oe = row + col * {m}u;\n        var v = {sum};\n{body}        outp[params.off_out + oe] = {store};\n    }}\n",
-                j * BLOCK + 4 * half,
+                "    {{\n        let i = lane + {}u;\n        let col = wid.x * {bn}u + {}u + (i >> 3u);\n        let row = wid.y * {bm}u + {}u + (i & 7u);\n        let oe = row + col * {m}u;\n        var v = {sum};\n{body}        outp[params.off_out + oe] = {store};\n    }}\n",
+                step * lanes,
+                j * BLOCK,
                 i * BLOCK,
             )
             .unwrap();
@@ -218,7 +219,7 @@ pub(crate) fn try_dispatch(
 ) -> TractResult<bool> {
     let caps = *q.context().subgroup_caps();
     let (max_invocations, max_x) = limits_of(q);
-    let subgroup = chosen_subgroup(&caps).filter(|c| c.size == LANES && !c.varying && !c.pin);
+    let subgroup = matrix_subgroup(&caps);
     let fits = prefix == 1
         && knob_on(&caps)
         && caps.matrix
@@ -232,16 +233,17 @@ pub(crate) fn try_dispatch(
         return Ok(false);
     };
     let Some(plan) = plan(m, k, n) else { return Ok(false) };
-    let threads = LANES * plan.split as u32;
+    let lanes = subgroup.unwrap() as usize;
+    let threads = (lanes * plan.split) as u32;
     if threads > max_invocations.min(max_x) {
         return Ok(false);
     }
     let layout = LayoutKind::Chain(3 + extras.len() as u8);
     let pipeline = q.context().chain_pipeline(
-        ("matmul_coop", dt, acc, plan, m, k, epilogue.to_vec(), extras.len()),
+        ("matmul_coop", dt, acc, plan, lanes, m, k, epilogue.to_vec(), extras.len()),
         layout,
         EntryPoint::typed("matmul_coop", dt),
-        || shader(Dialect::CURRENT, dt, acc, epilogue, extras.len(), plan, m, k),
+        || shader(Dialect::CURRENT, dt, acc, epilogue, extras.len(), plan, m, k, lanes),
     )?;
     let groups = [(n / (BLOCK * plan.tn)) as u32, (m / (BLOCK * plan.tm)) as u32, 1];
     dispatch_groups(
@@ -308,18 +310,23 @@ mod tests {
     fn f16_operands_accumulate_in_f32() {
         let plan = plan(576, 96, 576).unwrap();
         let source =
-            shader(Dialect::Naga, ShaderDtype::F16, ShaderDtype::F32, &[], 0, plan, 576, 96);
+            shader(Dialect::Naga, ShaderDtype::F16, ShaderDtype::F32, &[], 0, plan, 576, 96, 32);
         assert!(source.contains("coop_mat8x8<f32, C>()"));
         assert!(source.contains("coop_mat8x8<f16, A>"));
         assert!(source.contains("var<workgroup> stage: array<f32"));
-        assert!(!source.contains("subgroup_id"));
+        assert!(!source.contains("@builtin(subgroup_id)"));
+        assert!(source.contains("li < 32u") && source.contains("lane + 32u"));
+        let narrow =
+            shader(Dialect::Naga, ShaderDtype::F16, ShaderDtype::F32, &[], 0, plan, 576, 96, 8);
+        assert!(narrow.contains("li < 8u") && narrow.contains("lane + 56u"));
+        assert!(!narrow.contains("li < 32u"));
     }
 
     #[test]
     fn dawn_accumulates_in_f16_from_arrays_of_eight_rows() {
         let plan = plan(576, 96, 576).unwrap();
         let source =
-            shader(Dialect::Dawn, ShaderDtype::F16, ShaderDtype::F16, &[], 0, plan, 576, 96);
+            shader(Dialect::Dawn, ShaderDtype::F16, ShaderDtype::F16, &[], 0, plan, 576, 96, 32);
         assert!(source.contains("subgroup_matrix_result<f16, 8, 8>()"));
         assert!(source.contains("array<array<array<f16, 4608>, 4>>"));
         assert!(source.contains("var<workgroup> stage: array<f16"));

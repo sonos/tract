@@ -124,6 +124,17 @@ pub(crate) fn chosen_subgroup(caps: &SubgroupCaps) -> Option<SubgroupChoice> {
     Some(SubgroupChoice { size: max, pin: false, varying: true })
 }
 
+/// Subgroup size for an 8×8 cooperative matrix. The store walks the matrix
+/// with one column per eight lanes, so the size has to be 8, 16, 32, or 64,
+/// and fixed: a varying size never reaches the matrix op.
+pub(crate) fn matrix_subgroup(caps: &SubgroupCaps) -> Option<u32> {
+    let choice = chosen_subgroup(caps)?;
+    if choice.varying || choice.pin {
+        return None;
+    }
+    matches!(choice.size, 8 | 16 | 32 | 64).then_some(choice.size)
+}
+
 /// Columns one GEMV workgroup owns. The product with the subgroup size stays
 /// inside 256 and inside the device's workgroup limit.
 pub(crate) fn gemv_cols(subgroup: u32, max_invocations: u32, max_x: u32) -> Option<u32> {
@@ -1771,6 +1782,14 @@ mod tests {
         assert_eq!(gemv_cols(128, 1024, 1024), Some(2));
         assert_eq!(gemv_cols(4, 256, 256), Some(64));
         assert_eq!(gemv_cols(32, 16, 1024), None);
+        assert_eq!(matrix_subgroup(&caps(32, 32)), Some(32));
+        assert_eq!(matrix_subgroup(&caps(8, 8)), Some(8));
+        assert_eq!(matrix_subgroup(&caps(16, 16)), Some(16));
+        assert_eq!(matrix_subgroup(&caps(64, 64)), Some(64));
+        assert_eq!(matrix_subgroup(&caps(4, 4)), None);
+        assert_eq!(matrix_subgroup(&caps(4, 64)), None);
+        let probed = SubgroupCaps { fixed_size: 8, ..caps(4, 64) };
+        assert_eq!(matrix_subgroup(&probed), Some(8));
         let probed = SubgroupCaps { fixed_size: 32, ..caps(4, 64) };
         assert_eq!(
             chosen_subgroup(&probed),
