@@ -23,10 +23,9 @@ use crate::kernels::shaders::{
     ChainStep, EntryPoint, GRID_LIMIT, LayoutKind, ShaderDtype, binary_ops_wgsl, pack_u32s,
     unary_ops_wgsl,
 };
-use crate::kernels::subgroup::{chosen_subgroup, enables, knob_on, limits_of};
+use crate::kernels::subgroup::{enables, knob_on, limits_of, matrix_subgroup};
 use crate::utils::{element_offset, get_wgpu_buffer};
 
-pub(crate) const LANES: usize = 32;
 pub(crate) const BLOCK: usize = 8;
 const TAPS: usize = 9;
 /// Blocks of 8x8 a subgroup accumulates at most. More spill registers.
@@ -243,13 +242,14 @@ fn shader(
     extras: usize,
     [ci, h, w]: [usize; 3],
     tile: Tile,
+    lanes: usize,
 ) -> String {
     let Tile { rows, pixels, channels, split } = tile;
     let (t, st) = (dt.wgsl(), acc.wgsl());
     let (map, width) = (h * w, tile.width());
     let in_blocks = ci.div_ceil(BLOCK);
     let (row_span, span) = (tile.row_span(), tile.span());
-    let threads = LANES * split;
+    let threads = lanes * split;
     let blocks: Vec<_> = (0..rows)
         .flat_map(|d| (0..channels).flat_map(move |c| (0..pixels).map(move |p| (d, c, p))))
         .collect();
@@ -269,13 +269,13 @@ fn shader(
     let subgroup_id = if split > 1 { ", @builtin(subgroup_id) sg: u32" } else { "" };
     writeln!(
         s,
-        "@compute @workgroup_size({threads})\nfn conv2d_coop_{}(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32{subgroup_id}) {{",
+        "@compute @workgroup_size({threads})\nfn conv2d_coop_{}(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index) li: u32, @builtin(subgroup_invocation_id) lane: u32{subgroup_id}) {{",
         dt.suffix()
     )
     .unwrap();
     writeln!(
         s,
-        "    let lane = li & 31u;\n    let x0 = wid.x * {width}u;\n    let y0 = min(wid.y * {rows}u, {}u);\n    let g = wid.z;\n    let left = x0 == 0u;\n    let right = x0 == {}u;\n    let top = y0 == 0u;\n    let bottom = y0 == {}u;",
+        "    let x0 = wid.x * {width}u;\n    let y0 = min(wid.y * {rows}u, {}u);\n    let g = wid.z;\n    let left = x0 == 0u;\n    let right = x0 == {}u;\n    let top = y0 == 0u;\n    let bottom = y0 == {}u;",
         h - rows,
         w - width,
         h - rows
@@ -402,16 +402,20 @@ fn shader(
         )
         .unwrap();
     }
-    s.push_str(
-        "    } else if (li < 32u) {\n    let col = lane & 7u;\n    let rows8 = lane >> 3u;\n",
-    );
+    let row_step = lanes / BLOCK;
+    let steps = BLOCK / row_step;
+    writeln!(
+        s,
+        "    }} else if (li < {lanes}u) {{\n    let col = lane & 7u;\n    let row0 = lane >> 3u;"
+    )
+    .unwrap();
     for (d, c, p) in &blocks {
         let base = d * row_span + c * BLOCK * width + p * BLOCK;
-        for half in 0..2 {
+        for step in 0..steps {
+            let add = step * row_step;
             writeln!(
                 s,
-                "    {{\n        let r = rows8 + {}u;\n        let e = {base}u + r * {width}u + col;\n        let co = g * {}u + {}u + r;\n        outp[params.off_out + co * {map}u + (y0 + {d}u) * {w}u + x0 + {}u + col] = epi({}, co);\n    }}",
-                4 * half,
+                "    {{\n        let r = row0 + {add}u;\n        let e = {base}u + r * {width}u + col;\n        let co = g * {}u + {}u + r;\n        outp[params.off_out + co * {map}u + (y0 + {d}u) * {w}u + x0 + {}u + col] = epi({}, co);\n    }}",
                 channels * BLOCK,
                 c * BLOCK,
                 p * BLOCK,
@@ -441,7 +445,7 @@ pub(crate) fn site(
     let caps = *q.context().subgroup_caps();
     let runs = knob_on(&caps)
         && caps.matrix
-        && chosen_subgroup(&caps).is_some_and(|c| c.size as usize == LANES && !c.varying && !c.pin)
+        && matrix_subgroup(&caps).is_some()
         && op.group == 1
         && op.kernel_fmt == KernelFormat::OIHW
         && op.pool_spec.data_format == DataFormat::NCHW
@@ -504,9 +508,13 @@ pub(crate) fn try_dispatch(
         return Ok(false);
     };
     let Some(tile) = tile(ci, co, h, w) else { return Ok(false) };
+    let lanes = matrix_subgroup(&q.context().subgroup_caps()).unwrap_or(0) as usize;
+    if lanes == 0 {
+        return Ok(false);
+    }
     let limits = q.context().device().limits();
     let (max_invocations, max_x) = limits_of(q);
-    if (LANES * tile.split) as u32 > max_invocations.min(max_x)
+    if (lanes * tile.split) as u32 > max_invocations.min(max_x)
         || tile.workgroup_bytes() as u32 > limits.max_compute_workgroup_storage_size
     {
         return Ok(false);
@@ -515,10 +523,10 @@ pub(crate) fn try_dispatch(
     let layout = LayoutKind::Chain(3 + extras.len() as u8);
     let shape = [ci, co, h, w];
     let pipeline = q.context().chain_pipeline(
-        ("conv_coop", dt, acc, shape, tile, epilogue.to_vec(), extras.len()),
+        ("conv_coop", dt, acc, shape, tile, lanes, epilogue.to_vec(), extras.len()),
         layout,
         EntryPoint::typed("conv2d_coop", dt),
-        || shader(Dialect::CURRENT, dt, acc, epilogue, extras.len(), [ci, h, w], tile),
+        || shader(Dialect::CURRENT, dt, acc, epilogue, extras.len(), [ci, h, w], tile, lanes),
     )?;
     let mut buffers = vec![get_wgpu_buffer(input), get_wgpu_buffer(&packed)];
     buffers.extend(extras.iter().map(|t| get_wgpu_buffer(t)));
@@ -570,18 +578,23 @@ mod tests {
     fn edge_columns_and_rows_have_their_own_paths() {
         let t = tile(16, 16, 32, 32).unwrap();
         let source =
-            shader(Dialect::Naga, ShaderDtype::F16, ShaderDtype::F32, &[], 0, [16, 32, 32], t);
+            shader(Dialect::Naga, ShaderDtype::F16, ShaderDtype::F32, &[], 0, [16, 32, 32], t, 32);
         assert!(source.contains("left | right | top | bottom"));
         assert!(source.contains("if (!top)") && source.contains("if (!bottom)"));
         assert!(source.contains("coop_mat8x8<f32, C>()"));
         assert!(!source.contains("left || right"));
+        assert!(source.contains("li < 32u") && source.contains("row0 + 4u"));
+        let narrow =
+            shader(Dialect::Naga, ShaderDtype::F16, ShaderDtype::F32, &[], 0, [16, 32, 32], t, 8);
+        assert!(narrow.contains("li < 8u") && narrow.contains("row0 + 7u"));
+        assert!(!narrow.contains("li < 32u"));
     }
 
     #[test]
     fn dawn_reads_the_flat_map_and_accumulates_in_f16() {
         let t = tile(16, 16, 32, 32).unwrap();
         let source =
-            shader(Dialect::Dawn, ShaderDtype::F16, ShaderDtype::F16, &[], 0, [16, 32, 32], t);
+            shader(Dialect::Dawn, ShaderDtype::F16, ShaderDtype::F16, &[], 0, [16, 32, 32], t, 32);
         assert!(source.contains("var<storage, read> inp: array<f16>;"));
         assert!(source.contains("subgroup_matrix_result<f16, 8, 8>()"));
         assert!(source.contains("fn epi(acc: f16"));

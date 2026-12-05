@@ -14,11 +14,11 @@ use tract_gpu::tensor::DeviceTensor;
 
 use crate::context::WgpuQueue;
 use crate::kernels::coop_conv::{
-    BLOCK, LANES, head, map_type, packed_weights, site, uniform, weights_type,
+    BLOCK, head, map_type, packed_weights, site, uniform, weights_type,
 };
 use crate::kernels::coop_dialect::{Dialect, Side};
 use crate::kernels::shaders::{ChainStep, EntryPoint, LayoutKind, ShaderDtype};
-use crate::kernels::subgroup::limits_of;
+use crate::kernels::subgroup::{limits_of, matrix_subgroup};
 use crate::utils::get_wgpu_buffer;
 
 /// Workgroups from which the input channels stay with one subgroup, and with two.
@@ -96,12 +96,13 @@ fn shader(
     kernel: usize,
     [ci, h, w]: [usize; 3],
     tile: Tile,
+    lanes: usize,
 ) -> String {
     let Tile { rows, channels, split } = tile;
     let (t, st) = (dt.wgsl(), acc.wgsl());
     let pw = w + kernel - 1;
     let map = (h + kernel - 1) * pw;
-    let (in_blocks, span, threads) = (ci.div_ceil(BLOCK), tile.span(), LANES * split);
+    let (in_blocks, span, threads) = (ci.div_ceil(BLOCK), tile.span(), lanes * split);
     let row_span = rows * BLOCK;
     let blocks: Vec<_> = (0..rows).flat_map(|d| (0..channels).map(move |c| (d, c))).collect();
     let mut s = head(
@@ -201,9 +202,13 @@ pub(crate) fn try_dispatch(
         return Ok(false);
     };
     let Some(tile) = tile(ci, co, h, w) else { return Ok(false) };
+    let Some(lanes) = matrix_subgroup(q.context().subgroup_caps()) else {
+        return Ok(false);
+    };
+    let lanes = lanes as usize;
     let (max_invocations, max_x) = limits_of(q);
     let storage = q.context().device().limits().max_compute_workgroup_storage_size;
-    if (LANES * tile.split) as u32 > max_invocations.min(max_x)
+    if (lanes * tile.split) as u32 > max_invocations.min(max_x)
         || tile.workgroup_bytes() as u32 > storage
     {
         return Ok(false);
@@ -227,10 +232,32 @@ pub(crate) fn try_dispatch(
     q.dispatch_grid("conv_pad", &pad, &bg, dyn_off, grid)?;
     let layout = LayoutKind::Chain(3 + extras.len() as u8);
     let pipeline = q.context().chain_pipeline(
-        ("conv_coop_pad", dt, acc, kernel, [ci, co, h, w], tile, epilogue.to_vec(), extras.len()),
+        (
+            "conv_coop_pad",
+            dt,
+            acc,
+            kernel,
+            [ci, co, h, w],
+            tile,
+            lanes,
+            epilogue.to_vec(),
+            extras.len(),
+        ),
         layout,
         EntryPoint::typed("conv2d_coop_pad", dt),
-        || shader(Dialect::CURRENT, dt, acc, epilogue, extras.len(), kernel, [ci, h, w], tile),
+        || {
+            shader(
+                Dialect::CURRENT,
+                dt,
+                acc,
+                epilogue,
+                extras.len(),
+                kernel,
+                [ci, h, w],
+                tile,
+                lanes,
+            )
+        },
     )?;
     let mut buffers = vec![get_wgpu_buffer(&padded), get_wgpu_buffer(&packed)];
     buffers.extend(extras.iter().map(|t| get_wgpu_buffer(t)));
@@ -271,7 +298,7 @@ mod tests {
     #[test]
     fn dawn_reads_the_flat_map() {
         let (dt, t) = (ShaderDtype::F16, tile(96, 32, 18, 32).unwrap());
-        let source = shader(Dialect::Dawn, dt, dt, &[], 0, 5, [96, 18, 32], t);
+        let source = shader(Dialect::Dawn, dt, dt, &[], 0, 5, [96, 18, 32], t, 32);
         assert!(source.contains("var<storage, read> inp: array<f16>;"));
         assert!(source.contains("subgroup_matrix_result<f16, 8, 8>()"));
         assert!(!source.contains("coop_mat") && !source.contains("coopLoad"));
