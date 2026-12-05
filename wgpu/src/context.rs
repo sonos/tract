@@ -1318,6 +1318,7 @@ impl WgpuQueue {
     fn leak_gpu_objects(&mut self) {
         std::mem::forget(self.encoder.replace(None));
         std::mem::forget(self.staging.replace(None));
+        std::mem::forget(self.queries.replace(None));
         std::mem::forget(self.ingest.replace(None));
         std::mem::forget(self.export_group.replace(None));
         std::mem::forget(std::mem::take(&mut *self.retained.borrow_mut()));
