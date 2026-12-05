@@ -130,6 +130,14 @@ tract_core::declare_knob!(
 );
 
 tract_core::declare_knob!(
+    scopable TRACT_DISABLE_WGPU_MEAN_F32,
+    bool,
+    false,
+    "Keep an f32 mean over a trailing run of axes on the serial reduce. By default that mean is \
+     one cooperative workgroup per output. Read when a model is prepared."
+);
+
+tract_core::declare_knob!(
     scopable TRACT_WGPU_ALLOW_F16_ACCUMULATION,
     bool,
     false,
