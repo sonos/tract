@@ -247,6 +247,7 @@ impl TypedFact {
             None => matches!(
                 self.datum_type.unquantized(),
                 DatumType::F16
+                    | DatumType::BF16
                     | DatumType::F32
                     | DatumType::F64
                     | DatumType::I32

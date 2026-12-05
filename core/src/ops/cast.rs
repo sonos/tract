@@ -71,17 +71,21 @@ pub(crate) fn eval_op_bf16_through_f32(
 }
 
 /// Replaces `node` by `f32_op` on f32 copies of its bf16 inputs: the codegen route for ops
-/// with no bf16 kernel. A bf16 output is rounded back once; an output declared in another
-/// type (f32 accumulation of bf16 operands) is left as `f32_op` produces it.
+/// with no bf16 kernel. Inputs flagged in `keep_bf16` are wired as they are, for an `f32_op`
+/// that reads them in bf16 itself. A bf16 output is rounded back once; an output declared in
+/// another type (f32 accumulation of bf16 operands) is left as `f32_op` produces it.
 pub(crate) fn wire_bf16_through_f32(
     model: &TypedModel,
     node: &TypedNode,
     f32_op: impl Into<Box<dyn TypedOp>>,
+    keep_bf16: &[bool],
 ) -> TractResult<TypedModelPatch> {
     let mut patch = TypedModelPatch::new("bf16 through f32");
     let mut inputs = patch.taps(model, &node.inputs)?;
     for (ix, input) in inputs.iter_mut().enumerate() {
-        if patch.outlet_fact(*input)?.datum_type == DatumType::BF16 {
+        if patch.outlet_fact(*input)?.datum_type == DatumType::BF16
+            && !keep_bf16.get(ix).copied().unwrap_or(false)
+        {
             *input = patch.wire_node(
                 format!("{}.input_{ix}_as_f32", node.name),
                 cast(f32::datum_type()),

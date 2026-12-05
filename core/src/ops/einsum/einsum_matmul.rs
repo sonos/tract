@@ -511,10 +511,22 @@ impl TypedOp for EinSumMatMul {
         }
         ensure!(node.inputs.len() == 2);
         let (a, b) = model.node_input_facts(node.id)?.into_iter().collect_tuple().unwrap();
-        if a.datum_type == DatumType::BF16 || b.datum_type == DatumType::BF16 {
+        let bf16_weights = |w: &TypedFact, x: &TypedFact| {
+            w.datum_type == DatumType::BF16
+                && w.konst.is_some()
+                && x.konst.is_none()
+                && bf16_weights_runnable()
+        };
+        let keeps_bf16_weights = self.op.operating_dt == f32::datum_type()
+            && ((bf16_weights(a, b) && b.datum_type == f32::datum_type())
+                || (bf16_weights(b, a) && a.datum_type == f32::datum_type()));
+        if (a.datum_type == DatumType::BF16 || b.datum_type == DatumType::BF16)
+            && !keeps_bf16_weights
+        {
             let mut f32_op = self.clone();
             f32_op.op.operating_dt = f32::datum_type();
-            return crate::ops::cast::wire_bf16_through_f32(model, node, f32_op).map(Some);
+            let keep = [bf16_weights(a, b), bf16_weights(b, a)];
+            return crate::ops::cast::wire_bf16_through_f32(model, node, f32_op, &keep).map(Some);
         }
         // at this stage a and b must NOT be packed yet. if they are exotic, we can assume it's just compression
         let must_transpose = if let Some(of) = a.exotic_fact() {
@@ -522,6 +534,10 @@ impl TypedOp for EinSumMatMul {
             false
         } else if let Some(of) = b.exotic_fact() {
             ensure!(of.is::<BlockQuantFact>());
+            true
+        } else if a.datum_type == DatumType::BF16 {
+            false
+        } else if b.datum_type == DatumType::BF16 {
             true
         } else if self.m == self.n {
             // Either side fits the kernel equally, so keep the constant on A: it
@@ -1052,4 +1068,20 @@ fn optimized_mat_mul(
     let output = patch.wire_node(name, opt, &[pa, pb])?[0];
     patch.shunt_outside(model, node.id.into(), output)?;
     Ok(Some(patch))
+}
+
+/// Whether this host has a kernel taking bf16 weights against f32 activations, so constant
+/// bf16 weights can stay bf16 instead of being folded to f32.
+fn bf16_weights_runnable() -> bool {
+    let query = tract_linalg::mmm::Query {
+        weight: DatumType::BF16.into(),
+        activation: f32::datum_type(),
+        accumulators: tvec!(f32::datum_type()),
+        store: Some(f32::datum_type()),
+        allow_extractor: true,
+        m: None,
+        k: None,
+        n: None,
+    };
+    !tract_linalg::MmmDispatch::native().suitable(&query).is_empty()
 }

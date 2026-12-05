@@ -290,7 +290,8 @@ impl TypedOp for Deconv {
         node: &TypedNode,
     ) -> TractResult<Option<TypedModelPatch>> {
         if model.outlet_fact(node.inputs[0])?.datum_type == DatumType::BF16 {
-            return crate::ops::cast::wire_bf16_through_f32(model, node, self.clone()).map(Some);
+            return crate::ops::cast::wire_bf16_through_f32(model, node, self.clone(), &[])
+                .map(Some);
         }
         let mut patch = TypedModelPatch::default();
         let inputs = patch.taps(model, &node.inputs)?;
