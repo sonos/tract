@@ -519,10 +519,25 @@ pub(crate) fn metal_cast_new(to: DatumType) -> Option<tract_gpu::ops::cast::GpuC
 }
 
 fn check_matmul_in_dts(in_facts: &[TypedFact]) -> bool {
-    MlxGemm.is_supported_dts(in_facts)
-        || MfaGemm.is_supported_dts(in_facts)
-        || GgmlGemm.is_supported_dts(in_facts)
+    let mut in_facts = in_facts.to_vec();
+    if let Some(ix) = mixed_bf16_operand(&in_facts) {
+        in_facts[ix].datum_type = DatumType::F32;
+    }
+    MlxGemm.is_supported_dts(&in_facts)
+        || MfaGemm.is_supported_dts(&in_facts)
+        || GgmlGemm.is_supported_dts(&in_facts)
         || GgmlGemm.is_supported_dts(&[in_facts[1].clone(), in_facts[0].clone()])
+}
+
+/// The bf16 operand of a product whose other operand is not plain bf16 (f32, f16, or
+/// block-quantized weights). No Metal GEMM mixes bf16 with another type, so that operand
+/// goes up to f32.
+fn mixed_bf16_operand(facts: &[TypedFact]) -> Option<usize> {
+    (0..2).find(|&ix| {
+        facts[ix].is_plain()
+            && kernels::is_metal_bf16(facts[ix].datum_type)
+            && (facts[1 - ix].datum_type != DatumType::BF16 || !facts[1 - ix].is_plain())
+    })
 }
 
 fn is_input_broadcast(facts: TVec<&TypedFact>) -> bool {
@@ -581,6 +596,14 @@ fn convert_matmul_to_metal(
                 owned_facts[i].datum_type = acc;
             }
         }
+    }
+    if let Some(ix) = mixed_bf16_operand(&owned_facts) {
+        inputs[ix] = target.wire_node(
+            format!("{}.cast_bf16_{ix}", node.name),
+            metal_cast_new(DatumType::F32).context("No metal cast to F32")?,
+            &[inputs[ix]],
+        )?[0];
+        owned_facts[ix].datum_type = DatumType::F32;
     }
     let mut input_facts: TVec<&TypedFact> = owned_facts.iter().collect();
 
