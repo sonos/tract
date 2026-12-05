@@ -64,8 +64,14 @@ fn tile(m: usize, n: usize) -> Option<(usize, usize)> {
     None
 }
 
+/// A short `k` feeding a wide `n` over many rows, where `matmul_blocked` is faster: with so few
+/// `k` steps, staging the tile through workgroup memory costs more than the matrix units save.
+fn blocked_wins(m: usize, k: usize, n: usize) -> bool {
+    k <= 40 && n >= 120 && m >= 2048
+}
+
 fn plan(m: usize, k: usize, n: usize) -> Option<Plan> {
-    if m == 0 || n == 0 || k < MIN_K {
+    if m == 0 || n == 0 || k < MIN_K || blocked_wins(m, k, n) {
         return None;
     }
     if !m.is_multiple_of(BLOCK) || !k.is_multiple_of(BLOCK) || !n.is_multiple_of(BLOCK) {
@@ -269,7 +275,19 @@ pub(crate) fn try_dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernels::TRACT_WGPU_SUBGROUPS;
+    use crate::kernels::TRACT_DISABLE_WGPU_SUBGROUPS;
+
+    #[test]
+    fn short_k_into_wide_n_over_many_rows_stays_blocked() {
+        for (m, k, n) in [(9216, 24, 144), (2560, 24, 144), (14400, 40, 240), (3840, 32, 192)] {
+            assert!(plan(m, k, n).is_none(), "{m}x{k}x{n}");
+        }
+        for (m, k, n) in
+            [(576, 88, 24), (1344, 32, 192), (9216, 144, 24), (3600, 80, 480), (640, 24, 144)]
+        {
+            assert!(plan(m, k, n).is_some(), "{m}x{k}x{n}");
+        }
+    }
 
     #[test]
     fn tile_divides_the_product_and_keeps_the_device_busy() {
@@ -326,12 +344,12 @@ mod tests {
         assert!(!source.contains("coop_mat") && !source.contains("coopLoad"));
     }
 
-    /// Device values. Needs `TRACT_WGPU_SUBGROUPS=1` set before the first device is created:
-    /// `TRACT_WGPU_SUBGROUPS=1 cargo test -p tract-wgpu --lib coop_gemm -- --test-threads=1`.
+    /// Device values. Needs subgroups enabled (`TRACT_DISABLE_WGPU_SUBGROUPS` off) set before the first device is created:
+    /// `TRACT_DISABLE_WGPU_SUBGROUPS=0 cargo test -p tract-wgpu --lib coop_gemm -- --test-threads=1`.
     #[test]
     fn coop_gemm_matches_the_reference() -> TractResult<()> {
-        if !TRACT_WGPU_SUBGROUPS.get() {
-            eprintln!("cooperative GEMM test skipped: TRACT_WGPU_SUBGROUPS is off");
+        if TRACT_DISABLE_WGPU_SUBGROUPS.get() {
+            eprintln!("cooperative GEMM test skipped: TRACT_DISABLE_WGPU_SUBGROUPS is on");
             return Ok(());
         }
         let caps = *crate::wgpu_context().subgroup_caps();
@@ -385,15 +403,30 @@ mod tests {
         ];
         crate::set_dispatch_capture(true);
         let _ = crate::take_dispatch_labels();
-        crate::kernels::matmul::wgpu_matmul_dispatch(
-            Transposes { a: true, b: true, c: true },
-            &epilogue,
-            &a,
-            &b,
-            &[&bias],
-            &output,
-            false,
-        )?;
+        let dt_s = if is_f16 {
+            crate::kernels::shaders::ShaderDtype::F16
+        } else {
+            crate::kernels::shaders::ShaderDtype::F32
+        };
+        crate::with_wgpu_queue(|q| {
+            ensure!(super::try_dispatch(
+                q,
+                Transposes { a: true, b: true, c: true },
+                &epilogue,
+                &a,
+                &b,
+                &[&bias],
+                &output,
+                dt_s,
+                false,
+                m,
+                k,
+                n,
+                1,
+                &[n, m],
+            )?);
+            Ok(())
+        })?;
         let got = pollster::block_on(crate::to_host_async(&output))?;
         let labels = crate::take_dispatch_labels();
         ensure!(labels.contains(&"matmul_coop"), "the kernel did not run: {labels:?}");

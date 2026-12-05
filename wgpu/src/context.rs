@@ -336,7 +336,7 @@ impl WgpuContext {
             base |= wgpu::Features::TIMESTAMP_QUERY;
         }
 
-        let want = crate::kernels::TRACT_WGPU_SUBGROUPS.get();
+        let want = !crate::kernels::TRACT_DISABLE_WGPU_SUBGROUPS.get();
         #[cfg(target_arch = "wasm32")]
         crate::kernels::subgroup::prepare_wasm_request(want);
 
