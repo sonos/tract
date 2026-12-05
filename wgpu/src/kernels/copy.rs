@@ -72,7 +72,7 @@ pub fn wgpu_copy_nd_dispatch(
         let n: u64 = output_shape.iter().map(|d| *d as u64).product();
         let off_in = element_offset(input, input_offset);
         let off_out = element_offset(output, output_offset);
-        let vec4_ok = std::env::var("TRACT_DISABLE_WGPU_COPY_VEC4").is_err()
+        let vec4_ok = !crate::kernels::TRACT_DISABLE_WGPU_COPY_VEC4.get()
             && matches!(dt, ShaderDtype::F16 | ShaderDtype::F32)
             && !output_shape.is_empty()
             && *input_strides.last().unwrap_or(&0) == 1

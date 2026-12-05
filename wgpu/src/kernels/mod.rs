@@ -79,6 +79,14 @@ tract_core::declare_knob!(
 );
 
 tract_core::declare_knob!(
+    TRACT_DISABLE_WGPU_COPY_VEC4,
+    bool,
+    false,
+    "Keep multi-D copies on the scalar kernel. By default a contiguous last axis that is a \
+     multiple of four is copied four values at a time."
+);
+
+tract_core::declare_knob!(
     scopable TRACT_WGPU_ALLOW_F16_ACCUMULATION,
     bool,
     false,
