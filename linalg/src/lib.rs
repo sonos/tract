@@ -173,6 +173,13 @@ impl LADatum for f16 {
     }
 }
 
+impl LADatum for bf16 {
+    #[cfg(test)]
+    fn strat() -> BoxedStrategy<Self> {
+        f32::strat().prop_map(bf16::from_f32).boxed()
+    }
+}
+
 impl LADatum for f32 {
     #[cfg(test)]
     fn strat() -> BoxedStrategy<Self> {
