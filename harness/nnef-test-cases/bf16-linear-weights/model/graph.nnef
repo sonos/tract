@@ -1,11 +1,12 @@
 version 1.0;
 extension tract_registry tract_core;
 
-graph net(input) -> (output)
+graph net(input) -> (output, mixed)
 {
     input = external<scalar>(shape = [5, 64]);
     w = variable<scalar>(label = "w", shape = [96, 64]);
     wb = tract_core_cast(w, to = "bf16");
     ib = tract_core_cast(input, to = "bf16");
     output = linear(ib, wb, 0.0);
+    mixed = linear(input, wb, 0.0);
 }
