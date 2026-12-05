@@ -22,8 +22,9 @@ pub fn all_pipeline_keys(shader_f16: bool) -> Vec<PipelineKey> {
 
 /// Copies `input` into `output` under the given strides. A copy that is a
 /// batch of 2-D transposes (see [`transpose_launch`]) goes through the tiled
-/// transpose. Aligned contiguous f16 or f32 copies move four values per
-/// invocation; other copies run one invocation per element.
+/// transpose. Aligned contiguous f16 or f32 copies, including last-axis
+/// contiguous multi-D ones, move four values per invocation; other copies run
+/// one invocation per element.
 pub fn wgpu_copy_nd_dispatch(
     input: &DeviceTensor,
     input_offset: usize,
@@ -71,14 +72,15 @@ pub fn wgpu_copy_nd_dispatch(
         let n: u64 = output_shape.iter().map(|d| *d as u64).product();
         let off_in = element_offset(input, input_offset);
         let off_out = element_offset(output, output_offset);
-        if matches!(dt, ShaderDtype::F16 | ShaderDtype::F32)
-            && output_shape.len() == 1
-            && input_strides == [1]
-            && output_strides == [1]
-            && n.is_multiple_of(4)
+        let vec4_ok = std::env::var("TRACT_DISABLE_WGPU_COPY_VEC4").is_err()
+            && matches!(dt, ShaderDtype::F16 | ShaderDtype::F32)
+            && !output_shape.is_empty()
+            && *input_strides.last().unwrap_or(&0) == 1
+            && *output_strides.last().unwrap_or(&0) == 1
+            && output_shape.last().is_some_and(|d| d.is_multiple_of(4))
             && off_in.is_multiple_of(4)
-            && off_out.is_multiple_of(4)
-        {
+            && off_out.is_multiple_of(4);
+        if vec4_ok && output_shape.len() == 1 {
             let pipeline = q.context().chain_pipeline(
                 ("copy_vec4", dt),
                 LayoutKind::Unary,
@@ -93,6 +95,30 @@ pub fn wgpu_copy_nd_dispatch(
             let values = [off_in as u32 / 4, off_out as u32 / 4, n as u32 / 4, 0];
             let dyn_off = q.alloc_uniform(&pack_u32s(&values))?;
             return q.dispatch("copy_vec4", &pipeline, &bg, dyn_off, n / 4);
+        }
+        if vec4_ok && output_shape.len() > 1 {
+            let mut shape = output_shape.to_vec();
+            let last = *shape.last().unwrap();
+            *shape.last_mut().unwrap() = last / 4;
+            let n4 = n / 4;
+            let pipeline = q.context().chain_pipeline(
+                ("copy_vec4_nd", dt),
+                LayoutKind::Unary,
+                EntryPoint::typed("copy_vec4_nd", dt),
+                || copy_vec4_nd_wgsl(dt),
+            )?;
+            let bg = q.context().bind_group(
+                LayoutKind::Unary,
+                &[get_wgpu_buffer(input), get_wgpu_buffer(output)],
+                q.uniform(),
+            )?;
+            let rank = shape.len();
+            let mut vals = vec![off_in as u32, off_out as u32, rank as u32, n4 as u32];
+            vals.extend_from_slice(&pad8_stride(input_strides));
+            vals.extend_from_slice(&pad8_stride(output_strides));
+            vals.extend_from_slice(&pad8_u32(&shape));
+            let dyn_off = q.alloc_uniform(&pack_u32s(&vals))?;
+            return q.dispatch("copy_vec4_nd", &pipeline, &bg, dyn_off, n4);
         }
         let key = PipelineKey {
             module: ModuleKey { kind: ModuleKind::Copy, dtype: dt },
@@ -134,6 +160,61 @@ fn copy_vec4_{suffix}(@builtin(global_invocation_id) gid: vec3<u32>) {{
 }}",
         preamble(dt)
     )
+}
+
+/// Last-axis contiguous multi-D copy: each thread moves four values along the
+/// unit-stride axis. Outer axes keep their element strides; the last shape
+/// extent is already divided by four in the launch params.
+fn copy_vec4_nd_wgsl(dt: ShaderDtype) -> String {
+    let t = dt.wgsl();
+    let suf = dt.suffix();
+    let mut s = preamble(dt);
+    s.push_str(&format!(
+        r#"
+struct Params {{
+    off_in: u32,
+    off_out: u32,
+    rank: u32,
+    len: u32,
+    in_s0: vec4<u32>,
+    in_s1: vec4<u32>,
+    out_s0: vec4<u32>,
+    out_s1: vec4<u32>,
+    out_sh0: vec4<u32>,
+    out_sh1: vec4<u32>,
+}}
+
+@group(0) @binding(0) var<storage, read> inp: array<{t}>;
+@group(0) @binding(1) var<storage, read_write> outp: array<{t}>;
+@group(0) @binding(2) var<uniform> params: Params;
+
+{AT8}
+
+@compute @workgroup_size({WORKGROUP})
+fn copy_vec4_nd_{suf}(@builtin(global_invocation_id) gid: vec3<u32>) {{
+    let i = gid.y * {GRID_LIMIT}u * {WORKGROUP}u + gid.x;
+    if (i >= params.len) {{ return; }}
+    var rest = i;
+    var in_i = params.off_in;
+    var out_i = params.off_out;
+    let r = params.rank;
+    for (var k = 0u; k < r; k++) {{
+        let axis = r - 1u - k;
+        let dim = max(at8(params.out_sh0, params.out_sh1, axis), 1u);
+        let c = rest % dim;
+        rest = rest / dim;
+        let scale = select(1u, 4u, axis == r - 1u);
+        in_i += c * scale * at8(params.in_s0, params.in_s1, axis);
+        out_i += c * scale * at8(params.out_s0, params.out_s1, axis);
+    }}
+    outp[out_i] = inp[in_i];
+    outp[out_i + 1u] = inp[in_i + 1u];
+    outp[out_i + 2u] = inp[in_i + 2u];
+    outp[out_i + 3u] = inp[in_i + 3u];
+}}
+"#
+    ));
+    s
 }
 
 fn wgpu_transpose_dispatch(
@@ -430,6 +511,84 @@ mod tests {
             close(&dst.to_host()?.into_tensor(), &t)
         })
     }
+    /// Padded rows: last axis unit-stride and 4-aligned, outer stride larger
+    /// than the row, so the geometry stays rank 2 and takes copy_vec4_nd.
+    #[test]
+    fn copy_nd_padded_rows_vec4_matches_cpu() -> TractResult<()> {
+        with_wgpu_queue(|q| {
+            let (rows, cols, stride) = (48usize, 256usize, 320usize);
+            let values: Vec<f32> = (0..rows * stride).map(|i| (i % 251) as f32).collect();
+            let src = Tensor::from_shape(&[rows * stride], &values)?.into_device()?;
+            let mut expected = vec![-1f32; rows * stride];
+            let dst = Tensor::from_shape(&[rows * stride], &expected)?.into_device()?;
+            for r in 0..rows {
+                expected[r * stride..r * stride + cols]
+                    .copy_from_slice(&values[r * stride..r * stride + cols]);
+            }
+            wgpu_copy_nd_dispatch(
+                &src,
+                0,
+                &[stride as isize, 1],
+                &dst,
+                0,
+                &[rows, cols],
+                &[stride as isize, 1],
+            )?;
+            q.flush()?;
+            assert_eq!(
+                dst.to_host()?.into_tensor(),
+                Tensor::from_shape(&[rows * stride], &expected)?
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn profile_copy_vec4_nd() -> TractResult<()> {
+        crate::wgpu_context();
+        let (rows, cols, stride) = (128usize, 1024usize, 1280usize);
+        let values: Vec<f32> = (0..rows * stride).map(|i| (i % 251) as f32).collect();
+        let src = Tensor::from_shape(&[rows * stride], &values)?.into_device()?;
+        let dst = DeviceTensor::uninitialized_dt(DatumType::F32, &[rows * stride])?;
+        let iters = 16u32;
+        for _ in 0..2 {
+            wgpu_copy_nd_dispatch(
+                &src,
+                0,
+                &[stride as isize, 1],
+                &dst,
+                0,
+                &[rows, cols],
+                &[stride as isize, 1],
+            )?;
+        }
+        crate::with_wgpu_queue(|q| q.flush())?;
+        let (_r, profile) = crate::with_wgpu_queue(|q| {
+            q.profile(|| {
+                for _ in 0..iters {
+                    wgpu_copy_nd_dispatch(
+                        &src,
+                        0,
+                        &[stride as isize, 1],
+                        &dst,
+                        0,
+                        &[rows, cols],
+                        &[stride as isize, 1],
+                    )?;
+                }
+                Ok(())
+            })
+        })?;
+        let mut lines =
+            vec![format!("timestamps rows={rows} cols={cols} stride={stride} iters={iters}")];
+        for (label, time) in &profile {
+            let us = time.nanos / time.calls.max(1) as f64 / 1_000.0;
+            lines.push(format!("{label}: {us:.1} us/call calls={}", time.calls));
+        }
+        std::fs::write("/tmp/wgpu-copy-vec4-nd.txt", lines.join("\n")).unwrap();
+        Ok(())
+    }
+
     #[test]
     fn copy_nd_offsets_strides_and_singletons() -> TractResult<()> {
         with_wgpu_queue(|q| {
