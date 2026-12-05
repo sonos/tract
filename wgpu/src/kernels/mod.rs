@@ -71,6 +71,14 @@ tract_core::declare_knob!(
 );
 
 tract_core::declare_knob!(
+    TRACT_DISABLE_WGPU_SOFTMAX_STRIDED,
+    bool,
+    false,
+    "Keep a large strided softmax on one thread per row. By default that case is a cooperative \
+     workgroup per row."
+);
+
+tract_core::declare_knob!(
     scopable TRACT_WGPU_ALLOW_F16_ACCUMULATION,
     bool,
     false,
