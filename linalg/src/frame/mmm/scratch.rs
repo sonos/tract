@@ -168,6 +168,19 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
             if let FS::BinScalar(_, op) | FS::BinPerRow(_, op) | FS::BinPerCol(_, op) = spec {
                 ensure!(op.fuses_into_mmm(), "{op:?} has no fused matmul form");
             }
+            if let FS::Store(store) | FS::AddUnicast(store) = spec {
+                // OutputStoreKer only carries item_size: float kernels read 2 bytes as f16.
+                ensure!(
+                    !TI::datum_type().is_float()
+                        || matches!(
+                            store.datum_type,
+                            DatumType::F16 | DatumType::F32 | DatumType::F64
+                        ),
+                    "{} kernel can not fuse a {:?} store",
+                    ker.name(),
+                    store.datum_type
+                );
+            }
             let ker_spec = match spec {
                 FS::BinScalar(t, op) => match op {
                     BinOp::Min => FKS::ScalarMin(*t.try_as_plain_ram()?.to_scalar()?),

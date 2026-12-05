@@ -157,6 +157,7 @@ pub struct OutputStore {
     pub(crate) panel_col_byte_stride: isize,
     pub(crate) item_size: usize,
     pub(crate) item_count: usize,
+    pub(crate) datum_type: DatumType,
 }
 
 unsafe impl Send for OutputStore {}
@@ -200,6 +201,7 @@ impl OutputStoreSpec {
             panel_col_byte_stride: col_byte_stride * nr as isize,
             item_size: dt.size_of(),
             item_count: len,
+            datum_type: dt,
         }
     }
 }
