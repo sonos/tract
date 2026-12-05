@@ -964,7 +964,7 @@ fn a_move_into_a_convolution_matches_cpu() -> TractResult<()> {
 fn softmax_rows_match_cpu() -> TractResult<()> {
     use tract_core::ops::nn::{Softmax, SoftmaxKind};
     for kind in [SoftmaxKind::Softmax, SoftmaxKind::LogSoftmax] {
-        for (rows, k) in [(3, 1), (2, 7), (4, 256), (3, 1000), (1, 70000)] {
+        for (rows, k) in [(3, 1), (2, 7), (2, 64), (3, 130), (4, 256), (3, 1000), (1, 70000)] {
             let mut data = fill(k as u64, rows * k);
             for r in 0..rows {
                 data[r * k + (r * 7) % k] = f32::NEG_INFINITY;
