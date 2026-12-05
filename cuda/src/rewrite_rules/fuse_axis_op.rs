@@ -23,7 +23,19 @@ fn can_fuse_move(model: &TypedModel, axis_node: &TypedNode) -> bool {
             || node.op_is::<tract_gpu::ops::pulse::GpuPulsePad>()
             || node.op_is::<tract_gpu::ops::binary::GpuBinOp>()
             || node.op_is::<crate::ops::CudaIff>()
+            || (node.op_is::<crate::ops::CudaFlashAttention>() && flash_reads_move(axis_node, node))
     })
+}
+
+/// Flash attention reads Q, K and V through their strides as long as the head dim stays
+/// innermost; its mask is read row-contiguous.
+fn flash_reads_move(axis_node: &TypedNode, flash: &TypedNode) -> bool {
+    let feeds_qkv = flash.inputs[..3].iter().any(|i| i.node == axis_node.id);
+    let feeds_mask = flash.inputs[3..].iter().any(|i| i.node == axis_node.id);
+    let keeps_head_dim = axis_node
+        .op_as::<GpuAxisOp>()
+        .is_some_and(|op| matches!(op.inner, AxisOp::Move(from, to) if from.max(to) < 3));
+    feeds_qkv && !feeds_mask && keeps_head_dim
 }
 
 pub fn collect_chain_of_axis_ops<'a>(

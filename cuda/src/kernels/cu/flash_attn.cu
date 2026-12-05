@@ -42,13 +42,22 @@ static __device__ inline void cp_async_cg_16B_pred(uint32_t dst, const void *src
 #endif
 }
 
+// Batch, head and sequence strides of Q, K and V, in elements. The head dim is
+// contiguous; every stride is a multiple of 8 elements (whole 16B segments).
+struct QkvStrides {
+    int64_t q[3];
+    int64_t k[3];
+    int64_t v[3];
+};
+
 // ============================================================================
 // Global->shared loaders
 // ============================================================================
 
 template <int HEIGHT, int DIM, int PADDED_DIM, int TB_SIZE, typename T>
 static __device__ __forceinline__ void
-global_to_shared_swizzle_pad(uint32_t dst, const T *__restrict__ src, int tid, int valid_rows) {
+global_to_shared_swizzle_pad(uint32_t dst, const T *__restrict__ src, int64_t row_stride, int tid,
+                             int valid_rows) {
     static_assert(DIM % 8 == 0, "DIM must be multiple of 8 (16B segments)");
     static_assert(PADDED_DIM % 8 == 0, "PADDED_DIM must be multiple of 8");
     static_assert(PADDED_DIM >= DIM, "PADDED_DIM must be >= DIM");
@@ -70,7 +79,7 @@ global_to_shared_swizzle_pad(uint32_t dst, const T *__restrict__ src, int tid, i
             swizzle<PADDED_DIM * sizeof(T)>(dst + (row * PADDED_DIM + col) * sizeof(T));
         const bool pred = (row < valid_rows) && (seg < segs_src);
         // apparently, "forming" an invalid pointer in c++ UB, even not dereferrencing it.
-        const T *__restrict__ src_addr = pred ? (src + (row * DIM + col)) : src;
+        const T *__restrict__ src_addr = pred ? (src + (row * row_stride + col)) : src;
 
         cp_async_cg_16B_pred(dst_addr, src_addr, pred);
     }
@@ -346,13 +355,13 @@ kv_iter_body(const int kv_tile_base, const int len_q, const int len_kv, const in
 // ============================================================================
 template <typename T, int BLOCK_Q, int BLOCK_KV, int DIM, int PADDED_DIM, int NUM_WARPS,
           MaskMode MASK_MODE, QTileMode Q_TILE_MODE>
-static __device__ void attention_kernel(const T *__restrict__ Q, // [bs, len_q, DIM]
-                                        const T *__restrict__ K, // [bs, len_kv, DIM]
-                                        const T *__restrict__ V, // [bs, len_kv, DIM]
+static __device__ void attention_kernel(const T *__restrict__ Q, // [bs, qh, len_q, DIM]
+                                        const T *__restrict__ K, // [bs, kvh, len_kv, DIM]
+                                        const T *__restrict__ V, // [bs, kvh, len_kv, DIM]
                                         const T *__restrict__ M, // [bs, len_q, len_kv]
-                                        T *__restrict__ O,       // [bs, len_q, DIM]
+                                        T *__restrict__ O,       // [bs, qh, len_q, DIM], packed
                                         int32_t bs, int32_t qh, int32_t head_ratio, int32_t len_q,
-                                        int32_t len_kv, int32_t k_cap, int32_t v_cap,
+                                        int32_t len_kv, const QkvStrides strides,
                                         int32_t mask_b_stride, int32_t mask_h_stride,
                                         int32_t mask_q_stride, float scale) {
     constexpr int TB_SIZE = NUM_WARPS * WARP_SIZE;
@@ -376,16 +385,12 @@ static __device__ void attention_kernel(const T *__restrict__ Q, // [bs, len_q, 
     const int past = len_kv - len_q; // causal base
 
     const int q_heads = qh;
-    const int kv_heads = q_heads / head_ratio;
     const int kv_head_id = hid / head_ratio;
 
-    // Base pointers
-    const T *Qptr = Q + (((size_t)bid * q_heads + hid) * (size_t)len_q + q_block_base) * DIM;
-    // K and V may hold spare capacity past len_kv on the sequence axis -- a KV
-    // cache that grows in place hands out a window of a longer buffer -- so the
-    // head plane is k_cap rows, not len_kv. Everything below bounds on len_kv.
-    const T *Kptr = K + (((size_t)bid * kv_heads + kv_head_id) * (size_t)k_cap) * DIM;
-    const T *Vptr = V + (((size_t)bid * kv_heads + kv_head_id) * (size_t)v_cap) * DIM;
+    const T *Qptr =
+        Q + bid * strides.q[0] + hid * strides.q[1] + (int64_t)q_block_base * strides.q[2];
+    const T *Kptr = K + bid * strides.k[0] + kv_head_id * strides.k[1];
+    const T *Vptr = V + bid * strides.v[0] + kv_head_id * strides.v[1];
     T *Optr = O + (((size_t)bid * q_heads + hid) * (size_t)len_q + q_block_base) * DIM;
 
     const T *__restrict__ MaskBase = nullptr;
@@ -443,7 +448,7 @@ static __device__ void attention_kernel(const T *__restrict__ Q, // [bs, len_q, 
     // ------------------ Load Q (tail-safe for last block only)
     // -----------------
     global_to_shared_swizzle_pad<BLOCK_Q, DIM, PADDED_DIM, TB_SIZE>(
-        Q_smem, Qptr, tid, (Q_TILE_MODE == fullq ? BLOCK_Q : q_valid));
+        Q_smem, Qptr, strides.q[2], tid, (Q_TILE_MODE == fullq ? BLOCK_Q : q_valid));
     asm volatile("cp.async.commit_group;");
     asm volatile("cp.async.wait_all;");
     __syncthreads();
@@ -466,9 +471,9 @@ static __device__ void attention_kernel(const T *__restrict__ Q, // [bs, len_q, 
     const T *Vcur = Vptr;
 
     if (kv_full_iters > 0) {
-        global_to_shared_swizzle_pad<BLOCK_KV, DIM, PADDED_DIM, TB_SIZE>(K_smem + 0, Kcur, tid,
+        global_to_shared_swizzle_pad<BLOCK_KV, DIM, PADDED_DIM, TB_SIZE>(K_smem + 0, Kcur, strides.k[2], tid,
                                                                          BLOCK_KV);
-        Kcur += (size_t)BLOCK_KV * DIM;
+        Kcur += BLOCK_KV * strides.k[2];
         asm volatile("cp.async.commit_group;");
     }
 
@@ -479,9 +484,9 @@ static __device__ void attention_kernel(const T *__restrict__ Q, // [bs, len_q, 
 
         // Prefetch V (unguarded)
         __syncthreads();
-        global_to_shared_swizzle_pad<BLOCK_KV, DIM, PADDED_DIM, TB_SIZE>(V_smem, Vcur, tid,
+        global_to_shared_swizzle_pad<BLOCK_KV, DIM, PADDED_DIM, TB_SIZE>(V_smem, Vcur, strides.v[2], tid,
                                                                          BLOCK_KV);
-        Vcur += (size_t)BLOCK_KV * DIM;
+        Vcur += BLOCK_KV * strides.v[2];
         asm volatile("cp.async.commit_group;");
 
         // Wait K, load K into regs
@@ -507,9 +512,9 @@ static __device__ void attention_kernel(const T *__restrict__ Q, // [bs, len_q, 
             if (kv_id + 1 < kv_full_iters) {
                 const uint32_t Kdst =
                     K_smem + ((kv_id + 1) % 2) * (BLOCK_KV * PADDED_DIM * sizeof(T));
-                global_to_shared_swizzle_pad<BLOCK_KV, DIM, PADDED_DIM, TB_SIZE>(Kdst, Kcur, tid,
+                global_to_shared_swizzle_pad<BLOCK_KV, DIM, PADDED_DIM, TB_SIZE>(Kdst, Kcur, strides.k[2], tid,
                                                                                  BLOCK_KV);
-                Kcur += (size_t)BLOCK_KV * DIM;
+                Kcur += BLOCK_KV * strides.k[2];
                 asm volatile("cp.async.commit_group;");
             }
 
@@ -549,14 +554,14 @@ static __device__ void attention_kernel(const T *__restrict__ Q, // [bs, len_q, 
 
         // Prefetch tail K (predicated)
         const uint32_t Kdst = K_smem + (kv_full_iters % 2) * (BLOCK_KV * PADDED_DIM * sizeof(T));
-        global_to_shared_swizzle_pad<BLOCK_KV, DIM, PADDED_DIM, TB_SIZE>(Kdst, Kcur, tid, kv_rem);
-        Kcur += (size_t)BLOCK_KV * DIM;
+        global_to_shared_swizzle_pad<BLOCK_KV, DIM, PADDED_DIM, TB_SIZE>(Kdst, Kcur, strides.k[2], tid, kv_rem);
+        Kcur += BLOCK_KV * strides.k[2];
         asm volatile("cp.async.commit_group;");
 
         __syncthreads();
         // Prefetch tail V (predicated)
-        global_to_shared_swizzle_pad<BLOCK_KV, DIM, PADDED_DIM, TB_SIZE>(V_smem, Vcur, tid, kv_rem);
-        Vcur += (size_t)BLOCK_KV * DIM;
+        global_to_shared_swizzle_pad<BLOCK_KV, DIM, PADDED_DIM, TB_SIZE>(V_smem, Vcur, strides.v[2], tid, kv_rem);
+        Vcur += BLOCK_KV * strides.v[2];
         asm volatile("cp.async.commit_group;");
 
         // Wait K, load K regs
@@ -640,10 +645,12 @@ static __device__ void attention_kernel(const T *__restrict__ Q, // [bs, len_q, 
         void name(const T *__restrict__ Q, const T *__restrict__ K, const T *__restrict__ V,       \
                   const T *__restrict__ M, T *__restrict__ O,                                      \
                   int32_t bs, int32_t qh, int32_t head_ratio, int32_t len_q, int32_t len_kv,       \
-                  int32_t k_cap, int32_t v_cap, int32_t mask_b_stride, int32_t mask_h_stride,      \
-                  int32_t mask_q_stride, float scale) {                                            \
+                  int64_t q_b, int64_t q_h, int64_t q_s, int64_t k_b, int64_t k_h, int64_t k_s,    \
+                  int64_t v_b, int64_t v_h, int64_t v_s, int32_t mask_b_stride,                    \
+                  int32_t mask_h_stride, int32_t mask_q_stride, float scale) {                     \
+        const QkvStrides strides = {{q_b, q_h, q_s}, {k_b, k_h, k_s}, {v_b, v_h, v_s}};             \
         attention_kernel<T, BLOCK_Q, BLOCK_KV, D, PADDED_D, 4, mask_mode, q_tile_mode>(            \
-            Q, K, V, M, O, bs, qh, head_ratio, len_q, len_kv, k_cap, v_cap, mask_b_stride,         \
+            Q, K, V, M, O, bs, qh, head_ratio, len_q, len_kv, strides, mask_b_stride,              \
             mask_h_stride, mask_q_stride, scale);                                                  \
     }                                                                                              \
     }
