@@ -1,0 +1,11 @@
+version 1.0;
+
+extension tract_registry tract_core;
+
+# bf16 tanh GELU as exporters emit it: f32 literals, rounded to bf16 constants on load.
+graph network(input) -> (factored, fast)
+{
+    input = tract_core_external(shape = [2, 64], datum_type = 'bf16');
+    factored = 0.5 * input * (1.0 + tanh(input * 0.7978845608 * (1.0 + 0.044715 * input * input)));
+    fast = 0.5 * input * (1.0 + tanh(0.7978845608 * (input + 0.044715 * pow(input, 2.0))));
+}
