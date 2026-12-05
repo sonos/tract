@@ -1,0 +1,9 @@
+version 1.0;
+
+extension tract_registry tract_core;
+
+graph network(a, b) -> (c) {
+    a = tract_core_external(shape = [2, 1, 129, 3], datum_type = 'bf16');
+    b = tract_core_external(shape = [1, 1, 8, 3], datum_type = 'bf16');
+    c = matmul(a, b, transposeB = true);
+}

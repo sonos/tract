@@ -605,9 +605,23 @@ fn convert_matmul_to_metal(
         )?[0];
         owned_facts[ix].datum_type = DatumType::F32;
     }
+
+    let resolved_gemm_impl = resolve_gemm_impl(gemm_impl, owned_facts.iter().collect())?;
+    // The ggml kernels, which take broadcast batches, have no bf16 variant.
+    if matches!(resolved_gemm_impl, MetalGemmImplKind::Ggml) {
+        for ix in 0..2 {
+            if owned_facts[ix].is_plain() && owned_facts[ix].datum_type == DatumType::BF16 {
+                inputs[ix] = target.wire_node(
+                    format!("{}.cast_bf16_{ix}", node.name),
+                    metal_cast_new(DatumType::F32).context("No metal cast to F32")?,
+                    &[inputs[ix]],
+                )?[0];
+                owned_facts[ix].datum_type = DatumType::F32;
+            }
+        }
+    }
     let mut input_facts: TVec<&TypedFact> = owned_facts.iter().collect();
 
-    let resolved_gemm_impl = resolve_gemm_impl(gemm_impl, input_facts.clone())?;
     if matches!(
         resolved_gemm_impl,
         MetalGemmImplKind::Mlx | MetalGemmImplKind::Mfa | MetalGemmImplKind::Mpp
