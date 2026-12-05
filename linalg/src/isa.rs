@@ -84,6 +84,8 @@ pub enum Isa {
     X86_64Avx512f,
     X86_64Avx512Vnni,
     X86_64Avx512Fp16,
+    /// AVX512_BF16: VDPBF16PS, a bf16 pair dot product into f32 lanes, and the bf16 conversions.
+    X86_64Avx512Bf16,
     X86_64AvxVnni,
     X86_64AmxInt8,
     X86_64AmxBf16,
@@ -100,7 +102,7 @@ pub enum Isa {
 }
 
 impl Isa {
-    pub const ALL: [Isa; 27] = [
+    pub const ALL: [Isa; 28] = [
         Isa::Arm,
         Isa::Aarch64,
         Isa::X86_64,
@@ -120,6 +122,7 @@ impl Isa {
         Isa::X86_64Avx512f,
         Isa::X86_64Avx512Vnni,
         Isa::X86_64Avx512Fp16,
+        Isa::X86_64Avx512Bf16,
         Isa::X86_64AvxVnni,
         Isa::X86_64AmxInt8,
         Isa::X86_64AmxBf16,
@@ -152,6 +155,7 @@ impl Isa {
             Isa::X86_64Avx512f => "avx512f",
             Isa::X86_64Avx512Vnni => "avx512vnni",
             Isa::X86_64Avx512Fp16 => "avx512fp16",
+            Isa::X86_64Avx512Bf16 => "avx512bf16",
             Isa::X86_64AvxVnni => "avxvnni",
             Isa::X86_64AmxInt8 => "amx-int8",
             Isa::X86_64AmxBf16 => "amx-bf16",
@@ -192,6 +196,8 @@ impl Isa {
             // A native-f16 kernel beats the f32 round-trip a plain AVX-512 core is left with,
             // so this sits a step above the set it extends.
             Isa::X86_64Avx512Fp16 => 4,
+            // Same for a native-bf16 kernel against the bf16 panel widening to f32.
+            Isa::X86_64Avx512Bf16 => 4,
             Isa::X86_64AmxInt8 | Isa::X86_64AmxBf16 => 5,
             // riscv: the vector unit, then the width the wide tiles need on top of it, then
             // native f16, which the parts wide enough to want it are the ones that ship.
@@ -238,6 +244,7 @@ impl Isa {
             | Isa::X86_64Avx512f
             | Isa::X86_64Avx512Vnni
             | Isa::X86_64Avx512Fp16
+            | Isa::X86_64Avx512Bf16
             | Isa::X86_64AvxVnni
             | Isa::X86_64AmxInt8
             | Isa::X86_64AmxBf16 => Arch::X86_64,
