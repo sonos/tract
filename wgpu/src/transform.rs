@@ -123,6 +123,10 @@ impl ModelTransform for WgpuTransform {
             )
             .with_rule_for("float_gather_nd_indices", float_gather_nd_indices)
             .with_rule_for("conv_to_winograd_f43", crate::rewrite_rules::conv_to_winograd_f43)
+            .with_rule_for(
+                "fold_zero_pad_into_stride2_conv",
+                crate::rewrite_rules::fold_zero_pad_into_stride2_conv,
+            )
             .rewrite(&(), model)?;
         *model = self.translate_model(model)?;
         Rewriter::default()
