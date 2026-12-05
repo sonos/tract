@@ -16,6 +16,7 @@ impl From<DatumType> for WeightType {
     fn from(value: DatumType) -> Self {
         match value {
             DatumType::F16 => WeightType::Plain(DatumType::F16),
+            DatumType::BF16 => WeightType::Plain(DatumType::BF16),
             DatumType::F32 => WeightType::Plain(DatumType::F32),
             DatumType::F64 => WeightType::Plain(DatumType::F64),
             DatumType::I32 => WeightType::Plain(DatumType::I32),

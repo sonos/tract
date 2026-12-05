@@ -638,7 +638,8 @@ inventory::submit! {
 #[cfg(all(test, target_arch = "x86_64"))]
 mod tests {
     use super::*;
-    use crate::frame::mmm::{AsInputValue, FusedSpec};
+    use crate::frame::mmm::{AsInputValue, EagerPackedInput, FusedSpec, PanelExtractInput};
+    use crate::x86_64::panel_extract::packed_32_bf16_to_f32;
     use tract_data::internal::*;
 
     /// f16 weights holding signed zeros, subnormals, the largest finite f16 and negatives, with
@@ -678,6 +679,64 @@ mod tests {
         assert!(mmm.nr() == 1 && mmm.mr() <= 32 && pe.is_none(), "m=32 got {}", mmm.name());
         let (mmm, _, _) = dispatch.pick(&f16_weights(768, 256)).unwrap();
         assert_eq!(mmm.name(), avx512_mmm_f32_128x1.name.as_str());
+    }
+
+    /// bf16 weights against f32 activations reach an f32 kernel through the bf16 panel
+    /// extractor, and the product matches the f32 one on bf16-exact weights.
+    #[test]
+    fn bf16_weights_run_through_extractor() -> TractResult<()> {
+        if !is_x86_feature_detected!("avx2") {
+            return Ok(());
+        }
+        let dispatch = crate::MmmDispatch::native();
+        let (m, k) = (70usize, 48usize);
+        for n in [1usize, 8] {
+            let query = Query {
+                weight: DatumType::BF16.into(),
+                activation: DatumType::F32,
+                accumulators: tvec!(DatumType::F32),
+                store: Some(DatumType::F32),
+                allow_extractor: true,
+                m: Some(m),
+                k: Some(k),
+                n: Some(n),
+            };
+            let (mmm, packing, pe) = dispatch.pick(&query).context("no kernel for bf16 weights")?;
+            let pe = pe.context("bf16 weights picked without an extractor")?;
+            assert_eq!(pe.name, packed_32_bf16_to_f32.name);
+            let a: Vec<f32> = (0..m * k).map(|i| ((i * 7 % 23) as f32 - 11.0) / 8.0).collect();
+            let b: Vec<f32> = (0..k * n).map(|i| ((i * 5 % 13) as f32 - 6.0) / 4.0).collect();
+            let a = tract_ndarray::Array2::from_shape_vec((m, k), a)?.into_tensor();
+            let b = tract_ndarray::Array2::from_shape_vec((k, n), b)?.into_tensor();
+            let packed_a = pe.from.prepare_one(&*a.cast_to_dt(DatumType::BF16)?, 1, 0)?;
+            let data = packed_a.downcast_ref::<EagerPackedInput>().unwrap().clone();
+            let a_input = PanelExtractInput { format: pe.clone(), data };
+            let pb = mmm.packings()[packing].1.prepare_one(&b, 0, 1)?;
+            let mut c = Tensor::zero::<f32>(&[m, n])?;
+            unsafe {
+                let store = mmm.c_view(Some(0), Some(1)).wrap(&mut c.view_mut());
+                mmm.run(
+                    m,
+                    n,
+                    &[
+                        FusedSpec::AddMatMul {
+                            a: AsInputValue::Borrowed(&a_input),
+                            b: AsInputValue::Borrowed(&*pb),
+                            packing,
+                        },
+                        FusedSpec::Store(store),
+                    ],
+                )?;
+            }
+            let expected = a
+                .to_plain_array_view::<f32>()?
+                .into_dimensionality::<tract_ndarray::Ix2>()?
+                .dot(&b.to_plain_array_view::<f32>()?.into_dimensionality::<tract_ndarray::Ix2>()?)
+                .into_tensor();
+            c.close_enough(&expected, Approximation::Close)
+                .with_context(|| format!("n={n} {}", mmm.name()))?;
+        }
+        Ok(())
     }
 
     #[test]

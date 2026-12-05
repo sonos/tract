@@ -321,3 +321,49 @@ unsafe fn kernel_packed_32_f16_to_f32(input: *const u8, output: *mut u8, k: usiz
 }
 
 bail_stub!(x86_64; unsafe fn kernel_packed_32_f16_to_f32(*const u8, *mut u8, usize));
+
+panel_extractor!(x86_64; kernel_packed_32_bf16_to_f32 as packed_32_bf16_to_f32(
+    Box::new(PackedFormat::new(DatumType::BF16, 32, 32)),
+    f32::packing(32).align(256)
+) isa(X86_64Avx2));
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn kernel_packed_32_bf16_to_f32(input: *const u8, output: *mut u8, k: usize) {
+    unsafe {
+        if k == 0 {
+            return;
+        }
+        debug_assert!(output as usize % 32 == 0);
+        std::arch::asm!("
+    2:
+        vpmovzxwd       ymm4, [{i}]
+        vpmovzxwd       ymm5, [{i} + 16]
+        vpmovzxwd       ymm6, [{i} + 32]
+        vpmovzxwd       ymm7, [{i} + 48]
+
+        vpslld          ymm4, ymm4, 16
+        vpslld          ymm5, ymm5, 16
+        vpslld          ymm6, ymm6, 16
+        vpslld          ymm7, ymm7, 16
+
+        vmovaps         [{o}], ymm4
+        vmovaps         [{o}+32], ymm5
+        vmovaps         [{o}+64], ymm6
+        vmovaps         [{o}+96], ymm7
+
+        add             {i}, 64
+        add             {o}, 128
+
+        sub {k}, 1
+        jnz 2b;
+            ",
+        k = inout(reg) k => _,
+        i = inout(reg) input => _,
+        o = inout(reg) output => _,
+        out("ymm4") _, out("ymm5") _, out("ymm6") _, out("ymm7") _,
+        );
+    }
+}
+
+bail_stub!(x86_64; unsafe fn kernel_packed_32_bf16_to_f32(*const u8, *mut u8, usize));
