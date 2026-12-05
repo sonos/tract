@@ -83,7 +83,10 @@ impl ProtoFusedSpec {
         match self {
             AddMatMul { geo, packings: packing, .. } => {
                 let (a, b) = &mmm.packings()[packing[mode].0];
-                format!("matmul(k={}, {a:?}•{b:?})", geo.k)
+                match &packing[mode].1 {
+                    Some(pe) => format!("matmul(k={}, {}({a:?})•{b:?})", geo.k, pe.name),
+                    None => format!("matmul(k={}, {a:?}•{b:?})", geo.k),
+                }
             }
             BinScalar(_, op) => format!("scalar{op:?}"),
             LeakyRelu(alpha) => format!("leaky_relu({alpha:?})"),
