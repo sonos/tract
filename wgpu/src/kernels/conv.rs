@@ -357,8 +357,8 @@ fn conv_vec4_1x1(
         || stride_w == 0
         || (oh - 1) * stride_h >= ih
         || (ow - 1) * stride_w >= iw
-        || off_in % 4 != 0
-        || off_w % 4 != 0
+        || !off_in.is_multiple_of(4)
+        || !off_w.is_multiple_of(4)
     {
         return false;
     }
@@ -631,8 +631,8 @@ pub fn wgpu_conv_dispatch(
             && conv_vec4_1x1(
                 kh,
                 kw,
-                padding[0].pad_before as usize,
-                padding[1].pad_before as usize,
+                padding[0].pad_before,
+                padding[1].pad_before,
                 n,
                 ih,
                 iw,
