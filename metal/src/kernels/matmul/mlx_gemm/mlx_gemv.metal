@@ -130,6 +130,16 @@ using namespace metal;
 
 #define MLX_MTL_CONST static constant constexpr const
 
+// Accumulator type of the gemv kernels: the operand type, except bf16, which accumulates in f32.
+template <typename T> struct GemvAcc {
+  typedef T type;
+};
+#if __METAL_VERSION__ >= 310
+template <> struct GemvAcc<bfloat> {
+  typedef float type;
+};
+#endif
+
 template <
     typename T,
     const int BM, /* Threadgroup rows (in simdgroups) */
@@ -138,7 +148,8 @@ template <
     const int SN, /* Simdgroup cols (in threads) */
     const int TM, /* Thread rows (in elements) */
     const int TN, /* Thread cols (in elements) */
-    const bool kDoAxpby> /* Do out = alpha * out + beta * bias */
+    const bool kDoAxpby, /* Do out = alpha * out + beta * bias */
+    typename AccT = typename GemvAcc<T>::type>
 struct GEMVKernel {
   MLX_MTL_CONST int threadsM = BM * SM;
   MLX_MTL_CONST int threadsN = BN * SN;
@@ -176,27 +187,27 @@ struct GEMVKernel {
   MLX_MTL_CONST bool needs_tgp_reduction = BN > 1;
 
   static METAL_FUNC void
-  load_unsafe(const device T* src, thread T dst[TN], const int src_offset = 0) {
+  load_unsafe(const device T* src, thread AccT dst[TN], const int src_offset = 0) {
     MLX_MTL_PRAGMA_UNROLL
     for (int tn = 0; tn < TN; tn++) {
-      dst[tn] = src[src_offset + tn];
+      dst[tn] = static_cast<AccT>(src[src_offset + tn]);
     }
   }
 
   static METAL_FUNC void load_safe(
       const device T* src,
-      thread T dst[TN],
+      thread AccT dst[TN],
       const int src_offset = 0,
       const int src_size = TN) {
     if (src_offset + TN <= src_size) {
       MLX_MTL_PRAGMA_UNROLL
       for (int tn = 0; tn < TN; tn++) {
-        dst[tn] = src[src_offset + tn];
+        dst[tn] = static_cast<AccT>(src[src_offset + tn]);
       }
     } else { // Edgecase
       MLX_MTL_PRAGMA_UNROLL
       for (int tn = 0; tn < TN; tn++) {
-        dst[tn] = src_offset + tn < src_size ? src[src_offset + tn] : 0;
+        dst[tn] = src_offset + tn < src_size ? static_cast<AccT>(src[src_offset + tn]) : AccT(0);
       }
     }
   }
@@ -212,7 +223,7 @@ struct GEMVKernel {
       const constant float& alpha [[buffer(7)]],
       const constant float& beta [[buffer(8)]],
       const constant int& bias_stride [[buffer(14)]],
-      threadgroup T* tgp_memory [[threadgroup(0)]],
+      threadgroup AccT* tgp_memory [[threadgroup(0)]],
       uint3 tid [[threadgroup_position_in_grid]],
       uint3 lid [[thread_position_in_threadgroup]],
       uint simd_gid [[simdgroup_index_in_threadgroup]],
@@ -221,9 +232,9 @@ struct GEMVKernel {
     (void)lid;
 
     // Thread local accumulation results
-    thread T result[TM] = {0};
-    thread T inter[TN];
-    thread T v_coeff[TN];
+    thread AccT result[TM] = {0};
+    thread AccT inter[TN];
+    thread AccT v_coeff[TN];
 
     const int thrM = SN != 32 ? simd_lid / SN : 0;
     const int thrN = SN != 32 ? simd_lid % SN : int(simd_lid);
@@ -306,7 +317,7 @@ struct GEMVKernel {
 
     // Threadgroup accumulation results
     if (needs_tgp_reduction) {
-      threadgroup T* tgp_results = tgp_memory + sgN * (blockM + TM) + bm;
+      threadgroup AccT* tgp_results = tgp_memory + sgN * (blockM + TM) + bm;
       if (thrN == 0) {
         MLX_MTL_PRAGMA_UNROLL
         for (int tm = 0; tm < TM; tm++) {
@@ -332,10 +343,10 @@ struct GEMVKernel {
       MLX_MTL_PRAGMA_UNROLL
       for (int tm = 0; tm < TM; tm++) {
         if (kDoAxpby) {
-          out_vec[out_row + tm] = static_cast<T>(alpha) * result[tm] +
-              static_cast<T>(beta) * bias[(out_row + tm) * bias_stride];
+          out_vec[out_row + tm] = static_cast<T>(static_cast<AccT>(alpha) * result[tm] +
+              static_cast<AccT>(beta) * static_cast<AccT>(bias[(out_row + tm) * bias_stride]));
         } else {
-          out_vec[out_row + tm] = result[tm];
+          out_vec[out_row + tm] = static_cast<T>(result[tm]);
         }
       }
     }
@@ -354,7 +365,8 @@ template <
     const int SN, /* Simdgroup cols (in threads) */
     const int TM, /* Thread rows (in elements) */
     const int TN, /* Thread cols (in elements) */
-    const bool kDoAxpby> /* Do out = alpha * out + beta * bias */
+    const bool kDoAxpby, /* Do out = alpha * out + beta * bias */
+    typename AccT = typename GemvAcc<T>::type>
 struct GEMVTKernel {
   MLX_MTL_CONST int threadsM = BM * SM;
   MLX_MTL_CONST int threadsN = BN * SN;
@@ -397,7 +409,7 @@ struct GEMVTKernel {
       const constant float& alpha [[buffer(7)]],
       const constant float& beta [[buffer(8)]],
       const constant int& bias_stride [[buffer(14)]],
-      threadgroup T* tgp_memory [[threadgroup(0)]],
+      threadgroup AccT* tgp_memory [[threadgroup(0)]],
       uint3 tid [[threadgroup_position_in_grid]],
       uint3 lid [[thread_position_in_threadgroup]],
       uint simd_gid [[simdgroup_index_in_threadgroup]],
@@ -406,9 +418,9 @@ struct GEMVTKernel {
     (void)lid;
 
     // Thread local accumulation results
-    T result[TN] = {0};
-    T inter[TN];
-    T v_coeff[TM];
+    AccT result[TN] = {0};
+    AccT inter[TN];
+    AccT v_coeff[TM];
 
     const int thrM = SN != 32 ? simd_lid / SN : 0;
     const int thrN = SN != 32 ? simd_lid % SN : int(simd_lid);
@@ -445,13 +457,13 @@ struct GEMVTKernel {
 
         MLX_MTL_PRAGMA_UNROLL
         for (int tm = 0; tm < TM; tm++) {
-          v_coeff[tm] = in_vec[bm + tm];
+          v_coeff[tm] = static_cast<AccT>(in_vec[bm + tm]);
         }
 
         MLX_MTL_PRAGMA_UNROLL
         for (int tm = 0; tm < TM; tm++) {
           for (int tn = 0; tn < TN; tn++) {
-            inter[tn] = mat[(bm + tm) * marix_ld + out_col + tn];
+            inter[tn] = static_cast<AccT>(mat[(bm + tm) * marix_ld + out_col + tn]);
           }
           for (int tn = 0; tn < TN; tn++) {
             result[tn] += v_coeff[tm] * inter[tn];
@@ -463,11 +475,11 @@ struct GEMVTKernel {
 
       if (leftover > 0) {
         for (int tm = 0; tm < TM && bm + tm < in_vec_size; tm++) {
-          v_coeff[tm] = in_vec[bm + tm];
+          v_coeff[tm] = static_cast<AccT>(in_vec[bm + tm]);
 
           MLX_MTL_PRAGMA_UNROLL
           for (int tn = 0; tn < TN; tn++) {
-            inter[tn] = mat[(bm + tm) * marix_ld + out_col + tn];
+            inter[tn] = static_cast<AccT>(mat[(bm + tm) * marix_ld + out_col + tn]);
           }
 
           MLX_MTL_PRAGMA_UNROLL
@@ -489,7 +501,7 @@ struct GEMVTKernel {
 
     // Threadgroup accumulation results
     if (needs_tgp_reduction) {
-      threadgroup T* tgp_results = tgp_memory + sgM * (blockN + TN) + bn;
+      threadgroup AccT* tgp_results = tgp_memory + sgM * (blockN + TN) + bn;
       if (thrM == 0) {
         MLX_MTL_PRAGMA_UNROLL
         for (int tn = 0; tn < TN; tn++) {
@@ -515,10 +527,10 @@ struct GEMVTKernel {
       MLX_MTL_PRAGMA_UNROLL
       for (int j = 0; j < TN; j++) {
         if (kDoAxpby) {
-          out_vec[out_col + j] = static_cast<T>(alpha) * result[j] +
-              static_cast<T>(beta) * bias[(out_col + j) * bias_stride];
+          out_vec[out_col + j] = static_cast<T>(static_cast<AccT>(alpha) * result[j] +
+              static_cast<AccT>(beta) * static_cast<AccT>(bias[(out_col + j) * bias_stride]));
         } else {
-          out_vec[out_col + j] = result[j];
+          out_vec[out_col + j] = static_cast<T>(result[j]);
         }
       }
     }
@@ -538,7 +550,8 @@ template <
     const int TM, /* Thread rows (in elements) */
     const int TN, /* Thread cols (in elements) */
     const bool kDoNCBatch, /* Batch ndim > 1 */
-    const bool kDoAxpby> /* Do out = alpha * out + beta * bias */
+    const bool kDoAxpby, /* Do out = alpha * out + beta * bias */
+    typename AccT = typename GemvAcc<T>::type>
 [[kernel, max_total_threads_per_threadgroup(BM* BN * 32)]] void gemv(
     const device T* mat [[buffer(0)]],
     const device T* in_vec [[buffer(1)]],
@@ -559,8 +572,8 @@ template <
     uint3 lid [[thread_position_in_threadgroup]],
     uint simd_gid [[simdgroup_index_in_threadgroup]],
     uint simd_lid [[thread_index_in_simdgroup]]) {
-  using gemv_kernel = GEMVKernel<T, BM, BN, SM, SN, TM, TN, kDoAxpby>;
-  threadgroup T tgp_memory
+  using gemv_kernel = GEMVKernel<T, BM, BN, SM, SN, TM, TN, kDoAxpby, AccT>;
+  threadgroup AccT tgp_memory
       [gemv_kernel::tgp_mem_size == 0 ? 1 : gemv_kernel::tgp_mem_size];
 
   // Update batch offsets
@@ -642,6 +655,9 @@ template <
 
 instantiate_gemv_blocks(f32, float);
 instantiate_gemv_blocks(f16, half);
+#if __METAL_VERSION__ >= 310
+instantiate_gemv_blocks(bf16, bfloat);
+#endif
 
 template <
     typename T,
@@ -784,7 +800,8 @@ template <
     const int TM, /* Thread rows (in elements) */
     const int TN, /* Thread cols (in elements) */
     const bool kDoNCBatch, /* Batch ndim > 1 */
-    const bool kDoAxpby> /* Do out = alpha * out + beta * bias */
+    const bool kDoAxpby, /* Do out = alpha * out + beta * bias */
+    typename AccT = typename GemvAcc<T>::type>
 [[kernel, max_total_threads_per_threadgroup(BM* BN * 32)]] void gemv_t(
     const device T* mat [[buffer(0)]],
     const device T* in_vec [[buffer(1)]],
@@ -805,8 +822,8 @@ template <
     uint3 lid [[thread_position_in_threadgroup]],
     uint simd_gid [[simdgroup_index_in_threadgroup]],
     uint simd_lid [[thread_index_in_simdgroup]]) {
-  using gemv_kernel = GEMVTKernel<T, BM, BN, SM, SN, TM, TN, kDoAxpby>;
-  threadgroup T tgp_memory
+  using gemv_kernel = GEMVTKernel<T, BM, BN, SM, SN, TM, TN, kDoAxpby, AccT>;
+  threadgroup AccT tgp_memory
       [gemv_kernel::tgp_mem_size == 0 ? 1 : gemv_kernel::tgp_mem_size];
 
   // Update batch offsets
@@ -891,6 +908,9 @@ template <
 // clang-format off
 instantiate_gemv_t_blocks(f32, float);
 instantiate_gemv_t_blocks(f16, half);
+#if __METAL_VERSION__ >= 310
+instantiate_gemv_t_blocks(bf16, bfloat);
+#endif
 
 template <
     typename T,
@@ -1271,3 +1291,7 @@ instantiate_gemv_wide(f16, half, 16);
 instantiate_gemv_wide(f16, half, 32);
 instantiate_gemv_wide(f32, float, 16);
 instantiate_gemv_wide(f32, float, 32);
+#if __METAL_VERSION__ >= 310
+instantiate_gemv_wide(bf16, bfloat, 16);
+instantiate_gemv_wide(bf16, bfloat, 32);
+#endif

@@ -1,3 +1,4 @@
+use crate::kernels::is_metal_bf16;
 use crate::kernels::matmul::{GemmDispatchParams, GemmKernel};
 use crate::{ConstantValues, LibraryName, MetalStream, Value};
 use anyhow::ensure;
@@ -40,6 +41,13 @@ impl GemmKernel for MlxGemm {
         "mlx"
     }
 
+    fn is_supported_dts(&self, facts: &[TypedFact]) -> bool {
+        facts.iter().all(|f| f.is_plain())
+            && (matches!(facts[0].datum_type, DatumType::F32 | DatumType::F16)
+                || is_metal_bf16(facts[0].datum_type))
+            && facts[0].datum_type == facts[1].datum_type
+    }
+
     fn dispatch_eval(
         &self,
         stream: &MetalStream,
@@ -65,7 +73,7 @@ impl GemmKernel for MlxGemm {
         } = params;
 
         ensure!(
-            matches!(dts[0], DatumType::F32 | DatumType::F16),
+            matches!(dts[0], DatumType::F32 | DatumType::F16 | DatumType::BF16),
             "Unsupported datum type for MlxGemm {:?}",
             dts[0]
         );
@@ -77,7 +85,10 @@ impl GemmKernel for MlxGemm {
             dts[2]
         );
 
-        let wide = (dts[0] == DatumType::F16 && !transpose_a && transpose_b && a_batch == 1)
+        let wide = (matches!(dts[0], DatumType::F16 | DatumType::BF16)
+            && !transpose_a
+            && transpose_b
+            && a_batch == 1)
             .then(|| gemv_wide_config(m, n, k, device_arch_gen::get()))
             .flatten();
         if let Some(config) = wide {
@@ -500,6 +511,27 @@ mod tests {
         run_mmm_test_case::<MlxGemm>((1, 4, 4, 1), false, false, DatumType::F32, DatumType::F32)?;
         run_mmm_test_case::<MlxGemm>((10, 1, 4, 4), false, false, DatumType::F32, DatumType::F32)?;
         run_mmm_test_case::<MlxGemm>((5, 1, 15, 7), false, true, DatumType::F32, DatumType::F32)?;
+        Ok(())
+    }
+
+    #[test]
+    fn test_bf16() -> TractResult<()> {
+        if !crate::metal_supports_bf16() {
+            return Ok(());
+        }
+        let bf16 = DatumType::BF16;
+        for (shape, ta, tb) in [
+            ((1, 1, 64, 300), false, false),
+            ((1, 1, 64, 300), false, true),
+            ((3, 300, 64, 1), true, false),
+            ((1, 5, 256, 130), false, true),
+            ((1, 15, 260, 64), false, true),
+            ((2, 70, 130, 90), false, false),
+            ((1, 64, 96, 80), true, true),
+        ] {
+            run_mmm_test_case::<MlxGemm>(shape, ta, tb, bf16, bf16)
+                .with_context(|| format!("{shape:?} ta={ta} tb={tb}"))?;
+        }
         Ok(())
     }
 

@@ -6,6 +6,7 @@
 //! narrower than a tile, matrix-vector ones included, go to [`MlxGemm`].
 
 use crate::encoder::EncoderExt;
+use crate::kernels::is_metal_bf16;
 use crate::kernels::matmul::{GemmDispatchParams, GemmKernel, MlxGemm};
 use crate::{LibraryName, MetalStream};
 use anyhow::ensure;
@@ -13,6 +14,7 @@ use metal::{Buffer, MTLSize, NSUInteger};
 use std::fmt;
 use std::sync::OnceLock;
 use tract_core::internal::*;
+use tract_gpu::tensor::DeviceTensor;
 
 /// Edge of the C tile one threadgroup computes.
 const MPP_TILE: usize = 64;
@@ -56,6 +58,13 @@ impl GemmKernel for MppGemm {
         "mpp"
     }
 
+    fn is_supported_dts(&self, facts: &[TypedFact]) -> bool {
+        facts.iter().all(|f| f.is_plain())
+            && (matches!(facts[0].datum_type, DatumType::F32 | DatumType::F16)
+                || is_metal_bf16(facts[0].datum_type))
+            && facts[0].datum_type == facts[1].datum_type
+    }
+
     fn dispatch_eval(
         &self,
         stream: &MetalStream,
@@ -82,13 +91,13 @@ impl GemmKernel for MppGemm {
             ..
         } = params;
         ensure!(
-            matches!(dts[0], DatumType::F32 | DatumType::F16)
+            matches!(dts[0], DatumType::F32 | DatumType::F16 | DatumType::BF16)
                 && dts[0] == dts[1]
                 && dts[0] == dts[2],
-            "MppGemm takes homogeneous f16 or f32, got {dts:?}"
+            "MppGemm takes homogeneous f16, bf16 or f32, got {dts:?}"
         );
         ensure!(a_batch == b_batch, "MppGemm does not broadcast batches");
-        let tname = if dts[0] == DatumType::F16 { "f16" } else { "f32" };
+        let tname = DeviceTensor::tname(dts[0])?;
         let layout = match (transpose_a, transpose_b) {
             (false, false) => "nn",
             (false, true) => "nt",
