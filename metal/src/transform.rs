@@ -522,7 +522,7 @@ pub(crate) fn metal_cast_new(to: DatumType) -> Option<tract_gpu::ops::cast::GpuC
 fn check_matmul_in_dts(in_facts: &[TypedFact]) -> bool {
     let mut in_facts = in_facts.to_vec();
     if let Some(ix) = mixed_bf16_operand(&in_facts) {
-        in_facts[ix].datum_type = DatumType::F32;
+        in_facts[ix] = TypedFact { datum_type: DatumType::F32, ..in_facts[ix].without_value() };
     }
     MlxGemm.is_supported_dts(&in_facts)
         || MfaGemm.is_supported_dts(&in_facts)
@@ -595,7 +595,7 @@ fn convert_matmul_to_metal(
                     &[inputs[i]],
                 )?[0];
                 owned_facts[i] = owned_facts[i].without_value();
-                owned_facts[i].datum_type = acc;
+                owned_facts[i] = TypedFact { datum_type: acc, ..owned_facts[i].without_value() };
             }
         }
     }
@@ -606,7 +606,8 @@ fn convert_matmul_to_metal(
             &[inputs[ix]],
         )?[0];
         owned_facts[ix] = owned_facts[ix].without_value();
-        owned_facts[ix].datum_type = DatumType::F32;
+        owned_facts[ix] =
+            TypedFact { datum_type: DatumType::F32, ..owned_facts[ix].without_value() };
     }
 
     let resolved_gemm_impl = resolve_gemm_impl(gemm_impl, owned_facts.iter().collect())?;
@@ -620,7 +621,8 @@ fn convert_matmul_to_metal(
                     &[inputs[ix]],
                 )?[0];
                 owned_facts[ix] = owned_facts[ix].without_value();
-                owned_facts[ix].datum_type = DatumType::F32;
+                owned_facts[ix] =
+                    TypedFact { datum_type: DatumType::F32, ..owned_facts[ix].without_value() };
             }
         }
     }
