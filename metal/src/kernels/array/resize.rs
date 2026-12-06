@@ -19,7 +19,7 @@ impl fmt::Display for ResizeAxis {
 
 impl ResizeAxis {
     pub fn is_supported_dt(dt: DatumType) -> bool {
-        matches!(dt, DatumType::F32 | DatumType::F16)
+        crate::transform::is_metal_float(dt)
     }
 
     pub fn kernel_name(&self, dt: DatumType) -> TractResult<String> {

@@ -61,7 +61,7 @@ pub fn fuse_window_into_gemm(
         facts[1].as_device_fact().map(|f| f.clone().into_typed_fact()).unwrap_or(facts[1].clone()),
     );
     rule_ensure!(act.is_plain() && window.is_plain());
-    rule_ensure!(matches!(act.datum_type, DatumType::F16 | DatumType::F32));
+    rule_ensure!(crate::transform::is_metal_float(act.datum_type));
     rule_ensure!(act.datum_type == window.datum_type);
     let rank = act.rank();
     rule_ensure!(rank >= 2 && window.rank() == rank);

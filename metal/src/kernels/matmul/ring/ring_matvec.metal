@@ -114,3 +114,6 @@ void ring_matvec(device const T *a, device const T *w, device T *out,
 
 INSTANTIATE_RING_MATVEC(f32, float)
 INSTANTIATE_RING_MATVEC(f16, half)
+#if __METAL_VERSION__ >= 310
+INSTANTIATE_RING_MATVEC(bf16, bfloat)
+#endif

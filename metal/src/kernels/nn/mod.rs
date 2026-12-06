@@ -79,9 +79,13 @@ pub fn all_functions() -> Vec<String> {
                     .map(move |with_residual| (in_dt, out_dt, is_l4, scaled, with_residual))
             })
             .flat_map(|(in_dt, out_dt, is_l4, scaled, with_residual)| {
-                [false, true]
-                    .into_iter()
-                    .map(move |round| (in_dt, out_dt, is_l4, scaled, with_residual, round))
+                [
+                    None,
+                    Some(tract_core::prelude::DatumType::F16),
+                    Some(tract_core::prelude::DatumType::BF16),
+                ]
+                .into_iter()
+                .map(move |round| (in_dt, out_dt, is_l4, scaled, with_residual, round))
             })
             .flat_map(|(in_dt, out_dt, is_l4, scaled, with_residual, round)| {
                 RmsNorm.kernel_name(in_dt, out_dt, is_l4, scaled, with_residual, round).into_iter()
