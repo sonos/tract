@@ -2,12 +2,14 @@ use tract_data::half::f16;
 
 mod by_scalar;
 mod depthwise;
+mod hardswish;
 mod leaky_relu;
 mod max;
 pub mod panel_extract;
 mod sum;
 mod unicast;
 pub use by_scalar::*;
+pub use hardswish::*;
 pub use leaky_relu::*;
 pub use max::*;
 pub use sum::*;
