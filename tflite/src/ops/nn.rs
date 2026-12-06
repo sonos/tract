@@ -8,6 +8,7 @@ use tract_core::ops::einsum::prefix_matmul::PrefixMatMul;
 use tract_core::ops::einsum::EinSum;
 use tract_core::ops::math::add;
 use tract_core::ops::nn::Softmax;
+use tract_core::ops::nn::SoftmaxKind;
 use tract_core::ops::nn::{CoordTransformer, Interpolator, Nearest, Reduce, Reducer, Resize};
 use tract_core::prelude::tract_itertools::Itertools;
 
@@ -23,6 +24,8 @@ use crate::tflite::BatchMatMulOptionsArgs;
 use crate::tflite::BuiltinOptions;
 use crate::tflite::ExpandDimsOptions;
 use crate::tflite::ExpandDimsOptionsArgs;
+use crate::tflite::LogSoftmaxOptions;
+use crate::tflite::LogSoftmaxOptionsArgs;
 use crate::tflite::ReducerOptions;
 use crate::tflite::ReducerOptionsArgs;
 use crate::tflite::ResizeBilinearOptions;
@@ -42,6 +45,7 @@ pub fn register_all(reg: &mut Registry) {
     reg.reg_to_tract(BuiltinOperator::MEAN, de_reduce_mean);
     reg.reg_to_tflite(ser_softmax);
     reg.reg_to_tract(BuiltinOperator::SOFTMAX, de_softmax);
+    reg.reg_to_tract(BuiltinOperator::LOG_SOFTMAX, de_log_softmax);
 
     reg.reg_to_tflite(ser_resize);
     reg.reg_to_tract(BuiltinOperator::RESIZE_BILINEAR, de_resize_bilinear);
@@ -220,6 +224,17 @@ fn de_softmax(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
     ensure!(options.beta() == 1.0);
     let quant_output_dt = Some(op.output_facts[0].datum_type).filter(|dt| !dt.is_float());
     let softmax = Softmax { axes: tvec!(input.rank() - 1), quant_output_dt, ..Softmax::default() };
+    op.ctx.target.wire_node(op.prefix, softmax, op.inputs)
+}
+
+fn de_log_softmax(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
+    let input = args_1!(op.facts()?);
+    ensure!(input.datum_type.is_float());
+    let softmax = Softmax {
+        axes: tvec!(input.rank() - 1),
+        kind: SoftmaxKind::LogSoftmax,
+        ..Softmax::default()
+    };
     op.ctx.target.wire_node(op.prefix, softmax, op.inputs)
 }
 
@@ -578,6 +593,16 @@ fn ser_softmax(
     let input = builder.map_outlet(model, node.inputs[0])?;
     let output = builder.map_outlet(model, node.id.into())?;
     ensure!(&*op.axes == &[rank - 1]);
+    if op.kind == SoftmaxKind::LogSoftmax {
+        ensure!(op.quant_output_dt.is_none());
+        let options = LogSoftmaxOptions::create(builder.fb(), &LogSoftmaxOptionsArgs {});
+        return builder.write_op_with_options(
+            &[input],
+            &[output],
+            BuiltinOp::new(50, 1, BuiltinOperator::LOG_SOFTMAX, BuiltinOptions::LogSoftmaxOptions),
+            options.as_union_value(),
+        );
+    }
     let options = SoftmaxOptions::create(builder.fb(), &SoftmaxOptionsArgs { beta: 1f32 });
     builder.write_op_with_options(
         &[input],
