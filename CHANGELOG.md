@@ -56,7 +56,7 @@ For normal usage we recommend adopting the **`tract` facade crate** (the public 
 
 ### WebGPU (wgpu)
 
-- **Cooperative-matrix GEMM and 3x3 convolution**, natively and in the browser, behind `TRACT_WGPU_SUBGROUPS` (experimental, with subgroup GEMVs). (Largely contributed by Ckristian Zoli.)
+- **Cooperative-matrix GEMM and 3x3 convolution**, natively and in the browser, with subgroup GEMVs; `TRACT_DISABLE_WGPU_SUBGROUPS` turns them off. (Largely contributed by Ckristian Zoli.)
 - **`TRACT_WGPU_ALLOW_F16_ACCUMULATION`** lets f16 convolutions and matmuls accumulate in f16 in the blocked, split-K and direct kernels; f32 accumulation stays the default. (Contributed by Ckristian Zoli.)
 - **Faster kernels:** vec4 lanes in the tiled GEMM core and the per-pixel convolution, vec4 staging of contiguous operands, register-blocked depthwise and a channel-walking channels-last depthwise (3x3 and 5x5), direct 3x3 tiled over two output rows with packed weights, split-K for long reductions on small maps, lane-parallel GEMVs (with vec4 loads for strided activations, and taking weight-first skinny products), coalesced skinny matmuls, Q4 row walking for few-row activations, the block-quant GEMV for a single transposed row, and a tiled block-quant matmul for f16 activations, past rank 3. Bilinear resize writes straight into the concat that follows, trailing f16 means fuse, and `Iff` of a float comparison is one device op. (Largely contributed by Ckristian Zoli.)
 - f16 matmuls computed in f32 run on the device; the tanh of the f16 and fast GELU paths is clamped.

@@ -60,14 +60,15 @@ pub fn all_pipeline_keys(shader_f16: bool) -> Vec<shaders::PipelineKey> {
 }
 
 tract_core::declare_knob!(
-    scopable TRACT_WGPU_SUBGROUPS,
+    scopable TRACT_DISABLE_WGPU_SUBGROUPS,
     bool,
     false,
-    "Experimental subgroup GEMV and subgroup-matrix GEMM. Off by default. Read when the device \
-     is created, so a device opened without it cannot use the feature later, and read again at \
-     dispatch. Sizes and tiles come from the adapter: Chrome, Dawn, native wgpu, and WebKit each \
-     advertise a different set. f16 matrix tiles that accumulate in f16 also require \
-     TRACT_WGPU_ALLOW_F16_ACCUMULATION."
+    "Skip subgroup GEMV and subgroup-matrix GEMM. Off by default: those paths run when the \
+     adapter supports them. Read when the device is created, so a device opened with this set \
+     cannot use the feature later, and read again at dispatch. Sizes and tiles come from the \
+     adapter: Chrome, Dawn, native wgpu, and WebKit each advertise a different set. f16 matrix \
+     tiles that accumulate in f16 also require TRACT_WGPU_ALLOW_F16_ACCUMULATION. Lane-parallel \
+     gemv_kc / gemv_small still win over subgroup GEMV when they apply."
 );
 
 tract_core::declare_knob!(

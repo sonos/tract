@@ -541,7 +541,7 @@ pub(crate) fn try_dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernels::TRACT_WGPU_SUBGROUPS;
+    use crate::kernels::TRACT_DISABLE_WGPU_SUBGROUPS;
     use tract_core::ops::cnn::{PaddingSpec, PoolSpec};
 
     #[test]
@@ -605,7 +605,7 @@ mod tests {
     #[test]
     fn a_sum_that_overflows_f16_still_cancels() -> TractResult<()> {
         use tract_gpu::tensor::IntoDevice;
-        if !TRACT_WGPU_SUBGROUPS.get()
+        if TRACT_DISABLE_WGPU_SUBGROUPS.get()
             || accumulator(crate::wgpu_context().subgroup_caps(), ShaderDtype::F16, false).is_none()
         {
             return Ok(());
@@ -678,7 +678,7 @@ mod tests {
     }
 
     fn engages() -> bool {
-        TRACT_WGPU_SUBGROUPS.get()
+        !TRACT_DISABLE_WGPU_SUBGROUPS.get()
             && accumulator(crate::wgpu_context().subgroup_caps(), ShaderDtype::F32, false).is_some()
     }
 
@@ -734,12 +734,12 @@ mod tests {
         }
     }
 
-    /// Device values. Needs `TRACT_WGPU_SUBGROUPS=1` set before the first device is created:
-    /// `TRACT_WGPU_SUBGROUPS=1 cargo test -p tract-wgpu --lib coop_conv -- --test-threads=1`.
+    /// Device values. Needs subgroups enabled (`TRACT_DISABLE_WGPU_SUBGROUPS` off) set before the first device is created:
+    /// `TRACT_DISABLE_WGPU_SUBGROUPS=0 cargo test -p tract-wgpu --lib coop_conv -- --test-threads=1`.
     #[test]
     fn coop_conv_matches_a_plain_convolution() -> TractResult<()> {
-        if !TRACT_WGPU_SUBGROUPS.get() {
-            eprintln!("cooperative conv test skipped: TRACT_WGPU_SUBGROUPS is off");
+        if TRACT_DISABLE_WGPU_SUBGROUPS.get() {
+            eprintln!("cooperative conv test skipped: TRACT_DISABLE_WGPU_SUBGROUPS is on");
             return Ok(());
         }
         let caps = *crate::wgpu_context().subgroup_caps();
