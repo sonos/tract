@@ -40,9 +40,14 @@ impl Expansion for Range {
             let v0 = v0.cast_to::<TDim>()?;
             let v1 = v1.cast_to::<TDim>()?;
             let v2 = v2.cast_to::<i64>()?;
-            let out = (v1.try_as_plain_ram()?.to_scalar::<TDim>()?.clone()
-                - v0.try_as_plain_ram()?.to_scalar::<TDim>()?)
-            .divceil(*v2.try_as_plain_ram()?.to_scalar::<i64>()? as _);
+            let start = v0.try_as_plain_ram()?.to_scalar::<TDim>()?;
+            let limit = v1.try_as_plain_ram()?.to_scalar::<TDim>()?;
+            let step = *v2.try_as_plain_ram()?.to_scalar::<i64>()?;
+            let out = if step < 0 {
+                (start.clone() - limit).divceil(step.unsigned_abs() as usize)
+            } else {
+                (limit.clone() - start).divceil(step as usize)
+            };
             s.equals(&outputs[0].shape[0], out)
         })?;
         Ok(())
@@ -90,6 +95,24 @@ mod tests {
     // translate as a cast to TDim, see onnx's Cast). The expansion's inferred
     // contract — an i64 output — must survive typed translation and evaluation.
     // Regression test for https://github.com/sonos/tract/issues/2928
+    #[test]
+    fn negative_step_range() -> TractResult<()> {
+        let mut model = InferenceModel::default();
+        let start = model.add_const("start", tensor0(7i64))?;
+        let limit = model.add_const("limit", tensor0(-1i64))?;
+        let step = model.add_const("step", tensor0(-1i64))?;
+        let range = model.wire_node("range", expand(Range), &[start, limit, step])?;
+        model.select_output_outlets(&range)?;
+
+        let typed = model.into_typed()?;
+        assert_eq!(typed.output_fact(0)?.shape[0], 8.to_dim());
+
+        let plan = tract_core::plan::SimplePlan::new(typed.into_optimized()?)?;
+        let found = plan.run(tvec![])?;
+        assert_eq!(*found[0], tensor1(&[7i64, 6, 5, 4, 3, 2, 1, 0]));
+        Ok(())
+    }
+
     #[test]
     fn tdim_limit_dynamic_range() -> TractResult<()> {
         let mut model = InferenceModel::default();
