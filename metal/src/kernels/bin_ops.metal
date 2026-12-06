@@ -201,7 +201,7 @@ template [[host_name("bin_ops::add_1row_f16")]] [[kernel]]     \
 bin_op_1row_t bin_op_1row<half4, Add>;                         \
 template [[host_name("bin_ops::sub_1row_f16")]] [[kernel]]     \
 bin_op_1row_t bin_op_1row<half4, Sub>;                         \
-template [[host_name("bin_ops::dib_1row_f16")]] [[kernel]]     \
+template [[host_name("bin_ops::div_1row_f16")]] [[kernel]]     \
 bin_op_1row_t bin_op_1row<half4, Div>;                         \
 template [[host_name("bin_ops::mul_1row_f16")]] [[kernel]]     \
 bin_op_1row_t bin_op_1row<half4, Mul>;                         \
@@ -351,6 +351,25 @@ INSTANTIATE_BIN_OP(bitor, BitOr, bool, bool, bool)
 INSTANTIATE_BIN_OP(bitxor, BitXor, bool, bool, bool)
 
 INSTANTIATE_1ROW_BIN_OP()
+
+template <typename Op>
+struct ViaF32x4 {
+    template <typename T4>
+    T4 operator()(T4 x, T4 y) {
+        return T4(Op()(float4(x), float4(y)));
+    }
+};
+
+#if __METAL_VERSION__ >= 310
+template [[host_name("bin_ops::add_1row_bf16")]] [[kernel]]
+bin_op_1row_t bin_op_1row<bfloat4, ViaF32x4<Add>>;
+template [[host_name("bin_ops::sub_1row_bf16")]] [[kernel]]
+bin_op_1row_t bin_op_1row<bfloat4, ViaF32x4<Sub>>;
+template [[host_name("bin_ops::div_1row_bf16")]] [[kernel]]
+bin_op_1row_t bin_op_1row<bfloat4, ViaF32x4<Div>>;
+template [[host_name("bin_ops::mul_1row_bf16")]] [[kernel]]
+bin_op_1row_t bin_op_1row<bfloat4, ViaF32x4<Mul>>;
+#endif
 
 // --- Iff (select) kernel ---
 

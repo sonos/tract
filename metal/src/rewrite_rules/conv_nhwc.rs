@@ -3,17 +3,17 @@ use tract_core::ops::cnn::Conv;
 use tract_gpu::rewrite_rules::conv_nhwc::nhwc_capable;
 use tract_gpu::rule_ensure;
 
-/// Whether a 2D f16 or f32 conv must run NHWC, so it reaches the MLX implicit-GEMM kernel, which only takes NHWC, instead
+/// Whether a 2D float conv must run NHWC, so it reaches the MLX implicit-GEMM kernel, which only takes NHWC, instead
 /// of the direct kernel. The transform pins the selected convs to NHWC in the layout planner's costs.
 pub fn nhwc_conv(model: &TypedModel, node: &TypedNode) -> TractResult<bool> {
     let Some(conv) = node.op_as::<Conv>() else { return Ok(false) };
     let dt = model.outlet_fact(node.inputs[0])?.datum_type;
-    Ok(matches!(dt, DatumType::F16 | DatumType::F32)
+    Ok(crate::transform::is_metal_float(dt)
         && model.outlet_fact(node.inputs[1])?.datum_type == dt
         && nhwc_capable(model, node, conv)?)
 }
 
-/// Run a 1D f16 or f32 conv as a 2D one, so `nhwc_conv` selects it for the MLX
+/// Run a 1D float conv as a 2D one, so `nhwc_conv` selects it for the MLX
 /// implicit-GEMM kernel. Only for the convs it then accepts (a single group and a
 /// constant kernel): any other 1D conv keeps the direct kernel's 1D path. The kernel gets its
 /// unit axis as a new constant, not a wired axis op: the metal transform does not declutter
@@ -27,7 +27,7 @@ pub fn rewrite_conv_1d_for_nhwc(
 ) -> TractResult<Option<TypedModelPatch>> {
     rule_ensure!(conv.pool_spec.rank() == 1);
     let dt = model.outlet_fact(node.inputs[0])?.datum_type;
-    rule_ensure!(matches!(dt, DatumType::F16 | DatumType::F32));
+    rule_ensure!(crate::transform::is_metal_float(dt));
     rule_ensure!(model.outlet_fact(node.inputs[1])?.datum_type == dt);
     rule_ensure!(conv.group == 1 && conv.q_params.is_none());
     rule_if_some!(kernel = &model.outlet_fact(node.inputs[1])?.konst);

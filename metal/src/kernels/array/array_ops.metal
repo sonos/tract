@@ -490,6 +490,9 @@ INSTANTIATE_GATHER_ND(i64, int64_t)
 // Axis resample: f32 and f16 only (plan indices are int32, weights f32).
 INSTANTIATE_RESIZE_AXIS(f32, float)
 INSTANTIATE_RESIZE_AXIS(f16, half)
+#if __METAL_VERSION__ >= 310
+INSTANTIATE_RESIZE_AXIS(bf16, bfloat)
+#endif
 
 // Cumulative sum along one axis of a contiguous tensor viewed as (outer, len, inner):
 // one thread per (outer, inner) lane walks the axis, accumulating in Acc. `exclusive`

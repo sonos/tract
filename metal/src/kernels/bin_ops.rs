@@ -61,7 +61,7 @@ fn kernel_name(op_name: &str, dt: DatumType, use_row_kernel: bool) -> TractResul
 
 fn can_use_row_kernel(mini_op: &dyn BinMiniOp, lhs: &DeviceTensor, rhs: &DeviceTensor) -> bool {
     let compatible_op = matches!(mini_op.name(), "Mul" | "Add" | "Div" | "Sub");
-    let compatible_type = matches!(lhs.datum_type(), DatumType::F16 | DatumType::F32);
+    let compatible_type = crate::transform::is_metal_float(lhs.datum_type());
     let rank = lhs.rank();
 
     compatible_op

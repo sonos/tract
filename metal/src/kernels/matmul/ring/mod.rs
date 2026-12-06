@@ -54,6 +54,7 @@ pub fn dispatch_ring_matvec(
     let name = match dt {
         DatumType::F32 => "ring_matvec_f32",
         DatumType::F16 => "ring_matvec_f16",
+        DatumType::BF16 => "ring_matvec_bf16",
         _ => bail!("No ring matvec kernel for {dt:?}"),
     };
     for t in [act, ring, out, table] {
