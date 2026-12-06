@@ -2034,6 +2034,24 @@ pub fn suite() -> TractResult<TestSuite> {
         },
     );
 
+    suite.add(
+        "bug_metal_bf16_0",
+        ConvProblem {
+            shape_in: DataFormat::NCHW.from_n_c_hw(2, 1, [1, 259])?,
+            kernel_format: KernelFormat::OIHW,
+            group: 1,
+            kernel: ArrayD::from_shape_vec(
+                vec![8, 1, 1, 1],
+                vec![-7f32, 7., -8., 6., -1., -3., 2., 0.],
+            )?,
+            data: ArrayD::<f32>::zeros(vec![2, 1, 1, 259]),
+            bias: None,
+            pad: PaddingSpec::Valid,
+            strides: tvec!(2, 2),
+            dilations: tvec!(2, 2),
+        },
+    );
+
     let same = || PaddingSpec::Explicit(tvec!(1, 1), tvec!(1, 1));
     suite.add("winograd_same", winograd_sized(1, [67, 70], 9, 250, same(), false)?);
     suite.add("winograd_valid", winograd_sized(2, [50, 47], 250, 7, PaddingSpec::Valid, false)?);
