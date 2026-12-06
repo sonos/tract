@@ -7,7 +7,9 @@ use crate::ops::cast::cast;
 
 /// Wires the offsetting of a matrix and zero point node.
 ///
-/// Only wires nodes of u8 type and leaves nodes of different type untouched.
+/// Only wires nodes of u8 type and leaves nodes of different type untouched. A constant
+/// input is offset here and wired as a constant, so that codegen can see the weights of a
+/// u8 quantized matmul or conv as constants (and precompute their zero-point sums).
 pub fn wire_ensure_q8_flavour(
     model: &mut TypedModel,
     prefix: &str,
@@ -36,29 +38,22 @@ pub fn wire_ensure_q8_flavour(
         format!("{prefix}.{input_name}.128"),
         tensor0(128i32).broadcast_into_rank(zp_rank)?,
     )?;
-    if current.unquantized().is_signed() {
-        *zero_point = model.wire_node(
-            format!("{prefix}.offset_{input_name}_zp_as_u8"),
-            ops::math::add(),
-            &[*zero_point, i32_128],
-        )?[0];
-        *input = model.wire_node(
-            format!("{prefix}.offset_{input_name}_as_u8"),
-            ops::quant::offset_i8_as_u8(),
-            &[*input],
-        )?[0];
+    let (zp_op, offset, suffix) = if current.unquantized().is_signed() {
+        (ops::math::add(), ops::quant::offset_i8_as_u8(), "u8")
     } else {
-        *zero_point = model.wire_node(
-            format!("{prefix}.offset_{input_name}_zp_as_i8"),
-            ops::math::sub(),
-            &[*zero_point, i32_128],
-        )?[0];
-        *input = model.wire_node(
-            format!("{prefix}.offset_{input_name}_as_i8"),
-            ops::quant::offset_u8_as_i8(),
-            &[*input],
-        )?[0];
-    }
+        (ops::math::sub(), ops::quant::offset_u8_as_i8(), "i8")
+    };
+    *zero_point = model.wire_node(
+        format!("{prefix}.offset_{input_name}_zp_as_{suffix}"),
+        zp_op,
+        &[*zero_point, i32_128],
+    )?[0];
+    let name = format!("{prefix}.offset_{input_name}_as_{suffix}");
+    *input = if let Some(konst) = model.outlet_fact(*input)?.konst.clone() {
+        model.add_const(name, offset.0.eval_out_of_place(&konst, None)?)?
+    } else {
+        model.wire_node(name, offset, &[*input])?[0]
+    };
     Ok(())
 }
 
@@ -227,20 +222,32 @@ mod test {
     /// at run time and gives the reference answer.
     #[test]
     fn a_large_constant_b_is_not_summed_at_run_time() -> TractResult<()> {
-        use crate::ops::einsum::EinSum;
-        use crate::ops::nn::Reduce;
-        let (m, k, n) = (4, 2048, 2560);
-        let a = Array2::<i8>::from_shape_fn((m, k), |(i, j)| ((i * 7 + j * 3) % 255) as i8);
-        let b = Array2::<i8>::from_shape_fn((k, n), |(i, j)| {
+        let b = Array2::<i8>::from_shape_fn((2048, 2560), |(i, j)| {
             (((i * 31 + j * 7) % 255) as i32 - 127) as i8
         });
+        check_large_constant_b_is_not_summed_at_run_time(b.into_tensor(), tensor0(3i8))
+    }
+
+    /// Same with u8 weights, as onnxruntime's dynamic quantization exports them: they are
+    /// offset to i8 before the sum, and must still be seen as constants.
+    #[test]
+    fn a_large_constant_u8_b_is_not_summed_at_run_time() -> TractResult<()> {
+        let b = Array2::<u8>::from_shape_fn((2048, 2560), |(i, j)| ((i * 31 + j * 7) % 255) as u8);
+        check_large_constant_b_is_not_summed_at_run_time(b.into_tensor(), tensor0(131u8))
+    }
+
+    fn check_large_constant_b_is_not_summed_at_run_time(b: Tensor, b0: Tensor) -> TractResult<()> {
+        use crate::ops::einsum::EinSum;
+        use crate::ops::nn::Reduce;
+        let (k, m) = (b.shape()[0], 4);
+        let a = Array2::<i8>::from_shape_fn((m, k), |(i, j)| ((i * 7 + j * 3) % 255) as i8);
         let mut model = TypedModel::default();
         let mut inputs = tvec![model.add_source("a", i8::fact([m, k]))?];
-        inputs.push(model.add_const("b", b.into_tensor())?);
+        inputs.push(model.add_const("b", b)?);
         inputs.push(model.add_const("bias", rctensor0(0i32))?);
         inputs.push(model.add_const("a0", rctensor0(1i8))?);
         inputs.push(model.add_const("a_scale", rctensor0(0.02f32))?);
-        inputs.push(model.add_const("b0", rctensor0(3i8))?);
+        inputs.push(model.add_const("b0", b0)?);
         inputs.push(model.add_const("b_scale", rctensor0(0.01f32))?);
         inputs.push(model.add_const("c0", rctensor0(0i8))?);
         inputs.push(model.add_const("c_scale", rctensor0(50f32))?);
