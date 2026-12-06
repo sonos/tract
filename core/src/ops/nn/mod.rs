@@ -42,9 +42,9 @@ element_wise!(sigmoid, Sigmoid,
 );
 
 element_wise!(hard_swish, HardSwish,
-[f16] => |_, xs| { xs.iter_mut().for_each(|x| *x = *x * f16::from_f32(0.0).max(f16::from_f32(1.0).min(f16::from_f32(1. / 6.) * *x + f16::from_f32(0.5)))); Ok(()) },
-[f32] => |_, xs| { Func::Hardswish.ew_f32()?.run(xs) }
-                                         );
+ [f16] => |_, xs| { Func::Hardswish.ew_f16()?.run(xs) },
+ [f32] => |_, xs| { Func::Hardswish.ew_f32()?.run(xs) }
+);
 
 element_wise!(leaky_relu, LeakyRelu { alpha: f32 },
  [f16] => |op, xs| { Func::LeakyRelu.ew_f16_param()?.run_with_params(xs, f16::from_f32(op.alpha)) },
