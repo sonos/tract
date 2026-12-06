@@ -1173,19 +1173,16 @@ impl TDim {
                 Ordering::Less => a.inclusive_bound(scope, !upper).and_then(|x| x.checked_mul(*p)),
             },
             Mul(terms) => {
-                // If all factors have known non-negative bounds, we can bound the product.
-                let mut lo: i64 = 1;
-                let mut hi: i64 = 1;
+                // With every factor non-negative, the product is bounded by the product of
+                // the factors' bounds on the same side.
+                let mut bound: i64 = 1;
                 for t in terms {
-                    let t_lo = t.inclusive_bound(scope, false)?;
-                    let t_hi = t.inclusive_bound(scope, true)?;
-                    if t_lo < 0 {
+                    if t.inclusive_bound(scope, false)? < 0 {
                         return None;
                     }
-                    lo = lo.checked_mul(t_lo)?;
-                    hi = hi.checked_mul(t_hi)?;
+                    bound = bound.checked_mul(t.inclusive_bound(scope, upper)?)?;
                 }
-                Some(if upper { hi } else { lo })
+                Some(bound)
             }
             Min(terms) if !upper => {
                 // All terms must have known lower bounds; if any is unknown,
