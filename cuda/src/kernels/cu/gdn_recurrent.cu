@@ -34,6 +34,7 @@ extern "C" __global__ void tract_gdn_recurrent_f16(
     __syncthreads();
   }
   const float q_inv = rsqrtf(reductions[0] + 1.0e-6f);
+  __syncthreads();
   reductions[column] = k * k;
   __syncthreads();
   for (int stride = width / 2; stride; stride >>= 1) {
