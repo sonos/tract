@@ -123,6 +123,15 @@ mod tests {
     }
 
     #[test]
+    fn low_bound_of_product_unbounded_above() -> TractResult<()> {
+        let symbols = SymbolScope::default().with_assertion("H>=1")?.with_assertion("W>=2")?;
+        assert_eq!(symbols.parse_tdim("256*H*W").unwrap().low_inclusive_bound(), Some(512));
+        assert_eq!(symbols.parse_tdim("H*W").unwrap().high_inclusive_bound(), None);
+        assert!(symbols.parse_tdim("1-8192*H*W").unwrap().prove_strict_negative());
+        Ok(())
+    }
+
+    #[test]
     fn max_bug_1() {
         let symbols = SymbolScope::default();
         symbols.add_assertion("S>8").unwrap();
