@@ -1,0 +1,12 @@
+version 1.0;
+
+extension tract_registry tract_core;
+extension tract_symbol S;
+extension tract_assert S >= 1;
+
+graph net(x, r) -> (y)
+{
+    x = external<scalar>(shape = [1, 4, S, 128]);
+    r = external<scalar>(shape = [1, 1, S, 128]);
+    y = mul(x, r);
+}
