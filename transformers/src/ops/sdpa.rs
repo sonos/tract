@@ -3,6 +3,7 @@ use std::str::FromStr;
 use tract_core::ops::array::{MultiBroadcastTo, TypedConcat};
 use tract_core::ops::cast::Cast;
 use tract_core::ops::einsum::EinSum;
+use tract_core::ops::logic::Iff;
 use tract_core::ops::source::TypedSource;
 use tract_core::ops::{change_axes, math};
 use tract_nnef::internal::*;
@@ -120,12 +121,19 @@ impl Sdpa {
                 math::mul(),
                 &[scores, scale],
             )?[0];
-            let scores = wire_with_rank_broadcast(
-                "sink_scores_masked",
-                graph,
-                math::add(),
-                &[scores, mask.context("Sinks require a mask")?],
-            )?[0];
+            let mask = mask.context("Sinks require a mask")?;
+            let scores = if graph.outlet_fact(mask)?.datum_type == bool::datum_type() {
+                let dropped = graph.add_const("sink_dropped_score", tensor0(f32::NEG_INFINITY))?;
+                wire_with_rank_broadcast(
+                    "sink_scores_masked",
+                    graph,
+                    Iff,
+                    &[mask, scores, dropped],
+                )?[0]
+            } else {
+                wire_with_rank_broadcast("sink_scores_masked", graph, math::add(), &[scores, mask])?
+                    [0]
+            };
             let shape = scores_fact.shape.to_tvec();
             let sinks = graph.wire_node(
                 "sink_heads",
@@ -733,5 +741,41 @@ mod tests {
         let f = fused.spawn()?.run(tvec![qv.into(), kv.into(), vv.into()])?.remove(0);
         r.close_enough(&f, Approximation::Approximate)?;
         Ok(())
+    }
+
+    /// With sinks, a bool mask drops the scores where it is false, as the
+    /// additive mask that is 0 where it is true and -inf where it is false.
+    #[test]
+    fn sinks_bool_mask_matches_additive() -> TractResult<()> {
+        let op = Sdpa {
+            scale: None,
+            datum_type: f32::datum_type(),
+            acc_datum_type: f32::datum_type(),
+            is_causal: false,
+        };
+        let q = seq_tensor(&[1, 2, 4, 8], 1.0);
+        let k = seq_tensor(&[1, 2, 5, 8], 2.0);
+        let v = seq_tensor(&[1, 2, 5, 8], 3.0);
+        let keep: Vec<bool> = (0..20).map(|i| i % 3 != 0).collect();
+        let additive: Vec<f32> =
+            keep.iter().map(|&k| if k { 0.0 } else { f32::NEG_INFINITY }).collect();
+        let bool_mask = Tensor::from_shape(&[1, 1, 4, 5], &keep)?;
+        let additive_mask = Tensor::from_shape(&[1, 1, 4, 5], &additive)?;
+        let sinks = tensor1(&[0.5f32, -0.5]);
+        let run = |mask: Tensor| {
+            op.eval(
+                &EvalContext::out_of_plan(),
+                tvec![
+                    q.clone().into(),
+                    k.clone().into(),
+                    v.clone().into(),
+                    mask.into(),
+                    sinks.clone().into()
+                ],
+            )
+        };
+        let b = run(bool_mask)?.remove(0);
+        let a = run(additive_mask)?.remove(0);
+        b.close_enough(&a, Approximation::Approximate)
     }
 }
