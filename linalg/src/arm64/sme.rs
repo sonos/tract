@@ -65,6 +65,8 @@ MMMExternKernel!(aarch64;
     // the same format packing 0 uses, so a const kernel packed from packing 0
     // still matches this kernel.
     packing[1] = strided_a => |k| k.with_packing(crate::strided_panel::StridedKMajor::new(32), f32::packing(32).align(128));
+    // Packing 2: bf16 x bf16 by K pairs, accumulated in f32 with BFMOPA.
+    packing[2] = bf16bf16 => |k| k.with_packing(crate::pack::PackedBf16Pairs::new(32), crate::pack::PackedBf16Pairs::new(32));
     row_major_store(true)
 );
 
@@ -259,6 +261,69 @@ mod tests {
         found
             .close_enough(&expected, Approximation::Approximate)
             .unwrap_or_else(|e| panic!("SME mmm mismatch at k={k}: {e}"));
+    }
+
+    /// bf16 weights and activations: n > 1 picks the BFMOPA packing of the SME tile, m=10 runs
+    /// the live-M shortcut, and every result matches the f32 product of the bf16 inputs.
+    #[test]
+    fn sme_mmm_bf16_bfmopa() -> TractResult<()> {
+        use crate::frame::mmm::{AsInputValue, FusedSpec};
+        use crate::mmm::Query;
+        use tract_data::internal::*;
+        if !crate::isa::native().has(crate::isa::Isa::Aarch64Sme) {
+            return Ok(());
+        }
+        let dispatch = crate::MmmDispatch::native();
+        let k = 45;
+        for (m, n) in [(150usize, 8usize), (150, 45), (10, 8), (150, 1)] {
+            let query = Query {
+                weight: DatumType::BF16.into(),
+                activation: DatumType::BF16,
+                accumulators: tvec!(DatumType::F32),
+                store: Some(DatumType::F32),
+                allow_extractor: true,
+                m: Some(m),
+                k: Some(k),
+                n: Some(n),
+            };
+            let (mmm, packing, pe) = dispatch.pick(&query).context("no kernel for bf16 x bf16")?;
+            if n > 1 {
+                assert_eq!(mmm.name(), sme_mmm_f32_32x32.name.as_str());
+                assert_eq!(packing, 2);
+            }
+            assert!(pe.is_none());
+            let a: Vec<f32> = (0..m * k).map(|i| ((i * 7 % 23) as f32 - 11.0) / 8.0).collect();
+            let b: Vec<f32> = (0..k * n).map(|i| ((i * 5 % 13) as f32 - 6.0) / 4.0).collect();
+            let a = tract_ndarray::Array2::from_shape_vec((m, k), a)?.into_tensor();
+            let b = tract_ndarray::Array2::from_shape_vec((k, n), b)?.into_tensor();
+            let (pack_a, pack_b) = &mmm.packings()[packing];
+            let pa = pack_a.prepare_one(&*a.cast_to_dt(DatumType::BF16)?, 1, 0)?;
+            let pb = pack_b.prepare_one(&*b.cast_to_dt(DatumType::BF16)?, 0, 1)?;
+            let mut c = Tensor::zero::<f32>(&[m, n])?;
+            unsafe {
+                let store = mmm.c_view(Some(0), Some(1)).wrap(&mut c.view_mut());
+                mmm.run(
+                    m,
+                    n,
+                    &[
+                        FusedSpec::AddMatMul {
+                            a: AsInputValue::Borrowed(&*pa),
+                            b: AsInputValue::Borrowed(&*pb),
+                            packing,
+                        },
+                        FusedSpec::Store(store),
+                    ],
+                )?;
+            }
+            let expected = a
+                .to_plain_array_view::<f32>()?
+                .into_dimensionality::<tract_ndarray::Ix2>()?
+                .dot(&b.to_plain_array_view::<f32>()?.into_dimensionality::<tract_ndarray::Ix2>()?)
+                .into_tensor();
+            c.close_enough(&expected, Approximation::Close)
+                .with_context(|| format!("m={m} n={n} {}", mmm.name()))?;
+        }
+        Ok(())
     }
 
     #[test]
