@@ -194,7 +194,9 @@ fn flatten_unfused_sdpa(
 /// The inputs a kernel reads as bool, bytes packed four to a word. Every other
 /// input of a translated node is a float.
 fn reads_bool_input(node: &TypedNode, slot: usize) -> bool {
-    slot == 1 && node.op_is::<tract_transformers::ops::scaled_masked_softmax::ScaledMaskedSoftmax>()
+    (slot == 1
+        && node.op_is::<tract_transformers::ops::scaled_masked_softmax::ScaledMaskedSoftmax>())
+        || (slot == 3 && node.op_is::<tract_transformers::ops::sdpa::Sdpa>())
 }
 
 fn try_make_wgpu_op(
