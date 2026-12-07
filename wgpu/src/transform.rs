@@ -161,6 +161,10 @@ impl ModelTransform for WgpuTransform {
             .with_rule_for("fuse_gemm_epilogue", crate::rewrite_rules::fuse_gemm_epilogue)
             .with_rule_for("fuse_conv_epilogue", crate::rewrite_rules::fuse_conv_epilogue)
             .with_rule_for("fuse_deconv_epilogue", crate::rewrite_rules::fuse_deconv_epilogue)
+            .with_rule_for(
+                "fuse_layer_norm_epilogue",
+                crate::rewrite_rules::fuse_layer_norm_epilogue,
+            )
             .rewrite(&(), model)?;
         Rewriter::default()
             .with_rule_for("fuse_concat_resize", crate::rewrite_rules::fuse_concat_resize)
