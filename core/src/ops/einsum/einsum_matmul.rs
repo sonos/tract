@@ -1072,9 +1072,10 @@ fn optimized_mat_mul(
     Ok(Some(patch))
 }
 
-/// Whether this host has a kernel taking bf16 weights against `activation` activations: f32
-/// ones (through a panel extractor), so constant bf16 weights can stay bf16, or bf16 ones, so
-/// a bf16 matmul runs without casting either operand.
+/// Whether bf16 weights should meet `activation` activations without a cast. Against f32 ones
+/// (through a panel extractor), any suitable kernel will do, so constant bf16 weights can stay
+/// bf16. Against bf16 ones, a platform tier must prefer a bf16 kernel: a host whose bf16
+/// kernels lose to its f32 matrix units keeps casting both operands to f32.
 fn bf16_runnable(activation: DatumType) -> bool {
     let query = tract_linalg::mmm::Query {
         weight: DatumType::BF16.into(),
@@ -1086,5 +1087,11 @@ fn bf16_runnable(activation: DatumType) -> bool {
         k: None,
         n: None,
     };
-    !tract_linalg::MmmDispatch::native().suitable(&query).is_empty()
+    let dispatch = tract_linalg::MmmDispatch::native();
+    let suitable = dispatch.suitable(&query);
+    if activation == DatumType::BF16 {
+        dispatch.preferred(&query, &suitable).is_some()
+    } else {
+        !suitable.is_empty()
+    }
 }
