@@ -206,6 +206,26 @@ fn include_sve() -> bool {
 // Old toolchains (e.g. the Debian stretch cross-gcc) lack them; when the probe
 // fails we skip the SVE kernels and the `tract_sve` cfg, so the Rust side never
 // references the (absent) symbols and dispatch falls back to NEON.
+// Probe whether the C compiler takes SVE bf16 intrinsics (svbfdot) under `+sve+bf16`. When it
+// does not, the bf16 builds of the SVE f32 kernels and the `tract_sve_bf16` cfg are skipped.
+fn compiler_supports_sve_bf16() -> bool {
+    let out_dir = path::PathBuf::from(var("OUT_DIR"));
+    let probe = out_dir.join("sve_bf16_probe.c");
+    fs::write(
+        &probe,
+        "#include <arm_sve.h>\nsvfloat32_t p(svfloat32_t a, svbfloat16_t b) { return svbfdot_f32(a, b, b); }\n",
+    )
+    .unwrap();
+    cc::Build::new()
+        .file(&probe)
+        .flag("-march=armv8.2-a+sve+bf16")
+        .cargo_metadata(false)
+        .cargo_warnings(false)
+        .warnings(false)
+        .try_compile("tract_sve_bf16_probe")
+        .is_ok()
+}
+
 fn compiler_supports_sve() -> bool {
     let out_dir = path::PathBuf::from(var("OUT_DIR"));
     let probe = out_dir.join("sve_probe.c");
@@ -323,6 +343,8 @@ fn main() {
     // Set below only when, in addition, the SVE f16 kernels find an accepted
     // -march spelling for native FP16 (see compiler_sve_fp16_flag).
     println!("cargo:rustc-check-cfg=cfg(tract_sve_fp16)");
+    // Set below only when, in addition, the C compiler takes SVE bf16 intrinsics.
+    println!("cargo:rustc-check-cfg=cfg(tract_sve_bf16)");
     // Set below only when the aarch64 assembler probe for `sdot` passes.
     println!("cargo:rustc-check-cfg=cfg(tract_arm64_dotprod)");
     // Set below only when the aarch64 assembler probe for `bfdot` passes.
@@ -587,6 +609,15 @@ fn main() {
                     .flag("-march=armv8.2-a+sve")
                     .compile("tract_sve_kernels");
                 println!("cargo:rustc-cfg=tract_sve");
+                if compiler_supports_sve_bf16() {
+                    cc::Build::new()
+                        .file("arm64/sve/sve_mmm_f32.c")
+                        .file("arm64/sve/sve_mmv_f32_64x1.c")
+                        .define("TRACT_SVE_BF16", None)
+                        .flag("-march=armv8.2-a+sve+bf16")
+                        .compile("tract_sve_bf16_kernels");
+                    println!("cargo:rustc-cfg=tract_sve_bf16");
+                }
                 // f16 kernels need native FP16 arithmetic; the -march spelling
                 // for it differs by toolchain (+fp16 on GCC, +fullfp16 on
                 // LLVM/zig cc), so probe for an accepted flag rather than

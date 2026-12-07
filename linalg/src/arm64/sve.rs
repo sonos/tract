@@ -53,6 +53,10 @@ mod sve_sys {
         // NEON 4-lane kernel with wider lanes (vl-dependent) and a predicated
         // tail (no scalar epilogue).
         pub fn sve_rms_norm_f32_kernel(buf: *mut f32, n: i64, eps: f32);
+        #[cfg(tract_sve_bf16)]
+        pub fn sve_mmm_f32_bf16_kernel(ops: *const FusedKerSpec<f32>) -> isize;
+        #[cfg(tract_sve_bf16)]
+        pub fn sve_mmv_f32_bf16_64x1_kernel(ops: *const FusedKerSpec<f32>) -> isize;
     }
 }
 
@@ -80,6 +84,24 @@ MMMRustKernel!(aarch64; sve_sys::sve_mmv_f32_64x1_kernel => sve_mmv_f32_64x1<f32
     isa(Aarch64Sve2)
     can_fuse(CAN_FUSE)
 
+);
+
+// The SVE f32 kernels built with +bf16: packing 1 is bf16 x bf16 by K pairs into f32 with
+// svbfdot, packing 0 the plain f32 loop, never preferred over the +sve build of it.
+#[cfg(tract_sve_bf16)]
+MMMRustKernel!(aarch64; sve_sys::sve_mmm_f32_bf16_kernel => sve_bf16_mmm_f32_8x8<f32>(8, 8)
+    isa(Aarch64Sve2, Aarch64Bf16)
+    can_fuse(CAN_FUSE)
+    packing[1] = bf16bf16 => |k| k.with_packing(crate::pack::PackedHalfPairs::bf16(8), crate::pack::PackedHalfPairs::bf16(8));
+    boost(|| crate::isa::NEVER_PREFERRED)
+);
+
+#[cfg(tract_sve_bf16)]
+MMMRustKernel!(aarch64; sve_sys::sve_mmv_f32_bf16_64x1_kernel => sve_bf16_mmv_f32_64x1<f32>(64, 1)
+    isa(Aarch64Sve2, Aarch64Bf16)
+    can_fuse(CAN_FUSE)
+    packing[1] = bf16bf16 => |k| k.with_packing(crate::pack::PackedHalfPairs::bf16(64), crate::pack::PackedHalfPairs::bf16(1));
+    boost(|| crate::isa::NEVER_PREFERRED)
 );
 
 // The VLA SVE int8 -> int32 GEMM kernel (arm64/sve/sve_mmm_i32.c). Consumes
@@ -205,13 +227,27 @@ pub fn rdvl_bytes() -> u64 {
 /// The SVE kernels for f32 mmm and i32 quantized mmm, mirroring the SME backend.
 /// TRACT_SVE_DISABLE=1 turns the whole thing off via has_sve2(), which the tier's `applies`
 /// reads through the instruction set.
+/// The SVE kernels on SVE2 hosts: f32, i32, and bf16 weights against bf16 activations where
+/// FEAT_BF16 is there too.
 #[cfg(tract_sve)]
 fn sve2_preferred(
-    _isa: &crate::isa::IsaSet,
+    #[allow(unused_variables)] isa: &crate::isa::IsaSet,
     dt: crate::DatumType,
     query: &crate::mmm::Query,
     _suitable: &[crate::mmm::Suitable],
 ) -> Option<&'static str> {
+    #[cfg(tract_sve_bf16)]
+    if dt == crate::DatumType::F32
+        && isa.has(crate::isa::Isa::Aarch64Bf16)
+        && query.weight == crate::WeightType::Plain(crate::DatumType::BF16)
+        && query.activation == crate::DatumType::BF16
+    {
+        return Some(if query.n == Some(1) {
+            sve_bf16_mmv_f32_64x1.name.as_str()
+        } else {
+            sve_bf16_mmm_f32_8x8.name.as_str()
+        });
+    }
     match (dt, query.n) {
         (crate::DatumType::F32, Some(1)) => Some(sve_mmv_f32_64x1.name.as_str()),
         (crate::DatumType::F32, _) => Some(sve_mmm_f32_8x8.name.as_str()),
@@ -350,5 +386,41 @@ mod rms_norm_tests {
             crate::arm64::arm64simd_rms_norm_f32(&mut neon_out, 1e-5);
             close_enough(&sve_out, &neon_out, n);
         }
+    }
+}
+
+#[cfg(all(test, tract_sve_bf16))]
+mod tests {
+    use super::*;
+    use crate::isa::Isa;
+    use tract_data::internal::*;
+
+    /// bf16 weights against bf16 activations go to the bf16 builds of the SVE kernels on SVE2
+    /// hosts with FEAT_BF16, on their K-pair packing.
+    #[test]
+    fn sve2_bf16_dispatch() -> TractResult<()> {
+        let isa = crate::isa::native();
+        if !isa.has(Isa::Aarch64Sve2) || !isa.has(Isa::Aarch64Bf16) {
+            return Ok(());
+        }
+        let dispatch = crate::MmmDispatch::native();
+        for (n, expected) in
+            [(1usize, sve_bf16_mmv_f32_64x1.name.as_str()), (8, sve_bf16_mmm_f32_8x8.name.as_str())]
+        {
+            let query = Query {
+                weight: DatumType::BF16.into(),
+                activation: DatumType::BF16,
+                accumulators: tvec!(DatumType::F32),
+                store: Some(DatumType::F32),
+                allow_extractor: true,
+                m: Some(150),
+                k: Some(45),
+                n: Some(n),
+            };
+            let (mmm, packing, pe) = dispatch.pick(&query).context("no bf16 kernel")?;
+            assert_eq!((mmm.name(), packing), (expected, 1));
+            assert!(pe.is_none());
+        }
+        Ok(())
     }
 }
