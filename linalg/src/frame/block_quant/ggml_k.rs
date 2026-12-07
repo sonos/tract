@@ -376,7 +376,15 @@ impl_opaque_block_quant!(
     zipped = super::q4_k_zip
 );
 impl_opaque_block_quant!(Q5KF, "Q5_K", 256, 176, quant_q5_k, dequant_q5_k);
-impl_opaque_block_quant!(Q6KF, "Q6_K", 256, 210, quant_q6_k, dequant_q6_k);
+impl_opaque_block_quant!(
+    Q6KF,
+    "Q6_K",
+    256,
+    210,
+    quant_q6_k,
+    dequant_q6_k,
+    zipped = super::q6_k_zip
+);
 
 #[cfg(test)]
 pub(super) mod tests {

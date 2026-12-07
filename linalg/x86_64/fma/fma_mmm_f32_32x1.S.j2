@@ -58,6 +58,12 @@ Windows ABI:
     cmp     r8, 7
     jz      {{L}}q4kf16
 
+    cmp     r8, 8
+    jz      {{L}}q6kf32
+
+    cmp     r8, 9
+    jz      {{L}}q6kf16
+
 {{align}} 16
 {{L}}main_loop_packed_packed:
     vbroadcastss    ymm15,  dword ptr [rcx]
@@ -316,6 +322,111 @@ Windows ABI:
 
     sub             rbx, 256
     jnz             {{L}}q4k{{bt}}_superblock
+
+    jmp             {{L}}non_linear_loop
+{% endfor %}
+
+{% if msvc %}
+{{L}}q6k_mask3:
+    {{long}} 03030303h
+{{align}} 16
+{{L}}q6k_thirty_two:
+    {{long}} 20202020h, 20202020h, 20202020h, 20202020h
+{% else %}
+{{L}}q6k_mask3:
+    {{long}} 0x03030303
+{{align}} 16
+{{L}}q6k_thirty_two:
+    {{long}} 0x20202020, 0x20202020, 0x20202020, 0x20202020
+{% endif %}
+
+{% for bt in ["f32", "f16"] %}
+{{L}}q6k{{bt}}:
+    // zipped Q6_K panel (q6_k_zip.rs): per super-block 32 d, then per sub-block 32 scales and
+    // 16 steps of 16 nibble bytes and 8 crumb bytes.
+    // ymm0-3: acc
+    // ymm4-7: d * scale
+    // ymm13: crumb mask
+    // ymm14: nibble mask
+    // ymm15: b value
+    // r9: d, r11: sub-blocks left
+    vbroadcastss    ymm14, dword ptr [{{offset}} {{L}}q40f32_mask]
+    vbroadcastss    ymm13, dword ptr [{{offset}} {{L}}q6k_mask3]
+
+{{L}}q6k{{bt}}_superblock:
+    mov             r9, rax
+    add             rax, 64
+    mov             r11, 16
+
+{{L}}q6k{{bt}}_subblock:
+{% for t in range(0, 4) %}
+    vpmovsxbd       ymm{{4 + t}}, qword ptr [rax + {{8 * t}}]
+    vcvtdq2ps       ymm{{4 + t}}, ymm{{4 + t}}
+    vcvtph2ps       ymm8, xmmword ptr [r9 + {{16 * t}}]
+    vmulps          ymm{{4 + t}}, ymm{{4 + t}}, ymm8
+{% endfor %}
+    add             rax, 32
+    mov             rdx, 16
+
+{{L}}q6k{{bt}}_innerloop:
+{% if bt == "f32" %}
+    vbroadcastss    ymm15, dword ptr [rcx]
+{% else %}
+    vpbroadcastw    ymm15, word ptr [rcx]
+    vcvtph2ps       ymm15, xmm15
+{% endif %}
+    vmovdqu         xmm8, xmmword ptr [rax]
+    vpsrlw          xmm9, xmm8, 4
+    vpand           xmm8, xmm8, xmm14       // low nibbles, rows 0-15
+    vpand           xmm9, xmm9, xmm14       // low nibbles, rows 16-31
+    vmovq           xmm10, qword ptr [rax + 16]
+    vpand           xmm11, xmm10, xmm13     // crumbs, rows 0-7
+    vpsrlw          xmm12, xmm10, 2
+    vpand           xmm12, xmm12, xmm13     // crumbs, rows 8-15
+    vpunpcklqdq     xmm11, xmm11, xmm12
+    vpsllw          xmm11, xmm11, 4
+    vpor            xmm8, xmm8, xmm11       // levels, rows 0-15
+    vpsrlw          xmm11, xmm10, 4
+    vpand           xmm11, xmm11, xmm13     // crumbs, rows 16-23
+    vpsrlw          xmm10, xmm10, 6
+    vpand           xmm10, xmm10, xmm13     // crumbs, rows 24-31
+    vpunpcklqdq     xmm11, xmm11, xmm10
+    vpsllw          xmm11, xmm11, 4
+    vpor            xmm9, xmm9, xmm11       // levels, rows 16-31
+    vpsubb          xmm8, xmm8, xmmword ptr [{{offset}} {{L}}q6k_thirty_two]
+    vpsubb          xmm9, xmm9, xmmword ptr [{{offset}} {{L}}q6k_thirty_two]
+    vpunpckhqdq     xmm11, xmm8, xmm8
+    vpunpckhqdq     xmm10, xmm9, xmm9
+    vpmovsxbd       ymm8, xmm8
+    vpmovsxbd       ymm11, xmm11
+    vpmovsxbd       ymm9, xmm9
+    vpmovsxbd       ymm10, xmm10
+
+    vcvtdq2ps       ymm8, ymm8
+    vcvtdq2ps       ymm11, ymm11
+    vcvtdq2ps       ymm9, ymm9
+    vcvtdq2ps       ymm10, ymm10
+
+    vmulps          ymm8, ymm8, ymm4
+    vmulps          ymm11, ymm11, ymm5
+    vmulps          ymm9, ymm9, ymm6
+    vmulps          ymm10, ymm10, ymm7
+
+    vfmadd231ps     ymm0, ymm15, ymm8
+    vfmadd231ps     ymm1, ymm15, ymm11
+    vfmadd231ps     ymm2, ymm15, ymm9
+    vfmadd231ps     ymm3, ymm15, ymm10
+
+    add             rax, 24
+    add             rcx, {{4 if bt == "f32" else 2}}
+    sub             rdx, 1
+    jnz             {{L}}q6k{{bt}}_innerloop
+
+    sub             r11, 1
+    jnz             {{L}}q6k{{bt}}_subblock
+
+    sub             rbx, 256
+    jnz             {{L}}q6k{{bt}}_superblock
 
     jmp             {{L}}non_linear_loop
 {% endfor %}
