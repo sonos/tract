@@ -459,6 +459,43 @@ fn bias_and_activation_become_a_gemm_epilogue() -> TractResult<()> {
     Ok(())
 }
 
+/// The tiled GEMM binds `a` and `b` twice, so a fourth operand would take the
+/// bind group past eight buffers.
+#[test]
+fn tiled_gemm_epilogue_stops_at_three_operands() -> TractResult<()> {
+    use tract_core::ops::einsum::prefix_matmul::PrefixMatMul;
+    use tract_core::ops::math::{add, max, min, mul};
+    let mut model = TypedModel::default();
+    let a = model.add_source("a", f32::fact([32, 24]))?;
+    let b = model.add_const("b", Tensor::from_shape(&[24, 32], &fill(3, 768))?)?;
+    let mut y = model.wire_node(
+        "mm",
+        PrefixMatMul {
+            transpose_a: false,
+            transpose_b: false,
+            transpose_c: false,
+            quantize_output: None,
+            operating_dt: None,
+        },
+        &[a, b],
+    )?[0];
+    for (name, op, value) in
+        [("mul", mul(), 0.2f32), ("add", add(), 0.5), ("min", min(), 1.0), ("max", max(), 0.0)]
+    {
+        let c = model.add_const(format!("{name}_c"), Tensor::from_shape(&[1, 1], &[value])?)?;
+        y = model.wire_node(name, op, &[y, c])?[0];
+    }
+    model.select_output_outlets(&[y])?;
+    let fused = transformed(model.clone())?;
+    let gemm = fused
+        .nodes()
+        .iter()
+        .find(|n| n.op_is::<crate::ops::matmul::WgpuGemm>())
+        .context("gemm left the device")?;
+    ensure!(gemm.inputs.len() - 2 <= 3, "gemm reads {} epilogue operands", gemm.inputs.len() - 2);
+    gpu_vs_cpu(model, Tensor::from_shape(&[32, 24], &fill(5, 768))?)
+}
+
 #[test]
 fn a_move_rides_the_op_that_reads_it() -> TractResult<()> {
     use tract_core::ops::nn::sigmoid;
