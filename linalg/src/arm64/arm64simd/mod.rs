@@ -155,12 +155,13 @@ mod tests {
     use crate::mmm::Query;
     use tract_data::internal::*;
 
-    /// bf16 weights and activations run on the BFDOT kernels where the arm64bf16 tier applies,
-    /// with an odd K, and f32 matmuls never pick them.
+    /// bf16 weights and activations run on the BFDOT kernels where the arm64bf16 tier applies
+    /// (only the GEMV on SME hosts), with an odd K, and f32 matmuls never pick them.
     #[test]
     fn bf16_activations_run_on_bfdot() -> TractResult<()> {
         let isa = crate::isa::native();
-        if !isa.has(Isa::Aarch64Bf16) || isa.has(Isa::Aarch64Sme) || isa.has(Isa::Aarch64AppleAmx) {
+        let sme = isa.has(Isa::Aarch64Sme);
+        if !isa.has(Isa::Aarch64Bf16) || (!sme && isa.has(Isa::Aarch64AppleAmx)) {
             return Ok(());
         }
         let dispatch = crate::MmmDispatch::native();
@@ -170,6 +171,9 @@ mod tests {
             (8, arm64bf16_mmm_f32_8x8.name.as_str()),
             (13, arm64bf16_mmm_f32_8x8.name.as_str()),
         ] {
+            if sme && n > 1 {
+                continue;
+            }
             let query = |weight: DatumType, activation| Query {
                 weight: weight.into(),
                 activation,

@@ -501,12 +501,13 @@ inventory::submit! {
 }
 
 /// bf16 weights against bf16 activations on the BFDOT kernels: the GEMV for a single column, the
-/// tile otherwise. Hosts with SME or Apple AMX stand aside: their f32 matrix units, fed through
-/// an f32 cast, outrun NEON BFDOT on the GEMMs, and this tier would keep every bf16 matmul off
-/// them.
+/// tile otherwise. On SME hosts only the GEMV, which reads half the bytes of the f32 one; the SME
+/// tile keeps the GEMMs. Apple AMX hosts without SME stand aside: their f32 matrix unit, fed
+/// through an f32 cast, outruns NEON BFDOT on the GEMMs, and this tier would keep every bf16
+/// matmul off it.
 #[cfg(tract_arm64_bf16)]
 fn arm64bf16_preferred(
-    _isa: &IsaSet,
+    isa: &IsaSet,
     dt: DatumType,
     query: &Query,
     _suitable: &[Suitable],
@@ -515,11 +516,13 @@ fn arm64bf16_preferred(
     if dt != DatumType::F32 || !bf16_weights || query.activation != DatumType::BF16 {
         return None;
     }
-    Some(if query.n == Some(1) {
-        arm64bf16_mmm_f32_64x1.name.as_str()
+    if query.n == Some(1) {
+        Some(arm64bf16_mmm_f32_64x1.name.as_str())
+    } else if isa.has(Isa::Aarch64Sme) {
+        None
     } else {
-        arm64bf16_mmm_f32_8x8.name.as_str()
-    })
+        Some(arm64bf16_mmm_f32_8x8.name.as_str())
+    }
 }
 
 #[cfg(tract_arm64_bf16)]
@@ -530,8 +533,7 @@ inventory::submit! {
         name: "arm64bf16",
         applies: |isa| {
             isa.has(Isa::Aarch64Bf16)
-                && !isa.has(Isa::Aarch64Sme)
-                && !isa.has(Isa::Aarch64AppleAmx)
+                && (isa.has(Isa::Aarch64Sme) || !isa.has(Isa::Aarch64AppleAmx))
         },
         preferred: arm64bf16_preferred,
     }
