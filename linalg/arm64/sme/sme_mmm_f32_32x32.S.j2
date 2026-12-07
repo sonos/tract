@@ -9,7 +9,8 @@
 //   ZA2.S : C[16..32, 0..16]   (bottom-left)
 //   ZA3.S : C[16..32, 16..32]  (bottom-right)
 //
-// Packing 2 runs bf16 x bf16 by K pairs into the same tiles with BFMOPA.
+// Packings 2 and 3 run bf16 and f16 by K pairs into the same tiles (BFMOPA,
+// widening FMOPA). An f16 store narrows on the way out.
 //
 // Inner K-step: load 32 f32 of A (split z0+z2) and 32 of B (split z1+z3),
 // issue 4 FMOPAs (one per tile). All 4 tiles are independent → SME unit
@@ -81,6 +82,8 @@
     b.eq    .non_linear_loop
     cmp     x9, #2
     b.eq    .Lbf16
+    cmp     x9, #3
+    b.eq    .Lf16
     cbnz    x9, .Lstrided_a
     // A live-M hint on a packed panel skips ZA2/ZA3. The matching store
     // writes only those rows, and Clear left the bottom tiles at zero.
@@ -193,16 +196,18 @@
     b.ne    .Lstrided_le16_loop
     b       .non_linear_loop
 
-// Packing 2: A and B packed by K pairs of bf16. One vector holds 16 rows (or
-// columns) x 2 bf16, so a pair step is the same 128 bytes per side as an f32
-// step, and each bfmopa adds both products of the pair into its f32 cell.
-.Lbf16:
+// Packings 2 and 3: A and B packed by K pairs of bf16 (BFMOPA) or f16 (widening
+// FMOPA). One vector holds 16 rows (or columns) x 2 halves, so a pair step is
+// the same 128 bytes per side as an f32 step, and each outer product adds both
+// products of the pair into its f32 cell.
+{% macro pair_loop(label, op) %}
+{{label}}:
     add     x3, x3, #1
     lsr     x3, x3, #1
     cmp     x10, #16
-    b.le    .Lbf16_partial
+    b.le    {{label}}_partial
 
-.Lbf16_loop:
+{{label}}_loop:
     ld1h    {z0.h}, p0/z, [x4]
     ld1h    {z2.h}, p0/z, [x4, #1, mul vl]
     ld1h    {z1.h}, p0/z, [x2]
@@ -210,28 +215,32 @@
     add     x4, x4, #128
     add     x2, x2, #128
 
-    bfmopa  za0.s, p0/m, p0/m, z0.h, z1.h
-    bfmopa  za1.s, p0/m, p0/m, z0.h, z3.h
-    bfmopa  za2.s, p0/m, p0/m, z2.h, z1.h
-    bfmopa  za3.s, p0/m, p0/m, z2.h, z3.h
+    {{op}}  za0.s, p0/m, p0/m, z0.h, z1.h
+    {{op}}  za1.s, p0/m, p0/m, z0.h, z3.h
+    {{op}}  za2.s, p0/m, p0/m, z2.h, z1.h
+    {{op}}  za3.s, p0/m, p0/m, z2.h, z3.h
 
     subs    x3, x3, #1
-    b.ne    .Lbf16_loop
+    b.ne    {{label}}_loop
     b       .non_linear_loop
 
-.Lbf16_partial:
+{{label}}_partial:
     ld1h    {z0.h}, p0/z, [x4]
     ld1h    {z1.h}, p0/z, [x2]
     ld1h    {z3.h}, p0/z, [x2, #1, mul vl]
     add     x4, x4, #128
     add     x2, x2, #128
 
-    bfmopa  za0.s, p0/m, p0/m, z0.h, z1.h
-    bfmopa  za1.s, p0/m, p0/m, z0.h, z3.h
+    {{op}}  za0.s, p0/m, p0/m, z0.h, z1.h
+    {{op}}  za1.s, p0/m, p0/m, z0.h, z3.h
 
     subs    x3, x3, #1
-    b.ne    .Lbf16_partial
+    b.ne    {{label}}_partial
     b       .non_linear_loop
+{% endmacro %}
+
+{{ pair_loop('.Lbf16', 'bfmopa') }}
+{{ pair_loop('.Lf16', 'fmopa') }}
 
 .clear:
     zero    {za}
@@ -244,6 +253,9 @@
     //   [x0, #24] = col_byte_stride  [x0, #32] = item_size
     ldp     x5, x6, [x0, #8]    // x5 = ptr, x6 = row_byte_stride
     ldp     x7, x8, [x0, #24]   // x7 = col_byte_stride, x8 = item_size
+
+    cmp     x8, #2
+    b.eq    .Lstore_f16
 
     // Fast path: contiguous f32 columns (col_stride == 4) → direct ZA→user.
     // st1w-from-ZA does not accept "[Xn, #imm, MUL VL]" offsets, so we keep
@@ -373,6 +385,90 @@
     add     x3, x3, #1
     cmp     x3, #32
     b.lt    .Lstore_row
+    b       .non_linear_loop
+
+// f16 store: each slice is narrowed in place (fcvt leaves the half in the low
+// 16 bits of each lane) and written with a truncating st1h. Never direct (the
+// live-M hint is f32 only), so all 32 rows go out. Without FEAT_SME_FA64 the
+// strided scatter stays on integer ldrh/strh.
+{% macro f16_slices(dst_l, dst_r, step) %}
+    mov     w12, #0
+1:
+    mov     z6.s, p0/m, za0h.s[w12, 0]
+    mov     z7.s, p0/m, za1h.s[w12, 0]
+    fcvt    z6.h, p0/m, z6.s
+    fcvt    z7.h, p0/m, z7.s
+    st1h    {z6.s}, p0, [{{dst_l}}]
+    st1h    {z7.s}, p0, [{{dst_r}}]
+    add     {{dst_l}}, {{dst_l}}, {{step}}
+    add     {{dst_r}}, {{dst_r}}, {{step}}
+    add     w12, w12, #1
+    cmp     w12, #16
+    b.lt    1b
+    mov     w12, #0
+2:
+    mov     z6.s, p0/m, za2h.s[w12, 0]
+    mov     z7.s, p0/m, za3h.s[w12, 0]
+    fcvt    z6.h, p0/m, z6.s
+    fcvt    z7.h, p0/m, z7.s
+    st1h    {z6.s}, p0, [{{dst_l}}]
+    st1h    {z7.s}, p0, [{{dst_r}}]
+    add     {{dst_l}}, {{dst_l}}, {{step}}
+    add     {{dst_r}}, {{dst_r}}, {{step}}
+    add     w12, w12, #1
+    cmp     w12, #16
+    b.lt    2b
+{% endmacro %}
+
+.Lstore_f16:
+    cmp     x7, #2
+    b.ne    .Lstore_f16_m_contiguous
+    add     x4, x5, #32
+{{ f16_slices('x5', 'x4', 'x6') }}
+    b       .non_linear_loop
+
+// M contiguous: a vertical slice is a column's 16 rows, ZA0 over ZA2 for
+// columns 0..15, ZA1 over ZA3 for 16..31.
+.Lstore_f16_m_contiguous:
+    cmp     x6, #2
+    b.ne    .Lstore_f16_generic
+{% for tiles in [("0", "2"), ("1", "3")] %}
+    mov     w12, #0
+1:
+    mov     z6.s, p0/m, za{{tiles[0]}}v.s[w12, 0]
+    mov     z7.s, p0/m, za{{tiles[1]}}v.s[w12, 0]
+    fcvt    z6.h, p0/m, z6.s
+    fcvt    z7.h, p0/m, z7.s
+    st1h    {z6.s}, p0, [x5]
+    add     x4, x5, #32
+    st1h    {z7.s}, p0, [x4]
+    add     x5, x5, x7
+    add     w12, w12, #1
+    cmp     w12, #16
+    b.lt    1b
+{% endfor %}
+    b       .non_linear_loop
+
+.Lstore_f16_generic:
+    mov     x4, x1
+    add     x9, x1, #32
+{{ f16_slices('x4', 'x9', '#64') }}
+    mov     x3, #0
+    mov     x11, x1
+.Lstore_f16_row:
+    mov     x4, x5
+    mov     x10, #0
+.Lstore_f16_col:
+    ldrh    w9, [x11], #2
+    strh    w9, [x4]
+    add     x4, x4, x7
+    add     x10, x10, #1
+    cmp     x10, #32
+    b.lt    .Lstore_f16_col
+    add     x5, x5, x6
+    add     x3, x3, #1
+    cmp     x3, #32
+    b.lt    .Lstore_f16_row
     b       .non_linear_loop
 
 // -------- scalar ops ------------------------------------------------------
@@ -539,6 +635,9 @@
     ldp     x5, x6, [x0, #8]    // ptr, row_byte_stride
     ldp     x7, x8, [x0, #24]   // col_byte_stride, item_size
 
+    cmp     x8, #2
+    b.eq    .Laddu_f16
+
     cmp     x7, #4
     b.ne    .Laddu_generic
     cmp     x8, #4
@@ -635,6 +734,49 @@
     add     w12, w12, #1
     cmp     w12, #16
     b.lt    .Laddu_gen_apply_bot
+    b       .non_linear_loop
+
+// f16 AddUnicast: gather the halves into the spill scratch (64 B per row) with
+// integer loads, then widen each slice with ld1h into .s lanes and fcvt.
+.Laddu_f16:
+    mov     x3, #0
+    mov     x9, x1
+.Laddu_f16_row:
+    mov     x10, #0
+    mov     x11, x5
+.Laddu_f16_col:
+    ldrh    w4, [x11]
+    strh    w4, [x9], #2
+    add     x11, x11, x7
+    add     x10, x10, #1
+    cmp     x10, #32
+    b.lt    .Laddu_f16_col
+    add     x5, x5, x6
+    add     x3, x3, #1
+    cmp     x3, #32
+    b.lt    .Laddu_f16_row
+
+    mov     x9, x1
+    add     x4, x1, #32
+{% for half in [("0", "1"), ("2", "3")] %}
+    mov     w12, #0
+.Laddu_f16_apply_{{half[0]}}:
+    ld1h    {z8.s}, p0/z, [x9]
+    ld1h    {z10.s}, p0/z, [x4]
+    fcvt    z8.s, p0/m, z8.h
+    fcvt    z10.s, p0/m, z10.h
+    mov     z6.s, p0/m, za{{half[0]}}h.s[w12, 0]
+    mov     z7.s, p0/m, za{{half[1]}}h.s[w12, 0]
+    fadd    z6.s, p0/m, z6.s, z8.s
+    fadd    z7.s, p0/m, z7.s, z10.s
+    mov     za{{half[0]}}h.s[w12, 0], p0/m, z6.s
+    mov     za{{half[1]}}h.s[w12, 0], p0/m, z7.s
+    add     x9, x9, #64
+    add     x4, x4, #64
+    add     w12, w12, #1
+    cmp     w12, #16
+    b.lt    .Laddu_f16_apply_{{half[0]}}
+{% endfor %}
     b       .non_linear_loop
 
 // -------- LoadTile: ZA := row-major tile from memory ----------------------
