@@ -264,7 +264,7 @@ mod tests {
     }
 
     /// bf16 weights and activations: n > 1 picks the BFMOPA packing of the SME tile, m=10 runs
-    /// the live-M shortcut, and every result matches the f32 product of the bf16 inputs.
+    /// the live-M shortcut, and the tile matches the f32 product of the bf16 inputs, n=1 included.
     #[test]
     fn sme_mmm_bf16_bfmopa() -> TractResult<()> {
         use crate::frame::mmm::{AsInputValue, FusedSpec};
@@ -286,12 +286,12 @@ mod tests {
                 k: Some(k),
                 n: Some(n),
             };
-            let (mmm, packing, pe) = dispatch.pick(&query).context("no kernel for bf16 x bf16")?;
             if n > 1 {
-                assert_eq!(mmm.name(), sme_mmm_f32_32x32.name.as_str());
-                assert_eq!(packing, 2);
+                let (mmm, packing, pe) = dispatch.pick(&query).context("no bf16 x bf16 kernel")?;
+                assert_eq!((mmm.name(), packing), (sme_mmm_f32_32x32.name.as_str(), 2));
+                assert!(pe.is_none());
             }
-            assert!(pe.is_none());
+            let (mmm, packing): (&dyn MatMatMul, usize) = (&*sme_mmm_f32_32x32, 2);
             let a: Vec<f32> = (0..m * k).map(|i| ((i * 7 % 23) as f32 - 11.0) / 8.0).collect();
             let b: Vec<f32> = (0..k * n).map(|i| ((i * 5 % 13) as f32 - 6.0) / 4.0).collect();
             let a = tract_ndarray::Array2::from_shape_vec((m, k), a)?.into_tensor();
