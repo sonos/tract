@@ -158,6 +158,8 @@ pub struct OutputStore {
     pub(crate) item_size: usize,
     pub(crate) item_count: usize,
     pub(crate) datum_type: DatumType,
+    /// [`ker_item_size`] of `datum_type`, what each [`OutputStoreKer`] carries.
+    pub(crate) ker_item_size: usize,
 }
 
 unsafe impl Send for OutputStore {}
@@ -202,6 +204,7 @@ impl OutputStoreSpec {
             item_size: dt.size_of(),
             item_count: len,
             datum_type: dt,
+            ker_item_size: ker_item_size(dt),
         }
     }
 }
@@ -227,7 +230,7 @@ impl OutputStore {
                     as *mut _,
                 row_byte_stride: self.row_byte_stride,
                 col_byte_stride: self.col_byte_stride,
-                item_size: ker_item_size(self.datum_type),
+                item_size: self.ker_item_size,
             }
         }
     }

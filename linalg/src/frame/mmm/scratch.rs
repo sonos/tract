@@ -1,4 +1,3 @@
-use super::storage::ker_item_size;
 use super::{FusedKerSpec, FusedSpec, MatMatMulKer, OutputStoreKer};
 use crate::{BinOp, LADatum};
 use downcast_rs::{Downcast, impl_downcast};
@@ -597,7 +596,7 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
                             };
                             let tmpc = OutputStoreKer {
                                 ptr: loc as _,
-                                item_size: ker_item_size(c_store.datum_type),
+                                item_size: c_store.ker_item_size,
                                 row_byte_stride,
                                 col_byte_stride,
                             };
