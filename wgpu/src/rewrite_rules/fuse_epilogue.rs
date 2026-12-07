@@ -15,6 +15,8 @@ use crate::ops::matmul::WgpuGemm;
 
 /// Epilogue operands ride in one `vec4` of offsets.
 const MAX_EPILOGUE_OPERANDS: usize = 4;
+/// The tiled GEMM binds `a` and `b` twice, and a bind group holds eight buffers.
+const MAX_GEMM_EPILOGUE_OPERANDS: usize = 3;
 
 fn shape_of(model: &TypedModel, outlet: OutletId) -> TractResult<TVec<TDim>> {
     let fact = model.outlet_fact(outlet)?;
@@ -73,9 +75,8 @@ pub fn fuse_deconv_epilogue(
     op: &WgpuDeconv,
 ) -> TractResult<Option<TypedModelPatch>> {
     let channels = op.op.pool_spec.output_channels.to_dim();
-    absorb(model, node, node_name, channels, &op.epilogue, false, |steps| WgpuDeconv {
-        op: op.op.clone(),
-        epilogue: steps,
+    absorb(model, node, node_name, channels, &op.epilogue, false, MAX_EPILOGUE_OPERANDS, |steps| {
+        WgpuDeconv { op: op.op.clone(), epilogue: steps }
     })
 }
 
@@ -87,13 +88,15 @@ pub fn fuse_conv_epilogue(
     op: &WgpuConv,
 ) -> TractResult<Option<TypedModelPatch>> {
     let channels = op.op.pool_spec.output_channels.to_dim();
-    absorb(model, node, node_name, channels, &op.epilogue, false, |steps| WgpuConv {
-        op: op.op.clone(),
-        epilogue: steps,
-        f16_accumulation: op.f16_accumulation,
-        packed_weights: op.packed_weights.clone(),
-        packed_tile: op.packed_tile,
-        pixel_packed: op.pixel_packed.clone(),
+    absorb(model, node, node_name, channels, &op.epilogue, false, MAX_EPILOGUE_OPERANDS, |steps| {
+        WgpuConv {
+            op: op.op.clone(),
+            epilogue: steps,
+            f16_accumulation: op.f16_accumulation,
+            packed_weights: op.packed_weights.clone(),
+            packed_tile: op.packed_tile,
+            pixel_packed: op.pixel_packed.clone(),
+        }
     })
 }
 
@@ -113,11 +116,16 @@ pub fn fuse_gemm_epilogue(
     } else {
         out_shape[out_shape.len() - 1].clone()
     };
-    absorb(model, node, node_name, columns, &op.epilogue, true, |steps| WgpuGemm {
-        op: op.op,
-        epilogue: steps,
-        f16_accumulation: op.f16_accumulation,
-    })
+    absorb(
+        model,
+        node,
+        node_name,
+        columns,
+        &op.epilogue,
+        true,
+        MAX_GEMM_EPILOGUE_OPERANDS,
+        |steps| WgpuGemm { op: op.op, epilogue: steps, f16_accumulation: op.f16_accumulation },
+    )
 }
 
 /// An axis op that leaves every value where it is, so an epilogue can be
@@ -130,6 +138,7 @@ fn is_respelling(node: &TypedNode) -> bool {
 /// Grows the epilogue `existing` by the elementwise op that consumes the
 /// result, stepping over the respellings in between; those are re-wired after
 /// the fused op so its output keeps its own shape.
+#[allow(clippy::too_many_arguments)]
 fn absorb<O: TypedOp>(
     model: &TypedModel,
     node: &TypedNode,
@@ -137,6 +146,7 @@ fn absorb<O: TypedOp>(
     columns: TDim,
     existing: &[ChainStep],
     elementwise: bool,
+    max_operands: usize,
     build: impl FnOnce(Vec<ChainStep>) -> O,
 ) -> TractResult<Option<TypedModelPatch>> {
     let mut respellings: Vec<&TypedNode> = vec![];
@@ -156,7 +166,7 @@ fn absorb<O: TypedOp>(
     let existing_extras = node.inputs.len() - 2;
     let slot = succ.inputs.iter().position(|i| i.node == tail.id).unwrap();
     let Some((steps, operands)) = steps_of(succ, slot, 1) else { return Ok(None) };
-    rule_ensure!(existing_extras + operands <= MAX_EPILOGUE_OPERANDS);
+    rule_ensure!(existing_extras + operands <= max_operands);
     let steps = steps.into_iter().map(|s| match s {
         ChainStep::Binary { op, rhs, swapped } => {
             ChainStep::Binary { op, rhs: rhs + existing_extras, swapped }
