@@ -37,13 +37,11 @@ impl Expansion for Range {
         s.equals(&inputs[2].rank, 0)?;
         s.equals(&outputs[0].rank, 1)?;
         s.given_3(&inputs[0].value, &inputs[1].value, &inputs[2].value, move |s, v0, v1, v2| {
-            let v0 = v0.cast_to::<TDim>()?;
-            let v1 = v1.cast_to::<TDim>()?;
-            let v2 = v2.cast_to::<i64>()?;
-            let out = (v1.try_as_plain_ram()?.to_scalar::<TDim>()?.clone()
-                - v0.try_as_plain_ram()?.to_scalar::<TDim>()?)
-            .divceil(*v2.try_as_plain_ram()?.to_scalar::<i64>()? as _);
-            s.equals(&outputs[0].shape[0], out)
+            let start = v0.cast_to::<TDim>()?.try_as_plain_ram()?.to_scalar::<TDim>()?.clone();
+            let limit = v1.cast_to::<TDim>()?.try_as_plain_ram()?.to_scalar::<TDim>()?.clone();
+            let step = *v2.cast_to::<i64>()?.try_as_plain_ram()?.to_scalar::<i64>()?;
+            let len = range_len(start, limit, step).context("Range with a zero delta")?;
+            s.equals(&outputs[0].shape[0], len)
         })?;
         Ok(())
     }
@@ -66,14 +64,11 @@ impl Expansion for Range {
         let limit = model.outlet_fact(inputs[1])?.uniform_tdim.clone();
         let start = scalar_tdim(model.outlet_fact(inputs[0])?);
         let step = scalar_tdim(model.outlet_fact(inputs[2])?);
-        let len = match (limit, start, step) {
-            // only a strictly positive integer step keeps the symbolic length
-            // exact; anything else falls back to a fresh symbol
-            (Some(limit), Some(start), Some(step)) if step.as_i64().is_some_and(|s| s > 0) => {
-                (limit - start).divceil(step.as_i64().unwrap() as usize)
-            }
-            _ => model.symbols.new_with_prefix("range").into(),
-        };
+        let len = match (limit, start, step.and_then(|s| s.as_i64())) {
+            (Some(limit), Some(start), Some(step)) => range_len(start, limit, step),
+            _ => None,
+        }
+        .unwrap_or_else(|| model.symbols.new_with_prefix("range").into());
         // Core Range yields i64 for TDim inputs (both the konst and the
         // dynamic branch of its output_facts), matching the i64 output our
         // inference rules promise for TDim inputs.
@@ -112,6 +107,34 @@ mod tests {
         let plan = tract_core::plan::SimplePlan::new(typed.into_optimized()?)?;
         let found = plan.run(tvec!(tensor0(5i64).into_tvalue()))?;
         assert_eq!(*found[0], tensor1(&[0i64, 1, 2, 3, 4]));
+        Ok(())
+    }
+
+    #[test]
+    fn negative_step_constant_range() -> TractResult<()> {
+        let mut model = InferenceModel::default();
+        let start = model.add_const("start", tensor0(7i64))?;
+        let limit = model.add_const("limit", tensor0(-1i64))?;
+        let step = model.add_const("step", tensor0(-1i64))?;
+        let range = model.wire_node("range", expand(Range), &[start, limit, step])?;
+        model.select_output_outlets(&range)?;
+        let found = model.into_optimized()?.into_runnable()?.run(tvec!())?;
+        assert_eq!(*found[0], tensor1(&[7i64, 6, 5, 4, 3, 2, 1, 0]));
+        Ok(())
+    }
+
+    // Range(T-1, -1, -1), as streaming zipformer encoders build relative positions.
+    #[test]
+    fn negative_step_symbolic_start() -> TractResult<()> {
+        let mut model = InferenceModel::default();
+        let t = model.symbols.sym("T");
+        let start = model.add_const("start", tensor0(t.to_dim() - 1))?;
+        let limit = model.add_const("limit", tensor0(-1i64))?;
+        let step = model.add_const("step", tensor0(-1i64))?;
+        let range = model.wire_node("range", expand(Range), &[start, limit, step])?;
+        model.select_output_outlets(&range)?;
+        let typed = model.into_typed()?;
+        assert_eq!(typed.output_fact(0)?.shape.to_tvec(), tvec!(t.to_dim()));
         Ok(())
     }
 }
@@ -181,6 +204,17 @@ mod uniform_tdim_tests {
         assert_eq!(*found[0], tensor1(&[0i64, 1, 2, 3, 4]));
         Ok(())
     }
+}
+
+/// Number of elements of `Range(start, limit, step)`: `ceil((limit - start) / step)`, for either
+/// sign of `step`, clamped at zero when it is a known value. `None` for a zero `step`.
+fn range_len(start: TDim, limit: TDim, step: i64) -> Option<TDim> {
+    let len = match step.signum() {
+        1 => (limit - start).divceil(step as usize),
+        -1 => (start - limit).divceil(step.unsigned_abs() as usize),
+        _ => return None,
+    };
+    Some(if let Ok(v) = len.to_i64() { v.max(0).into() } else { len })
 }
 
 fn scalar_tdim(fact: &TypedFact) -> Option<TDim> {
