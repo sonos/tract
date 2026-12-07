@@ -23,7 +23,7 @@ macro_rules! bf16_unicast {
             bf16,
             $ker,
             16,
-            16,
+            8,
             fn run(a: &mut [bf16], b: &[bf16]) {
                 debug_assert!(a.len() == b.len());
                 debug_assert!(a.len() % Self::nr() == 0);
@@ -43,7 +43,7 @@ macro_rules! bf16_by_scalar {
             bf16,
             $ker,
             16,
-            16,
+            8,
             fn run(x: &mut [bf16], s: bf16) {
                 debug_assert!(x.len() % Self::nr() == 0);
                 let $b = widen(s);
