@@ -161,7 +161,8 @@ mod tests {
     fn bf16_activations_run_on_bfdot() -> TractResult<()> {
         let isa = crate::isa::native();
         let sme = isa.has(Isa::Aarch64Sme);
-        if !isa.has(Isa::Aarch64Bf16) || (!sme && isa.has(Isa::Aarch64AppleAmx)) {
+        let sve_bf16 = cfg!(tract_sve_bf16) && isa.has(Isa::Aarch64Sve2);
+        if !isa.has(Isa::Aarch64Bf16) || (!sme && isa.has(Isa::Aarch64AppleAmx)) || sve_bf16 {
             return Ok(());
         }
         let dispatch = crate::MmmDispatch::native();

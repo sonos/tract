@@ -55,7 +55,30 @@ static void add_mat_mul(float ab[MR], const float *pa, const float *pb, long k) 
     }
 }
 
-intptr_t sve_mmv_f32_64x1_kernel(const spec_t *ops) {
+#ifdef TRACT_SVE_BF16
+// Built a second time with +bf16 and TRACT_SVE_BF16 as sve_mmv_f32_bf16_64x1_kernel, whose
+// packing 1 is bf16 x bf16 by K pairs: pa[(k/2)*MR*2 + m*2 + k%2], pb[k]. Per pair, svbfdot
+// adds both products of each row's pair against the column's pair, broadcast.
+#define KERNEL sve_mmv_f32_bf16_64x1_kernel
+static void add_mat_mul_bf16(float ab[MR], const uint16_t *pa, const uint16_t *pb, long k) {
+    long pairs = (k + 1) / 2;
+    const uint32_t *bpairs = (const uint32_t *)pb;
+    for (long m0 = 0; m0 < MR; m0 += svcntw()) {
+        svbool_t pg = svwhilelt_b32((uint64_t)m0, (uint64_t)MR);
+        svbool_t ph = svwhilelt_b16((uint64_t)(2 * m0), (uint64_t)(2 * MR));
+        svfloat32_t acc = svld1_f32(pg, &ab[m0]);
+        for (long p = 0; p < pairs; p++) {
+            svbfloat16_t a = svld1_bf16(ph, (const bfloat16_t *)&pa[p * MR * 2 + 2 * m0]);
+            acc = svbfdot_f32(acc, a, svreinterpret_bf16_u32(svdup_n_u32(bpairs[p])));
+        }
+        svst1_f32(pg, &ab[m0], acc);
+    }
+}
+#else
+#define KERNEL sve_mmv_f32_64x1_kernel
+#endif
+
+intptr_t KERNEL(const spec_t *ops) {
     float ab[MR];
     memset(ab, 0, sizeof(ab));
     for (const spec_t *s = ops;; s++) {
@@ -67,6 +90,12 @@ intptr_t sve_mmv_f32_64x1_kernel(const spec_t *ops) {
                 break;
             case ADD_MAT_MUL: {
                 long k = (long)s->f0;
+#ifdef TRACT_SVE_BF16
+                if ((s->f3 & 0xff) == 1) {
+                    add_mat_mul_bf16(ab, (const uint16_t *)s->f1, (const uint16_t *)s->f2, k);
+                    break;
+                }
+#endif
                 add_mat_mul(ab, (const float *)s->f1, (const float *)s->f2, k);
                 break;
             }

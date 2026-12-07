@@ -64,6 +64,44 @@ static void add_mat_mul(float ab[MR][NR], const float *pa, const float *pb, long
     }
 }
 
+#ifdef TRACT_SVE_BF16
+// Built a second time with +bf16 and TRACT_SVE_BF16 as sve_mmm_f32_bf16_kernel, whose packing 1
+// is bf16 x bf16 by K pairs: pa[(k/2)*MR*2 + m*2 + k%2], pb[(k/2)*NR*2 + n*2 + k%2]. Per pair,
+// svbfdot adds both products of each column's pair against the row's pair, broadcast.
+#define KERNEL sve_mmm_f32_bf16_kernel
+static void add_mat_mul_bf16(float ab[MR][NR], const uint16_t *pa, const uint16_t *pb, long k) {
+    long pairs = (k + 1) / 2;
+    for (long n0 = 0; n0 < NR; n0 += svcntw()) {
+        svbool_t pg = svwhilelt_b32((uint64_t)n0, (uint64_t)NR);
+        svbool_t ph = svwhilelt_b16((uint64_t)(2 * n0), (uint64_t)(2 * NR));
+        svfloat32_t a0 = svld1_f32(pg, &ab[0][n0]), a1 = svld1_f32(pg, &ab[1][n0]);
+        svfloat32_t a2 = svld1_f32(pg, &ab[2][n0]), a3 = svld1_f32(pg, &ab[3][n0]);
+        svfloat32_t a4 = svld1_f32(pg, &ab[4][n0]), a5 = svld1_f32(pg, &ab[5][n0]);
+        svfloat32_t a6 = svld1_f32(pg, &ab[6][n0]), a7 = svld1_f32(pg, &ab[7][n0]);
+#define PAIR(m) svreinterpret_bf16_u32(svdup_n_u32(arow[m]))
+        for (long p = 0; p < pairs; p++) {
+            svbfloat16_t b = svld1_bf16(ph, (const bfloat16_t *)&pb[p * NR * 2 + 2 * n0]);
+            const uint32_t *arow = (const uint32_t *)&pa[p * MR * 2];
+            a0 = svbfdot_f32(a0, b, PAIR(0));
+            a1 = svbfdot_f32(a1, b, PAIR(1));
+            a2 = svbfdot_f32(a2, b, PAIR(2));
+            a3 = svbfdot_f32(a3, b, PAIR(3));
+            a4 = svbfdot_f32(a4, b, PAIR(4));
+            a5 = svbfdot_f32(a5, b, PAIR(5));
+            a6 = svbfdot_f32(a6, b, PAIR(6));
+            a7 = svbfdot_f32(a7, b, PAIR(7));
+        }
+#undef PAIR
+        svst1_f32(pg, &ab[0][n0], a0); svst1_f32(pg, &ab[1][n0], a1);
+        svst1_f32(pg, &ab[2][n0], a2); svst1_f32(pg, &ab[3][n0], a3);
+        svst1_f32(pg, &ab[4][n0], a4); svst1_f32(pg, &ab[5][n0], a5);
+        svst1_f32(pg, &ab[6][n0], a6); svst1_f32(pg, &ab[7][n0], a7);
+    }
+}
+#else
+#define KERNEL sve_mmm_f32_kernel
+#endif
+
 static inline float f32_of(uint64_t bits) {
     float f;
     uint32_t lo = (uint32_t)bits;
@@ -87,7 +125,7 @@ static void store_tile(float ab[MR][NR], const spec_t *s) {
 
 // Returns isize (64-bit) to match tract's kernel ABI — NOT int (would leave the
 // upper 32 bits of x0 undefined).
-intptr_t sve_mmm_f32_kernel(const spec_t *ops) {
+intptr_t KERNEL(const spec_t *ops) {
     float ab[MR][NR];
     memset(ab, 0, sizeof(ab));
     for (const spec_t *s = ops;; s++) {
@@ -101,6 +139,12 @@ intptr_t sve_mmm_f32_kernel(const spec_t *ops) {
                 long k = (long)s->f0;
                 const float *pa = (const float *)s->f1;
                 const float *pb = (const float *)s->f2;
+#ifdef TRACT_SVE_BF16
+                if ((s->f3 & 0xff) == 1) {
+                    add_mat_mul_bf16(ab, (const uint16_t *)pa, (const uint16_t *)pb, k);
+                    break;
+                }
+#endif
                 add_mat_mul(ab, pa, pb, k);
                 break;
             }
