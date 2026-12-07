@@ -12,13 +12,15 @@ $TRACT_RUN model run $CHECK
 $TRACT_RUN model -O run $CHECK
 
 # Where the kernels exist, the weights stay bf16: bf16 activations run on the VDPBF16PS
-# kernels, f32 ones on an f32 kernel through the bf16 panel extractor.
+# kernels, which store bf16 themselves, f32 ones on an f32 kernel through the bf16 panel
+# extractor.
 if [ "`uname -m`" = x86_64 ]
 then
     $TRACT_RUN model -O dump --audit-json > dump.json
     if grep -qw avx512_bf16 /proc/cpuinfo 2>/dev/null
     then
         grep -q avx512bf16_mmm_f32 dump.json
+        grep -q 'c_shape:5,96,BF16' dump.json
     fi
     if grep -qw avx2 /proc/cpuinfo 2>/dev/null
     then

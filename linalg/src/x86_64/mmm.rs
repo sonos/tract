@@ -155,11 +155,13 @@ MMMExternKernel!(x86_64; avx512_mmm_f32_64x3 <f32>( 64, 3)@(512,4) isa(X86_64Avx
 MMMExternKernel! { x86_64; avx512bf16_mmm_f32_32x6<f32>(32, 6)@(512,4) isa(X86_64Avx512f, X86_64Avx512Bf16)
     packing[1] = bf16bf16 => |k| k.with_packing(PackedBf16Pairs::new(32), PackedBf16Pairs::new(6));
     boost(|| crate::isa::NEVER_PREFERRED)
+    store(bf16)
 }
 #[cfg(tract_avx512bf16)]
 MMMExternKernel! { x86_64; avx512bf16_mmm_f32_128x1<f32>(128, 1)@(512,4) isa(X86_64Avx512f, X86_64Avx512Bf16)
     packing[1] = bf16bf16 => |k| k.with_packing(PackedBf16Pairs::new(128), PackedBf16Pairs::new(1));
     boost(|| crate::isa::NEVER_PREFERRED)
+    store(bf16)
 }
 
 /// bf16 weights against bf16 activations: the VDPBF16PS GEMV for a single column, the tile
@@ -735,11 +737,10 @@ mod tests {
         assert_eq!(mmm.name(), avx512_mmm_f32_128x1.name.as_str());
     }
 
-    /// bf16 weights against f32 activations reach an f32 kernel through the bf16 panel
-    /// extractor, and the product matches the f32 one on bf16-exact weights.
     /// bf16 weights against bf16 activations pick the VDPBF16PS GEMV at n=1 and its tile
-    /// otherwise, odd K included, and match the f32 product of the same bf16 values. Plain f32
-    /// matmuls never pick them.
+    /// otherwise, odd K included, and match the f32 product of the same bf16 values. Their
+    /// bf16 store, with a bf16 operand added in, matches that product rounded to bf16, border
+    /// tiles included. Plain f32 matmuls never pick them.
     #[cfg(tract_avx512bf16)]
     #[test]
     fn bf16_activations_run_on_vdpbf16ps() -> TractResult<()> {
@@ -799,10 +800,41 @@ mod tests {
                 .into_tensor();
             c.close_enough(&expected, Approximation::Close)
                 .with_context(|| format!("n={n} {}", mmm.name()))?;
+
+            let d: Vec<f32> = (0..m * n).map(|i| ((i * 3 % 17) as f32 - 8.0) / 2.0).collect();
+            let d = tract_ndarray::Array2::from_shape_vec((m, n), d)?.into_tensor();
+            let d_bf16 = d.cast_to_dt(DatumType::BF16)?.into_owned();
+            let mut c_bf16 = Tensor::zero_dt(DatumType::BF16, &[m, n])?;
+            unsafe {
+                let view = mmm.c_view(Some(0), Some(1));
+                mmm.run(
+                    m,
+                    n,
+                    &[
+                        FusedSpec::AddMatMul {
+                            a: AsInputValue::Borrowed(&*pa),
+                            b: AsInputValue::Borrowed(&*pb),
+                            packing,
+                        },
+                        FusedSpec::AddUnicast(view.wrap_read(&d_bf16.view())),
+                        FusedSpec::Store(view.wrap(&mut c_bf16.view_mut())),
+                    ],
+                )?;
+            }
+            let expected_bf16 = (expected.into_plain_array::<f32>()?
+                + d.to_plain_array_view::<f32>()?)
+            .into_tensor()
+            .cast_to_dt(DatumType::BF16)?
+            .into_owned();
+            c_bf16
+                .close_enough(&expected_bf16, Approximation::Exact)
+                .with_context(|| format!("bf16 store, n={n} {}", mmm.name()))?;
         }
         Ok(())
     }
 
+    /// bf16 weights against f32 activations reach an f32 kernel through the bf16 panel
+    /// extractor, and the product matches the f32 one on bf16-exact weights.
     #[test]
     fn bf16_weights_run_through_extractor() -> TractResult<()> {
         if !is_x86_feature_detected!("avx2") {

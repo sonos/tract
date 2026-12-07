@@ -74,6 +74,8 @@ Windows ABI:
 {% set from = 0 %}{% set to = 7 %}{% include "avx512_mmm_load_tile.j2" %}
 
 {{L}}add_unicast:
+    cmp     qword ptr [rdi + 32], 258   // BF16_ITEM_SIZE
+    je      {{L}}add_unicast_bf16
     mov     r10,    [rdi + 8]           // c ptr
     mov     rsi,    [rdi + 16]          // row stride
 
@@ -137,6 +139,8 @@ Windows ABI:
     jmp    {{L}}non_linear_loop
 
 {{L}}store:
+    cmp     qword ptr [rdi + 32], 258   // BF16_ITEM_SIZE
+    je      {{L}}store_bf16
     mov     r8,     [rdi + 8]           // c ptr
     mov     rsi,    [rdi + 16]          // row stride
 
@@ -169,6 +173,57 @@ Windows ABI:
             {% endfor %}
         {% endfor %}
     {% endfor %}
+    jmp     {{L}}non_linear_loop
+
+{{L}}add_unicast_bf16:
+    mov     r10,    [rdi + 8]
+    mov     rsi,    [rdi + 16]
+    cmp     rsi,    2
+    jne     {{L}}add_unicast_bf16_strided
+{% for row in range(0, 8) %}
+    vpmovzxwd       zmm8, ymmword ptr [r10 + {{ row * 32 }}]
+    vpslld          zmm8, zmm8, 16
+    vaddps          zmm{{row}}, zmm{{row}}, zmm8
+{% endfor %}
+    jmp     {{L}}non_linear_loop
+
+{{L}}add_unicast_bf16_strided:
+{% for row in range(0, 8) %}
+    {% for q in range(0, 4) %}
+        {% for i in range(0, 4) %}
+            movzx   eax, word ptr [r10]
+            shl     eax, 16
+            vpinsrd xmm9, xmm9, eax, {{i}}
+            add     r10, rsi
+        {% endfor %}
+        vinserti32x4    zmm8, zmm8, xmm9, {{q}}
+    {% endfor %}
+    vaddps  zmm{{row}}, zmm{{row}}, zmm8
+{% endfor %}
+    jmp     {{L}}non_linear_loop
+
+{{L}}store_bf16:
+    mov     r8,     [rdi + 8]
+    mov     rsi,    [rdi + 16]
+    cmp     rsi,    2
+    jne     {{L}}store_bf16_strided
+{% for row in range(0, 8) %}
+    vcvtneps2bf16   ymm8, zmm{{row}}
+    vmovdqu         ymmword ptr [r8 + {{ row * 32 }}], ymm8
+{% endfor %}
+    jmp     {{L}}non_linear_loop
+
+{{L}}store_bf16_strided:
+{% for row in range(0, 8) %}
+    vcvtneps2bf16   ymm8, zmm{{row}}
+    {% for q in range(0, 2) %}
+        vextracti128    xmm9, ymm8, {{q}}
+        {% for w in range(0, 8) %}
+            vpextrw     word ptr [r8], xmm9, {{w}}
+            add         r8, rsi
+        {% endfor %}
+    {% endfor %}
+{% endfor %}
     jmp     {{L}}non_linear_loop
 
 {% set size = "128x1" %}{% set suffix = suffix %}{% set G = G %}{% set L = L %}{% set arch = "avx512bf16" %}{% include "postamble.j2" %}

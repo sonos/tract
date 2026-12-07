@@ -15,6 +15,8 @@ macro_rules! mmm_store_test {
             mod [<store_$tc>] {
                 #[allow(unused_imports)]
                 use tract_data::prelude::f16;
+                #[allow(unused_imports)]
+                use tract_data::prelude::bf16;
                 use $crate::frame::mmm::tests::store::StoreLayout;
 
                 #[test] fn store_zeros() {
@@ -53,12 +55,12 @@ macro_rules! mmm_store_test {
     };
 }
 
-pub fn mmm_stride_storage<T: Copy>(v: &[T], rsc: usize) -> OutputStoreKer {
+pub fn mmm_stride_storage<T: Datum + Copy>(v: &[T], rsc: usize) -> OutputStoreKer {
     OutputStoreKer {
         ptr: v.as_ptr() as _,
         row_byte_stride: (std::mem::size_of::<T>() * rsc) as isize,
         col_byte_stride: std::mem::size_of::<T>() as isize,
-        item_size: std::mem::size_of::<T>(),
+        item_size: ker_item_size(T::datum_type()),
     }
 }
 
@@ -124,7 +126,7 @@ where
             ptr: result.as_bytes_mut().as_mut_ptr(),
             row_byte_stride: (size_of_tc * row_stride) as isize,
             col_byte_stride: (size_of_tc * col_stride) as isize,
-            item_size: size_of_tc,
+            item_size: ker_item_size(TC::datum_type()),
         }),
         FusedKerSpec::Done
     ];
@@ -192,7 +194,7 @@ where
             ptr: operand.as_ptr() as _,
             row_byte_stride: (size_of_tc * row_stride) as isize,
             col_byte_stride: (size_of_tc * col_stride) as isize,
-            item_size: size_of_tc,
+            item_size: ker_item_size(TC::datum_type()),
         }),
         FusedKerSpec::Store(OutputStoreKer {
             ptr: result.as_mut_ptr() as _,
