@@ -66,7 +66,10 @@ MMMExternKernel!(aarch64;
     // still matches this kernel.
     packing[1] = strided_a => |k| k.with_packing(crate::strided_panel::StridedKMajor::new(32), f32::packing(32).align(128));
     // Packing 2: bf16 x bf16 by K pairs, accumulated in f32 with BFMOPA.
-    packing[2] = bf16bf16 => |k| k.with_packing(crate::pack::PackedBf16Pairs::new(32), crate::pack::PackedBf16Pairs::new(32));
+    packing[2] = bf16bf16 => |k| k.with_packing(crate::pack::PackedHalfPairs::bf16(32), crate::pack::PackedHalfPairs::bf16(32));
+    // Packing 3: f16 x f16 by K pairs, accumulated in f32 with the widening FMOPA.
+    packing[3] = f16f16 => |k| k.with_packing(crate::pack::PackedHalfPairs::f16(32), crate::pack::PackedHalfPairs::f16(32));
+    store(f16)
     row_major_store(true)
 );
 
