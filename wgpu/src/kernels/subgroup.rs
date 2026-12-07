@@ -878,6 +878,7 @@ fn gemv_plan(
 
 /// Shapes the Apple-tuned `matmul_gemv_small` kernel owns. Subgroup GEMV must
 /// not take them; the lane-parallel path is the measured winner there.
+#[allow(clippy::too_many_arguments)]
 fn gemv_small_shape(
     dt: ShaderDtype,
     m: usize,
