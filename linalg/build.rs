@@ -79,6 +79,18 @@ fn assembler_supports_dotprod() -> bool {
         .is_ok()
 }
 
+// Probe whether the target assembler can encode FEAT_BF16 `bfdot`. When it cannot, the BFDOT
+// kernels and the `tract_arm64_bf16` cfg are skipped, and bf16 matmuls run through f32.
+fn assembler_supports_arm64_bf16() -> bool {
+    arm64_cc()
+        .file("arm64/arm64simd/dummy_bf16.S")
+        .cargo_metadata(false)
+        .cargo_warnings(false)
+        .warnings(false)
+        .try_compile("tract_arm64_bf16_probe")
+        .is_ok()
+}
+
 // Probe whether the target assembler can encode ratified RVV 1.0. `.option
 // arch` arrived in binutils 2.36 and the 1.0 encodings in 2.38; anything older
 // either rejects the directive outright or knows only the incompatible 0.7.1
@@ -313,6 +325,8 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(tract_sve_fp16)");
     // Set below only when the aarch64 assembler probe for `sdot` passes.
     println!("cargo:rustc-check-cfg=cfg(tract_arm64_dotprod)");
+    // Set below only when the aarch64 assembler probe for `bfdot` passes.
+    println!("cargo:rustc-check-cfg=cfg(tract_arm64_bf16)");
     // Set below only when the x86_64 assembler probe for vpdpbusd ymm passes.
     println!("cargo:rustc-check-cfg=cfg(tract_avx512vnni)");
     // Set below only when the x86_64 assembler probe for vdpbf16ps passes.
@@ -527,7 +541,9 @@ fn main() {
             // encode `sdot` don't break the whole arm64simd build. Remove it
             // from the main file list.
             files.retain(|f| {
-                !f.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.contains("_dot"))
+                !f.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.contains("_dot") || n.contains("arm64bf16"))
             });
             arm64_cc().files(files).compile("arm64simd");
             // The template stays in arm64/arm64simd/ (alongside the jinja partials
@@ -539,6 +555,17 @@ fn main() {
                 preprocess_file(tmpl, &out, &[], &suffix, false);
                 arm64_cc().file(&out).compile("arm64simd_dot");
                 println!("cargo:rustc-cfg=tract_arm64_dotprod");
+            }
+            if assembler_supports_arm64_bf16() {
+                let mut build = arm64_cc();
+                for size in ["8x8", "64x1"] {
+                    let tmpl = format!("arm64/arm64simd/arm64bf16_mmm_f32_{size}.S.j2");
+                    let out = out_dir.join(format!("arm64bf16_mmm_f32_{size}_{suffix}.S"));
+                    preprocess_file(&tmpl, &out, &[], &suffix, false);
+                    build.file(&out);
+                }
+                build.compile("arm64bf16");
+                println!("cargo:rustc-cfg=tract_arm64_bf16");
             }
             if include_amx() {
                 let files = preprocess_files("arm64/apple_amx", &[], &suffix, false);

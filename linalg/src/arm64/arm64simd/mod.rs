@@ -115,6 +115,21 @@ MMMExternKernel!(aarch64; arm64simd_mmm_i32_8x8<i32>(8, 8)@(16, 16)
 // Gated on `tract_arm64_dotprod` (set by build.rs when the assembler can encode
 // `sdot`; binutils < 2.30 cannot). On old toolchains the kernel is omitted and
 // dispatch falls back to the SMLAL 8x8 i32 kernel.
+// bf16 x bf16 into f32 accumulators with BFDOT, both operands packed by K pairs. BFDOT treats
+// bf16 subnormals as zero and rounds its products to odd before the accumulation: that is the
+// platform's native bf16 behaviour. Packing 0 is the plain f32 loop of the generic kernel of the
+// same shape, never preferred over it: these kernels only win the bf16 queries.
+#[cfg(tract_arm64_bf16)]
+MMMExternKernel! { aarch64; arm64bf16_mmm_f32_8x8<f32>(8, 8)@(16, 16) isa(Aarch64Bf16)
+    packing[1] = bf16bf16 => |k| k.with_packing(crate::pack::PackedBf16Pairs::new(8), crate::pack::PackedBf16Pairs::new(8));
+    boost(|| crate::isa::NEVER_PREFERRED)
+}
+#[cfg(tract_arm64_bf16)]
+MMMExternKernel! { aarch64; arm64bf16_mmm_f32_64x1<f32>(64, 1)@(16, 16) isa(Aarch64Bf16)
+    packing[1] = bf16bf16 => |k| k.with_packing(crate::pack::PackedBf16Pairs::new(64), crate::pack::PackedBf16Pairs::new(1));
+    boost(|| crate::isa::NEVER_PREFERRED)
+}
+
 #[cfg(tract_arm64_dotprod)]
 MMMExternKernel!(aarch64; arm64simd_mmm_i32_8x8_dot<i32>(8, 8)@(16, 16)
    isa(Aarch64DotProd)
@@ -131,3 +146,78 @@ MMMExternKernel!(aarch64; arm64simd_mmm_i32_64x1<i32>(64, 1)@(16, 1)
 
 routine_ew_extern!(aarch64; Tanh, f32, arm64simd_tanh_f32_4n, 4, 4);
 routine_ew_extern!(aarch64; Sigmoid, f32, arm64simd_sigmoid_f32_4n, 4, 4);
+
+#[cfg(all(test, tract_arm64_bf16))]
+mod tests {
+    use super::*;
+    use crate::frame::mmm::{AsInputValue, FusedSpec};
+    use crate::isa::Isa;
+    use crate::mmm::Query;
+    use tract_data::internal::*;
+
+    /// bf16 weights and activations run on the BFDOT kernels where the arm64bf16 tier applies,
+    /// with an odd K, and f32 matmuls never pick them.
+    #[test]
+    fn bf16_activations_run_on_bfdot() -> TractResult<()> {
+        let isa = crate::isa::native();
+        if !isa.has(Isa::Aarch64Bf16) || isa.has(Isa::Aarch64Sme) || isa.has(Isa::Aarch64AppleAmx) {
+            return Ok(());
+        }
+        let dispatch = crate::MmmDispatch::native();
+        let (m, k) = (150usize, 45usize);
+        for (n, expected) in [
+            (1usize, arm64bf16_mmm_f32_64x1.name.as_str()),
+            (8, arm64bf16_mmm_f32_8x8.name.as_str()),
+            (13, arm64bf16_mmm_f32_8x8.name.as_str()),
+        ] {
+            let query = |weight: DatumType, activation| Query {
+                weight: weight.into(),
+                activation,
+                accumulators: tvec!(DatumType::F32),
+                store: Some(DatumType::F32),
+                allow_extractor: true,
+                m: Some(m),
+                k: Some(k),
+                n: Some(n),
+            };
+            let f32_pick = dispatch.pick(&query(DatumType::F32, DatumType::F32)).unwrap();
+            assert!(!f32_pick.0.name().starts_with("arm64bf16"), "f32 got {}", f32_pick.0.name());
+            let (mmm, packing, pe) = dispatch
+                .pick(&query(DatumType::BF16, DatumType::BF16))
+                .context("no kernel for bf16 x bf16")?;
+            assert_eq!(mmm.name(), expected);
+            assert!(pe.is_none());
+            let a: Vec<f32> = (0..m * k).map(|i| ((i * 7 % 23) as f32 - 11.0) / 8.0).collect();
+            let b: Vec<f32> = (0..k * n).map(|i| ((i * 5 % 13) as f32 - 6.0) / 4.0).collect();
+            let a = tract_ndarray::Array2::from_shape_vec((m, k), a)?.into_tensor();
+            let b = tract_ndarray::Array2::from_shape_vec((k, n), b)?.into_tensor();
+            let (pack_a, pack_b) = &mmm.packings()[packing];
+            let pa = pack_a.prepare_one(&*a.cast_to_dt(DatumType::BF16)?, 1, 0)?;
+            let pb = pack_b.prepare_one(&*b.cast_to_dt(DatumType::BF16)?, 0, 1)?;
+            let mut c = Tensor::zero::<f32>(&[m, n])?;
+            unsafe {
+                let store = mmm.c_view(Some(0), Some(1)).wrap(&mut c.view_mut());
+                mmm.run(
+                    m,
+                    n,
+                    &[
+                        FusedSpec::AddMatMul {
+                            a: AsInputValue::Borrowed(&*pa),
+                            b: AsInputValue::Borrowed(&*pb),
+                            packing,
+                        },
+                        FusedSpec::Store(store),
+                    ],
+                )?;
+            }
+            let expected = a
+                .to_plain_array_view::<f32>()?
+                .into_dimensionality::<tract_ndarray::Ix2>()?
+                .dot(&b.to_plain_array_view::<f32>()?.into_dimensionality::<tract_ndarray::Ix2>()?)
+                .into_tensor();
+            c.close_enough(&expected, Approximation::Close)
+                .with_context(|| format!("n={n} {}", mmm.name()))?;
+        }
+        Ok(())
+    }
+}
