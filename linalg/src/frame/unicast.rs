@@ -2,6 +2,7 @@ use std::fmt::Debug;
 use std::marker::PhantomData;
 
 use tract_data::TractResult;
+use tract_data::internal::ensure;
 use tract_data::internal::{TensorView, TensorViewMut};
 
 use crate::frame::element_wise_helper::TempBuffer;
@@ -146,9 +147,22 @@ where
     fn run(a: &mut [T], b: &[T]);
     fn bin() -> Box<BinFn> {
         Box::new(|a: &mut TensorViewMut, b: &TensorView| {
-            let a_slice = a.as_slice_mut()?;
-            let b_slice = b.as_slice()?;
-            UnicastImpl::<Self, T>::new().run(a_slice, b_slice)
+            let a = a.as_slice_mut::<T>()?;
+            let b = b.as_slice::<T>()?;
+            if a.is_empty() {
+                return Ok(());
+            }
+            ensure!(
+                !b.is_empty() && a.len().is_multiple_of(b.len()),
+                "unicast: {} items are not whole rows of {}",
+                a.len(),
+                b.len()
+            );
+            let kernel = UnicastImpl::<Self, T>::new();
+            for row in a.chunks_mut(b.len()) {
+                kernel.run(row, b)?;
+            }
+            Ok(())
         })
     }
 }

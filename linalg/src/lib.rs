@@ -134,9 +134,12 @@ impl BinOp {
 }
 
 /// A binary operation over two tensor views, writing its result over the left one. What the two
-/// binary layouts erase to -- [`by_scalar::ByScalarKer::bin`] broadcasts a one-element right
-/// operand, [`unicast::UnicastKer::bin`] walks a right operand of the same length -- so a caller
-/// holding one needs to know neither which layout nor which kernel answered.
+/// binary layouts erase to -- [`by_scalar::ByScalarKer::bin`] splits the left operand into as many
+/// equal blocks as the right one has items and broadcasts item `i` over block `i`,
+/// [`unicast::UnicastKer::bin`] walks the right operand in lockstep over each of the left one's
+/// consecutive right-operand-sized rows -- so a caller holding one needs to know neither which
+/// layout nor which kernel answered. Both views are read as contiguous slices: one call over many
+/// blocks or rows checks them once, rather than once per row.
 pub type BinFn = dyn Fn(&mut TensorViewMut, &TensorView) -> TractResult<()> + Send + Sync;
 use num_traits::*;
 use std::fmt::Debug;
