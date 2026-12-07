@@ -9,6 +9,14 @@ use super::{
 const CAN_FUSE: fn(&FusedSpec) -> bool = |f| !matches!(f, &FusedSpec::LeakyRelu(_));
 
 MMMExternKernel!(aarch64; apple_amx_mmm_f32_32x32<f32>(32, 32)@(128, 128) isa(Aarch64AppleAmx) can_fuse(CAN_FUSE) row_major_store(true));
+// The f32 tile built with a packing 1 for bf16: PackedAmxWidening panels into matfp's bf16 -> f32
+// mode, which Apple chips have from M2, the first with FEAT_BF16. Packing 0 is the f32 tile, never
+// preferred over it.
+#[cfg(tract_arm64_bf16)]
+MMMExternKernel!(aarch64; apple_amx_bf16_mmm_f32_32x32<f32>(32, 32)@(128, 128) isa(Aarch64AppleAmx, Aarch64Bf16) can_fuse(CAN_FUSE)
+    packing[1] = bf16bf16 => |k| k.with_packing(crate::pack::PackedAmxWidening::bf16(32), crate::pack::PackedAmxWidening::bf16(32));
+    boost(|| crate::isa::NEVER_PREFERRED)
+    row_major_store(true));
 MMMExternKernel!(aarch64; apple_amx_mmm_f32_32x1<f32>(32, 1)@(128, 128) isa(Aarch64AppleAmx) can_fuse(CAN_FUSE));
 MMMExternKernel!(aarch64; apple_amx_mmm_f16_64x32<f16>(64, 32)@(128, 128) isa(Aarch64AppleAmx) can_fuse(CAN_FUSE) row_major_store(true));
 MMMExternKernel!(aarch64; apple_amx_mmm_f16_64x1<f16>(64, 1)@(128, 128) isa(Aarch64AppleAmx) can_fuse(CAN_FUSE));
@@ -31,6 +39,13 @@ fn preferred(
     query: &Query,
     _suitable: &[Suitable],
 ) -> Option<&'static str> {
+    #[cfg(tract_arm64_bf16)]
+    if dt == crate::DatumType::F32
+        && query.weight == crate::WeightType::Plain(crate::DatumType::BF16)
+        && query.activation == crate::DatumType::BF16
+    {
+        return (query.n != Some(1)).then(|| apple_amx_bf16_mmm_f32_32x32.name.as_str());
+    }
     match (dt, query.n) {
         // The AMX 32x1 is dominated by the NEON 64x1, but the 64-row tile only pays
         // once `m` can fill it: below that the kernel computes rows whose results are

@@ -1502,6 +1502,153 @@ impl MMMInputFormat for PackedHalfPairs {
     }
 }
 
+/// bf16 or f16 panels for the Apple AMX widening outer products (matfp bf16 into f32): K-major,
+/// `out[k*r + l] = src[lane_row(l), k]` with `lane_row(l) = (r/2)*(l%2) + l/2`, rows past the
+/// end zero. The interleaving undoes the outer product's even/odd split, so the products land in
+/// the 16x16 quadrants of the f32 32x32 tile. Lossless: the precursor is `dt`.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub struct PackedAmxWidening {
+    pub dt: DatumType,
+    pub r: usize,
+    pub align: usize,
+}
+
+impl PackedAmxWidening {
+    pub fn bf16(r: usize) -> Self {
+        PackedAmxWidening { dt: DatumType::BF16, r, align: 128 }
+    }
+
+    pub fn lane_row(&self, lane: usize) -> usize {
+        (self.r / 2) * (lane % 2) + lane / 2
+    }
+
+    pub fn single_panel_len(&self, k: usize) -> usize {
+        k * self.r
+    }
+
+    pub fn pack_view(
+        &self,
+        t: &TensorView,
+        k_axis: usize,
+        mn_axis: usize,
+    ) -> TractResult<Box<dyn MMMInputValue>> {
+        ensure!(t.datum_type() == self.dt, "{self} packs {:?}, got {:?}", self.dt, t.datum_type());
+        ensure!(k_axis != mn_axis, "k_axis and mn_axis must differ (both are {k_axis})");
+        let k = t.shape()[k_axis];
+        let mn = t.shape()[mn_axis];
+        let pl = self.single_panel_len(k);
+        let panels = mn.div_ceil(self.r);
+        let (ks, ms) = (t.strides()[k_axis], t.strides()[mn_axis]);
+        let mut blob = unsafe { Blob::new_for_size_and_align(panels * pl * 2, self.align) };
+        blob.as_bytes_mut().fill(0);
+        unsafe {
+            let src = t.as_ptr_unchecked::<u16>();
+            let dst = blob.as_mut_ptr() as *mut u16;
+            for p in 0..panels {
+                let panel = dst.add(p * pl);
+                for lane in 0..self.r {
+                    let row = p * self.r + self.lane_row(lane);
+                    if row >= mn {
+                        continue;
+                    }
+                    let row = src.offset(row as isize * ms);
+                    for kk in 0..k {
+                        *panel.add(kk * self.r + lane) = *row.offset(kk as isize * ks);
+                    }
+                }
+            }
+        }
+        Ok(Box::new(EagerPackedInput {
+            fact: PackedExoticFact { format: Box::new(self.clone()), mn: mn.to_dim(), k },
+            packed: blob.into(),
+            panel_bytes: pl * 2,
+            mn,
+        }))
+    }
+
+    fn extract_at_mn(&self, data: &EagerPackedInput, mn: usize) -> TractResult<Vec<f32>> {
+        ensure!(data.format().dyn_eq(self));
+        ensure!(mn < data.mn());
+        let panel = (mn / self.r) * self.single_panel_len(data.k());
+        let lane = (0..self.r).find(|l| self.lane_row(*l) == mn % self.r).unwrap();
+        let bytes = data.packed.as_bytes();
+        Ok((0..data.k())
+            .map(|kk| {
+                let at = 2 * (panel + kk * self.r + lane);
+                let bits = u16::from_ne_bytes([bytes[at], bytes[at + 1]]);
+                if self.dt == DatumType::BF16 {
+                    bf16::from_bits(bits).to_f32()
+                } else {
+                    f16::from_bits(bits).to_f32()
+                }
+            })
+            .collect())
+    }
+}
+
+impl std::fmt::Display for PackedAmxWidening {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "AmxWidening[{:?}, {}]", self.dt, self.r)
+    }
+}
+
+impl MMMInputFormat for PackedAmxWidening {
+    fn prepare_tensor(&self, t: &Tensor, k_axis: usize, mn_axis: usize) -> TractResult<Tensor> {
+        Ok(PackedMatrixStorage::new(self.prepare_one(t, k_axis, mn_axis)?)
+            .into_tensor(t.datum_type()))
+    }
+    fn prepare_one_view(
+        &self,
+        t: &TensorView,
+        k_axis: usize,
+        mn_axis: usize,
+    ) -> TractResult<Box<dyn MMMInputValue>> {
+        self.pack_view(t, k_axis, mn_axis)
+    }
+    fn precursor(&self) -> WeightType {
+        WeightType::Plain(self.dt)
+    }
+    fn r(&self) -> usize {
+        self.r
+    }
+    fn k_alignment(&self) -> usize {
+        1
+    }
+    fn merge_with<'o, 'a: 'o, 'b: 'o>(
+        &'a self,
+        o: &'b dyn MMMInputFormat,
+    ) -> Option<&'o dyn MMMInputFormat> {
+        o.downcast_ref::<PackedAmxWidening>()
+            .filter(|x| x.dt == self.dt && x.r == self.r)
+            .map(|_| self as _)
+    }
+    fn mem_size(&self, k: TDim, mn: TDim) -> TDim {
+        mn.divceil(self.r) * self.single_panel_len(k.to_usize().unwrap_or(0)) * 2
+    }
+    fn extract_at_mn_f16(
+        &self,
+        data: &EagerPackedInput,
+        mn: usize,
+        slice: &mut [f16],
+    ) -> TractResult<()> {
+        for (slot, v) in slice.iter_mut().zip(self.extract_at_mn(data, mn)?) {
+            *slot = f16::from_f32(v);
+        }
+        Ok(())
+    }
+    fn extract_at_mn_f32(
+        &self,
+        data: &EagerPackedInput,
+        mn: usize,
+        slice: &mut [f32],
+    ) -> TractResult<()> {
+        for (slot, v) in slice.iter_mut().zip(self.extract_at_mn(data, mn)?) {
+            *slot = v;
+        }
+        Ok(())
+    }
+}
+
 pub trait Packing {
     fn packing(r: usize) -> PackedFormat;
 }
@@ -1563,6 +1710,40 @@ mod test {
             format.extract_at_mn_f32(packed, 9, &mut row)?;
             assert_eq!(row, (0..k).map(|kk| (90 + kk) as f32).collect::<Vec<_>>());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn amx_widening_layout_and_extract() -> TractResult<()> {
+        use crate::frame::mmm::{EagerPackedInput, MMMInputFormat};
+        let (mn, k, r) = (45, 3, 32);
+        let values = Array2::from_shape_fn((mn, k), |(m, kk)| (m * 4 + kk) as f32).into_tensor();
+        let values = values.cast_to_dt(DatumType::BF16)?.into_owned();
+        let format = super::PackedAmxWidening::bf16(r);
+        let packed = format.prepare_one(&values, 1, 0)?;
+        let packed = packed.downcast_ref::<EagerPackedInput>().unwrap();
+        let bits: Vec<u16> = packed
+            .packed
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| u16::from_ne_bytes(*b))
+            .collect();
+        assert_eq!(bits.len(), mn.div_ceil(r) * k * r);
+        for p in 0..mn.div_ceil(r) {
+            for kk in 0..k {
+                for lane in 0..r {
+                    let m = p * r + if lane % 2 == 0 { lane / 2 } else { 16 + lane / 2 };
+                    let want = if m < mn { (m * 4 + kk) as f32 } else { 0.0 };
+                    let got = bf16::from_bits(bits[p * k * r + kk * r + lane]).to_f32();
+                    assert_eq!(got, want, "panel {p} k {kk} lane {lane}");
+                }
+            }
+        }
+        let mut row = vec![0f32; k];
+        format.extract_at_mn_f32(packed, 37, &mut row)?;
+        assert_eq!(row, (0..k).map(|kk| (37 * 4 + kk) as f32).collect::<Vec<_>>());
         Ok(())
     }
 
