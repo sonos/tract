@@ -94,6 +94,7 @@ cpu_feature!(F16C = "f16c");
 
 #[cfg(tract_avx512vnni)]
 cpu_feature!(AVX512VNNI = "avx512vnni");
+#[cfg(tract_avx512bf16)]
 cpu_feature!(AVX512BF16 = "avx512bf16");
 
 routine_ew_extern!(x86_64; Tanh, f32, fma_tanh_f32, 8, 8, isa(X86_64Avx2, X86_64Fma));
@@ -154,7 +155,7 @@ pub fn isa_set() -> crate::isa::IsaSet {
     set
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_arch = "x86_64"))]
 mod tests {
     #[test]
     fn isa_set_reports_avx512bf16_from_cpuid() {
