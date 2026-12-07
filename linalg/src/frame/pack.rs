@@ -1357,18 +1357,23 @@ impl MMMInputFormat for PackedI8K4 {
     }
 }
 
-/// bf16 packed by K pairs, the operand layout of pair dot products (VDPBF16PS, BFDOT):
-/// `out[(k/2)*r*2 + m*2 + k%2] = src[m,k]`, an odd K padded with a zero. Lossless: the
-/// precursor is bf16 and the bits are copied.
+/// bf16 or f16 packed by K pairs, the operand layout of pair dot products and widening outer
+/// products (VDPBF16PS, BFDOT, BFMOPA, f16 FMOPA): `out[(k/2)*r*2 + m*2 + k%2] = src[m,k]`, an
+/// odd K padded with a zero. Lossless: the precursor is `dt` and the bits are copied.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
-pub struct PackedBf16Pairs {
+pub struct PackedHalfPairs {
+    pub dt: DatumType,
     pub r: usize,
     pub align: usize,
 }
 
-impl PackedBf16Pairs {
-    pub fn new(r: usize) -> Self {
-        PackedBf16Pairs { r, align: 64 }
+impl PackedHalfPairs {
+    pub fn bf16(r: usize) -> Self {
+        PackedHalfPairs { dt: DatumType::BF16, r, align: 64 }
+    }
+
+    pub fn f16(r: usize) -> Self {
+        PackedHalfPairs { dt: DatumType::F16, r, align: 64 }
     }
 
     pub fn single_panel_len(&self, k: usize) -> usize {
@@ -1381,7 +1386,7 @@ impl PackedBf16Pairs {
         k_axis: usize,
         mn_axis: usize,
     ) -> TractResult<Box<dyn MMMInputValue>> {
-        ensure!(t.datum_type() == DatumType::BF16, "{self} packs bf16, got {:?}", t.datum_type());
+        ensure!(t.datum_type() == self.dt, "{self} packs {:?}, got {:?}", self.dt, t.datum_type());
         ensure!(k_axis != mn_axis, "k_axis and mn_axis must differ (both are {k_axis})");
         let k = t.shape()[k_axis];
         let mn = t.shape()[mn_axis];
@@ -1413,7 +1418,7 @@ impl PackedBf16Pairs {
         }))
     }
 
-    fn extract_at_mn(&self, data: &EagerPackedInput, mn: usize) -> TractResult<Vec<bf16>> {
+    fn extract_at_mn(&self, data: &EagerPackedInput, mn: usize) -> TractResult<Vec<f32>> {
         ensure!(data.format().dyn_eq(self));
         ensure!(mn < data.mn());
         let panel = (mn / self.r) * self.single_panel_len(data.k());
@@ -1422,19 +1427,25 @@ impl PackedBf16Pairs {
         Ok((0..data.k())
             .map(|kk| {
                 let at = 2 * (panel + (kk / 2) * self.r * 2 + lm * 2 + kk % 2);
-                bf16::from_bits(u16::from_ne_bytes([bytes[at], bytes[at + 1]]))
+                let bits = u16::from_ne_bytes([bytes[at], bytes[at + 1]]);
+                if self.dt == DatumType::BF16 {
+                    bf16::from_bits(bits).to_f32()
+                } else {
+                    f16::from_bits(bits).to_f32()
+                }
             })
             .collect())
     }
 }
 
-impl std::fmt::Display for PackedBf16Pairs {
+impl std::fmt::Display for PackedHalfPairs {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "Bf16Pairs[{}]", self.r)
+        let dt = if self.dt == DatumType::BF16 { "Bf16" } else { "F16" };
+        write!(f, "{dt}Pairs[{}]", self.r)
     }
 }
 
-impl MMMInputFormat for PackedBf16Pairs {
+impl MMMInputFormat for PackedHalfPairs {
     fn prepare_tensor(&self, t: &Tensor, k_axis: usize, mn_axis: usize) -> TractResult<Tensor> {
         Ok(PackedMatrixStorage::new(self.prepare_one(t, k_axis, mn_axis)?)
             .into_tensor(t.datum_type()))
@@ -1448,7 +1459,7 @@ impl MMMInputFormat for PackedBf16Pairs {
         self.pack_view(t, k_axis, mn_axis)
     }
     fn precursor(&self) -> WeightType {
-        WeightType::Plain(DatumType::BF16)
+        WeightType::Plain(self.dt)
     }
     fn r(&self) -> usize {
         self.r
@@ -1460,7 +1471,9 @@ impl MMMInputFormat for PackedBf16Pairs {
         &'a self,
         o: &'b dyn MMMInputFormat,
     ) -> Option<&'o dyn MMMInputFormat> {
-        o.downcast_ref::<PackedBf16Pairs>().filter(|x| x.r == self.r).map(|_| self as _)
+        o.downcast_ref::<PackedHalfPairs>()
+            .filter(|x| x.dt == self.dt && x.r == self.r)
+            .map(|_| self as _)
     }
     fn mem_size(&self, k: TDim, mn: TDim) -> TDim {
         mn.divceil(self.r) * self.single_panel_len(k.to_usize().unwrap_or(0)) * 2
@@ -1472,7 +1485,7 @@ impl MMMInputFormat for PackedBf16Pairs {
         slice: &mut [f16],
     ) -> TractResult<()> {
         for (slot, v) in slice.iter_mut().zip(self.extract_at_mn(data, mn)?) {
-            *slot = f16::from_f32(v.to_f32());
+            *slot = f16::from_f32(v);
         }
         Ok(())
     }
@@ -1483,7 +1496,7 @@ impl MMMInputFormat for PackedBf16Pairs {
         slice: &mut [f32],
     ) -> TractResult<()> {
         for (slot, v) in slice.iter_mut().zip(self.extract_at_mn(data, mn)?) {
-            *slot = v.to_f32();
+            *slot = v;
         }
         Ok(())
     }
@@ -1510,13 +1523,17 @@ mod test {
     use tract_ndarray::prelude::*;
 
     #[test]
-    fn bf16_pairs_layout_and_extract() -> TractResult<()> {
+    fn half_pairs_layout_and_extract() -> TractResult<()> {
         use crate::frame::mmm::{EagerPackedInput, MMMInputFormat};
         let (mn, k, r) = (13, 7, 8);
-        let values = Array2::from_shape_fn((mn, k), |(m, kk)| bf16::from_f32((m * 10 + kk) as f32));
-        let format = super::PackedBf16Pairs::new(r);
-        for is_a in [true, false] {
-            let t = if is_a { values.clone() } else { values.t().to_owned() };
+        let values = Array2::from_shape_fn((mn, k), |(m, kk)| (m * 10 + kk) as f32).into_tensor();
+        for (format, is_a) in [DatumType::BF16, DatumType::F16]
+            .into_iter()
+            .map(|dt| super::PackedHalfPairs { dt, ..super::PackedHalfPairs::bf16(r) })
+            .flat_map(|f| [(f.clone(), true), (f, false)])
+        {
+            let values = values.cast_to_dt(format.dt)?.into_owned();
+            let t = if is_a { values } else { values.permute_axes(&[1, 0])? };
             let (k_axis, mn_axis) = if is_a { (1, 0) } else { (0, 1) };
             let packed = format.prepare_one(&t.into_tensor(), k_axis, mn_axis)?;
             let packed = packed.downcast_ref::<EagerPackedInput>().unwrap();
@@ -1533,7 +1550,12 @@ mod test {
             for m in 0..mn.div_ceil(r) * r {
                 for kk in 0..k.div_ceil(2) * 2 {
                     let got = bits[(m / r) * panel_len + (kk / 2) * r * 2 + (m % r) * 2 + kk % 2];
-                    let want = if m < mn && kk < k { values[(m, kk)].to_bits() } else { 0 };
+                    let got = if format.dt == DatumType::BF16 {
+                        bf16::from_bits(got).to_f32()
+                    } else {
+                        f16::from_bits(got).to_f32()
+                    };
+                    let want = if m < mn && kk < k { (m * 10 + kk) as f32 } else { 0.0 };
                     assert_eq!(got, want, "is_a={is_a} m={m} k={kk}");
                 }
             }
