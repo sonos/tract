@@ -269,9 +269,9 @@ impl Func {
     /// only when a kernel exists, and having none is an ordinary answer rather than a failure.
     pub fn bin(self, dt: DatumType) -> Option<Box<crate::BinFn>> {
         match native_best(self, dt)?.factory {
-            RoutineFactory::BinF32 { make, .. } | RoutineFactory::BinF16 { make, .. } => {
-                Some(make())
-            }
+            RoutineFactory::BinF32 { make, .. }
+            | RoutineFactory::BinF16 { make, .. }
+            | RoutineFactory::BinBF16 { make, .. } => Some(make()),
             _ => None,
         }
     }
@@ -389,6 +389,10 @@ pub enum RoutineFactory {
         name: fn() -> &'static str,
         make: fn() -> Box<crate::BinFn>,
     },
+    BinBF16 {
+        name: fn() -> &'static str,
+        make: fn() -> Box<crate::BinFn>,
+    },
     /// A depthwise inner-loop kernel, a plain function rather than a boxed object, so its name
     /// is a field.
     DepthwiseWF32 {
@@ -462,6 +466,7 @@ impl Routine {
             RoutineFactory::LutU8 { .. } => DatumType::U8,
             RoutineFactory::BinF32 { .. } => DatumType::F32,
             RoutineFactory::BinF16 { .. } => DatumType::F16,
+            RoutineFactory::BinBF16 { .. } => DatumType::BF16,
         }
     }
 
@@ -485,7 +490,9 @@ impl Routine {
             RoutineFactory::ConvW4F32 { name, .. } => name,
             RoutineFactory::SoftmaxRowsF32 { name, .. } => name,
             RoutineFactory::LutU8 { name, .. } => name(),
-            RoutineFactory::BinF32 { name, .. } | RoutineFactory::BinF16 { name, .. } => name(),
+            RoutineFactory::BinF32 { name, .. }
+            | RoutineFactory::BinF16 { name, .. }
+            | RoutineFactory::BinBF16 { name, .. } => name(),
         }
     }
 
@@ -618,26 +625,21 @@ pub fn settled_why(func: Func, dt: DatumType, isa: &IsaSet) -> Option<&'static s
 /// eval, so the scan over every declared routine runs at first use and the answers are kept in a
 /// flat table nothing has to hash.
 fn native_best(func: Func, dt: DatumType) -> Option<&'static Routine> {
-    const SLOTS: usize = Func::ALL.len() * 3;
+    const DTS: [DatumType; 4] = [DatumType::F32, DatumType::F16, DatumType::U8, DatumType::BF16];
+    const SLOTS: usize = Func::ALL.len() * DTS.len();
     static NATIVE: std::sync::OnceLock<[Option<&'static Routine>; SLOTS]> =
         std::sync::OnceLock::new();
-    let dt_slot = match dt {
-        DatumType::F32 => 0,
-        DatumType::F16 => 1,
-        DatumType::U8 => 2,
-        _ => return None,
-    };
+    let dt_slot = DTS.iter().position(|d| *d == dt)?;
     NATIVE.get_or_init(|| {
         let isa = crate::isa::native();
         let mut table = [None; SLOTS];
         for func in Func::ALL {
-            for (dt_slot, dt) in [DatumType::F32, DatumType::F16, DatumType::U8].iter().enumerate()
-            {
-                table[func.slot() * 3 + dt_slot] = best_for(func, *dt, &isa);
+            for (dt_slot, dt) in DTS.iter().enumerate() {
+                table[func.slot() * DTS.len() + dt_slot] = best_for(func, *dt, &isa);
             }
         }
         table
-    })[func.slot() * 3 + dt_slot]
+    })[func.slot() * DTS.len() + dt_slot]
 }
 
 /// The fused row-wise RmsNorm this host runs: the row and the epsilon, in place.
@@ -838,6 +840,15 @@ macro_rules! submit_routine {
             }
             $(, isa($($isa),+))? $(, boost($boost))?);
     };
+    (@ $arch:expr; BinBF16, BinByScalar($op:ident), $ker:path
+     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
+        submit_routine!(@@ $arch, BinByScalar($crate::BinOp::$op),
+            $crate::routines::RoutineFactory::BinBF16 {
+                name: <$ker as $crate::element_wise::ElementWiseKer<$crate::bf16, $crate::bf16>>::name,
+                make: <$ker as $crate::by_scalar::ByScalarKer<$crate::bf16>>::bin,
+            }
+            $(, isa($($isa),+))? $(, boost($boost))?);
+    };
     (@ $arch:expr; BinF32, BinUnicast($op:ident), $ker:path
      $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
         submit_routine!(@@ $arch, BinUnicast($crate::BinOp::$op),
@@ -853,6 +864,15 @@ macro_rules! submit_routine {
             $crate::routines::RoutineFactory::BinF16 {
                 name: <$ker as $crate::unicast::UnicastKer<$crate::f16>>::name,
                 make: <$ker as $crate::unicast::UnicastKer<$crate::f16>>::bin,
+            }
+            $(, isa($($isa),+))? $(, boost($boost))?);
+    };
+    (@ $arch:expr; BinBF16, BinUnicast($op:ident), $ker:path
+     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
+        submit_routine!(@@ $arch, BinUnicast($crate::BinOp::$op),
+            $crate::routines::RoutineFactory::BinBF16 {
+                name: <$ker as $crate::unicast::UnicastKer<$crate::bf16>>::name,
+                make: <$ker as $crate::unicast::UnicastKer<$crate::bf16>>::bin,
             }
             $(, isa($($isa),+))? $(, boost($boost))?);
     };
@@ -1011,7 +1031,7 @@ mod tests {
         let mut chosen = std::collections::HashSet::new();
         for isa in IsaSet::every_ladder() {
             for func in Func::ALL {
-                for dt in [DatumType::F32, DatumType::F16, DatumType::U8] {
+                for dt in [DatumType::F32, DatumType::F16, DatumType::U8, DatumType::BF16] {
                     if let Some(r) = best_for(func, dt, &isa) {
                         chosen.insert((func, dt, r.name()));
                     }
@@ -1050,7 +1070,7 @@ mod tests {
     fn what_this_machine_declares_it_can_build() {
         let isa = crate::isa::native();
         for func in Func::ALL {
-            for dt in [DatumType::F32, DatumType::F16, DatumType::U8] {
+            for dt in [DatumType::F32, DatumType::F16, DatumType::U8, DatumType::BF16] {
                 let Some(routine) = best_for(func, dt, &isa) else { continue };
                 let built = match routine.factory {
                     RoutineFactory::F32(_) => func.ew_f32().map(|k| k.name()),
@@ -1068,7 +1088,9 @@ mod tests {
                     | RoutineFactory::ConvW4F32 { name, .. }
                     | RoutineFactory::SoftmaxRowsF32 { name, .. } => Ok(name),
                     RoutineFactory::LutU8 { name, .. } => lut_u8(&[0u8; 256]).map(|_| name()),
-                    RoutineFactory::BinF32 { name, .. } | RoutineFactory::BinF16 { name, .. } => {
+                    RoutineFactory::BinF32 { name, .. }
+                    | RoutineFactory::BinF16 { name, .. }
+                    | RoutineFactory::BinBF16 { name, .. } => {
                         func.bin(dt).map(|_| name()).ok_or_else(|| format_err!("no bin kernel"))
                     }
                 };

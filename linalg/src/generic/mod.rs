@@ -1,3 +1,4 @@
+pub mod bf16_bin;
 pub mod by_scalar;
 pub mod erf;
 pub mod exp;

@@ -1,0 +1,18 @@
+version 1.0;
+
+extension tract_registry tract_core;
+extension tract_symbol S;
+extension tract_assert S >= 1;
+
+graph net(a, b, s) -> (prod, sum, scaled)
+{
+    a = external<scalar>(shape = [S, 64]);
+    b = external<scalar>(shape = [S, 64]);
+    s = external<scalar>(shape = [S, 1]);
+    ab = tract_core_cast(a, to = "bf16");
+    bb = tract_core_cast(b, to = "bf16");
+    sb = tract_core_cast(s, to = "bf16");
+    prod = mul(ab, bb);
+    sum = add(ab, bb);
+    scaled = mul(ab, sb);
+}

@@ -56,7 +56,9 @@ fn family(factory: &RoutineFactory) -> (u8, &'static str) {
             (4, "fused row-wise")
         }
         RoutineFactory::LutU8 { .. } => (5, "look-up table"),
-        RoutineFactory::BinF32 { .. } | RoutineFactory::BinF16 { .. } => (6, "binary"),
+        RoutineFactory::BinF32 { .. }
+        | RoutineFactory::BinF16 { .. }
+        | RoutineFactory::BinBF16 { .. } => (6, "binary"),
         RoutineFactory::DepthwiseWF32 { .. }
         | RoutineFactory::DepthwiseCF32 { .. }
         | RoutineFactory::DepthwiseWF16 { .. }
