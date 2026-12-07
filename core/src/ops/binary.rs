@@ -837,12 +837,7 @@ impl OptBinUnicast {
             .map(|(_, b_dim)| b_dim)
             .product();
 
-        if let Ok(num_element) = elements_per_iteration.to_i64() {
-            let required_alignment = vector_size();
-            (num_element as usize).is_multiple_of(required_alignment)
-        } else {
-            false
-        }
+        (elements_per_iteration.gcd() as usize).is_multiple_of(vector_size())
     }
     fn check_input_shapes(a_shape: &[TDim], b_shape: &[TDim]) -> bool {
         if a_shape.len() != b_shape.len() {
