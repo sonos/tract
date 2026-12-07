@@ -5,9 +5,9 @@ use crate::isa::Isa;
 use crate::isa::IsaSet;
 use crate::mmm::{Query, Suitable};
 use crate::mmm_tiers::MmmTier;
-#[cfg(tract_avx512bf16)]
-use crate::pack::PackedBf16Pairs;
 use crate::pack::PackedFormat;
+#[cfg(tract_avx512bf16)]
+use crate::pack::PackedHalfPairs;
 #[cfg(any(tract_avx512vnni, tract_avxvnni, tract_amx_int8))]
 use crate::pack::PackedI8K4;
 
@@ -153,13 +153,13 @@ MMMExternKernel!(x86_64; avx512_mmm_f32_64x3 <f32>( 64, 3)@(512,4) isa(X86_64Avx
 // win the bf16 queries no other kernel can serve.
 #[cfg(tract_avx512bf16)]
 MMMExternKernel! { x86_64; avx512bf16_mmm_f32_32x6<f32>(32, 6)@(512,4) isa(X86_64Avx512f, X86_64Avx512Bf16)
-    packing[1] = bf16bf16 => |k| k.with_packing(PackedBf16Pairs::new(32), PackedBf16Pairs::new(6));
+    packing[1] = bf16bf16 => |k| k.with_packing(PackedHalfPairs::bf16(32), PackedHalfPairs::bf16(6));
     boost(|| crate::isa::NEVER_PREFERRED)
     store(bf16)
 }
 #[cfg(tract_avx512bf16)]
 MMMExternKernel! { x86_64; avx512bf16_mmm_f32_128x1<f32>(128, 1)@(512,4) isa(X86_64Avx512f, X86_64Avx512Bf16)
-    packing[1] = bf16bf16 => |k| k.with_packing(PackedBf16Pairs::new(128), PackedBf16Pairs::new(1));
+    packing[1] = bf16bf16 => |k| k.with_packing(PackedHalfPairs::bf16(128), PackedHalfPairs::bf16(1));
     boost(|| crate::isa::NEVER_PREFERRED)
     store(bf16)
 }

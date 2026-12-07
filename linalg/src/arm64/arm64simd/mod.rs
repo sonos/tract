@@ -121,12 +121,12 @@ MMMExternKernel!(aarch64; arm64simd_mmm_i32_8x8<i32>(8, 8)@(16, 16)
 // same shape, never preferred over it: these kernels only win the bf16 queries.
 #[cfg(tract_arm64_bf16)]
 MMMExternKernel! { aarch64; arm64bf16_mmm_f32_8x8<f32>(8, 8)@(16, 16) isa(Aarch64Bf16)
-    packing[1] = bf16bf16 => |k| k.with_packing(crate::pack::PackedBf16Pairs::new(8), crate::pack::PackedBf16Pairs::new(8));
+    packing[1] = bf16bf16 => |k| k.with_packing(crate::pack::PackedHalfPairs::bf16(8), crate::pack::PackedHalfPairs::bf16(8));
     boost(|| crate::isa::NEVER_PREFERRED)
 }
 #[cfg(tract_arm64_bf16)]
 MMMExternKernel! { aarch64; arm64bf16_mmm_f32_64x1<f32>(64, 1)@(16, 16) isa(Aarch64Bf16)
-    packing[1] = bf16bf16 => |k| k.with_packing(crate::pack::PackedBf16Pairs::new(64), crate::pack::PackedBf16Pairs::new(1));
+    packing[1] = bf16bf16 => |k| k.with_packing(crate::pack::PackedHalfPairs::bf16(64), crate::pack::PackedHalfPairs::bf16(1));
     boost(|| crate::isa::NEVER_PREFERRED)
 }
 
