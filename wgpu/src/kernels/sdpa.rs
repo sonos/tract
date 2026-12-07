@@ -6,10 +6,42 @@ use crate::kernels::shaders::{EntryPoint, LayoutKind, ShaderDtype, pack_u32s, pr
 use crate::utils::{element_offset, get_wgpu_buffer};
 use crate::{register_wgpu_op, with_wgpu_queue};
 
-/// Whether an additive mask broadcasts onto the score matrix `[batch, head, sq, sk]`.
+/// How the flash kernel applies an optional score mask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum FlashMaskKind {
+    None,
+    Additive,
+    Bool,
+}
+
+impl FlashMaskKind {
+    fn from_mask(mask: Option<&DeviceTensor>) -> Self {
+        match mask.map(|m| m.datum_type()) {
+            None => Self::None,
+            Some(dt) if dt == bool::datum_type() => Self::Bool,
+            Some(_) => Self::Additive,
+        }
+    }
+
+    fn stem(self) -> &'static str {
+        match self {
+            Self::None => "flash_sdpa",
+            Self::Additive => "flash_sdpa_mask",
+            Self::Bool => "flash_sdpa_bool_mask",
+        }
+    }
+
+    fn binding_count(self) -> u8 {
+        if self == Self::None { 4 } else { 5 }
+    }
+}
+
+/// Whether an additive or bool mask broadcasts onto the score matrix
+/// `[batch, head, sq, sk]`.
 fn mask_flash_ok(q: &TypedFact, k: &TypedFact, mask: &TypedFact) -> bool {
     let rank = q.rank();
-    if mask.rank() != rank || mask.datum_type != q.datum_type {
+    let dtype_ok = mask.datum_type == q.datum_type || mask.datum_type == bool::datum_type();
+    if mask.rank() != rank || !dtype_ok {
         return false;
     }
     let (Ok(sq), Ok(sk)) = (q.shape[rank - 2].to_usize(), k.shape[rank - 2].to_usize()) else {
@@ -31,7 +63,7 @@ fn mask_flash_ok(q: &TypedFact, k: &TypedFact, mask: &TypedFact) -> bool {
 /// or 4 Q, K and V with the same leading dims, and concrete head dims within
 /// [`FLASH_SDPA_MAX_HEAD_DIM`] for f32 or [`FLASH_SDPA_MAX_HEAD_DIM_F16`] for
 /// f16. Either causal, dropping a score when `key > query + (sk - sq)`, or with
-/// an optional additive mask that broadcasts onto the scores; not both.
+/// an optional additive or bool mask that broadcasts onto the scores; not both.
 pub fn flash_sdpa_supported(facts: &[&TypedFact], op: &Sdpa) -> bool {
     if crate::kernels::TRACT_DISABLE_WGPU_FLASH.get() {
         return false;
@@ -112,14 +144,14 @@ pub fn wgpu_flash_sdpa_dispatch(
         let (sk, dv) = (k.shape()[rank - 2], v.shape()[rank - 1]);
         let (batch, heads) =
             if rank == 4 { (q.shape()[0], q.shape()[1]) } else { (q.shape()[0], 1) };
-        let masked = mask.is_some();
-        let layout = LayoutKind::Chain(if masked { 5 } else { 4 });
-        let stem = if masked { "flash_sdpa_mask" } else { "flash_sdpa" };
+        let kind = FlashMaskKind::from_mask(mask);
+        let layout = LayoutKind::Chain(kind.binding_count());
+        let stem = kind.stem();
         let pipeline = queue.context().chain_pipeline(
             (stem, dt, d, dv),
             layout,
             EntryPoint::typed(stem, dt),
-            || flash_sdpa_module(dt, d, dv, masked),
+            || flash_sdpa_module(dt, d, dv, kind),
         )?;
         let mut buffers = vec![get_wgpu_buffer(q), get_wgpu_buffer(k), get_wgpu_buffer(v)];
         if let Some(mask) = mask {
@@ -227,10 +259,14 @@ fn flash_sdpa_loader(t: &str, src: &str, len: usize) -> String {
 /// (batch, head, position, channel) strides. Workgroup `x` tiles the queries,
 /// `y` is the head and `z` the batch. `params.causal != 0` drops a score when
 /// `key > query + (sk - sq)`, the CPU causal predicate; otherwise every key
-/// before `sk` is kept. `masked` adds a mask input whose value is added to each
-/// scaled score, read through broadcasting `[batch, head, query, key]` strides.
-pub fn flash_sdpa_module(dt: ShaderDtype, d: usize, dv: usize, masked: bool) -> String {
+/// before `sk` is kept. A mask input is read through broadcasting
+/// `[batch, head, query, key]` strides: an additive mask is added to each
+/// scaled score; a bool mask (bytes packed four to a word) drops a score where
+/// it is false.
+fn flash_sdpa_module(dt: ShaderDtype, d: usize, dv: usize, kind: FlashMaskKind) -> String {
+    let masked = kind != FlashMaskKind::None;
     let t = dt.wgsl();
+    let mask_ty = if kind == FlashMaskKind::Bool { "u32" } else { t };
     let suf = dt.suffix();
     let rows = FLASH_SDPA_ROWS;
     let keys = flash_sdpa_keys(dt, d, dv);
@@ -312,7 +348,7 @@ fn {entry}_{suf}(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_i
         workgroupBarrier();
 "#,
         q_len = rows * d4,
-        entry = if masked { "flash_sdpa_mask" } else { "flash_sdpa" },
+        entry = kind.stem(),
         mask_fields = if masked {
             "off_m: u32,\n    _m0: u32,\n    _m1: u32,\n    _m2: u32,\n    m_s: vec4<u32>,"
         } else {
@@ -320,7 +356,7 @@ fn {entry}_{suf}(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_i
         },
         bindings = if masked {
             format!(
-                "@group(0) @binding(3) var<storage, read> mask: array<{t}>;\n@group(0) @binding(4) var<storage, read_write> outp: array<{t}>;\n@group(0) @binding(5) var<uniform> params: Params;"
+                "@group(0) @binding(3) var<storage, read> mask: array<{mask_ty}>;\n@group(0) @binding(4) var<storage, read_write> outp: array<{t}>;\n@group(0) @binding(5) var<uniform> params: Params;"
             )
         } else {
             format!(
@@ -374,16 +410,37 @@ fn {entry}_{suf}(@builtin(local_invocation_index) lid: u32, @builtin(workgroup_i
         let k0{r} = kb + tx * 4u;
         let qsafe{r} = min(qrow{r}, params.sq - 1u);
         let mb{r} = params.off_m + b * params.m_s.x + h * params.m_s.y + qsafe{r} * params.m_s.z;
-        let mk{r} = vec4<f32>(
+"#
+            );
+            if kind == FlashMaskKind::Bool {
+                s += &format!(
+                    r#"        let mi0{r} = mb{r} + min(k0{r}, params.sk - 1u) * params.m_s.w;
+        let mi1{r} = mb{r} + min(k0{r} + 1u, params.sk - 1u) * params.m_s.w;
+        let mi2{r} = mb{r} + min(k0{r} + 2u, params.sk - 1u) * params.m_s.w;
+        let mi3{r} = mb{r} + min(k0{r} + 3u, params.sk - 1u) * params.m_s.w;
+        let mkeep{r} = vec4<bool>(
+            ((mask[mi0{r} / 4u] >> ((mi0{r} % 4u) * 8u)) & 0xffu) != 0u,
+            ((mask[mi1{r} / 4u] >> ((mi1{r} % 4u) * 8u)) & 0xffu) != 0u,
+            ((mask[mi2{r} / 4u] >> ((mi2{r} % 4u) * 8u)) & 0xffu) != 0u,
+            ((mask[mi3{r} / 4u] >> ((mi3{r} % 4u) * 8u)) & 0xffu) != 0u);
+"#
+                );
+                format!(
+                    "select(vec4<f32>(-3.0e38), vec4<f32>(s{r}_0, s{r}_1, s{r}_2, s{r}_3) * params.scale, keep{r} & vec4<bool>(qrow{r} < params.sq) & mkeep{r})"
+                )
+            } else {
+                s += &format!(
+                    r#"        let mk{r} = vec4<f32>(
             f32(mask[mb{r} + min(k0{r}, params.sk - 1u) * params.m_s.w]),
             f32(mask[mb{r} + min(k0{r} + 1u, params.sk - 1u) * params.m_s.w]),
             f32(mask[mb{r} + min(k0{r} + 2u, params.sk - 1u) * params.m_s.w]),
             f32(mask[mb{r} + min(k0{r} + 3u, params.sk - 1u) * params.m_s.w]));
 "#
-            );
-            format!(
-                "select(vec4<f32>(-3.0e38), vec4<f32>(s{r}_0, s{r}_1, s{r}_2, s{r}_3) * params.scale + mk{r}, keep{r} & vec4<bool>(qrow{r} < params.sq))"
-            )
+                );
+                format!(
+                    "select(vec4<f32>(-3.0e38), vec4<f32>(s{r}_0, s{r}_1, s{r}_2, s{r}_3) * params.scale + mk{r}, keep{r} & vec4<bool>(qrow{r} < params.sq))"
+                )
+            }
         } else {
             format!(
                 "select(vec4<f32>(-3.0e38), vec4<f32>(s{r}_0, s{r}_1, s{r}_2, s{r}_3) * params.scale, keep{r})"
@@ -626,6 +683,56 @@ mod tests {
                 .zip([&q, &k, &v, &mask])
                 .map(|(name, t)| model.add_source(*name, dt.fact(t.shape())))
                 .collect::<TractResult<Vec<_>>>()?;
+            let y = model.wire_node(
+                "sdpa",
+                Sdpa {
+                    scale: None,
+                    datum_type: dt,
+                    acc_datum_type: f32::datum_type(),
+                    is_causal: false,
+                },
+                &wires,
+            )?[0];
+            model.select_output_outlets(&[y])?;
+            let translated = transformed(model.clone())?;
+            ensure!(
+                translated.nodes().iter().any(|n| n.op_is::<crate::ops::sdpa::WgpuFlashSdpa>()),
+                "{dt:?} d={d}: flash not taken"
+            );
+            let rt = tract_core::runtime::runtime_for_name("wgpu")?.context("no wgpu runtime")?;
+            let inputs = tvec![q.into(), k.into(), v.into(), mask.into()];
+            let g = rt.prepare(model.clone())?.run(inputs.clone())?.remove(0).into_tensor();
+            let c = Arc::new(SimplePlan::new(model)?).run(inputs)?.remove(0).into_tensor();
+            g.close_enough(&c, Approximation::Approximate)
+                .with_context(|| format!("{dt:?} d={d}"))?;
+        }
+        Ok(())
+    }
+
+    /// Bool mask, broadcast over heads: keep where true, drop where false. For
+    /// f32 and for f16 head dims of 64 and 128.
+    #[test]
+    fn flash_sdpa_bool_mask_matches_cpu() -> TractResult<()> {
+        use tract_transformers::ops::sdpa::Sdpa;
+        for (dt, d) in [(f32::datum_type(), 16), (f16::datum_type(), 64), (f16::datum_type(), 128)]
+        {
+            let (b, h, sq, sk) = (1usize, 2, 40, 50);
+            let tensor = |seed, shape: &[usize]| -> TractResult<Tensor> {
+                let n = shape.iter().product();
+                Ok(Tensor::from_shape(shape, &fill(seed, n))?.cast_to_dt(dt)?.into_owned())
+            };
+            let q = tensor(1, &[b, h, sq, d])?;
+            let k = tensor(2, &[b, h, sk, d])?;
+            let v = tensor(3, &[b, h, sk, d])?;
+            let mask_vals: Vec<bool> = (0..sq * sk).map(|i| (i % 3) != 0).collect();
+            let mask = Tensor::from_shape(&[1, 1, sq, sk], &mask_vals)?;
+            let mut model = TypedModel::default();
+            let wires = [
+                model.add_source("q", dt.fact(q.shape()))?,
+                model.add_source("k", dt.fact(k.shape()))?,
+                model.add_source("v", dt.fact(v.shape()))?,
+                model.add_source("mask", bool::fact(mask.shape()))?,
+            ];
             let y = model.wire_node(
                 "sdpa",
                 Sdpa {

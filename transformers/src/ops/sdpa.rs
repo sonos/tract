@@ -88,7 +88,7 @@ fn deser_spda(builder: &mut ModelBuilder, invocation: &ResolvedInvocation) -> Tr
     builder.wire(Sdpa { scale: scale.map(tensor0), datum_type, acc_datum_type, is_causal }, &inputs)
 }
 
-/// Scaled dot-product attention over Q, K, V and an optional additive mask.
+/// Scaled dot-product attention over Q, K, V and an optional additive or bool mask.
 /// A fifth input supplies one f32 sink logit per query head; it contributes
 /// only to the softmax denominator and requires a rank-4 query and a mask.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -256,10 +256,11 @@ impl Sdpa {
 
         let scores_einsum = EinSum::new("bhgmk,bhgnk->bhgmn".parse().unwrap(), self.acc_datum_type);
         let scores = graph.wire_node("scores", scores_einsum, &[q, k])?[0];
-        if let Some(m) = &mut mask
-            && graph.outlet_fact(*m)?.datum_type != self.acc_datum_type
-        {
-            *m = graph.wire_node("cast_mask", Cast::new(self.acc_datum_type), &[*m])?[0];
+        if let Some(m) = &mut mask {
+            let mdt = graph.outlet_fact(*m)?.datum_type;
+            if mdt != self.acc_datum_type && mdt != bool::datum_type() {
+                *m = graph.wire_node("cast_mask", Cast::new(self.acc_datum_type), &[*m])?[0];
+            }
         }
 
         let attention_weights =

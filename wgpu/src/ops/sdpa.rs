@@ -4,7 +4,7 @@ use tract_gpu::tensor::DeviceTensorExt;
 use crate::kernels::sdpa::wgpu_flash_sdpa_dispatch;
 
 /// Scaled dot-product attention on the flash kernel. Inputs are Q, K and V,
-/// plus an optional additive mask when not causal; the output is shaped as Q
+/// plus an optional additive or bool mask when not causal; the output is shaped as Q
 /// with the value head dim. Causal drops a score when `key > query + (sk - sq)`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WgpuFlashSdpa {
