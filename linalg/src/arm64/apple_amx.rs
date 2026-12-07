@@ -16,11 +16,12 @@ MMMExternKernel!(aarch64; apple_amx_mmm_f16_64x1<f16>(64, 1)@(128, 128) isa(Aarc
 /// The AMX tile is 32x32, and it only pays once both M and N fill one: below that the tile
 /// padding and the AMX dispatch cost more than the NEON kernel's whole call. The f16 side keeps
 /// a low-M NEON route on the same reasoning, at a threshold its own kernels' 16-row tile sets.
-/// The f16 NEON 16x8 kernel stays ahead of the AMX 64x32 tile below its 16-row tile, and also
-/// on a short K once M fills the AMX tile: there the AMX dispatch is paid per tile while K gives
-/// it too little arithmetic to amortise it.
+/// The f16 NEON 16x8 kernel stays ahead of the AMX 64x32 tile below its 16-row tile, below the
+/// tile's 32 columns, and also on a short K once M fills the AMX tile: there the AMX dispatch
+/// is paid per tile while K gives it too little arithmetic to amortise it.
 fn f16_neon_ahead(query: &Query) -> bool {
     query.m.is_some_and(|m| m <= 16)
+        || query.n.is_some_and(|n| n < 32)
         || (query.m.is_some_and(|m| m >= 64) && query.k.is_some_and(|k| k <= 96))
 }
 
