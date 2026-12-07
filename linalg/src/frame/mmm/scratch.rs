@@ -1,3 +1,4 @@
+use super::storage::ker_item_size;
 use super::{FusedKerSpec, FusedSpec, MatMatMulKer, OutputStoreKer};
 use crate::{BinOp, LADatum};
 use downcast_rs::{Downcast, impl_downcast};
@@ -169,13 +170,16 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
                 ensure!(op.fuses_into_mmm(), "{op:?} has no fused matmul form");
             }
             if let FS::Store(store) | FS::AddUnicast(store) = spec {
-                // OutputStoreKer only carries item_size: float kernels read 2 bytes as f16.
+                // Float kernels read a 2-byte item as f16 unless they declare the bf16 tag.
+                let supported = match store.datum_type {
+                    DatumType::BF16 => {
+                        TI::datum_type() == DatumType::F32
+                            && ker.stores().contains(&DatumType::BF16)
+                    }
+                    dt => !TI::datum_type().is_float() || dt.is_float(),
+                };
                 ensure!(
-                    !TI::datum_type().is_float()
-                        || matches!(
-                            store.datum_type,
-                            DatumType::F16 | DatumType::F32 | DatumType::F64
-                        ),
+                    supported,
                     "{} kernel can not fuse a {:?} store",
                     ker.name(),
                     store.datum_type
@@ -552,9 +556,15 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
                                 if inner_offset + tile_offset
                                     < (store.item_size * store.item_count) as isize
                                 {
-                                    *tmp_d_tile
-                                        .get_unchecked_mut(r as usize + c as usize * ker.mr()) =
-                                        *(tile_ptr.offset(inner_offset) as *const TI);
+                                    let item = tmp_d_tile
+                                        .get_unchecked_mut(r as usize + c as usize * ker.mr());
+                                    let src = tile_ptr.offset(inner_offset);
+                                    if store.datum_type == DatumType::BF16 {
+                                        *(item as *mut TI as *mut f32) =
+                                            (*(src as *const bf16)).to_f32();
+                                    } else {
+                                        *item = *(src as *const TI);
+                                    }
                                 }
                             }
                         }
@@ -587,7 +597,7 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
                             };
                             let tmpc = OutputStoreKer {
                                 ptr: loc as _,
-                                item_size: c_store.item_size,
+                                item_size: ker_item_size(c_store.datum_type),
                                 row_byte_stride,
                                 col_byte_stride,
                             };

@@ -73,6 +73,8 @@ Windows ABI:
 {% set from = 0 %}{% set to = 11 %}{% include "avx512_mmm_load_tile.j2" %}
 
 {{L}}add_unicast:
+    cmp     qword ptr [rdi + 32], 258   // BF16_ITEM_SIZE
+    je      {{L}}add_unicast_bf16
 
     mov     r10,    [rdi + 8]           // c ptr
     mov     rsi,    [rdi + 16]          // row stride
@@ -138,6 +140,8 @@ Windows ABI:
     jmp    {{L}}non_linear_loop
 
 {{L}}store:
+    cmp     qword ptr [rdi + 32], 258   // BF16_ITEM_SIZE
+    je      {{L}}store_bf16
     mov     r8,     [rdi + 8]           // c ptr
     mov     rsi,    [rdi + 16]          // row stride
     mov     rbx,    [rdi + 24]          // col stride
@@ -180,6 +184,74 @@ Windows ABI:
         {% endfor %}
     {% endfor %}
 
+    jmp     {{L}}non_linear_loop
+
+{{L}}add_unicast_bf16:
+    mov     r10,    [rdi + 8]
+    mov     rsi,    [rdi + 16]
+    mov     rbx,    [rdi + 24]
+    cmp     rsi,    2
+    jne     {{L}}add_unicast_bf16_strided
+{% for c in range(0, 6) %}
+    vpmovzxwd       zmm12, ymmword ptr [r10]
+    vpmovzxwd       zmm13, ymmword ptr [r10 + 32]
+    vpslld          zmm12, zmm12, 16
+    vpslld          zmm13, zmm13, 16
+    vaddps          zmm{{ c * 2 }}, zmm{{ c * 2 }}, zmm12
+    vaddps          zmm{{ c * 2 + 1 }}, zmm{{ c * 2 + 1 }}, zmm13
+    add             r10, rbx
+{% endfor %}
+    jmp     {{L}}non_linear_loop
+
+{{L}}add_unicast_bf16_strided:
+{% for c in range(0, 6) %}
+    mov     r9, r10
+    {% for half in range(0, 2) %}
+        {% for q in range(0, 4) %}
+            {% for i in range(0, 4) %}
+                movzx   eax, word ptr [r9]
+                shl     eax, 16
+                vpinsrd xmm13, xmm13, eax, {{i}}
+                add     r9, rsi
+            {% endfor %}
+            vinserti32x4    zmm12, zmm12, xmm13, {{q}}
+        {% endfor %}
+        vaddps  zmm{{ c * 2 + half }}, zmm{{ c * 2 + half }}, zmm12
+    {% endfor %}
+    add     r10, rbx
+{% endfor %}
+    jmp     {{L}}non_linear_loop
+
+{{L}}store_bf16:
+    mov     r8,     [rdi + 8]
+    mov     rsi,    [rdi + 16]
+    mov     rbx,    [rdi + 24]
+    cmp     rsi,    2
+    jne     {{L}}store_bf16_strided
+{% for c in range(0, 6) %}
+    vcvtneps2bf16   ymm12, zmm{{ c * 2 }}
+    vcvtneps2bf16   ymm13, zmm{{ c * 2 + 1 }}
+    vmovdqu         ymmword ptr [r8], ymm12
+    vmovdqu         ymmword ptr [r8 + 32], ymm13
+    add             r8, rbx
+{% endfor %}
+    jmp     {{L}}non_linear_loop
+
+{{L}}store_bf16_strided:
+{% for c in range(0, 6) %}
+    mov     r9, r8
+    {% for half in range(0, 2) %}
+        vcvtneps2bf16   ymm12, zmm{{ c * 2 + half }}
+        {% for q in range(0, 2) %}
+            vextracti128    xmm13, ymm12, {{q}}
+            {% for w in range(0, 8) %}
+                vpextrw     word ptr [r9], xmm13, {{w}}
+                add         r9, rsi
+            {% endfor %}
+        {% endfor %}
+    {% endfor %}
+    add     r8, rbx
+{% endfor %}
     jmp     {{L}}non_linear_loop
 
 {% set size = "32x6" %}{% set suffix = suffix %}{% set G = G %}{% set L = L %}{% set arch = "avx512bf16" %}{% include "postamble.j2" %}

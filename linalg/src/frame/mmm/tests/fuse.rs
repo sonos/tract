@@ -142,7 +142,7 @@ where
         ptr: v.as_ptr() as _,
         row_byte_stride: (std::mem::size_of::<TC>() * 3 * ker.nr() * 5) as isize,
         col_byte_stride: std::mem::size_of::<TC>() as isize * 3,
-        item_size: std::mem::size_of::<TC>(),
+        item_size: ker_item_size(TC::datum_type()),
     };
     let non_linear = tvec![FusedKerSpec::Clear, FusedKerSpec::Store(c), FusedKerSpec::Done];
     let err = ker.kernel(&non_linear);

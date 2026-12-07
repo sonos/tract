@@ -1,5 +1,6 @@
 use crate::DatumType;
 use crate::WeightType;
+use crate::mmm::ker_item_size;
 use crate::mmm::tests::display_error;
 use crate::mmm::{AsInputValue, FusedKerSpec, FusedSpec, MatMatMul, MatMatMulKer, OutputStoreKer};
 use proptest::collection::vec;
@@ -384,7 +385,7 @@ impl<K: MatMatMulKer> PackedPackedProblem<K> {
                 ptr: v.as_bytes_mut().as_mut_ptr(),
                 row_byte_stride: (item_size * self.ker.nr()) as isize,
                 col_byte_stride: item_size as isize,
-                item_size,
+                item_size: ker_item_size(self.output_dt),
             };
 
             let add_mat_mul = FusedKerSpec::AddMatMul {

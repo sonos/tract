@@ -227,7 +227,7 @@ impl OutputStore {
                     as *mut _,
                 row_byte_stride: self.row_byte_stride,
                 col_byte_stride: self.col_byte_stride,
-                item_size: self.item_size,
+                item_size: ker_item_size(self.datum_type),
             }
         }
     }
@@ -287,11 +287,22 @@ impl OutputStore {
     }
 }
 
+/// [`OutputStoreKer::item_size`] of a bf16 store. f16 owns the plain `2`; the low byte still
+/// reads as the item byte size.
+pub const BF16_ITEM_SIZE: usize = 0x102;
+
+/// [`OutputStoreKer::item_size`] for items of type `dt`: their byte size, except for bf16
+/// ([`BF16_ITEM_SIZE`]). Only kernels whose `stores()` list bf16 understand the bf16 tag.
+pub fn ker_item_size(dt: DatumType) -> usize {
+    if dt == DatumType::BF16 { BF16_ITEM_SIZE } else { dt.size_of() }
+}
+
 #[repr(C)]
 #[derive(PartialEq, Eq, Copy, Clone, Debug)]
 pub struct OutputStoreKer {
     pub ptr: *mut u8,
     pub row_byte_stride: isize,
     pub col_byte_stride: isize,
+    /// Item byte size, or [`BF16_ITEM_SIZE`]: see [`ker_item_size`].
     pub item_size: usize,
 }
