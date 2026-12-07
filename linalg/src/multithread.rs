@@ -256,13 +256,12 @@ pub enum BShare {
 /// Apply the linalg binary kernel `eval_fn` to `a` in place, splitting the work
 /// across the executor installed by [`multithread_tract_scope`].
 ///
-/// `a` is `a.len() / period` blocks of `period` elements, `period` being how many
-/// `a` elements one kernel call covers; `share` says how `b` lines up with those
-/// blocks. A block is the coarsest unit a single call may span, because the
-/// unicast kernels walk `b` in lockstep and index past its end once `a` runs
-/// beyond one period. Inside a block the split lands on `vector_size()`-element
-/// boundaries, which keeps `a`'s and `b`'s offsets congruent modulo the kernel
-/// alignment — `unicast_with_alignment` hard-asserts that congruence.
+/// `a` is `a.len() / period` blocks of `period` elements; `share` says how `b`
+/// lines up with those blocks. Serially it is a single kernel call over all of `a`, which matches the
+/// [`BinFn`] contract under both shares. A parallel split hands each call one
+/// piece of one block, cut on `vector_size()`-element boundaries, which keeps
+/// `a`'s and `b`'s offsets congruent modulo the kernel alignment —
+/// `unicast_with_alignment` hard-asserts that congruence.
 /// `OptBinUnicast::check_b_alignement` is what guarantees `period` itself is such
 /// a multiple whenever there is more than one block.
 ///
@@ -305,28 +304,27 @@ pub fn par_bin(
         ),
     }
 
-    let dt = a.datum_type();
-    let a_item = dt.size_of();
-    let b_item = b.datum_type().size_of();
-    // `a_part` is the piece of block `block` starting `offset` elements into it. Both
-    // tensors are naturally strided, so b's matching flat element index is `offset`
-    // (Lockstep) or `block` (PerBlock).
-    let call = |block: usize, offset: usize, a_part: &mut [u8]| -> TractResult<()> {
-        static STRIDES: [isize; 1] = [1];
-        let len = a_part.len() / a_item;
-        let a_shape = [len];
-        let (b_offset, b_shape) = match share {
-            BShare::Lockstep => (offset * b_item, [len]),
-            BShare::PerBlock => (block * b_item, [1]),
-        };
-        let mut a_view = TensorViewMut::from_pod_bytes(dt, a_part, &a_shape, &STRIDES)?;
-        let b_view = TensorView::from_bytes(b, b_offset, &b_shape, &STRIDES)?;
-        eval_fn(&mut a_view, &b_view)
-    };
-
     #[cfg(feature = "multithread-mm")]
     {
         use rayon::prelude::*;
+        let dt = a.datum_type();
+        let a_item = dt.size_of();
+        let b_item = b.datum_type().size_of();
+        // `a_part` is the piece of block `block` starting `offset` elements into it. Both
+        // tensors are naturally strided, so b's matching flat element index is `offset`
+        // (Lockstep) or `block` (PerBlock).
+        let call = |block: usize, offset: usize, a_part: &mut [u8]| -> TractResult<()> {
+            static STRIDES: [isize; 1] = [1];
+            let len = a_part.len() / a_item;
+            let a_shape = [len];
+            let (b_offset, b_shape) = match share {
+                BShare::Lockstep => (offset * b_item, [len]),
+                BShare::PerBlock => (block * b_item, [1]),
+            };
+            let mut a_view = TensorViewMut::from_pod_bytes(dt, a_part, &a_shape, &STRIDES)?;
+            let b_view = TensorView::from_bytes(b, b_offset, &b_shape, &STRIDES)?;
+            eval_fn(&mut a_view, &b_view)
+        };
         // Threshold first: reading the executor takes a global lock, and a graph
         // has hundreds of these nodes sitting below the threshold.
         let threshold = current_threading_element_threshold();
@@ -368,17 +366,7 @@ pub fn par_bin(
         }
     }
 
-    // A single block is the whole tensor, so hand the kernel the natural view
-    // rather than a rank-1 one: fewer shapes for a future kernel to have to
-    // tolerate on the overwhelmingly common path.
-    if n_blocks == 1 {
-        return eval_fn(&mut a.view_mut(), &b.view());
-    }
-    a.try_as_plain_ram_mut()?;
-    a.as_bytes_mut()
-        .chunks_mut(period * a_item)
-        .enumerate()
-        .try_for_each(|(block, block_bytes)| call(block, 0, block_bytes))
+    eval_fn(&mut a.view_mut(), &b.view())
 }
 
 /// One kernel application inside a [`par_bin_chain`] walk, with `b`, `period`
@@ -526,11 +514,17 @@ pub fn par_bin_chain(steps: &[BinChainStep], a: &mut Tensor) -> TractResult<()> 
             let mut pos = 0;
             while pos < chunk {
                 let offset = (g + pos) % s.period;
-                let len = (s.period - offset).min(chunk - pos);
+                let rest = chunk - pos;
+                let len = if offset == 0 && rest >= s.period {
+                    rest - rest % s.period
+                } else {
+                    (s.period - offset).min(rest)
+                };
                 let part_shape = [len];
+                let b_shape = [len.min(s.period)];
                 let a_part = &mut a_chunk[pos * a_item..(pos + len) * a_item];
                 let mut a_view = TensorViewMut::from_pod_bytes(dt, a_part, &part_shape, &STRIDES)?;
-                let b_view = TensorView::from_bytes(s.b, offset * b_item, &part_shape, &STRIDES)?;
+                let b_view = TensorView::from_bytes(s.b, offset * b_item, &b_shape, &STRIDES)?;
                 (s.eval_fn)(&mut a_view, &b_view)?;
                 pos += len;
             }
@@ -583,11 +577,7 @@ mod chain_tests {
         |a: &mut TensorViewMut, b: &TensorView| {
             let av = a.as_slice_mut::<f32>()?;
             let bv = b.as_slice::<f32>()?;
-            if bv.len() == 1 {
-                av.iter_mut().for_each(|x| *x += bv[0]);
-            } else {
-                av.iter_mut().zip(bv).for_each(|(x, y)| *x += *y);
-            }
+            av.iter_mut().zip(bv.iter().cycle()).for_each(|(x, y)| *x += *y);
             Ok(())
         }
     }
@@ -596,11 +586,18 @@ mod chain_tests {
         |a: &mut TensorViewMut, b: &TensorView| {
             let av = a.as_slice_mut::<f32>()?;
             let bv = b.as_slice::<f32>()?;
-            if bv.len() == 1 {
-                av.iter_mut().for_each(|x| *x *= bv[0]);
-            } else {
-                av.iter_mut().zip(bv).for_each(|(x, y)| *x *= *y);
-            }
+            av.iter_mut().zip(bv.iter().cycle()).for_each(|(x, y)| *x *= *y);
+            Ok(())
+        }
+    }
+
+    fn add_per_block() -> impl Fn(&mut TensorViewMut, &TensorView) -> TractResult<()> + Send + Sync
+    {
+        |a: &mut TensorViewMut, b: &TensorView| {
+            let av = a.as_slice_mut::<f32>()?;
+            let bv = b.as_slice::<f32>()?;
+            let block = av.len() / bv.len();
+            av.chunks_mut(block).zip(bv).for_each(|(c, y)| c.iter_mut().for_each(|x| *x += *y));
             Ok(())
         }
     }
@@ -612,6 +609,7 @@ mod chain_tests {
     fn chain_matches_sequential_par_bin() {
         let add = add();
         let mul = mul();
+        let add_per_block = add_per_block();
         let len = 12288usize;
         for periods in [
             [768usize, 256, 256],
@@ -630,8 +628,11 @@ mod chain_tests {
                 &(0..periods[1]).map(|i| 1.0 + i as f32 / 64.0).collect::<Vec<_>>(),
             )
             .unwrap();
-            let b2 =
-                Tensor::from_shape(&[len / periods[2]], &vec![0.5f32; len / periods[2]]).unwrap();
+            let b2 = Tensor::from_shape(
+                &[len / periods[2]],
+                &(0..len / periods[2]).map(|i| 0.5 + i as f32).collect::<Vec<_>>(),
+            )
+            .unwrap();
             let steps = vec![
                 BinChainStep {
                     eval_fn: &add as &BinFn,
@@ -646,7 +647,7 @@ mod chain_tests {
                     share: BShare::Lockstep,
                 },
                 BinChainStep {
-                    eval_fn: &add as &BinFn,
+                    eval_fn: &add_per_block as &BinFn,
                     b: &b2,
                     period: periods[2],
                     share: BShare::PerBlock,
