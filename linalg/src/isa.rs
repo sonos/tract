@@ -73,6 +73,8 @@ pub enum Isa {
     ArmNeon,
     Aarch64Fp16,
     Aarch64DotProd,
+    /// FEAT_BF16: BFDOT, a bf16 pair dot product into f32 lanes, and the bf16 conversions.
+    Aarch64Bf16,
     Aarch64Sve2,
     Aarch64Sme,
     Aarch64Sme2,
@@ -102,7 +104,7 @@ pub enum Isa {
 }
 
 impl Isa {
-    pub const ALL: [Isa; 28] = [
+    pub const ALL: [Isa; 29] = [
         Isa::Arm,
         Isa::Aarch64,
         Isa::X86_64,
@@ -111,6 +113,7 @@ impl Isa {
         Isa::ArmNeon,
         Isa::Aarch64Fp16,
         Isa::Aarch64DotProd,
+        Isa::Aarch64Bf16,
         Isa::Aarch64Sve2,
         Isa::Aarch64Sme,
         Isa::Aarch64Sme2,
@@ -144,6 +147,7 @@ impl Isa {
             Isa::ArmNeon => "neon",
             Isa::Aarch64Fp16 => "fp16",
             Isa::Aarch64DotProd => "dotprod",
+            Isa::Aarch64Bf16 => "bf16",
             Isa::Aarch64Sve2 => "sve2",
             Isa::Aarch64Sme => "sme",
             Isa::Aarch64Sme2 => "sme2",
@@ -207,7 +211,7 @@ impl Isa {
             // arm: NEON is the armv7 step above bare VFP, and baseline on aarch64 where the
             // ladder continues through the matrix extensions.
             Isa::ArmNeon => 1,
-            Isa::Aarch64Fp16 | Isa::Aarch64DotProd => 2,
+            Isa::Aarch64Fp16 | Isa::Aarch64DotProd | Isa::Aarch64Bf16 => 2,
             Isa::Aarch64Sve2 => 3,
             Isa::Aarch64Sme | Isa::Aarch64Sme2 => 4,
             Isa::Aarch64AppleAmx => 5,
@@ -232,6 +236,7 @@ impl Isa {
             Isa::Aarch64
             | Isa::Aarch64Fp16
             | Isa::Aarch64DotProd
+            | Isa::Aarch64Bf16
             | Isa::Aarch64Sve2
             | Isa::Aarch64Sme
             | Isa::Aarch64Sme2
