@@ -138,6 +138,14 @@ tract_core::declare_knob!(
 );
 
 tract_core::declare_knob!(
+    scopable TRACT_DISABLE_WGPU_FLASH,
+    bool,
+    false,
+    "Keep attention on the unfused score-matrix path. By default eligible Sdpa ops use the flash kernel. \
+     Read when a model is prepared."
+);
+
+tract_core::declare_knob!(
     scopable TRACT_WGPU_ALLOW_F16_ACCUMULATION,
     bool,
     false,
