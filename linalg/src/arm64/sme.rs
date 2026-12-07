@@ -194,6 +194,8 @@ pub fn has_sme2() -> bool {
     false
 }
 
+/// The SME tile for every f32 matmul but a GEMV, and for f16 ones from 32 columns: below that the
+/// Apple AMX f16 tiles, which accumulate in f16, are ahead of the f32-accumulating SME tile.
 fn sme_preferred(
     _isa: &IsaSet,
     dt: DatumType,
@@ -201,8 +203,10 @@ fn sme_preferred(
     _suitable: &[Suitable],
 ) -> Option<&'static str> {
     match (dt, query.n) {
-        (DatumType::F32, Some(1)) => None,
+        (DatumType::F32 | DatumType::F16, Some(1)) => None,
         (DatumType::F32, _) => Some(sme_mmm_f32_32x32.name.as_str()),
+        (DatumType::F16, Some(n)) if n < 32 => None,
+        (DatumType::F16, _) => Some(sme_mmm_f32_32x32.name.as_str()),
         _ => None,
     }
 }
@@ -325,6 +329,34 @@ mod tests {
                 .into_tensor();
             c.close_enough(&expected, Approximation::Close)
                 .with_context(|| format!("m={m} n={n} {}", mmm.name()))?;
+        }
+        Ok(())
+    }
+
+    /// f16 matmuls from 32 columns run on the f16 packing of the SME tile, narrower ones stay off
+    /// it.
+    #[test]
+    fn sme_f16_from_32_columns() -> TractResult<()> {
+        use crate::mmm::Query;
+        use tract_data::internal::*;
+        if !crate::isa::native().has(crate::isa::Isa::Aarch64Sme) {
+            return Ok(());
+        }
+        let dispatch = crate::MmmDispatch::native();
+        for n in [1usize, 8, 31, 32, 512] {
+            let query = Query {
+                weight: DatumType::F16.into(),
+                activation: DatumType::F16,
+                accumulators: tvec!(DatumType::F16, DatumType::F32),
+                store: Some(DatumType::F16),
+                allow_extractor: true,
+                m: Some(4096),
+                k: Some(4096),
+                n: Some(n),
+            };
+            let (mmm, packing, _) = dispatch.pick(&query).context("no f16 kernel")?;
+            let on_sme = (mmm.name(), packing) == (sme_mmm_f32_32x32.name.as_str(), 3);
+            assert_eq!(on_sme, n >= 32, "n={n} picked {}", mmm.name());
         }
         Ok(())
     }
