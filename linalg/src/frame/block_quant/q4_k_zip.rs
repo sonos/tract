@@ -18,7 +18,7 @@ const SUBS: usize = QK_K / SUB;
 /// Bytes one row takes per super-block in a zipped panel.
 pub(super) const ROW_BLOCK_BYTES: usize = 148;
 
-fn lanes(r: usize, zip: usize) -> Vec<usize> {
+pub(super) fn lanes(r: usize, zip: usize) -> Vec<usize> {
     let order = zipped_order(r, zip);
     (0..r).map(|row| order.iter().position(|&o| o == row).unwrap()).collect()
 }
@@ -116,7 +116,7 @@ fn dequant_panel<T>(
     }
 }
 
-fn format(value: &EagerPackedInput) -> TractResult<&PackedBlockQuantFormat> {
+pub(super) fn format(value: &EagerPackedInput) -> TractResult<&PackedBlockQuantFormat> {
     value
         .fact
         .format

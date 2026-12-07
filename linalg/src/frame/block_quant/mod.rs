@@ -20,6 +20,7 @@ mod opaque;
 mod q20t;
 mod q4_0;
 mod q4_k_zip;
+mod q6_k_zip;
 mod q8_0;
 mod q8_1;
 mod storage;
