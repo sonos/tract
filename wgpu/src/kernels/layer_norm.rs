@@ -2,7 +2,8 @@ use tract_core::internal::*;
 use tract_gpu::tensor::DeviceTensor;
 
 use crate::kernels::shaders::{
-    EntryPoint, GRID_LIMIT, LAYER_NORM_WG, LayoutKind, ShaderDtype, Width, pack_u32s, preamble,
+    ChainStep, EntryPoint, GRID_LIMIT, LAYER_NORM_WG, LayoutKind, ShaderDtype, Width, pack_u32s,
+    preamble, unary_ops_vec4_wgsl, unary_ops_wgsl,
 };
 use crate::utils::{element_offset, get_wgpu_buffer};
 use crate::{register_wgpu_op, with_wgpu_queue};
@@ -12,9 +13,10 @@ pub fn wgpu_layer_norm_dispatch(
     affine: Option<(&DeviceTensor, &DeviceTensor)>,
     axis: usize,
     eps: f32,
+    epilogue: &[ChainStep],
     output: &DeviceTensor,
 ) -> TractResult<()> {
-    layer_norm_launch(input, affine, axis, eps, output, false)
+    layer_norm_launch(input, affine, axis, eps, epilogue, output, false)
 }
 
 #[cfg(test)]
@@ -26,7 +28,7 @@ pub(crate) fn layer_norm_dispatch_forced(
     output: &DeviceTensor,
     force_scalar: bool,
 ) -> TractResult<()> {
-    layer_norm_launch(input, affine, axis, eps, output, force_scalar)
+    layer_norm_launch(input, affine, axis, eps, &[], output, force_scalar)
 }
 
 fn layer_norm_wide(
@@ -50,10 +52,15 @@ fn layer_norm_launch(
     affine: Option<(&DeviceTensor, &DeviceTensor)>,
     axis: usize,
     eps: f32,
+    epilogue: &[ChainStep],
     output: &DeviceTensor,
     force_scalar: bool,
 ) -> TractResult<()> {
     ensure!(output.shape() == input.shape() && output.datum_type() == input.datum_type());
+    ensure!(
+        epilogue.iter().all(|s| matches!(s, ChainStep::Unary(_))),
+        "layer norm epilogue is unary-only"
+    );
     let k = input.shape()[axis];
     if let Some((scale, bias)) = affine {
         for t in [scale, bias] {
@@ -89,10 +96,10 @@ fn layer_norm_launch(
             EntryPoint::typed("layer_norm", dt)
         };
         let pipeline = q.context().chain_pipeline(
-            ("layer_norm", dt, affine.is_some(), wide),
+            ("layer_norm", dt, affine.is_some(), wide, epilogue.to_vec()),
             layout,
             entry,
-            || layer_norm_module(dt, affine.is_some(), wide),
+            || layer_norm_module(dt, affine.is_some(), wide, epilogue),
         )?;
         let bg = q.context().bind_group(layout, &buffers, q.uniform())?;
         let params = pack_u32s(&[
@@ -117,11 +124,10 @@ register_wgpu_op!(tract_core::ops::nn::LayerNorm, |source, node, op| {
     let input_facts = source.node_input_facts(node.id)?;
     rule_if!(crate::utils::is_supported_fact(input_facts[0]));
     rule_if!(input_facts[1..].iter().all(|f| f.datum_type == DatumType::F32));
-    Ok(Some(Box::new(tract_gpu::ops::layer_norm::GpuLayerNorm {
+    Ok(Some(Box::new(crate::ops::layer_norm::WgpuLayerNorm {
         axis: op.axis,
         eps: op.eps.clone(),
-        backend_name: "Wgpu",
-        dispatch: wgpu_layer_norm_dispatch,
+        epilogue: vec![],
     })))
 });
 
@@ -129,8 +135,14 @@ register_wgpu_op!(tract_core::ops::nn::LayerNorm, |source, node, op| {
 /// workgroup per normalized row. `affine` multiplies by an F32 scale and adds
 /// an F32 bias along that axis. `wide` loads and stores four values at a time
 /// and is valid only when `inner == 1`, `k` is a multiple of four, and every
-/// bound tensor's element offset is a multiple of four.
-pub fn layer_norm_module(dt: ShaderDtype, affine: bool, wide: bool) -> String {
+/// bound tensor's element offset is a multiple of four. `epilogue` is
+/// unary-only and runs after the affine, before the store.
+pub fn layer_norm_module(
+    dt: ShaderDtype,
+    affine: bool,
+    wide: bool,
+    epilogue: &[ChainStep],
+) -> String {
     let t = dt.wgsl();
     let storage = if wide { format!("vec4<{t}>") } else { t.to_string() };
     let scale_ty = if wide { "vec4<f32>" } else { "f32" };
@@ -164,6 +176,22 @@ pub fn layer_norm_module(dt: ShaderDtype, affine: bool, wide: bool) -> String {
             "",
         )
     };
+    let epi = if epilogue.is_empty() {
+        String::new()
+    } else {
+        let (ty, suffix) = if wide { (format!("vec4<{t}>"), "_v") } else { (t.to_string(), "") };
+        let steps: String = epilogue
+            .iter()
+            .map(|step| match step {
+                ChainStep::Unary(op) => format!("            v = op_{op}{suffix}(v);\n"),
+                ChainStep::Binary { .. } => unreachable!(),
+            })
+            .collect();
+        format!(
+            "        {{\n            var v = {ty}(y);\n{steps}            y = {}(v);\n        }}\n",
+            if wide { "vec4<f32>" } else { "f32" }
+        )
+    };
     let body = if wide {
         format!(
             r#"    let n = params.k / 4u;
@@ -183,7 +211,7 @@ pub fn layer_norm_module(dt: ShaderDtype, affine: bool, wide: bool) -> String {
     for (var i = lid.x; i < n; i += {LAYER_NORM_WG}u) {{
         var y = (vec4<f32>(inp[in_base + i]) - vec4<f32>(mean)) * inv;
         {apply}
-        outp[out_base + i] = vec4<{t}>(y);
+{epi}        outp[out_base + i] = vec4<{t}>(y);
     }}"#
         )
     } else {
@@ -202,11 +230,17 @@ pub fn layer_norm_module(dt: ShaderDtype, affine: bool, wide: bool) -> String {
     for (var i = lid.x; i < params.k; i += {LAYER_NORM_WG}u) {{
         var y = (f32(inp[params.off_in + base + i * params.inner]) - mean) * inv;
         {apply}
-        outp[params.off_out + base + i * params.inner] = {t}(y);
+{epi}        outp[params.off_out + base + i * params.inner] = {t}(y);
     }}"#
         )
     };
     let mut s = preamble(dt);
+    if !epilogue.is_empty() {
+        s.push_str(&unary_ops_wgsl(t));
+        if wide {
+            s.push_str(&unary_ops_vec4_wgsl(t));
+        }
+    }
     s.push_str(&format!(
         r#"
 struct Params {{
@@ -252,6 +286,7 @@ fn {entry}(@builtin(local_invocation_id) lid: vec3<u32>, @builtin(workgroup_id) 
 
 #[cfg(test)]
 mod tests {
+    use crate::kernels::shaders::ChainStep;
     use crate::test_utils::{fill, gpu_vs_cpu, transformed};
     use tract_core::internal::*;
 
@@ -278,7 +313,7 @@ mod tests {
             let norms = model
                 .nodes()
                 .iter()
-                .filter(|n| n.op_is::<tract_gpu::ops::layer_norm::GpuLayerNorm>())
+                .filter(|n| n.op_is::<crate::ops::layer_norm::WgpuLayerNorm>())
                 .collect::<Vec<_>>();
             ensure!(norms.len() == 1, "expected one device layer norm, got {}", norms.len());
             let inputs = if affine { 3 } else { 1 };
@@ -317,6 +352,35 @@ mod tests {
             let len = shape.iter().product();
             gpu_vs_cpu(model, Tensor::from_shape(shape, &fill(4, len))?)
                 .with_context(|| format!("shape {shape:?} axis {axis} affine {affine}"))?;
+        }
+        Ok(())
+    }
+
+    /// A silu after LayerNorm fuses into its store, on the four-wide path
+    /// (normalized axis last, a multiple of four) and on the scalar one.
+    #[test]
+    fn layer_norm_unary_fuses() -> TractResult<()> {
+        use tract_core::ops::nn::LayerNorm;
+        use tract_core::ops::nn::silu::silu;
+        for axis in [2, 1] {
+            let mut model = TypedModel::default();
+            let x = model.add_source("x", f32::fact([2, 77, 48]))?;
+            let op = LayerNorm { axis, eps: rctensor0(1e-5f32) };
+            let y = model.wire_node("layer_norm", op, &[x])?[0];
+            let y = model.wire_node("silu", silu(), &[y])?[0];
+            model.select_output_outlets(&[y])?;
+            let translated = transformed(model.clone())?;
+            crate::ensure_wgpu_coverage(&translated)?;
+            let norms: Vec<_> = translated
+                .nodes()
+                .iter()
+                .filter_map(|n| n.op_as::<crate::ops::layer_norm::WgpuLayerNorm>())
+                .collect();
+            ensure!(norms.len() == 1);
+            let epi = &norms[0].epilogue;
+            ensure!(epi == &[ChainStep::Unary("silu".into())], "expected fused silu, got {epi:?}");
+            let input = Tensor::from_shape(&[2, 77, 48], &fill(3, 2 * 77 * 48))?;
+            gpu_vs_cpu(model, input).with_context(|| format!("axis {axis}"))?;
         }
         Ok(())
     }

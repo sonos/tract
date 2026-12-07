@@ -5,6 +5,7 @@ pub mod deconv;
 pub mod fused_axis_op;
 pub mod gemv_pair;
 pub mod guided_upsample;
+pub mod layer_norm;
 pub mod matmul;
 pub mod resize2d;
 pub mod ring_gemm;

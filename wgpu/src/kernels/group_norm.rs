@@ -366,7 +366,7 @@ pub fn wgpu_group_norm_one_dispatch(
     if let Some((rows, k)) = layer_norm_row(view) {
         let flat_in = input.reshaped(tvec![rows, k])?;
         let flat_out = output.reshaped(tvec![rows, k])?;
-        return wgpu_layer_norm_dispatch(&flat_in, None, 1, eps, &flat_out);
+        return wgpu_layer_norm_dispatch(&flat_in, None, 1, eps, &[], &flat_out);
     }
     ensure!(view.groups > 0 && view.channels % view.groups == 0);
     let cg = view.channels / view.groups;
