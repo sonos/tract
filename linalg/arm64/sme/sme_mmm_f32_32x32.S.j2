@@ -9,6 +9,8 @@
 //   ZA2.S : C[16..32, 0..16]   (bottom-left)
 //   ZA3.S : C[16..32, 16..32]  (bottom-right)
 //
+// Packing 2 runs bf16 x bf16 by K pairs into the same tiles with BFMOPA.
+//
 // Inner K-step: load 32 f32 of A (split z0+z2) and 32 of B (split z1+z3),
 // issue 4 FMOPAs (one per tile). All 4 tiles are independent → SME unit
 // reaches 1 fmopa/cycle = ~2 TFLOPS on M4.
@@ -77,6 +79,8 @@
 
     cmp     x3, #0
     b.eq    .non_linear_loop
+    cmp     x9, #2
+    b.eq    .Lbf16
     cbnz    x9, .Lstrided_a
     // A live-M hint on a packed panel skips ZA2/ZA3. The matching store
     // writes only those rows, and Clear left the bottom tiles at zero.
@@ -187,6 +191,46 @@
 
     subs    x3, x3, #1
     b.ne    .Lstrided_le16_loop
+    b       .non_linear_loop
+
+// Packing 2: A and B packed by K pairs of bf16. One vector holds 16 rows (or
+// columns) x 2 bf16, so a pair step is the same 128 bytes per side as an f32
+// step, and each bfmopa adds both products of the pair into its f32 cell.
+.Lbf16:
+    add     x3, x3, #1
+    lsr     x3, x3, #1
+    cmp     x10, #16
+    b.le    .Lbf16_partial
+
+.Lbf16_loop:
+    ld1h    {z0.h}, p0/z, [x4]
+    ld1h    {z2.h}, p0/z, [x4, #1, mul vl]
+    ld1h    {z1.h}, p0/z, [x2]
+    ld1h    {z3.h}, p0/z, [x2, #1, mul vl]
+    add     x4, x4, #128
+    add     x2, x2, #128
+
+    bfmopa  za0.s, p0/m, p0/m, z0.h, z1.h
+    bfmopa  za1.s, p0/m, p0/m, z0.h, z3.h
+    bfmopa  za2.s, p0/m, p0/m, z2.h, z1.h
+    bfmopa  za3.s, p0/m, p0/m, z2.h, z3.h
+
+    subs    x3, x3, #1
+    b.ne    .Lbf16_loop
+    b       .non_linear_loop
+
+.Lbf16_partial:
+    ld1h    {z0.h}, p0/z, [x4]
+    ld1h    {z1.h}, p0/z, [x2]
+    ld1h    {z3.h}, p0/z, [x2, #1, mul vl]
+    add     x4, x4, #128
+    add     x2, x2, #128
+
+    bfmopa  za0.s, p0/m, p0/m, z0.h, z1.h
+    bfmopa  za1.s, p0/m, p0/m, z0.h, z3.h
+
+    subs    x3, x3, #1
+    b.ne    .Lbf16_partial
     b       .non_linear_loop
 
 .clear:
