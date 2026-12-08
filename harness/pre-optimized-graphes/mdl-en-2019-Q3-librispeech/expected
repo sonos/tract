@@ -27,20 +27,20 @@ fragment scan_body_0(
 ) -> (i"fastlstm1.c_new": tensor<scalar>, i"fastlstm1.r_new": tensor<scalar>, i"fastlstm1.h_new.W.prop_axis.a.input_0": tensor<scalar>)
 {
   i"fastlstm1.peephole0.mul" = mul(i"fastlstm1.peephole0.mul.fix-rank", i"fastlstm1.c");
-  i"fastlstm1.four_parts.W.split-over-1.0..256.concat-einsum-k.256..384" = tract_core_einsum([i"fastlstm1.r", i"fastlstm1.four_parts.W.split-over-1.0..256.concat-einsum-slice-k.1.256..384"], expr = "k,kn->bn", acc = "f32", output = "");
+  i"fastlstm1.four_parts.W.split-over-1.0..256.concat-einsum-k.256..384" = tract_core_einsum([i"fastlstm1.r", i"fastlstm1.four_parts.W.split-over-1.0..256.concat-einsum-slice-k.1.256..384"], expr = "k,kn->bn", compute_dt = "f32", output = "");
   i"fastlstm1.four_parts.W.split-over-1.0..256.concat-einsum-k.add-1" = add(i"fastlstm1.c_final.extracted.fastlstm1.four_parts.W.split-over-1.0..256.concat-einsum-k.0..256", i"fastlstm1.four_parts.W.split-over-1.0..256.concat-einsum-k.256..384");
   i"fastlstm1.four_parts.split-over-1.0..256" = add(i"fastlstm1.four_parts.W.split-over-1.0..256.concat-einsum-k.add-1", i"fastlstm1.four_parts.split-1-over-1.0..256.slice");
   i"fastlstm1.peephole0.output" = add(i"fastlstm1.peephole0.mul", i"fastlstm1.four_parts.split-over-1.0..256");
   i"fastlstm1.peephole0.output.nolin" = sigmoid(i"fastlstm1.peephole0.output");
   i"fastlstm1.four_parts.W.split-over-1.512..768.concat-einsum-k.0..256.prop_axis.a.output" = squeeze(i"fastlstm1.c_final.extracted.fastlstm1.four_parts.W.split-over-1.512..768.concat-einsum-k.0..256", axes = [0]);
-  i"fastlstm1.four_parts.W.split-over-1.512..768.concat-einsum-k.256..384" = tract_core_einsum([i"fastlstm1.r", i"fastlstm1.four_parts.W.split-over-1.512..768.concat-einsum-slice-k.1.256..384"], expr = "k,kn->bn", acc = "f32", output = "");
+  i"fastlstm1.four_parts.W.split-over-1.512..768.concat-einsum-k.256..384" = tract_core_einsum([i"fastlstm1.r", i"fastlstm1.four_parts.W.split-over-1.512..768.concat-einsum-slice-k.1.256..384"], expr = "k,kn->bn", compute_dt = "f32", output = "");
   i"fastlstm1.four_parts.W.split-over-1.512..768.concat-einsum-k.add-1" = add(i"fastlstm1.four_parts.W.split-over-1.512..768.concat-einsum-k.0..256.prop_axis.a.output", i"fastlstm1.four_parts.W.split-over-1.512..768.concat-einsum-k.256..384");
   i"fastlstm1.four_parts.split-over-1.512..768" = add(i"fastlstm1.four_parts.W.split-over-1.512..768.concat-einsum-k.add-1", i"fastlstm1.four_parts.split-1-over-1.512..768.slice");
   i"fastlstm1.four_parts.j.nolin" = tanh(i"fastlstm1.four_parts.split-over-1.512..768");
   i"fastlstm1.c_update" = mul(i"fastlstm1.peephole0.output.nolin", i"fastlstm1.four_parts.j.nolin");
   i"fastlstm1.peephole1.mul" = mul(i"fastlstm1.peephole1.mul.fix-rank", i"fastlstm1.c");
   i"fastlstm1.four_parts.W.split-over-1.256..512.concat-einsum-k.0..256.prop_axis.a.output" = squeeze(i"fastlstm1.c_final.extracted.fastlstm1.four_parts.W.split-over-1.256..512.concat-einsum-k.0..256", axes = [0]);
-  i"fastlstm1.four_parts.W.split-over-1.256..512.concat-einsum-k.256..384" = tract_core_einsum([i"fastlstm1.r", i"fastlstm1.four_parts.W.split-over-1.256..512.concat-einsum-slice-k.1.256..384"], expr = "k,kn->bn", acc = "f32", output = "");
+  i"fastlstm1.four_parts.W.split-over-1.256..512.concat-einsum-k.256..384" = tract_core_einsum([i"fastlstm1.r", i"fastlstm1.four_parts.W.split-over-1.256..512.concat-einsum-slice-k.1.256..384"], expr = "k,kn->bn", compute_dt = "f32", output = "");
   i"fastlstm1.four_parts.W.split-over-1.256..512.concat-einsum-k.add-1" = add(i"fastlstm1.four_parts.W.split-over-1.256..512.concat-einsum-k.0..256.prop_axis.a.output", i"fastlstm1.four_parts.W.split-over-1.256..512.concat-einsum-k.256..384");
   i"fastlstm1.four_parts.split-over-1.256..512" = add(i"fastlstm1.four_parts.W.split-over-1.256..512.concat-einsum-k.add-1", i"fastlstm1.four_parts.split-1-over-1.256..512.slice");
   i"fastlstm1.peephole1.output" = add(i"fastlstm1.peephole1.mul", i"fastlstm1.four_parts.split-over-1.256..512");
@@ -50,13 +50,13 @@ fragment scan_body_0(
   i"fastlstm1.tanh_c" = tanh(i"fastlstm1.c_new");
   i"fastlstm1.peephole2.mul" = mul(i"fastlstm1.peephole2.mul.fix-rank", i"fastlstm1.c_new");
   i"fastlstm1.four_parts.W.split-over-1.768..1024.concat-einsum-k.0..256.prop_axis.a.output" = squeeze(i"fastlstm1.c_final.extracted.fastlstm1.four_parts.W.split-over-1.768..1024.concat-einsum-k.0..256", axes = [0]);
-  i"fastlstm1.four_parts.W.split-over-1.768..1024.concat-einsum-k.256..384" = tract_core_einsum([i"fastlstm1.r", i"fastlstm1.four_parts.W.split-over-1.768..1024.concat-einsum-slice-k.1.256..384"], expr = "k,kn->bn", acc = "f32", output = "");
+  i"fastlstm1.four_parts.W.split-over-1.768..1024.concat-einsum-k.256..384" = tract_core_einsum([i"fastlstm1.r", i"fastlstm1.four_parts.W.split-over-1.768..1024.concat-einsum-slice-k.1.256..384"], expr = "k,kn->bn", compute_dt = "f32", output = "");
   i"fastlstm1.four_parts.W.split-over-1.768..1024.concat-einsum-k.add-1" = add(i"fastlstm1.four_parts.W.split-over-1.768..1024.concat-einsum-k.0..256.prop_axis.a.output", i"fastlstm1.four_parts.W.split-over-1.768..1024.concat-einsum-k.256..384");
   i"fastlstm1.four_parts.split-over-1.768..1024" = add(i"fastlstm1.four_parts.W.split-over-1.768..1024.concat-einsum-k.add-1", i"fastlstm1.four_parts.split-1-over-1.768..1024.slice");
   i"fastlstm1.peephole2.output" = add(i"fastlstm1.peephole2.mul", i"fastlstm1.four_parts.split-over-1.768..1024");
   i"fastlstm1.peephole2.output.nolin" = sigmoid(i"fastlstm1.peephole2.output");
   i"fastlstm1.m" = mul(i"fastlstm1.tanh_c", i"fastlstm1.peephole2.output.nolin");
-  i"fastlstm1.h_new.W.split-over-1.0..128" = tract_core_einsum([i"fastlstm1.m", i"fastlstm1.h_new.W.split-1-over-1.0..128.slice"], expr = "bk,kn->n", acc = "f32", output = "");
+  i"fastlstm1.h_new.W.split-over-1.0..128" = tract_core_einsum([i"fastlstm1.m", i"fastlstm1.h_new.W.split-1-over-1.0..128.slice"], expr = "bk,kn->n", compute_dt = "f32", output = "");
   i"fastlstm1.h_new.split-over-1.0..128" = add(i"fastlstm1.h_new.W.split-over-1.0..128", i"fastlstm1.h_new.split-1-over-1.0..128.slice");
   i"fastlstm1.h_new.W.prop_axis.a.input_0" = unsqueeze(i"fastlstm1.m", axes = [0]);
   i"fastlstm1.r_new" = i"fastlstm1.h_new.split-over-1.0..128";
@@ -85,20 +85,20 @@ fragment scan_body_1(
 ) -> (i"fastlstm2.c_new": tensor<scalar>, i"fastlstm2.r_new": tensor<scalar>, i"fastlstm2.h_new.W.prop_axis.a.input_0": tensor<scalar>)
 {
   i"fastlstm2.peephole0.mul" = mul(i"fastlstm2.peephole0.mul.fix-rank", i"fastlstm2.c");
-  i"fastlstm2.four_parts.W.split-over-1.0..256.concat-einsum-k.256..384" = tract_core_einsum([i"fastlstm2.r", i"fastlstm2.four_parts.W.split-over-1.0..256.concat-einsum-slice-k.1.256..384"], expr = "k,kn->bn", acc = "f32", output = "");
+  i"fastlstm2.four_parts.W.split-over-1.0..256.concat-einsum-k.256..384" = tract_core_einsum([i"fastlstm2.r", i"fastlstm2.four_parts.W.split-over-1.0..256.concat-einsum-slice-k.1.256..384"], expr = "k,kn->bn", compute_dt = "f32", output = "");
   i"fastlstm2.four_parts.W.split-over-1.0..256.concat-einsum-k.add-1" = add(i"fastlstm2.c_final.extracted.fastlstm2.four_parts.W.split-over-1.0..256.concat-einsum-k.0..256", i"fastlstm2.four_parts.W.split-over-1.0..256.concat-einsum-k.256..384");
   i"fastlstm2.four_parts.split-over-1.0..256" = add(i"fastlstm2.four_parts.W.split-over-1.0..256.concat-einsum-k.add-1", i"fastlstm2.four_parts.split-1-over-1.0..256.slice");
   i"fastlstm2.peephole0.output" = add(i"fastlstm2.peephole0.mul", i"fastlstm2.four_parts.split-over-1.0..256");
   i"fastlstm2.peephole0.output.nolin" = sigmoid(i"fastlstm2.peephole0.output");
   i"fastlstm2.four_parts.W.split-over-1.512..768.concat-einsum-k.0..256.prop_axis.a.output" = squeeze(i"fastlstm2.c_final.extracted.fastlstm2.four_parts.W.split-over-1.512..768.concat-einsum-k.0..256", axes = [0]);
-  i"fastlstm2.four_parts.W.split-over-1.512..768.concat-einsum-k.256..384" = tract_core_einsum([i"fastlstm2.r", i"fastlstm2.four_parts.W.split-over-1.512..768.concat-einsum-slice-k.1.256..384"], expr = "k,kn->bn", acc = "f32", output = "");
+  i"fastlstm2.four_parts.W.split-over-1.512..768.concat-einsum-k.256..384" = tract_core_einsum([i"fastlstm2.r", i"fastlstm2.four_parts.W.split-over-1.512..768.concat-einsum-slice-k.1.256..384"], expr = "k,kn->bn", compute_dt = "f32", output = "");
   i"fastlstm2.four_parts.W.split-over-1.512..768.concat-einsum-k.add-1" = add(i"fastlstm2.four_parts.W.split-over-1.512..768.concat-einsum-k.0..256.prop_axis.a.output", i"fastlstm2.four_parts.W.split-over-1.512..768.concat-einsum-k.256..384");
   i"fastlstm2.four_parts.split-over-1.512..768" = add(i"fastlstm2.four_parts.W.split-over-1.512..768.concat-einsum-k.add-1", i"fastlstm2.four_parts.split-1-over-1.512..768.slice");
   i"fastlstm2.four_parts.j.nolin" = tanh(i"fastlstm2.four_parts.split-over-1.512..768");
   i"fastlstm2.c_update" = mul(i"fastlstm2.peephole0.output.nolin", i"fastlstm2.four_parts.j.nolin");
   i"fastlstm2.peephole1.mul" = mul(i"fastlstm2.peephole1.mul.fix-rank", i"fastlstm2.c");
   i"fastlstm2.four_parts.W.split-over-1.256..512.concat-einsum-k.0..256.prop_axis.a.output" = squeeze(i"fastlstm2.c_final.extracted.fastlstm2.four_parts.W.split-over-1.256..512.concat-einsum-k.0..256", axes = [0]);
-  i"fastlstm2.four_parts.W.split-over-1.256..512.concat-einsum-k.256..384" = tract_core_einsum([i"fastlstm2.r", i"fastlstm2.four_parts.W.split-over-1.256..512.concat-einsum-slice-k.1.256..384"], expr = "k,kn->bn", acc = "f32", output = "");
+  i"fastlstm2.four_parts.W.split-over-1.256..512.concat-einsum-k.256..384" = tract_core_einsum([i"fastlstm2.r", i"fastlstm2.four_parts.W.split-over-1.256..512.concat-einsum-slice-k.1.256..384"], expr = "k,kn->bn", compute_dt = "f32", output = "");
   i"fastlstm2.four_parts.W.split-over-1.256..512.concat-einsum-k.add-1" = add(i"fastlstm2.four_parts.W.split-over-1.256..512.concat-einsum-k.0..256.prop_axis.a.output", i"fastlstm2.four_parts.W.split-over-1.256..512.concat-einsum-k.256..384");
   i"fastlstm2.four_parts.split-over-1.256..512" = add(i"fastlstm2.four_parts.W.split-over-1.256..512.concat-einsum-k.add-1", i"fastlstm2.four_parts.split-1-over-1.256..512.slice");
   i"fastlstm2.peephole1.output" = add(i"fastlstm2.peephole1.mul", i"fastlstm2.four_parts.split-over-1.256..512");
@@ -108,13 +108,13 @@ fragment scan_body_1(
   i"fastlstm2.tanh_c" = tanh(i"fastlstm2.c_new");
   i"fastlstm2.peephole2.mul" = mul(i"fastlstm2.peephole2.mul.fix-rank", i"fastlstm2.c_new");
   i"fastlstm2.four_parts.W.split-over-1.768..1024.concat-einsum-k.0..256.prop_axis.a.output" = squeeze(i"fastlstm2.c_final.extracted.fastlstm2.four_parts.W.split-over-1.768..1024.concat-einsum-k.0..256", axes = [0]);
-  i"fastlstm2.four_parts.W.split-over-1.768..1024.concat-einsum-k.256..384" = tract_core_einsum([i"fastlstm2.r", i"fastlstm2.four_parts.W.split-over-1.768..1024.concat-einsum-slice-k.1.256..384"], expr = "k,kn->bn", acc = "f32", output = "");
+  i"fastlstm2.four_parts.W.split-over-1.768..1024.concat-einsum-k.256..384" = tract_core_einsum([i"fastlstm2.r", i"fastlstm2.four_parts.W.split-over-1.768..1024.concat-einsum-slice-k.1.256..384"], expr = "k,kn->bn", compute_dt = "f32", output = "");
   i"fastlstm2.four_parts.W.split-over-1.768..1024.concat-einsum-k.add-1" = add(i"fastlstm2.four_parts.W.split-over-1.768..1024.concat-einsum-k.0..256.prop_axis.a.output", i"fastlstm2.four_parts.W.split-over-1.768..1024.concat-einsum-k.256..384");
   i"fastlstm2.four_parts.split-over-1.768..1024" = add(i"fastlstm2.four_parts.W.split-over-1.768..1024.concat-einsum-k.add-1", i"fastlstm2.four_parts.split-1-over-1.768..1024.slice");
   i"fastlstm2.peephole2.output" = add(i"fastlstm2.peephole2.mul", i"fastlstm2.four_parts.split-over-1.768..1024");
   i"fastlstm2.peephole2.output.nolin" = sigmoid(i"fastlstm2.peephole2.output");
   i"fastlstm2.m" = mul(i"fastlstm2.tanh_c", i"fastlstm2.peephole2.output.nolin");
-  i"fastlstm2.h_new.W.split-over-1.0..128" = tract_core_einsum([i"fastlstm2.m", i"fastlstm2.h_new.W.split-1-over-1.0..128.slice"], expr = "bk,kn->n", acc = "f32", output = "");
+  i"fastlstm2.h_new.W.split-over-1.0..128" = tract_core_einsum([i"fastlstm2.m", i"fastlstm2.h_new.W.split-1-over-1.0..128.slice"], expr = "bk,kn->n", compute_dt = "f32", output = "");
   i"fastlstm2.h_new.split-over-1.0..128" = add(i"fastlstm2.h_new.W.split-over-1.0..128", i"fastlstm2.h_new.split-1-over-1.0..128.slice");
   i"fastlstm2.h_new.W.prop_axis.a.input_0" = unsqueeze(i"fastlstm2.m", axes = [0]);
   i"fastlstm2.r_new" = i"fastlstm2.h_new.split-over-1.0..128";
