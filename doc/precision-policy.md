@@ -83,10 +83,13 @@ correct. They break down in four places.
 > tolerances.
 >
 > **Consistency.** The floor above is promised on every backend; identical results
-> across backends or platforms are not. Results are reproducible run to run for the
-> same build, hardware, configuration and batch composition. They are not promised
-> to be independent of batch composition (autobatching may pick other kernels). The
-> CLI and every API binding share the same defaults.
+> across backends or platforms are not, and neither are identical results run to run:
+> kernels may be chosen by timing, and reductions may combine partials in any order.
+> Reproducibility is opt-in, for validation: with `TRACT_REPRODUCIBLE`, read at
+> prepare time, the same build, hardware, software stack (driver, vendor libraries,
+> OS), configuration and batch composition give bit-identical results. Results are
+> never promised to be independent of batch composition (autobatching may pick other
+> kernels). The CLI and every API binding share the same defaults.
 
 Transitional clause, removed in 0.25:
 
@@ -250,6 +253,7 @@ switches to `precise::`.
 | I3 | The `legacy-0.23` profile (section 6): `legacy("0.23")` markers, a profile knob/property, and a checked-in list of marked kernels that may only shrink. |
 | I4 | Compute-type plumbing: `operating_dt` on the MoE and recurrent ops; `PrefixMatMul.operating_dt` made mandatory; GPU translators carry it. |
 | I5 | Test tolerances tied to the declared compute type (and to active tolerances) in `Approximation`, ULP-based where possible. |
+| I6 | `TRACT_REPRODUCIBLE` (bool, off, read at prepare time). A no-op until a backend gains a timed kernel choice or an order-free reduction; each such path comes with its reproducible fallback. |
 
 ## 5. Inventory of current deviations
 
@@ -384,6 +388,15 @@ Decided:
   family/role keys.
 - **f64 is out of scope.** It stays supported where it is; the policy covers f32, f16,
   bf16 and the quantised formats.
+- **Reproducibility is opt-in** (`TRACT_REPRODUCIBLE`), not a goal: it serves
+  validation, while production use is often random anyway (sampling temperature). It
+  leaves the door open to the speed-ups that break it: kernel choice by timing at run
+  time (autotuning, `cudnnFind`), atomic split-K or stream-K, atomic split-KV
+  combines. Under the knob, a backend picks without timing (or from bit-identical
+  candidates) and reduces in a fixed order. Today it costs nothing: tract has no float
+  atomics, its split paths combine in a fixed second pass, the CPU cost model is
+  fitted offline, cuDNN's algorithm is pinned, and the one timing probe (x86 FMA width)
+  only picks between int8 tiles, which are exact.
 
 Open:
 
@@ -393,9 +406,6 @@ Open:
    GPUs without fast f16?
 2. **F4.** If widening the arm64fp16 sum to f32 is not free, does it become a legacy
    entry?
-3. **Determinism.** Run-to-run reproducibility is promised (section 2). Where the
-   fastest kernel is not reproducible (atomics, split-K), proposal: it is opt-in, like a
-   tolerance. Does reproducibility hold on every GPU backend today?
-4. **Vocabulary for later:** imprecise partial accumulation (`mm.acc=f32_fast`, fp8
+3. **Vocabulary for later:** imprecise partial accumulation (`mm.acc=f32_fast`, fp8
    `FAST_ACCUM`) and emulated formats (bf16x3, bf16x9, tf32x3) as formats with their
    effective precision.
