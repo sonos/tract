@@ -586,7 +586,7 @@ pub fn mlx_sdpa_supported(
     }
     let (q, k, v) = (in_facts[0], in_facts[1], in_facts[2]);
     if !(matches!(q.datum_type, DatumType::F16 | DatumType::F32) || is_metal_bf16(q.datum_type))
-        || !op.acc_datum_type.is_float()
+        || !op.compute_dt.is_float()
     {
         return false;
     }
@@ -595,7 +595,7 @@ pub fn mlx_sdpa_supported(
             || sinks.rank() != 1
             || sinks.datum_type != DatumType::F32
             || sinks.shape[0] != q.shape[1]
-            || op.acc_datum_type != DatumType::F32)
+            || op.compute_dt != DatumType::F32)
     {
         return false;
     }
@@ -682,8 +682,8 @@ mod tests {
     ) -> TractResult<Tensor> {
         let cpu = tract_transformers::ops::sdpa::Sdpa {
             scale: None,
-            datum_type: dt,
-            acc_datum_type: f32::datum_type(),
+            out_dt: dt,
+            compute_dt: f32::datum_type(),
             is_causal,
         };
         Ok(cpu.eval(
@@ -830,8 +830,8 @@ mod tests {
         let mask = Tensor::from_shape(&[1, mask_heads, ql, kl], &m)?.cast_to_dt(dt)?.into_owned();
         let cpu = tract_transformers::ops::sdpa::Sdpa {
             scale: None,
-            datum_type: dt,
-            acc_datum_type: f32::datum_type(),
+            out_dt: dt,
+            compute_dt: f32::datum_type(),
             is_causal: false,
         };
         let reference = cpu.eval(

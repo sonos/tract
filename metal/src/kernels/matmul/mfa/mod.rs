@@ -550,7 +550,7 @@ pub fn mfa_sdpa_supported(
         return false; // 4th input = external mask: not wired yet
     }
     let (q, k, v) = (in_facts[0], in_facts[1], in_facts[2]);
-    if !matches!(q.datum_type, DatumType::F16 | DatumType::F32) || !op.acc_datum_type.is_float() {
+    if !matches!(q.datum_type, DatumType::F16 | DatumType::F32) || !op.compute_dt.is_float() {
         return false;
     }
     if q.rank() != 4 || k.rank() != 4 || v.rank() != 4 {

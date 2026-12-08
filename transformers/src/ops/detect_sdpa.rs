@@ -212,8 +212,8 @@ pub fn detect_sdpa_rule(
 
     let sdpa = Sdpa {
         scale: Some(tensor0(q_scale * k_scale)),
-        datum_type: dt,
-        acc_datum_type: qk.operating_dt,
+        out_dt: dt,
+        compute_dt: qk.operating_dt,
         is_causal: false,
     };
     let mut wire = patch.wire_node(format!("{node_name}.sdpa"), sdpa, &[q, k, v])?[0];
@@ -595,7 +595,7 @@ pub fn detect_sdpa_chain_rule(
     rule_if!(matches!(dt, DatumType::F16 | DatumType::BF16 | DatumType::F32));
     rule_if!(q_fact.datum_type.is_float() && k_fact.datum_type.is_float());
     let sm_dt = model.outlet_fact(node.inputs[0])?.datum_type;
-    let acc_datum_type = if dt == DatumType::F16
+    let compute_dt = if dt == DatumType::F16
         && [qk.operating_dt, sm_dt, pv.operating_dt].iter().all(|t| *t == DatumType::F16)
     {
         DatumType::F16
@@ -699,8 +699,8 @@ pub fn detect_sdpa_chain_rule(
 
     let sdpa = Sdpa {
         scale: Some(tensor0(chain.scale * q_scale * k_scale)),
-        datum_type: dt,
-        acc_datum_type,
+        out_dt: dt,
+        compute_dt,
         is_causal: false,
     };
     let mut wire = patch.wire_node(format!("{node_name}.sdpa"), sdpa, &inputs)?[0];
@@ -826,7 +826,7 @@ mod tests {
         ];
         let fused = fuse_and_compare(model, inputs, Approximation::Approximate)?;
         let sdpa = fused.nodes().iter().find_map(|n| n.op_as::<Sdpa>()).unwrap();
-        ensure!(sdpa.acc_datum_type == f32::datum_type());
+        ensure!(sdpa.compute_dt == f32::datum_type());
         Ok(())
     }
 

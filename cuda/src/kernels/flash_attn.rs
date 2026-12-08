@@ -317,8 +317,8 @@ mod tests {
             };
             let ref_output = Sdpa {
                 scale: Some(scale.into()),
-                datum_type: dt,
-                acc_datum_type: DatumType::F32,
+                out_dt: dt,
+                compute_dt: DatumType::F32,
                 is_causal,
             }
             .eval(&EvalContext::out_of_plan(), ref_inputs)?;

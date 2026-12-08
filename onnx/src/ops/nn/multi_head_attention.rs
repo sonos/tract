@@ -127,8 +127,8 @@ impl Expansion for MultiHeadAttention {
         // Bidirectional attention (no causal mask). Sdpa default scale is 1/sqrt(head_dim).
         let sdpa = Sdpa {
             scale: self.scale.map(tensor0),
-            datum_type: dt,
-            acc_datum_type: DatumType::F32,
+            out_dt: dt,
+            compute_dt: DatumType::F32,
             is_causal: false,
         };
         let mut sdpa_inputs = tvec![q4, k4, v4];

@@ -819,8 +819,8 @@ mod tests {
             "sdpa",
             Sdpa {
                 scale: None,
-                datum_type: f32::datum_type(),
-                acc_datum_type: f32::datum_type(),
+                out_dt: f32::datum_type(),
+                compute_dt: f32::datum_type(),
                 is_causal: false,
             },
             &[q, k, v],
@@ -872,8 +872,8 @@ mod tests {
             "sdpa",
             Sdpa {
                 scale: None,
-                datum_type: f16::datum_type(),
-                acc_datum_type: f32::datum_type(),
+                out_dt: f16::datum_type(),
+                compute_dt: f32::datum_type(),
                 is_causal: false,
             },
             &[q, cached[0], cached[1]],
