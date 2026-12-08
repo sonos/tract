@@ -70,6 +70,12 @@ Windows ABI:
     cmp     r8, 11
     jz      {{L}}q80f16
 
+    cmp     r8, 12
+    jz      {{L}}q5kf32
+
+    cmp     r8, 13
+    jz      {{L}}q5kf16
+
 {{align}} 16
 {{L}}main_loop_packed_packed:
     vbroadcastss    ymm15,  dword ptr [rcx]
@@ -479,6 +485,123 @@ Windows ABI:
 
     sub             rbx, 32
     jnz             {{L}}q80{{bt}}_block
+
+    jmp             {{L}}non_linear_loop
+{% endfor %}
+
+{% if msvc %}
+{{align}} 16
+{{L}}q5k_spread_lo:
+    {{long}} 00000000h, 00000000h, 01010101h, 01010101h
+{{L}}q5k_spread_hi:
+    {{long}} 02020202h, 02020202h, 03030303h, 03030303h
+{{L}}q5k_bits:
+    {{long}} 08040201h, 080402010h, 08040201h, 080402010h
+{{L}}q5k_sixteen:
+    {{long}} 10101010h, 10101010h, 10101010h, 10101010h
+{% else %}
+{{align}} 16
+{{L}}q5k_spread_lo:
+    {{long}} 0x00000000, 0x00000000, 0x01010101, 0x01010101
+{{L}}q5k_spread_hi:
+    {{long}} 0x02020202, 0x02020202, 0x03030303, 0x03030303
+{{L}}q5k_bits:
+    {{long}} 0x08040201, 0x80402010, 0x08040201, 0x80402010
+{{L}}q5k_sixteen:
+    {{long}} 0x10101010, 0x10101010, 0x10101010, 0x10101010
+{% endif %}
+
+{% for bt in ["f32", "f16"] %}
+{{L}}q5k{{bt}}:
+    // zipped Q5_K panel (q5_k_zip.rs): Q4_K's, each step of 16 nibble bytes followed by a
+    // 32-bit mask of fifth bits, row r in bit r.
+    // ymm0-3: acc
+    // ymm4-7: d * scale
+    // ymm13: sum of b over the sub-block, for the mins
+    // ymm14: mask
+    // ymm15: b value
+    // r9: d and dmin, r10: mins, r11: sub-blocks left
+    vbroadcastss    ymm14, dword ptr [{{offset}} {{L}}q40f32_mask]
+
+{{L}}q5k{{bt}}_superblock:
+    mov             r9, rax
+    add             rax, 128
+    mov             r11, 8
+
+{{L}}q5k{{bt}}_subblock:
+{% for t in range(0, 4) %}
+    vpmovzxbd       ymm{{4 + t}}, qword ptr [rax + {{8 * t}}]
+    vcvtdq2ps       ymm{{4 + t}}, ymm{{4 + t}}
+    vcvtph2ps       ymm8, xmmword ptr [r9 + {{16 * t}}]
+    vmulps          ymm{{4 + t}}, ymm{{4 + t}}, ymm8
+{% endfor %}
+    lea             r10, [rax + 32]
+    add             rax, 64
+    vxorps          ymm13, ymm13, ymm13
+    mov             rdx, 32
+
+{{L}}q5k{{bt}}_innerloop:
+{% if bt == "f32" %}
+    vbroadcastss    ymm15, dword ptr [rcx]
+{% else %}
+    vpbroadcastw    ymm15, word ptr [rcx]
+    vcvtph2ps       ymm15, xmm15
+{% endif %}
+    vmovdqu         xmm8, xmmword ptr [rax]
+    vpand           xmm10, xmm8, xmm14      // low nibbles, rows 0-15
+    vpsrlw          xmm8, xmm8, 4
+    vpand           xmm12, xmm8, xmm14      // low nibbles, rows 16-31
+
+    vpbroadcastd    xmm8, dword ptr [rax + 16]
+{% for half, dst in [("lo", 10), ("hi", 12)] %}
+    vpshufb         xmm9, xmm8, xmmword ptr [{{offset}} {{L}}q5k_spread_{{half}}]
+    vpand           xmm9, xmm9, xmmword ptr [{{offset}} {{L}}q5k_bits]
+    vpcmpeqb        xmm9, xmm9, xmmword ptr [{{offset}} {{L}}q5k_bits]
+    vpand           xmm9, xmm9, xmmword ptr [{{offset}} {{L}}q5k_sixteen]
+    vpor            xmm{{dst}}, xmm{{dst}}, xmm9
+{% endfor %}
+
+    vpmovzxbd       ymm9, xmm10
+    vpermilpd       xmm10, xmm10, 1
+    vpmovzxbd       ymm10, xmm10
+    vpmovzxbd       ymm11, xmm12
+    vpermilpd       xmm12, xmm12, 1
+    vpmovzxbd       ymm12, xmm12
+
+    vcvtdq2ps       ymm9, ymm9
+    vcvtdq2ps       ymm10, ymm10
+    vcvtdq2ps       ymm11, ymm11
+    vcvtdq2ps       ymm12, ymm12
+
+    vmulps          ymm9, ymm9, ymm4
+    vmulps          ymm10, ymm10, ymm5
+    vmulps          ymm11, ymm11, ymm6
+    vmulps          ymm12, ymm12, ymm7
+
+    vfmadd231ps     ymm0, ymm15, ymm9
+    vfmadd231ps     ymm1, ymm15, ymm10
+    vfmadd231ps     ymm2, ymm15, ymm11
+    vfmadd231ps     ymm3, ymm15, ymm12
+    vaddps          ymm13, ymm13, ymm15
+
+    add             rax, 20
+    add             rcx, {{4 if bt == "f32" else 2}}
+    sub             rdx, 1
+    jnz             {{L}}q5k{{bt}}_innerloop
+
+{% for t in range(0, 4) %}
+    vpmovzxbd       ymm8, qword ptr [r10 + {{8 * t}}]
+    vcvtdq2ps       ymm8, ymm8
+    vcvtph2ps       ymm9, xmmword ptr [r9 + {{64 + 16 * t}}]
+    vmulps          ymm8, ymm8, ymm9
+    vfnmadd231ps    ymm{{t}}, ymm13, ymm8
+{% endfor %}
+
+    sub             r11, 1
+    jnz             {{L}}q5k{{bt}}_subblock
+
+    sub             rbx, 256
+    jnz             {{L}}q5k{{bt}}_superblock
 
     jmp             {{L}}non_linear_loop
 {% endfor %}

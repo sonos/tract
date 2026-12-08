@@ -112,6 +112,9 @@ pub fn pq6k_r32() -> PackedBlockQuantFormat {
 pub fn pq4k_r32() -> PackedBlockQuantFormat {
     PackedBlockQuantFormat::new(&Q4_K, 32, 16, false)
 }
+pub fn pq5k_r32() -> PackedBlockQuantFormat {
+    PackedBlockQuantFormat::new(&Q5_K, 32, 16, false)
+}
 pub fn pq80_r32() -> PackedBlockQuantFormat {
     PackedBlockQuantFormat::new(&Q8_0, 32, 1, false)
 }
@@ -127,6 +130,8 @@ MMMExternKernel! { x86_64; fma_mmm_f32_32x1<f32>(32,1)@(256,4) isa(X86_64Avx, X8
     packing[9] = q6kf16 => |k| k.with_packing(pq6k_r32(), f16::packing(1));
     packing[10] = q80f32 => |k| k.with_packing_a(pq80_r32());
     packing[11] = q80f16 => |k| k.with_packing(pq80_r32(), f16::packing(1));
+    packing[12] = q5kf32 => |k| k.with_packing_a(pq5k_r32());
+    packing[13] = q5kf16 => |k| k.with_packing(pq5k_r32(), f16::packing(1));
 
     boost(FMA_F32_PEER)
     store(f16)
