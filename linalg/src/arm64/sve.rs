@@ -94,6 +94,7 @@ MMMRustKernel!(aarch64; sve_sys::sve_mmm_f32_bf16_kernel => sve_bf16_mmm_f32_8x8
     can_fuse(CAN_FUSE)
     packing[1] = bf16bf16 => |k| k.with_packing(crate::pack::PackedHalfPairs::bf16(8), crate::pack::PackedHalfPairs::bf16(8));
     boost(|| crate::isa::NEVER_PREFERRED)
+    store(bf16)
 );
 
 #[cfg(tract_sve_bf16)]
@@ -102,6 +103,7 @@ MMMRustKernel!(aarch64; sve_sys::sve_mmv_f32_bf16_64x1_kernel => sve_bf16_mmv_f3
     can_fuse(CAN_FUSE)
     packing[1] = bf16bf16 => |k| k.with_packing(crate::pack::PackedHalfPairs::bf16(64), crate::pack::PackedHalfPairs::bf16(1));
     boost(|| crate::isa::NEVER_PREFERRED)
+    store(bf16)
 );
 
 // The VLA SVE int8 -> int32 GEMM kernel (arm64/sve/sve_mmm_i32.c). Consumes

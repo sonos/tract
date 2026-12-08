@@ -578,7 +578,8 @@ fn main() {
                 arm64_cc().file(&out).compile("arm64simd_dot");
                 println!("cargo:rustc-cfg=tract_arm64_dotprod");
             }
-            if assembler_supports_arm64_bf16() {
+            let arm64_bf16 = assembler_supports_arm64_bf16();
+            if arm64_bf16 {
                 let mut build = arm64_cc();
                 for size in ["8x8", "64x1"] {
                     let tmpl = format!("arm64/arm64simd/arm64bf16_mmm_f32_{size}.S.j2");
@@ -590,7 +591,9 @@ fn main() {
                 println!("cargo:rustc-cfg=tract_arm64_bf16");
             }
             if include_amx() {
-                let files = preprocess_files("arm64/apple_amx", &[], &suffix, false);
+                let files = preprocess_files("arm64/apple_amx", &[], &suffix, false)
+                    .into_iter()
+                    .filter(|f| arm64_bf16 || !f.to_string_lossy().contains("apple_amx_bf16"));
                 cc::Build::new().files(files).compile("appleamx");
             }
             if include_sme() && assembler_supports_sme() {

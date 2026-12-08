@@ -29,6 +29,19 @@ then
     rm dump.json
 fi
 
+# arm64 bf16 kernels (BFDOT, SVE, SME, Apple AMX) store bf16 themselves too.
+case "`uname -m`" in
+    arm64|aarch64)
+        if [ "`sysctl -n hw.optional.arm.FEAT_BF16 2>/dev/null`" = 1 ] \
+            || grep -qw bf16 /proc/cpuinfo 2>/dev/null
+        then
+            $TRACT_RUN model -O dump --audit-json > dump.json
+            grep -q 'c_shape:5,96,BF16' dump.json
+            rm dump.json
+        fi
+        ;;
+esac
+
 for rt in $TRACT_RUNTIMES
 do
     $TRACT_RUN model $rt run $CHECK

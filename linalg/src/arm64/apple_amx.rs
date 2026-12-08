@@ -16,6 +16,7 @@ MMMExternKernel!(aarch64; apple_amx_mmm_f32_32x32<f32>(32, 32)@(128, 128) isa(Aa
 MMMExternKernel!(aarch64; apple_amx_bf16_mmm_f32_32x32<f32>(32, 32)@(128, 128) isa(Aarch64AppleAmx, Aarch64Bf16) can_fuse(CAN_FUSE)
     packing[1] = bf16bf16 => |k| k.with_packing(crate::pack::PackedAmxWidening::bf16(32), crate::pack::PackedAmxWidening::bf16(32));
     boost(|| crate::isa::NEVER_PREFERRED)
+    store(bf16)
     row_major_store(true));
 MMMExternKernel!(aarch64; apple_amx_mmm_f32_32x1<f32>(32, 1)@(128, 128) isa(Aarch64AppleAmx) can_fuse(CAN_FUSE));
 MMMExternKernel!(aarch64; apple_amx_mmm_f16_64x32<f16>(64, 32)@(128, 128) isa(Aarch64AppleAmx) can_fuse(CAN_FUSE) row_major_store(true));

@@ -159,6 +159,9 @@
 
 .add_unicast:
     ldp         x5, x6, [x0, #8]           // c base ptr, rsc
+    ldr         x8, [x0, #32]              // item_size
+    cmp         x8, #0x102                 // BF16_ITEM_SIZE
+    beq         .add_unicast_bf16
     cmp         x6, #4
     beq         .do_per_row_add
 
@@ -222,7 +225,10 @@
     b           .non_linear_loop
 
 .store:
-    ldp         x5, x6, [x0, #8]                // c base ptr, rsc$
+    ldp         x5, x6, [x0, #8]                // c base ptr, rsc
+    ldr         x8, [x0, #32]                   // item_size
+    cmp         x8, #0x102                      // BF16_ITEM_SIZE
+    beq         .store_bf16
 
     cmp         x6, #4
     beq         .store_strides_contig
@@ -238,6 +244,49 @@
 
     {% for reg in range(16, 32) %}
         st1 { v{{reg}}.4s }, [ x5 ], #16
+    {% endfor %}
+    b           .non_linear_loop
+
+.add_unicast_bf16:
+    cmp         x6, #2
+    bne         .add_unicast_bf16_generic
+    ld1         {v0.8h-v3.8h}, [x5], #64
+    ld1         {v4.8h-v7.8h}, [x5], #64
+    {% for i in range(0, 8) %}
+        shll    v8.4s, v{{i}}.4h, #16
+        shll2   v9.4s, v{{i}}.8h, #16
+        fadd    v{{ 16 + i * 2 }}.4s, v{{ 16 + i * 2 }}.4s, v8.4s
+        fadd    v{{ 17 + i * 2 }}.4s, v{{ 17 + i * 2 }}.4s, v9.4s
+    {% endfor %}
+    b           .non_linear_loop
+
+.add_unicast_bf16_generic:
+    {% for reg in range(16, 32) %}
+        movi    v0.16b, #0
+        {% for lane in range(0, 4) %}
+            ld1 {v0.h}[{{ lane * 2 + 1 }}], [ x5 ], x6
+        {% endfor %}
+        fadd v{{reg}}.4s, v{{reg}}.4s, v0.4s
+    {% endfor %}
+    b           .non_linear_loop
+
+.store_bf16:
+    cmp         x6, #2
+    bne         .store_bf16_generic
+    {% for i in range(0, 8) %}
+        bfcvtn  v{{i}}.4h, v{{ 16 + i * 2 }}.4s
+        bfcvtn2 v{{i}}.8h, v{{ 17 + i * 2 }}.4s
+    {% endfor %}
+    st1         {v0.8h-v3.8h}, [x5], #64
+    st1         {v4.8h-v7.8h}, [x5], #64
+    b           .non_linear_loop
+
+.store_bf16_generic:
+    {% for reg in range(16, 32) %}
+        bfcvtn  v0.4h, v{{reg}}.4s
+        {% for lane in range(0, 4) %}
+            st1 { v0.h }[{{lane}}], [ x5 ], x6
+        {% endfor %}
     {% endfor %}
     b           .non_linear_loop
 

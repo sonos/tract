@@ -123,6 +123,8 @@
 .add_unicast:
     ldp         x5, x6, [x0, #8]
     ldp         x7, x8, [x0, #24]
+    cmp         x8, #0x102                  // BF16_ITEM_SIZE
+    beq         .add_unicast_bf16
 
     {% for col in range(8, 16) %}
         mov x4, x5
@@ -167,6 +169,8 @@
 .store:
     ldp         x5, x6, [x0, #8]            // c base ptr, rsc
     ldp         x7, x8, [x0, #24]           // csc, item_size
+    cmp         x8, #0x102                  // BF16_ITEM_SIZE
+    beq         .store_bf16
 
     cmp         x6, #4
     bne         .store_strides_generic
@@ -191,6 +195,56 @@
         add x5, x5, x7
     {% endfor %}
 
+    b           .non_linear_loop
+
+.add_unicast_bf16:
+    cmp         x6, #2
+    bne         .add_unicast_bf16_generic
+    {% for col in range(8, 16) %}
+        ldr     q0, [ x5 ]
+        shll    v1.4s, v0.4h, #16
+        shll2   v2.4s, v0.8h, #16
+        fadd    v{{ col * 2 }}.4s, v{{ col * 2 }}.4s, v1.4s
+        fadd    v{{ col * 2 + 1 }}.4s, v{{ col * 2 + 1 }}.4s, v2.4s
+        add     x5, x5, x7
+    {% endfor %}
+    b           .non_linear_loop
+
+.add_unicast_bf16_generic:
+    {% for col in range(8, 16) %}
+        mov x4, x5
+        {% for reg in range(0, 2) %}
+            movi    v0.16b, #0
+            {% for lane in range(0, 4) %}
+                ld1 {v0.h}[{{ lane * 2 + 1 }}], [ x4 ], x6
+            {% endfor %}
+            fadd v{{ col * 2 + reg }}.4s, v{{ col * 2 + reg }}.4s, v0.4s
+        {% endfor %}
+        add x5, x5, x7
+    {% endfor %}
+    b           .non_linear_loop
+
+.store_bf16:
+    cmp         x6, #2
+    bne         .store_bf16_generic
+    {% for col in range(8, 16) %}
+        bfcvtn  v0.4h, v{{ col * 2 }}.4s
+        bfcvtn2 v0.8h, v{{ col * 2 + 1 }}.4s
+        str     q0, [ x5 ]
+        add     x5, x5, x7
+    {% endfor %}
+    b           .non_linear_loop
+
+.store_bf16_generic:
+    {% for col in range(8, 16) %}
+        mov x4, x5
+        bfcvtn  v0.4h, v{{ col * 2 }}.4s
+        bfcvtn2 v0.8h, v{{ col * 2 + 1 }}.4s
+        {% for lane in range(0, 8) %}
+            st1 { v0.h }[{{lane}}], [ x4 ], x6
+        {% endfor %}
+        add x5, x5, x7
+    {% endfor %}
     b           .non_linear_loop
 
 .return:
