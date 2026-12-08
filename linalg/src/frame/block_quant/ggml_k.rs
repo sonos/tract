@@ -375,7 +375,15 @@ impl_opaque_block_quant!(
     dequant_q4_k,
     zipped = super::q4_k_zip
 );
-impl_opaque_block_quant!(Q5KF, "Q5_K", 256, 176, quant_q5_k, dequant_q5_k);
+impl_opaque_block_quant!(
+    Q5KF,
+    "Q5_K",
+    256,
+    176,
+    quant_q5_k,
+    dequant_q5_k,
+    zipped = super::q5_k_zip
+);
 impl_opaque_block_quant!(
     Q6KF,
     "Q6_K",
