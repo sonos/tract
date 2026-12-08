@@ -29,8 +29,16 @@ correct. They break down in four places.
 
 ## 2. Proposed policy
 
+> 1. **Speed first.** Above the precision floor, the fastest path wins.
+> 2. **The model sets the floor.** Its declared types, lowered only by a tolerance it
+>    carries or its deployer grants. A backend never lowers it on its own.
+> 3. **Footgun rules.** A short list of places where the obvious fast path breaks
+>    real models.
+>
 > Applies to every backend and kernel. f64 is out of scope: it stays supported where
 > it is, and these rules do not cover it.
+>
+> **The floor.**
 >
 > **Declared compute type.** Every op has one:
 > - its `operating_dt` (EinSum and every matmul-family op, MoE and recurrent ops
@@ -42,7 +50,20 @@ correct. They break down in four places.
 >
 > It is set on the declared model and carried through every rewrite and lowering.
 >
-> **Fair game:**
+> **Hidden values.** Every hidden value of an op stays at or above its declared
+> compute type: weights and activations as fed to the arithmetic, accumulators,
+> epilogues. Only a tolerance lifts this.
+>
+> **Tolerances.** Going below the declared compute type requires a tolerance,
+> `tract.tolerate.<family>.<role> = <formats>`. It is set as a model property, per
+> model in a deploy config, or with the knob `TRACT_TOLERATE_<FAMILY>_<ROLE>`. Every
+> kernel declares its signature in this vocabulary. A kernel that goes below the
+> declared compute type is selected only when tolerated; otherwise the op is
+> unsupported on that backend and placed like any other unsupported op. Explicit
+> transforms (`f32_to_f16`, `float_precision`) change the declared types and are not
+> tolerances.
+>
+> **Fair game.**
 > - Reassociation, FMA, fused epilogues. No bit-level matching with other frameworks
 >   or with IEEE evaluation order.
 > - Computing wider than the declared compute type, the declared output type
@@ -56,33 +77,24 @@ correct. They break down in four places.
 >   What a kernel produces after an emergent inf or NaN (overflow, 0/0) is
 >   unspecified.
 >
-> **Must hold:**
-> - Every hidden value of an op stays at or above its declared compute type: weights
->   and activations as fed to the arithmetic, accumulators, epilogues. Only a
->   tolerance (below) lifts this.
+> **Footguns.** The first two are floors, which only a tolerance lowers; the rest
+> always hold.
+> - Reductions accumulate in at least f32 (their declared compute type, above): f16
+>   sums overflow, and half-precision running sums stop absorbing terms.
+> - A declared bf16 compute type accumulates in at least f32, matmul family
+>   included: bf16 is a storage format.
 > - `-inf` used as an additive mask or a reduction starting value keeps its meaning:
 >   masked positions contribute nothing. A finite sentinel is fine if adding masks
 >   together stays finite (half the type's lowest value, not the lowest value
 >   itself); it must never produce NaN.
 > - `IsNaN` / `IsInf` and their inputs keep IEEE semantics. The plain CPU reference
 >   evaluation keeps IEEE semantics.
-> - A declared bf16 compute type accumulates in at least f32, matmul family
->   included: bf16 is a storage format.
 > - Integer arithmetic, quantized included, is exact.
 > - tract never changes the floating-point environment (FTZ/DAZ, rounding mode) of
 >   threads it does not own.
 >
-> **Tolerances.** Going below the declared compute type requires a tolerance,
-> `tract.tolerate.<family>.<role> = <formats>`. It is set as a model property, per
-> model in a deploy config, or with the knob `TRACT_TOLERATE_<FAMILY>_<ROLE>`. Every
-> kernel declares its signature in this vocabulary. A kernel that goes below the
-> declared compute type is selected only when tolerated; otherwise the op is
-> unsupported on that backend and placed like any other unsupported op. Explicit
-> transforms (`f32_to_f16`, `float_precision`) change the declared types and are not
-> tolerances.
->
-> **Consistency.** The floor above is promised on every backend; identical results
-> across backends or platforms are not, and neither are identical results run to run:
+> **Consistency.** The floor is promised on every backend; identical results across
+> backends or platforms are not, and neither are identical results run to run:
 > kernels may be chosen by timing, and reductions may combine partials in any order.
 > Reproducibility is opt-in, for validation: with `TRACT_REPRODUCIBLE`, read at
 > prepare time, the same build, hardware, software stack (driver, vendor libraries,
@@ -102,8 +114,9 @@ AGENTS.md is read in full on every task, so it carries only what a kernel or
 lowering author must not miss, and points here for the rest:
 
 > ## Numerical precision
-> Summary of [`doc/precision-policy.md`](doc/precision-policy.md): read it before
-> changing a kernel's arithmetic or a lowering. f64 is out of scope.
+> Speed first, within the precision the model declares; a few rules dodge known
+> footguns. Details: [`doc/precision-policy.md`](doc/precision-policy.md), to read
+> before changing a kernel's arithmetic or a lowering. f64 is out of scope.
 > - Every op has a declared compute type: `operating_dt` for matmul-family ops,
 >   `acc_datum_type` for Sdpa, at least f32 for reductions, the input type
 >   otherwise. Rewrites and lowerings carry it.
