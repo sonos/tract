@@ -1,9 +1,9 @@
 # RFC: numerical precision policy
 
-**Status: proposal, feedback wanted.** Once agreed, section 2 replaces the
-"Numerical precision" section of [`AGENTS.md`](../AGENTS.md). The rest of this
-document is the rationale, the inventory of where tract deviates today, and the
-migration.
+**Status: proposal, feedback wanted.** Once agreed, section 2 is the policy, and its
+short form (2.1) replaces the "Numerical precision" section of
+[`AGENTS.md`](../AGENTS.md). The rest of this document is the rationale, the
+inventory of where tract deviates today, and the migration.
 
 ## 1. Why
 
@@ -27,9 +27,8 @@ correct. They break down in four places.
   compiled with fast math (`CompileOptions::new()`), while Metal kernels rely on
   `-INFINITY` as a mask and reduction starting value.
 
-## 2. Proposed policy (AGENTS.md wording)
+## 2. Proposed policy
 
-> ## Numerical precision
 > Applies to every backend and kernel. f64 is out of scope: it stays supported where
 > it is, and these rules do not cover it.
 >
@@ -96,6 +95,30 @@ Transitional clause, removed in 0.25:
 > Kernels marked `legacy("0.23")` may deviate under the `legacy-0.23` profile
 > (`TRACT_TOLERATE_PROFILE`): the default through 0.23.x, one knob away in 0.24.x.
 > No new marks.
+
+### 2.1 AGENTS.md wording
+
+AGENTS.md is read in full on every task, so it carries only what a kernel or
+lowering author must not miss, and points here for the rest:
+
+> ## Numerical precision
+> Summary of [`doc/precision-policy.md`](doc/precision-policy.md): read it before
+> changing a kernel's arithmetic or a lowering. f64 is out of scope.
+> - Every op has a declared compute type: `operating_dt` for matmul-family ops,
+>   `acc_datum_type` for Sdpa, at least f32 for reductions, the input type
+>   otherwise. Rewrites and lowerings carry it.
+> - No hidden value (weights and activations as fed, accumulators, epilogues) goes
+>   below it unless a tolerance (`tract.tolerate.<family>.<role>`) allows it; an
+>   untolerated kernel is not selected. bf16 always accumulates in f32.
+> - Fair game: computing wider, reassociation, FMA, fused epilogues, f16
+>   accumulation for an f16 compute type, bounded approximations, flush-to-zero.
+> - `-inf` masks and starting values keep their meaning; `IsNaN` / `IsInf` and the
+>   CPU reference evaluation stay IEEE. After an emergent inf or NaN, anything goes.
+> - Integer arithmetic is exact.
+> - Identical results across backends or run to run are not promised;
+>   `TRACT_REPRODUCIBLE` opts into the latter.
+> - Until 0.25, kernels marked `legacy("0.23")` may deviate under the `legacy-0.23`
+>   profile. No new marks.
 
 ## 3. Concepts
 
