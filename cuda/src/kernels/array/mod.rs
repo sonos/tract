@@ -49,11 +49,8 @@ pub fn all_functions() -> Vec<String> {
     functions
         .extend(crate::kernels::CUDA_DT.into_iter().flat_map(|dt| gather_nd::kernel_name(dt).ok()));
 
-    functions.extend(
-        [tract_core::prelude::DatumType::F32, tract_core::prelude::DatumType::F16]
-            .into_iter()
-            .flat_map(|dt| resize::kernel_name(dt).ok()),
-    );
+    functions
+        .extend(crate::kernels::CUDA_DT.into_iter().flat_map(|dt| resize::kernel_name(dt).ok()));
 
     functions
         .extend(crate::kernels::CUDA_DT.into_iter().flat_map(|dt| cumsum::kernel_name(dt).ok()));
