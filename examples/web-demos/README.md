@@ -11,6 +11,7 @@ prefix of the `tract-demo` R2 bucket:
 | `/pixel-lab/` | [`pixel-lab/web`](../pixel-lab/web)         |
 | `/hey-snips/` | [`hey-snips/web`](../hey-snips/web)         |
 | `/nemotron/`  | [`nemo-nemotron35-streaming-asr/web`](../nemo-nemotron35-streaming-asr/web) |
+| `/cohere-transcribe/` | [`cohere-transcribe/web`](../cohere-transcribe/web) |
 | `/ppocr/`     | [`ppocr/web`](../ppocr/web)                 |
 | `/supertonic/` | [`supertonic/web`](../supertonic/web)     |
 | `/bezier-piano/` | [`bezier-piano/web`](../bezier-piano/web) |
