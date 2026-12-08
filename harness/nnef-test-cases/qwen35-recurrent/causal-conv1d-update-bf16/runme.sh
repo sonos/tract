@@ -10,7 +10,7 @@ $TRACT_RUN --nnef-tract-core --nnef-tract-transformers . run $CHECK
 
 for rt in $TRACT_RUNTIMES
 do
-    case "$rt" in --metal) backend=Metal;; *) continue;; esac
+    case "$rt" in --cuda) backend=Cuda;; --metal) backend=Metal;; *) continue;; esac
     $TRACT_RUN --nnef-tract-core --nnef-tract-transformers . $rt run $CHECK \
         --assert-op-count ${backend}CausalConv1dUpdate 1
 done
