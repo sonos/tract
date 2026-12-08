@@ -180,7 +180,7 @@ fn wire_as_einsum(
     }
     let op = tract_core::ops::einsum::EinSum {
         axes: expr,
-        operating_dt: i32::datum_type(),
+        compute_dt: i32::datum_type(),
         q_params: Some(output),
     };
     target.wire_node(prefix, op, inputs)

@@ -2279,7 +2279,7 @@ fn chunkify_einsum(
         .map(|(i, s)| if i == 0 { insert_at(s, output_streaming_start) } else { s.clone() })
         .collect();
     let new_mapping = AxesMapping::from_strs(&new_inputs, &new_outputs)?;
-    Ok(EinSum { axes: new_mapping, operating_dt: op.operating_dt, q_params: op.q_params })
+    Ok(EinSum { axes: new_mapping, compute_dt: op.compute_dt, q_params: op.q_params })
 }
 
 #[cfg(test)]
@@ -2450,7 +2450,7 @@ mod tests {
     fn einsum_for(inputs: &[&str], output: &str) -> EinSum {
         EinSum {
             axes: AxesMapping::from_strs(inputs, &[output]).unwrap(),
-            operating_dt: f32::datum_type(),
+            compute_dt: f32::datum_type(),
             q_params: None,
         }
     }

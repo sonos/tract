@@ -331,7 +331,7 @@ impl TypedOp for GruSeq {
             format!("{name}.xw"),
             crate::ops::einsum::EinSum {
                 axes: "btk,gk->btg".parse()?,
-                operating_dt: f32::datum_type(),
+                compute_dt: f32::datum_type(),
                 q_params: None,
             },
             &[taps[0], taps[1]],

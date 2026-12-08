@@ -84,7 +84,7 @@ fn de_batch_matmul(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
         axes.push(Axis::new(repr, 2, 1).input(0, ix).input(1, ix).output(0, ix));
     }
     let axes: AxesMapping = AxesMapping::new(2, 1, axes)?;
-    let einsum = EinSum { axes, q_params: None, operating_dt: a.datum_type };
+    let einsum = EinSum { axes, q_params: None, compute_dt: a.datum_type };
     op.ctx.target.wire_node(op.prefix, einsum, op.inputs)
 }
 
@@ -99,7 +99,7 @@ fn de_fully_connected(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
     let mut inputs: TVec<OutletId> = op.inputs.into();
     let wires = if input.datum_type.is_float() {
         let axes = "BI,OI->BO".parse()?;
-        let einsum = EinSum { axes, q_params: None, operating_dt: input.datum_type };
+        let einsum = EinSum { axes, q_params: None, compute_dt: input.datum_type };
         let mut wires = op.ctx.target.wire_node(op.prefix, einsum, &inputs[0..2])?;
         if inputs.len() == 3 {
             let bias = op.ctx.target.wire_node(
@@ -124,7 +124,7 @@ fn de_fully_connected(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
         }
         let qp = super::linearops_quantization_suport(op, &input, &mut inputs)?;
         let axes = "BI,OI,O,,,,,,->BO".parse()?;
-        let einsum = EinSum { axes, q_params: qp, operating_dt: i32::datum_type() };
+        let einsum = EinSum { axes, q_params: qp, compute_dt: i32::datum_type() };
         op.ctx.target.wire_node(op.prefix, einsum, &inputs)?
     };
     super::wire_fused_activation(op, &wires, &options.fused_activation_function())

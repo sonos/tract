@@ -225,7 +225,7 @@ pub fn query(model: &TypedModel, node: &TypedNode, op: &EinSumMatMul) -> TractRe
         weight: a_weight,
         activation: b_dt,
         accumulators: op.acceptable_accumulators(),
-        store: Some(op.operating_dt.unquantized()),
+        store: Some(op.compute_dt.unquantized()),
         allow_extractor: true,
         m: op.m.as_i64().map(|d| d as usize),
         k: op.k.as_i64().map(|d| d as usize),

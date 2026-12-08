@@ -27,6 +27,7 @@ pub fn parameters() -> Vec<Parameter> {
         TypeName::String.named("expr"),
         TypeName::String.named("acc"),
         TypeName::String.named("output").default(""),
+        TypeName::String.named("compute_dt"),
     ]
 }
 
@@ -43,6 +44,7 @@ pub fn parameters_q() -> Vec<Parameter> {
         TypeName::Scalar.tensor().named("b_scale"),
         TypeName::Integer.tensor().named("c0"),
         TypeName::Scalar.tensor().named("c_scale"),
+        TypeName::String.named("compute_dt"),
     ]
 }
 
@@ -73,7 +75,7 @@ pub fn ser_einsum(
         &[Arc::new(RValue::Array(inputs))],
         &[
             ("expr", string(einsum.axes.to_string())),
-            ("acc", datum_type(einsum.operating_dt)),
+            ("compute_dt", datum_type(einsum.compute_dt)),
             ("output", einsum.q_params.map(datum_type).unwrap_or_else(|| string(""))),
         ],
     )))
@@ -90,7 +92,7 @@ pub fn ser_einsum_q(
         &[Arc::new(RValue::Array(vec![inputs[0].clone(), inputs[1].clone()]))],
         &[
             ("expr", string(einsum.axes.to_string())),
-            ("acc", datum_type(einsum.operating_dt)),
+            ("compute_dt", datum_type(einsum.compute_dt)),
             ("output", einsum.q_params.map(datum_type).unwrap_or_else(|| string(""))),
             ("bias", inputs[2].clone()),
             ("a0", inputs[3].clone()),
@@ -109,9 +111,7 @@ pub fn de_einsum(
 ) -> TractResult<Value> {
     let expr = invocation.named_arg_as::<String>(builder, "expr")?.parse::<AxesMapping>()?;
     let inputs: TVec<OutletId> = invocation.named_arg_as(builder, "inputs")?;
-    let operating_dt = invocation.named_arg_as::<String>(builder, "acc")?;
-    let operating_dt = operating_dt.parse()?;
-    let einsum = EinSum::new(expr, operating_dt);
+    let einsum = EinSum::new(expr, de_compute_dt(builder, invocation)?);
     builder.wire(einsum, &inputs)
 }
 
@@ -121,11 +121,10 @@ pub fn de_einsum_q(
 ) -> TractResult<Value> {
     let expr = invocation.named_arg_as::<String>(builder, "expr")?.parse::<AxesMapping>()?;
     let mut inputs: TVec<OutletId> = invocation.named_arg_as(builder, "inputs")?;
-    for qp in parameters_q().iter().skip(4) {
+    for qp in parameters_q().iter().skip(4).take(7) {
         inputs.push(invocation.named_arg_as(builder, &qp.id.0)?);
     }
-    let operating_dt = invocation.named_arg_as::<String>(builder, "acc")?;
-    let operating_dt = operating_dt.parse()?;
+    let compute_dt = de_compute_dt(builder, invocation)?;
     let output_dt = if let Some(odt) =
         invocation.get_named_arg_as::<String>(builder, "output")?.filter(|odt| odt.len() > 0)
     {
@@ -133,6 +132,17 @@ pub fn de_einsum_q(
     } else {
         bail!("Expected an output type for tract_core_einsum_q")
     };
-    let einsum = EinSum::newq(expr, operating_dt, output_dt);
+    let einsum = EinSum::newq(expr, compute_dt, output_dt);
     builder.wire(einsum, &inputs)
+}
+
+fn de_compute_dt(
+    builder: &mut ModelBuilder,
+    invocation: &ResolvedInvocation,
+) -> TractResult<DatumType> {
+    let dt = match invocation.get_named_arg_as::<String>(builder, "compute_dt")? {
+        Some(dt) => dt,
+        None => invocation.named_arg_as::<String>(builder, "acc")?,
+    };
+    dt.parse()
 }

@@ -253,7 +253,7 @@ mod test {
         inputs.push(model.add_const("c_scale", rctensor0(50f32))?);
         let einsum = EinSum {
             axes: "mk,kn,,,,,,,->mn".parse()?,
-            operating_dt: i32::datum_type(),
+            compute_dt: i32::datum_type(),
             q_params: Some(i8::datum_type()),
         };
         let output = model.wire_node("einsum", einsum, &inputs)?;
@@ -539,7 +539,7 @@ mod test {
                             "einsum",
                             crate::ops::einsum::EinSum {
                                 axes: "mk,kn,,,,,,,->mn".parse().unwrap(),
-                                operating_dt: i32::datum_type(),
+                                compute_dt: i32::datum_type(),
                                 q_params: Some(<$c>::datum_type())
                             },
                             &inputs,
