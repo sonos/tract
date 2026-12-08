@@ -59,10 +59,6 @@ fn ignore_unit(t: &[String], case: &dyn Test) -> bool {
     if ["q_flavours", "routed_linear", "routed_combine", "route_topk"].contains(&&**section) {
         return true;
     }
-    // Ops that take f16 or f32 only.
-    if ["causal_conv1d_update"].contains(&&**section) {
-        return true;
-    }
     // Exact comparisons on integers past 256, which bf16 can not hold.
     section == "topk" && (unit.starts_with("row_") || unit == "consumed_outputs")
 }

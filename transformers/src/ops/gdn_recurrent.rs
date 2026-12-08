@@ -181,17 +181,13 @@ impl TypedOp for GatedDeltaNetRecurrent {
     fn output_facts(&self, inputs: &[&TypedFact]) -> TractResult<TVec<TypedFact>> {
         ensure!(inputs.len() == 6);
         let dts: Vec<DatumType> = inputs.iter().map(|i| i.datum_type).collect();
-        // The two intended combinations, matching what the GPU kernels
-        // accept (falling back to this CPU op, which upcasts to f32
-        // internally regardless, for anything else): uniformly f32, or the
-        // fused-kernel mix (query/key/value/beta f16, log_decay f32, state
-        // either f16 or f32).
-        let all_f32 = dts.iter().all(|dt| *dt == DatumType::F32);
-        let fused_mix = dts[..4]
-            == [DatumType::F16, DatumType::F16, DatumType::F16, DatumType::F32]
-            && dts[4] == DatumType::F16
-            && matches!(dts[5], DatumType::F16 | DatumType::F32);
-        ensure!(all_f32 || fused_mix, "unsupported GDN dtype combination: {dts:?}");
+        let t = dts[0];
+        ensure!(
+            matches!(t, DatumType::F16 | DatumType::BF16 | DatumType::F32)
+                && [dts[1], dts[2], dts[4]].iter().all(|dt| *dt == t)
+                && [dts[3], dts[5]].iter().all(|dt| *dt == t || *dt == DatumType::F32),
+            "unsupported GDN dtype combination: {dts:?}"
+        );
         ensure!(inputs[0].rank() == 4, "GDN query must be [b, S, hk, w]");
         ensure!(inputs[0].shape == inputs[1].shape);
         ensure!(inputs[2].rank() == 4, "GDN value must be [b, S, hv, w]");
