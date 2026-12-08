@@ -4,7 +4,7 @@ use crate::internal::*;
 ///
 /// For `g = min(gate, limit)` and `u = clamp(up, -limit, limit)`, computes
 /// `(u + 1) * g * sigmoid(alpha * g)`. Inputs must have equal shapes and
-/// f16 or f32 elements; computation and output are f32. Both parameters must
+/// f16, bf16 or f32 elements; computation and output are f32. Both parameters must
 /// be finite, and `limit` must be positive.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClampedSwiGlu {
@@ -40,8 +40,11 @@ impl EvalOp for ClampedSwiGlu {
         ensure!(inputs.len() == 2, "ClampedSwiGlu expects gate and up inputs");
         ensure!(inputs[0].shape() == inputs[1].shape(), "ClampedSwiGlu gate/up shape mismatch");
         ensure!(
-            inputs.iter().all(|t| matches!(t.datum_type(), DatumType::F16 | DatumType::F32)),
-            "ClampedSwiGlu inputs must be f16 or f32"
+            inputs.iter().all(|t| matches!(
+                t.datum_type(),
+                DatumType::F16 | DatumType::BF16 | DatumType::F32
+            )),
+            "ClampedSwiGlu inputs must be f16, bf16 or f32"
         );
         let mut output = Tensor::zero_dt(f32::datum_type(), inputs[0].shape())?;
         if output.len() == 0 {
@@ -72,8 +75,10 @@ impl TypedOp for ClampedSwiGlu {
         ensure!(inputs.len() == 2, "ClampedSwiGlu expects gate and up inputs");
         ensure!(inputs[0].shape == inputs[1].shape, "ClampedSwiGlu gate/up shape mismatch");
         ensure!(
-            inputs.iter().all(|f| matches!(f.datum_type, DatumType::F16 | DatumType::F32)),
-            "ClampedSwiGlu inputs must be f16 or f32"
+            inputs
+                .iter()
+                .all(|f| matches!(f.datum_type, DatumType::F16 | DatumType::BF16 | DatumType::F32)),
+            "ClampedSwiGlu inputs must be f16, bf16 or f32"
         );
         Ok(tvec![f32::datum_type().fact(inputs[0].shape.clone())])
     }
