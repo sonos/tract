@@ -416,7 +416,12 @@ pub fn reshape_to_rank_3(shape: &[usize], axis: usize) -> TVec<usize> {
     tvec![dim_axis_0, dim_axis_1, dim_axis_2]
 }
 
+/// Checks that `strides` lay `shape` out densely, in any axis order. Any strides fit a tensor
+/// with no element.
 pub fn check_strides_validity(shape: TVec<usize>, strides: TVec<isize>) -> TractResult<()> {
+    if shape.contains(&0) {
+        return Ok(());
+    }
     let mut zipped_shape_strides: Vec<_> = shape.into_iter().zip(strides).collect();
     zipped_shape_strides.sort_by_key(|&(_, stride)| stride);
 
@@ -431,6 +436,12 @@ pub fn check_strides_validity(shape: TVec<usize>, strides: TVec<isize>) -> Tract
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_tensor_takes_any_strides() {
+        assert!(check_strides_validity(tvec![4, 4, 0, 128], tvec![512, 128, 512, 1]).is_ok());
+        assert!(check_strides_validity(tvec![4, 4, 2, 128], tvec![512, 128, 512, 1]).is_err());
+    }
 
     /// The moves around an NHWC conv are what the tiled copy is for, and a
     /// fallback to the element walk would still be correct, so only the
