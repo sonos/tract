@@ -58,6 +58,10 @@
     beq         .q4kf16
     cmp         x4, #7
     beq         .q4kf32
+    cmp         x4, #8
+    beq         .q6kf16
+    cmp         x4, #9
+    beq         .q6kf32
 
     sub         x3, x3, #1
 
@@ -344,6 +348,96 @@
 
     subs        x3, x3, #256
     bne         .q4k{{bt}}_superblock
+
+    b           .non_linear_loop
+
+{% endfor %}
+// Q6_K, zipped by 16 over 32 rows. Per super-block: 32 f16 d, then per sub-block 32 signed
+// scale bytes and 16 steps of 16 nibble bytes and 8 crumb bytes; row r takes its crumb from
+// byte r % 8, bits 2 * (r / 8).
+{% for bt in ["f16", "f32"] %}
+.q6k{{bt}}:
+    movi        v15.16b, 15
+    movi        v14.16b, 3
+    movi        v13.16b, 32
+
+.q6k{{bt}}_superblock:
+    mov         x5, x1
+    add         x1, x1, #64
+    mov         x7, #16
+
+.q6k{{bt}}_subblock:
+    mov         x6, x1
+    add         x1, x1, #32
+{% for i in range(0, 8) %}
+    eor         v{{ i + 16 }}.16b, v{{ i + 16 }}.16b, v{{ i + 16 }}.16b
+{% endfor %}
+    mov         x4, #16
+
+.p2align 4
+.q6k{{bt}}_innerloop:
+        ld1         { v10.16b }, [ x1 ], #16
+        ld1         { v11.8b }, [ x1 ], #8
+{% if bt == "f16" %}
+        ld1         { v12.h }[0], [ x2 ], #2
+{% else %}
+        ld1         { v12.s }[0], [ x2 ], #4
+{% endif %}
+
+        and         v8.16b, v10.16b, v15.16b
+        ushr        v9.16b, v10.16b, 4
+        ushr        v0.8b, v11.8b, 2
+        mov         v11.d[1], v0.d[0]
+        ushr        v1.16b, v11.16b, 4
+        and         v11.16b, v11.16b, v14.16b
+        and         v1.16b, v1.16b, v14.16b
+        sli         v8.16b, v11.16b, 4
+        sli         v9.16b, v1.16b, 4
+        sub         v8.16b, v8.16b, v13.16b
+        sub         v9.16b, v9.16b, v13.16b
+{% if bt == "f16" %}
+        fcvtl       v12.4s, v12.4h
+{% endif %}
+
+        sxtl        v0.8h, v8.8b
+        sxtl2       v2.8h, v8.16b
+        sxtl        v4.8h, v9.8b
+        sxtl2       v6.8h, v9.16b
+{% for i in range(0, 4) %}
+        sxtl2       v{{ 2 * i + 1 }}.4s, v{{ 2 * i }}.8h
+        sxtl        v{{ 2 * i }}.4s, v{{ 2 * i }}.4h
+{% endfor %}
+{% for i in range(0, 8) %}
+        scvtf       v{{ i }}.4s, v{{ i }}.4s
+{% endfor %}
+{% for i in range(0, 8) %}
+        fmla        v{{ i + 16 }}.4s, v{{ i }}.4s, v12.s[0]
+{% endfor %}
+
+    subs        x4, x4, #1
+    bne         .q6k{{bt}}_innerloop
+
+{% for g in range(0, 4) %}
+    ldr         q0, [ x5, #{{ 16 * g }} ]
+    ldr         d2, [ x6, #{{ 8 * g }} ]
+    sxtl        v2.8h, v2.8b
+    sxtl        v4.4s, v2.4h
+    sxtl2       v5.4s, v2.8h
+    scvtf       v4.4s, v4.4s
+    scvtf       v5.4s, v5.4s
+    fcvtl       v8.4s, v0.4h
+    fcvtl2      v9.4s, v0.8h
+    fmul        v4.4s, v4.4s, v8.4s
+    fmul        v5.4s, v5.4s, v9.4s
+    fmla        v{{ 24 + 2 * g }}.4s, v4.4s, v{{ 16 + 2 * g }}.4s
+    fmla        v{{ 25 + 2 * g }}.4s, v5.4s, v{{ 17 + 2 * g }}.4s
+{% endfor %}
+
+    subs        x7, x7, #1
+    bne         .q6k{{bt}}_subblock
+
+    subs        x3, x3, #256
+    bne         .q6k{{bt}}_superblock
 
     b           .non_linear_loop
 
