@@ -128,14 +128,10 @@ impl TypedOp for CausalConv1dUpdate {
     fn output_facts(&self, inputs: &[&TypedFact]) -> TractResult<TVec<TypedFact>> {
         ensure!(matches!(inputs.len(), 3 | 4));
         let dts: Vec<DatumType> = inputs.iter().map(|i| i.datum_type).collect();
-        // The GPU kernels are f16-only (falling back to this CPU op for any
-        // other mix, e.g. an all-f32 test export), and this CPU op upcasts
-        // to f32 internally regardless -- so the only two intended
-        // combinations are uniformly f16 or uniformly f32.
         ensure!(
-            dts.iter().all(|dt| *dt == DatumType::F16)
-                || dts.iter().all(|dt| *dt == DatumType::F32),
-            "causal conv update inputs must be uniformly f16 or uniformly f32, got {dts:?}"
+            matches!(dts[0], DatumType::F16 | DatumType::BF16 | DatumType::F32)
+                && dts.iter().all(|dt| *dt == dts[0]),
+            "causal conv update inputs must share one float type, got {dts:?}"
         );
         ensure!(inputs[0].rank() == 3, "input must be [b, C, S]");
         ensure!(inputs[2].rank() == 3, "state must be [b, C, k]");
