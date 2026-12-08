@@ -41,7 +41,7 @@ pub enum MetalGemmImplKind {
 pub fn ggml_quant(format: &dyn BlockQuant) -> Option<GpuWeightFormat> {
     match GpuWeightFormat::of_block_quant(format)? {
         format @ (GpuWeightFormat::Q40 | GpuWeightFormat::Q20T) => Some(format),
-        GpuWeightFormat::F16 | GpuWeightFormat::F32 => None,
+        GpuWeightFormat::F16 | GpuWeightFormat::BF16 | GpuWeightFormat::F32 => None,
     }
 }
 

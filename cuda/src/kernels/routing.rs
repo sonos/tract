@@ -93,6 +93,7 @@ const CUDA_ROUTING_KERNELS: RoutingKernels = RoutingKernels {
     combine: |values, weights, k, out| {
         crate::with_cuda_stream(|s| combine(s, values, weights, k, out))
     },
+    combine_bf16: || false,
 };
 
 crate::register_cuda_op!(RouteSelect, |source, node, op| {
@@ -108,10 +109,11 @@ crate::register_cuda_op!(RoutedCombine, |source, node, op| {
 const ROUTED_WARPS: u32 = 4;
 const ROUTED_ROWS: usize = 4;
 
-/// The expert weights the routed kernels read: a [`GpuWeightFormat`], `[E, N, K]`. Each format
-/// has its kernels in `routing.cu`, named by [`GpuWeightFormat::name`].
+/// The expert weights the routed kernels read: a [`GpuWeightFormat`] but bf16, `[E, N, K]`. Each
+/// format has its kernels in `routing.cu`, named by [`GpuWeightFormat::name`].
 fn supports(weights: &TypedFact) -> bool {
-    weights.rank() == 3 && GpuWeightFormat::of_fact(weights).is_some()
+    weights.rank() == 3
+        && GpuWeightFormat::of_fact(weights).is_some_and(|f| f != GpuWeightFormat::BF16)
 }
 
 /// The format of these weights.

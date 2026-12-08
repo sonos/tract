@@ -44,8 +44,10 @@ pub struct RoutingKernels {
         &DeviceTensor,
     ) -> TractResult<()>,
     /// Token-major `values [T * k, D]` and `weights [T * k]`, f32, to `out [T, D]` in f32 or
-    /// f16: `out[t] = sum_j weights[t * k + j] * values[t * k + j]`.
+    /// f16, or bf16 where `combine_bf16` holds: `out[t] = sum_j weights[t * k + j] * values[t * k + j]`.
     pub combine: fn(&DeviceTensor, &DeviceTensor, usize, &DeviceTensor) -> TractResult<()>,
+    /// Whether `combine` writes a bf16 `out`.
+    pub combine_bf16: fn() -> bool,
 }
 
 /// Backend-agnostic [`RouteSelect`] over f32 scores for up to [`ROUTE_SELECT_MAX_EXPERTS`]
@@ -183,7 +185,10 @@ impl GpuRoutedCombine {
         kernels: RoutingKernels,
     ) -> TractResult<Option<GpuRoutedCombine>> {
         let facts = source.node_input_facts(node.id)?;
-        rule_if!(matches!(facts[0].datum_type, DatumType::F32 | DatumType::F16));
+        rule_if!(
+            matches!(facts[0].datum_type, DatumType::F32 | DatumType::F16)
+                || (facts[0].datum_type == DatumType::BF16 && (kernels.combine_bf16)())
+        );
         rule_if!(
             facts[1].datum_type == f32::datum_type() && facts[3].datum_type == f32::datum_type()
         );

@@ -186,7 +186,7 @@ pub fn dispatch_clamped_swiglu_f32(
 }
 
 /// Weighted sum of token-major f32 `route_values [T * k, D]` by f32 `route_weights [T * k]`,
-/// `k` routes per token, into an f32 or f16 `output [T, D]`.
+/// `k` routes per token, into an f32, f16 or bf16 `output [T, D]`.
 pub fn dispatch_routed_combine(
     stream: &MetalStream,
     route_values: &DeviceTensor,
@@ -197,17 +197,16 @@ pub fn dispatch_routed_combine(
     let _retained = stream.retain_for_dispatch(&[route_values, route_weights, output]);
     ensure!(route_values.rank() == 2 && route_values.datum_type() == f32::datum_type());
     ensure!(route_weights.rank() == 1 && route_weights.datum_type() == f32::datum_type());
-    ensure!(matches!(output.datum_type(), DatumType::F32 | DatumType::F16));
+    ensure!(
+        matches!(output.datum_type(), DatumType::F32 | DatumType::F16)
+            || crate::kernels::is_metal_bf16(output.datum_type())
+    );
     let d_model = *output.shape().last().context("output has no feature axis")?;
     let token_count = output.shape()[..output.rank() - 1].iter().product::<usize>();
     ensure!(route_values.shape() == [token_count * k, d_model]);
     ensure!(route_weights.shape() == [token_count * k]);
-    let kernel = if output.datum_type() == f32::datum_type() {
-        "routed_combine_f32"
-    } else {
-        "routed_combine_f16"
-    };
-    let pipeline = stream.load_pipeline(LibraryName::MoeOps, kernel)?;
+    let kernel = format!("routed_combine_{}", DeviceTensor::tname(output.datum_type())?);
+    let pipeline = stream.load_pipeline(LibraryName::MoeOps, &kernel)?;
     let total = output.len() as u64;
     let command_buffer = stream.command_buffer();
     command_buffer.encode(|encoder| {

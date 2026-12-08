@@ -186,6 +186,9 @@ template <typename T>
 
 template [[host_name("routed_combine_f32")]] kernel decltype(routed_combine<float>) routed_combine<float>;
 template [[host_name("routed_combine_f16")]] kernel decltype(routed_combine<half>) routed_combine<half>;
+#if __METAL_VERSION__ >= 310
+template [[host_name("routed_combine_bf16")]] kernel decltype(routed_combine<bfloat>) routed_combine<bfloat>;
+#endif
 
 inline float routed_activate(float v, uint activation) {
     if (activation == 1) {

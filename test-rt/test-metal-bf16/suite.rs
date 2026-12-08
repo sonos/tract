@@ -35,9 +35,7 @@ fn ignore_unit(t: &[String], _case: &dyn Test) -> bool {
         return true;
     }
     // Ops that take f16 or f32 only, on CPU and Metal.
-    if ["moe_ffn", "mamba2_recurrent", "clamped_swiglu", "causal_conv1d_update"]
-        .contains(&&**section)
-    {
+    if ["mamba2_recurrent", "clamped_swiglu", "causal_conv1d_update"].contains(&&**section) {
         return true;
     }
     // Exact comparisons on integers past 256, which bf16 can not hold.

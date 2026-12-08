@@ -13,16 +13,18 @@ pub enum GpuWeightFormat {
     Q40,
     Q20T,
     F16,
+    BF16,
     F32,
 }
 
 impl GpuWeightFormat {
-    /// The suffix of this format's kernels: `q4_0`, `q2_0_t`, `f16` or `f32`.
+    /// The suffix of this format's kernels: `q4_0`, `q2_0_t`, `f16`, `bf16` or `f32`.
     pub fn name(self) -> &'static str {
         match self {
             GpuWeightFormat::Q40 => "q4_0",
             GpuWeightFormat::Q20T => "q2_0_t",
             GpuWeightFormat::F16 => "f16",
+            GpuWeightFormat::BF16 => "bf16",
             GpuWeightFormat::F32 => "f32",
         }
     }
@@ -32,7 +34,7 @@ impl GpuWeightFormat {
         match self {
             GpuWeightFormat::Q40 => Some(&Q4_0),
             GpuWeightFormat::Q20T => Some(&Q2_0_T),
-            GpuWeightFormat::F16 | GpuWeightFormat::F32 => None,
+            GpuWeightFormat::F16 | GpuWeightFormat::BF16 | GpuWeightFormat::F32 => None,
         }
     }
 
@@ -40,6 +42,7 @@ impl GpuWeightFormat {
     pub fn of(weight_type: &WeightType) -> Option<GpuWeightFormat> {
         match weight_type {
             WeightType::Plain(DatumType::F16) => Some(GpuWeightFormat::F16),
+            WeightType::Plain(DatumType::BF16) => Some(GpuWeightFormat::BF16),
             WeightType::Plain(DatumType::F32) => Some(GpuWeightFormat::F32),
             WeightType::Plain(_) => None,
             WeightType::BlockQuant(bq) => GpuWeightFormat::of_block_quant(&**bq),

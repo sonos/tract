@@ -496,7 +496,7 @@ const METAL_ROUTED_TUNING: RoutedTuning = RoutedTuning {
         Some(match format {
             GpuWeightFormat::Q40 => 3,
             GpuWeightFormat::Q20T => 2,
-            GpuWeightFormat::F16 | GpuWeightFormat::F32 => 1,
+            GpuWeightFormat::F16 | GpuWeightFormat::BF16 | GpuWeightFormat::F32 => 1,
         })
     },
     tiled_chunk: 32,
@@ -522,7 +522,15 @@ struct RoutedWeights {
 
 /// How the routed kernels read `format` with `k` weights per row; plain weights need `k` a
 /// multiple of 4.
+/// The routed GEMM stages f32 and bf16 weights in f32 tiles: half tiles would overflow bf16.
+fn float_tiles(format: GpuWeightFormat) -> bool {
+    matches!(format, GpuWeightFormat::F32 | GpuWeightFormat::BF16)
+}
+
 fn routed_weights_of(format: GpuWeightFormat, k: usize) -> Option<RoutedWeights> {
+    if format == GpuWeightFormat::BF16 && !crate::metal_supports_bf16() {
+        return None;
+    }
     let row_bytes = match format.block_quant() {
         Some(bq) => k / bq.block_len() * bq.block_bytes(),
         None if !k.is_multiple_of(4) => return None,
@@ -533,7 +541,7 @@ fn routed_weights_of(format: GpuWeightFormat, k: usize) -> Option<RoutedWeights>
         name: format.name(),
         row_bytes,
         block: format.block_quant().is_some(),
-        mm_shared_bytes: if format == GpuWeightFormat::F32 { 12288 } else { 8192 },
+        mm_shared_bytes: if float_tiles(format) { 12288 } else { 8192 },
     })
 }
 

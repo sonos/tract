@@ -29,6 +29,7 @@ const METAL_ROUTING_KERNELS: RoutingKernels = RoutingKernels {
     combine: |values, weights, k, out| {
         crate::with_metal_stream(|stream| dispatch_routed_combine(stream, values, weights, k, out))
     },
+    combine_bf16: crate::metal_supports_bf16,
 };
 
 crate::register_metal_op!(RouteSelect, |source, node, op| {
