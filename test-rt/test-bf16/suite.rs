@@ -60,7 +60,7 @@ fn ignore_unit(t: &[String], case: &dyn Test) -> bool {
         return true;
     }
     // Ops that take f16 or f32 only.
-    if ["mamba2_recurrent", "causal_conv1d_update"].contains(&&**section) {
+    if ["causal_conv1d_update"].contains(&&**section) {
         return true;
     }
     // Exact comparisons on integers past 256, which bf16 can not hold.

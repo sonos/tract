@@ -39,7 +39,12 @@ fn ignore_unit(t: &[String], case: &dyn Test) -> bool {
         return true;
     }
     // Ops that take f16 or f32 only, on CPU and CUDA.
-    if ["mamba2_recurrent", "causal_conv1d_update"].contains(&&**section) {
+    if ["causal_conv1d_update"].contains(&&**section) {
+        return true;
+    }
+    // bf16 rounding of a 256-wide Mamba2 state, compounded over the steps, passes the CPU
+    // suite's SuperApproximate but not VeryApproximate.
+    if section == "mamba2_recurrent" && unit == "state_256_f32" {
         return true;
     }
     // Exact comparisons on integers past 256, which bf16 can not hold.

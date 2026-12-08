@@ -2058,3 +2058,12 @@ INSTANTIATE_MAMBA2_STATES(f32, float, f32, float)
 INSTANTIATE_MAMBA2_STATES(f32, float, f16, half)
 INSTANTIATE_MAMBA2_STATES(f16, half, f32, float)
 INSTANTIATE_MAMBA2_STATES(f16, half, f16, half)
+#if __METAL_VERSION__ >= 310
+INSTANTIATE_MAMBA2(f32, float, f32, float, bf16, bfloat)
+INSTANTIATE_MAMBA2(f32, float, bf16, bfloat, f32, float)
+INSTANTIATE_MAMBA2(f32, float, bf16, bfloat, bf16, bfloat)
+INSTANTIATE_MAMBA2(bf16, bfloat, f32, float, f32, float)
+INSTANTIATE_MAMBA2(bf16, bfloat, f32, float, bf16, bfloat)
+INSTANTIATE_MAMBA2(bf16, bfloat, bf16, bfloat, f32, float)
+INSTANTIATE_MAMBA2(bf16, bfloat, bf16, bfloat, bf16, bfloat)
+#endif
