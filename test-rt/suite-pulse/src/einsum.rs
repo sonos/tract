@@ -21,8 +21,7 @@ impl Test for StreamingEinSum {
         let s = model.symbols.sym("S");
         let x = model.add_source("x", f32::fact(dims!(s, 8, 2)))?;
         let w = model.add_const("w", Tensor::zero::<f32>(&[8, 2, 4])?)?;
-        let einsum =
-            EinSum { axes: "sij,ijk->sik".parse()?, compute_dt: f32::datum_type(), q_params: None };
+        let einsum = EinSum::new("sij,ijk->sik".parse()?, f32::datum_type());
         let einsum = model.wire_node("einsum", einsum, &[x, w])?;
         model.select_output_outlets(&einsum)?;
 

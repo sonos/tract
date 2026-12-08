@@ -110,7 +110,7 @@ impl BinEinsumProblem {
         };
         let mut output = model.wire_node(
             "einsum",
-            EinSum { axes: self.expr.clone(), compute_dt: f32::datum_type(), q_params: None },
+            EinSum::new(self.expr.clone(), f32::datum_type()),
             &[a, b],
         )?;
         if let Some(c) = &self.unicast_add_constant {

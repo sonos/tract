@@ -329,11 +329,7 @@ impl TypedOp for GruSeq {
         let name = &node.name;
         let mut xw = patch.wire_node(
             format!("{name}.xw"),
-            crate::ops::einsum::EinSum {
-                axes: "btk,gk->btg".parse()?,
-                compute_dt: f32::datum_type(),
-                q_params: None,
-            },
+            crate::ops::einsum::EinSum::new("btk,gk->btg".parse()?, f32::datum_type()),
             &[taps[0], taps[1]],
         )?[0];
         if self.has_bias {

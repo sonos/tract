@@ -254,7 +254,8 @@ mod test {
         let einsum = EinSum {
             axes: "mk,kn,,,,,,,->mn".parse()?,
             compute_dt: i32::datum_type(),
-            q_params: Some(i8::datum_type()),
+            out_dt: i8::datum_type(),
+            quantized: true,
         };
         let output = model.wire_node("einsum", einsum, &inputs)?;
         model.select_output_outlets(&output)?;
@@ -540,7 +541,8 @@ mod test {
                             crate::ops::einsum::EinSum {
                                 axes: "mk,kn,,,,,,,->mn".parse().unwrap(),
                                 compute_dt: i32::datum_type(),
-                                q_params: Some(<$c>::datum_type())
+                                out_dt: <$c>::datum_type(),
+                                quantized: true,
                             },
                             &inputs,
                         ).unwrap();

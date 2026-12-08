@@ -476,7 +476,8 @@ pub mod scale {
         let op = EinSum {
             axes: "mk,kn,,,,,,,->mn".parse().unwrap(),
             compute_dt: i32::datum_type(),
-            q_params: Some(i8::datum_type()),
+            out_dt: i8::datum_type(),
+            quantized: true,
         };
         let output = model
             .wire_node("mmm", op, &[a, b, bias, a0, a_scale, b0, b_scale, c0, c_scale])
