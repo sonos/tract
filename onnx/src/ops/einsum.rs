@@ -33,7 +33,11 @@ impl Expansion for EinSum {
             .collect::<TractResult<TVec<_>>>()?;
         let expr = resolve_ellipsis(&self.expr, &ranks)?;
         let compute_dt = model.outlet_fact(inputs[0])?.datum_type;
-        model.wire_node(prefix, tract_core::ops::einsum::EinSum::new(expr, compute_dt), inputs)
+        model.wire_node(
+            prefix,
+            tract_core::ops::einsum::EinSum::with_default_compute(expr, compute_dt),
+            inputs,
+        )
     }
 
     fn rules<'r, 'p: 'r, 's: 'r>(

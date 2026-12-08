@@ -475,7 +475,7 @@ pub mod scale {
         let c_scale = model.add_const("c_scale", tensor0(scale)).unwrap();
         let op = EinSum {
             axes: "mk,kn,,,,,,,->mn".parse().unwrap(),
-            compute_dt: i32::datum_type(),
+            compute_dt: Some(i32::datum_type()),
             out_dt: i8::datum_type(),
             quantized: true,
         };

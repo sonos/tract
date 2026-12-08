@@ -64,7 +64,7 @@ impl WireBody for RNN {
             None
         };
 
-        let matmul_t = EinSum::new("mk,nk->mn".parse()?, dt);
+        let matmul_t = EinSum::with_default_compute("mk,nk->mn".parse()?, dt);
 
         // Ht = f(Xt*(Wi^T) + Ht-1*(Ri^T) + Wbi + Rbi)
         wire!(Xt_WiT = matmul_t.clone(), Xt, W);

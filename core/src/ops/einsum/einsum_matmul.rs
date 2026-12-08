@@ -460,7 +460,7 @@ impl Debug for EinSumMatMul {
             f,
             "EinsumMatMul: {} {:?} m: {}={}; k: {}={}; n: {}={}",
             self.op.axes,
-            self.op.compute_dt,
+            self.op.compute_dt_display(),
             self.m_axis,
             self.m,
             self.k_axis,
@@ -519,13 +519,14 @@ impl TypedOp for EinSumMatMul {
                 && !bf16_dot
                 && bf16_runnable(f32::datum_type())
         };
-        let bf16_wired = self.op.compute_dt == f32::datum_type()
+        let compute_dt = self.op.effective_compute_dt(&[a, b])?;
+        let bf16_wired = compute_dt == f32::datum_type()
             && (bf16_dot
                 || (bf16_weights(a, b) && b.datum_type == f32::datum_type())
                 || (bf16_weights(b, a) && a.datum_type == f32::datum_type()));
         if (a.datum_type == DatumType::BF16 || b.datum_type == DatumType::BF16) && !bf16_wired {
             let mut f32_op = self.clone();
-            f32_op.op.compute_dt = f32::datum_type();
+            f32_op.op.compute_dt = Some(f32::datum_type());
             f32_op.op.out_dt = f32::datum_type();
             let keep = [bf16_dot || bf16_weights(a, b), bf16_dot || bf16_weights(b, a)];
             return crate::ops::cast::wire_bf16_through_f32(model, node, f32_op, &keep).map(Some);
@@ -555,6 +556,7 @@ impl TypedOp for EinSumMatMul {
         };
         if must_transpose {
             let mut op = self.clone();
+            op.op.compute_dt = Some(compute_dt);
             op.op.axes.iter_all_axes_mut().for_each(|axis| axis.inputs.swap(0, 1));
             std::mem::swap(&mut op.m_axis, &mut op.n_axis);
             std::mem::swap(&mut op.m, &mut op.n);
@@ -863,6 +865,7 @@ fn dequant(
 ) -> TractResult<TypedModelPatch> {
     let name = &node.name;
     let mut patch = TypedModelPatch::new("Dequantizing einsum");
+    let compute_dt = op.op.effective_compute_dt(&model.node_input_facts(node.id)?)?;
 
     let k_axis = op.k_axis();
 
@@ -886,7 +889,7 @@ fn dequant(
 
     let mut output = patch.wire_node(
         &node.name,
-        EinSum::new(op.axes.extract_sub_mapping(&[0, 1], &[0])?, op.compute_dt),
+        EinSum::new(op.axes.extract_sub_mapping(&[0, 1], &[0])?, compute_dt),
         &[a, b],
     )?;
 

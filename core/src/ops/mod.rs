@@ -42,6 +42,27 @@ pub use memory::*;
 use crate::internal::*;
 use crate::optim::OptimizerSession;
 
+/// Compute type of a linear or attention op whose source left it unspecified
+/// (`compute_dt: None`).
+///
+/// The single place tract's default compute policy lives: ops resolve `None` through it when
+/// they need a concrete type, and never store the result back into a declarative op. It
+/// returns the type of the first plain input (exotic operands such as block-quantized weights
+/// are skipped, so the activation decides), or `i32` for quantized ops.
+pub fn default_compute_dt<'a>(
+    inputs: impl IntoIterator<Item = &'a TypedFact>,
+    quantized: bool,
+) -> TractResult<DatumType> {
+    if quantized {
+        return Ok(i32::datum_type());
+    }
+    inputs
+        .into_iter()
+        .find(|fact| fact.is_plain())
+        .map(|fact| fact.datum_type)
+        .context("No plain input to derive a default compute type from")
+}
+
 /// Level of precision to be expected in implementations comparisons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Validation {

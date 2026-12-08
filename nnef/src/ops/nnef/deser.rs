@@ -779,7 +779,7 @@ pub fn matmul(builder: &mut ModelBuilder, invocation: &ResolvedInvocation) -> Tr
             }
         }
         let axes = AxesMapping::for_numpy_matmul(a_rank, false, b_trans, false)?;
-        return builder.wire(ops::einsum::EinSum::new(axes, b_dt), &[a, b]);
+        return builder.wire(ops::einsum::EinSum::with_default_compute(axes, b_dt), &[a, b]);
     }
     if builder.model.outlet_fact(b)?.is_exotic() {
         let mut a = a;
@@ -789,7 +789,7 @@ pub fn matmul(builder: &mut ModelBuilder, invocation: &ResolvedInvocation) -> Tr
             }
         }
         let axes = AxesMapping::for_numpy_matmul(b_rank, false, !a_trans, true)?;
-        return builder.wire(ops::einsum::EinSum::new(axes, a_dt), &[b, a]);
+        return builder.wire(ops::einsum::EinSum::with_default_compute(axes, a_dt), &[b, a]);
     }
     ensure!(a_rank == b_rank);
     let c_rank = a_rank.max(b_rank);
@@ -821,7 +821,7 @@ pub fn matmul(builder: &mut ModelBuilder, invocation: &ResolvedInvocation) -> Tr
             &[a, b, bias, a0, a_scale, b0, b_scale, c0, c_scale],
         )
     } else {
-        builder.wire(ops::einsum::EinSum::new(axes, a_dt), &[a, b])
+        builder.wire(ops::einsum::EinSum::with_default_compute(axes, a_dt), &[a, b])
     }
 }
 

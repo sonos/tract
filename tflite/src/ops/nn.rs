@@ -84,7 +84,7 @@ fn de_batch_matmul(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
         axes.push(Axis::new(repr, 2, 1).input(0, ix).input(1, ix).output(0, ix));
     }
     let axes: AxesMapping = AxesMapping::new(2, 1, axes)?;
-    let einsum = EinSum::new(axes, a.datum_type);
+    let einsum = EinSum::with_default_compute(axes, a.datum_type);
     op.ctx.target.wire_node(op.prefix, einsum, op.inputs)
 }
 
@@ -99,7 +99,7 @@ fn de_fully_connected(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
     let mut inputs: TVec<OutletId> = op.inputs.into();
     let wires = if input.datum_type.is_float() {
         let axes = "BI,OI->BO".parse()?;
-        let einsum = EinSum::new(axes, input.datum_type);
+        let einsum = EinSum::with_default_compute(axes, input.datum_type);
         let mut wires = op.ctx.target.wire_node(op.prefix, einsum, &inputs[0..2])?;
         if inputs.len() == 3 {
             let bias = op.ctx.target.wire_node(
