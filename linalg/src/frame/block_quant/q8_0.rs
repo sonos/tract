@@ -29,7 +29,7 @@ fn dequant_q8_0(quant: &[u8], block: &mut [f32]) {
     }
 }
 
-impl_opaque_block_quant!(Q8_0F, "Q8_0", 32, 34, quant_q8_0, dequant_q8_0);
+impl_opaque_block_quant!(Q8_0F, "Q8_0", 32, 34, quant_q8_0, dequant_q8_0, zipped = super::q8_0_zip);
 
 #[cfg(test)]
 mod tests {

@@ -251,6 +251,40 @@ unsafe fn kernel_packed_32_q6k_to_f32(input: *const u8, output: *mut u8, k: usiz
 
 bail_stub!(x86_64; unsafe fn kernel_packed_32_q6k_to_f32(*const u8, *mut u8, usize));
 
+panel_extractor!(x86_64; kernel_packed_32_q80_to_f32 as packed_32_q80_to_f32(
+    Box::new(super::mmm::pq80_r32()),
+    f32::packing(32).align(256)
+) isa(X86_64Avx2, X86_64F16c));
+
+// AVX2 dequant of a zipped (r=32) Q8_0 panel into an f32 packing(32) panel. Lanes compute
+// `q * d` as `dequant_q8_0` does.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,f16c")]
+unsafe fn kernel_packed_32_q80_to_f32(input: *const u8, output: *mut u8, k: usize) {
+    use std::arch::x86_64::*;
+    unsafe {
+        debug_assert!(k % 32 == 0);
+        let mut inp = input;
+        let mut out = output as *mut f32;
+        for _ in 0..k / 32 {
+            let d: [__m256; 4] = std::array::from_fn(|t| {
+                _mm256_cvtph_ps(_mm_loadu_si128(inp.add(16 * t) as *const __m128i))
+            });
+            inp = inp.add(64);
+            for _ in 0..32 {
+                for (t, d) in d.iter().enumerate() {
+                    let q = _mm256_cvtepi8_epi32(_mm_loadl_epi64(inp.add(8 * t) as *const __m128i));
+                    _mm256_storeu_ps(out.add(8 * t), _mm256_mul_ps(_mm256_cvtepi32_ps(q), *d));
+                }
+                out = out.add(32);
+                inp = inp.add(32);
+            }
+        }
+    }
+}
+
+bail_stub!(x86_64; unsafe fn kernel_packed_32_q80_to_f32(*const u8, *mut u8, usize));
+
 panel_extractor!(x86_64; kernel_packed_32_f16_to_f32 as packed_32_f16_to_f32(
     Box::new(PackedFormat::new(f16::datum_type(), 32, 32)),
     f32::packing(32).align(256)
