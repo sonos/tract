@@ -270,7 +270,7 @@ impl MoeFfn {
         }
         for fact in inputs {
             ensure!(
-                matches!(fact.datum_type, DatumType::F16 | DatumType::F32),
+                matches!(fact.datum_type, DatumType::F16 | DatumType::BF16 | DatumType::F32),
                 "Unsupported MoE datum type {:?}",
                 fact.datum_type
             );

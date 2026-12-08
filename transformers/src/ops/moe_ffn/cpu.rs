@@ -333,7 +333,7 @@ impl OpState for OptMoeFfnState {
         let x_input = &inputs[0];
         ensure!(matches!(x_input.rank(), 2 | 3), "OptMoeFfn input must have rank 2 or 3");
         ensure!(
-            matches!(x_input.datum_type(), DatumType::F16 | DatumType::F32),
+            matches!(x_input.datum_type(), DatumType::F16 | DatumType::BF16 | DatumType::F32),
             "OptMoeFfn input must be floating point"
         );
         ensure!(
