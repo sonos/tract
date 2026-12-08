@@ -169,8 +169,8 @@ pub fn detect_sink_sdpa_rule(
     )?[0];
     let sdpa = Sdpa {
         scale: Some(tensor0(consts[0].val().cast_to_scalar::<f32>()?)),
-        datum_type: DatumType::F16,
-        acc_datum_type: DatumType::F32,
+        out_dt: DatumType::F16,
+        compute_dt: DatumType::F32,
         is_causal: false,
     };
     let output = patch.wire_node(format!("{name}.sink_sdpa"), sdpa, &[q, k, v, mask, sinks])?[0];

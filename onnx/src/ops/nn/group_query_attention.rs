@@ -438,8 +438,8 @@ impl Expansion for GroupQueryAttention {
         }
         let sdpa = Sdpa {
             scale: self.scale.map(tensor0),
-            datum_type: dt,
-            acc_datum_type: DatumType::F32,
+            out_dt: dt,
+            compute_dt: DatumType::F32,
             is_causal,
         };
         let y4 = model.wire_node(format!("{prefix}.sdpa"), sdpa, &sdpa_inputs)?[0];

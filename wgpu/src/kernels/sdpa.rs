@@ -687,8 +687,8 @@ mod tests {
                 .collect::<TractResult<Vec<_>>>()?;
             let op = Sdpa {
                 scale: scale.map(tensor0),
-                datum_type: dt,
-                acc_datum_type: f32::datum_type(),
+                out_dt: dt,
+                compute_dt: f32::datum_type(),
                 is_causal: causal,
             };
             let y = model.wire_node("sdpa", op, &wires)?[0];
@@ -730,12 +730,7 @@ mod tests {
                 .collect::<TractResult<Vec<_>>>()?;
             let y = model.wire_node(
                 "sdpa",
-                Sdpa {
-                    scale: None,
-                    datum_type: dt,
-                    acc_datum_type: f32::datum_type(),
-                    is_causal: false,
-                },
+                Sdpa { scale: None, out_dt: dt, compute_dt: f32::datum_type(), is_causal: false },
                 &wires,
             )?[0];
             model.select_output_outlets(&[y])?;
@@ -780,12 +775,7 @@ mod tests {
             ];
             let y = model.wire_node(
                 "sdpa",
-                Sdpa {
-                    scale: None,
-                    datum_type: dt,
-                    acc_datum_type: f32::datum_type(),
-                    is_causal: false,
-                },
+                Sdpa { scale: None, out_dt: dt, compute_dt: f32::datum_type(), is_causal: false },
                 &wires,
             )?[0];
             model.select_output_outlets(&[y])?;
@@ -825,12 +815,8 @@ mod tests {
                 .iter()
                 .map(|name| model.add_source(*name, dt.fact(shape)))
                 .collect::<TractResult<Vec<_>>>()?;
-            let op = Sdpa {
-                scale: None,
-                datum_type: dt,
-                acc_datum_type: f32::datum_type(),
-                is_causal: true,
-            };
+            let op =
+                Sdpa { scale: None, out_dt: dt, compute_dt: f32::datum_type(), is_causal: true };
             let y = model.wire_node("sdpa", op.clone(), &wires)?[0];
             model.select_output_outlets(&[y])?;
             if explode {
@@ -894,12 +880,8 @@ mod tests {
                 .zip([&q_shape, &kv_shape, &kv_shape])
                 .map(|(name, shape)| model.add_source(*name, dt.fact(*shape)))
                 .collect::<TractResult<Vec<_>>>()?;
-            let op = Sdpa {
-                scale: None,
-                datum_type: dt,
-                acc_datum_type: f32::datum_type(),
-                is_causal: false,
-            };
+            let op =
+                Sdpa { scale: None, out_dt: dt, compute_dt: f32::datum_type(), is_causal: false };
             let y = model.wire_node("sdpa", op.clone(), &wires)?[0];
             model.select_output_outlets(&[y])?;
             if explode {

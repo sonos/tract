@@ -87,8 +87,8 @@ pub fn detect_grouped_masked_sdpa_rule(
     let mask = patch.wire_node(format!("{name}.mask_batch"), AxisOp::Add(0), &[mask])?[0];
     let sdpa = Sdpa {
         scale: Some(tensor0(sm.scale.cast_to_scalar::<f32>()?)),
-        datum_type: DatumType::F16,
-        acc_datum_type: DatumType::F32,
+        out_dt: DatumType::F16,
+        compute_dt: DatumType::F32,
         is_causal: false,
     };
     let output = patch.wire_node(format!("{name}.sdpa"), sdpa, &[q, k, v, mask])?[0];
@@ -165,8 +165,8 @@ pub fn detect_masked_mha_sdpa_rule(
     let mask = patch.wire_node(format!("{name}.mask_batch"), AxisOp::Add(0), &[mask])?[0];
     let sdpa = Sdpa {
         scale: Some(tensor0(consts[0].val().cast_to_scalar::<f32>()?)),
-        datum_type: DatumType::F16,
-        acc_datum_type: DatumType::F32,
+        out_dt: DatumType::F16,
+        compute_dt: DatumType::F32,
         is_causal: false,
     };
     let output = patch.wire_node(format!("{name}.sdpa"), sdpa, &[q, k, v, mask])?[0];

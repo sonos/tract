@@ -30,6 +30,8 @@ pub fn register(registry: &mut Registry) {
             TypeName::String.named("acc_datum_type"),
             TypeName::Logical.named("is_causal"),
             TypeName::Scalar.tensor().named("sinks"),
+            TypeName::String.named("out_dt"),
+            TypeName::String.named("compute_dt"),
         ],
         &[("output", TypeName::Scalar.tensor())],
         deser_spda,
@@ -49,8 +51,8 @@ fn ser_sdpa(ast: &mut IntoAst, node: &TypedNode, op: &Sdpa) -> TractResult<Optio
     // Attributes settings
     let mut attrs = vec![
         ("is_causal", logical(op.is_causal)),
-        ("datum_type", datum_type(op.datum_type)),
-        ("acc_datum_type", datum_type(op.acc_datum_type)),
+        ("out_dt", datum_type(op.out_dt)),
+        ("compute_dt", datum_type(op.compute_dt)),
     ];
     if let Some(sinks) = node.inputs.get(4) {
         attrs.push(("sinks", (*ast.mapping[sinks]).clone()));
@@ -81,12 +83,17 @@ fn deser_spda(builder: &mut ModelBuilder, invocation: &ResolvedInvocation) -> Tr
         inputs.push(sinks);
     }
     let scale: Option<f32> = invocation.get_named_arg_as(builder, "scale")?;
-    let datum_type =
-        DatumType::from_str(&invocation.named_arg_as::<String>(builder, "datum_type")?)?;
-    let acc_datum_type =
-        DatumType::from_str(&invocation.named_arg_as::<String>(builder, "acc_datum_type")?)?;
+    let mut dt_arg = |name: &str, legacy: &str| -> TractResult<DatumType> {
+        let dt = match invocation.get_named_arg_as::<String>(builder, name)? {
+            Some(dt) => dt,
+            None => invocation.named_arg_as::<String>(builder, legacy)?,
+        };
+        DatumType::from_str(&dt)
+    };
+    let out_dt = dt_arg("out_dt", "datum_type")?;
+    let compute_dt = dt_arg("compute_dt", "acc_datum_type")?;
     let is_causal = invocation.named_arg_as(builder, "is_causal")?;
-    builder.wire(Sdpa { scale: scale.map(tensor0), datum_type, acc_datum_type, is_causal }, &inputs)
+    builder.wire(Sdpa { scale: scale.map(tensor0), out_dt, compute_dt, is_causal }, &inputs)
 }
 
 /// Scaled dot-product attention over Q, K, V and an optional additive or bool mask.
@@ -95,8 +102,10 @@ fn deser_spda(builder: &mut ModelBuilder, invocation: &ResolvedInvocation) -> Tr
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sdpa {
     pub scale: Option<Tensor>,
-    pub datum_type: DatumType,
-    pub acc_datum_type: DatumType,
+    pub out_dt: DatumType,
+    /// Minimum precision of every hidden value: QK and PV products and accumulators, scores and
+    /// probabilities. Implementations may compute higher.
+    pub compute_dt: DatumType,
     pub is_causal: bool,
 }
 
@@ -164,7 +173,7 @@ impl Sdpa {
                 &[probabilities],
             )?[0]);
         }
-        let scale = tensor0(scale).cast_to_dt(self.acc_datum_type)?.into_owned();
+        let scale = tensor0(scale).cast_to_dt(self.compute_dt)?.into_owned();
         if let Some(mask) = mask {
             ensure!(graph.outlet_fact(mask)?.rank() == 5);
             graph
@@ -245,7 +254,7 @@ impl Sdpa {
                 wire_attention_mask(
                     &mut graph,
                     "sdpa",
-                    self.acc_datum_type,
+                    self.compute_dt,
                     SdpaMaskMode::Causal,
                     5,
                     att_rows,
@@ -262,12 +271,12 @@ impl Sdpa {
             q = wire_with_rank_broadcast("scale_q", &mut graph, math::mul(), &[q, scale])?[0];
         }
 
-        let scores_einsum = EinSum::new("bhgmk,bhgnk->bhgmn".parse().unwrap(), self.acc_datum_type);
+        let scores_einsum = EinSum::new("bhgmk,bhgnk->bhgmn".parse().unwrap(), self.compute_dt);
         let scores = graph.wire_node("scores", scores_einsum, &[q, k])?[0];
         if let Some(m) = &mut mask {
             let mdt = graph.outlet_fact(*m)?.datum_type;
-            if mdt != self.acc_datum_type && mdt != bool::datum_type() {
-                *m = graph.wire_node("cast_mask", Cast::new(self.acc_datum_type), &[*m])?[0];
+            if mdt != self.compute_dt && mdt != bool::datum_type() {
+                *m = graph.wire_node("cast_mask", Cast::new(self.compute_dt), &[*m])?[0];
             }
         }
 
@@ -275,7 +284,7 @@ impl Sdpa {
             self.wire_softmax(&mut graph, scores, mask, scale, sinks).context("In wire_softmax")?;
         let mut output = graph.wire_node(
             "att_out",
-            EinSum::new("bhgmn,bhgnv->bhgmv".parse().unwrap(), self.acc_datum_type),
+            EinSum::new("bhgmn,bhgnv->bhgmv".parse().unwrap(), self.compute_dt),
             &[attention_weights, v],
         )?[0];
         output = graph.wire_node(
@@ -364,7 +373,7 @@ impl TypedOp for Sdpa {
         if let Some(sinks) = inputs.get(4) {
             ensure!(inputs[0].rank() == 4 && sinks.rank() == 1);
             ensure!(sinks.shape[0] == inputs[0].shape[1]);
-            ensure!(sinks.datum_type == DatumType::F32 && self.acc_datum_type == DatumType::F32);
+            ensure!(sinks.datum_type == DatumType::F32 && self.compute_dt == DatumType::F32);
         }
         if self.is_causal {
             ensure!(inputs.len() == 3, "Mask cannot be provided if is_causal=true")
@@ -453,9 +462,7 @@ impl TypedOp for Sdpa {
     ) -> TractResult<Option<TypedModelPatch>> {
         // FlashSdpaOp accumulates in f32 whatever the input floats are, so an f16
         // accumulator request is satisfied (with extra precision) as well.
-        if node.inputs.len() < 5
-            && (self.acc_datum_type.is::<f32>() || self.acc_datum_type.is::<f16>())
-        {
+        if node.inputs.len() < 5 && (self.compute_dt.is::<f32>() || self.compute_dt.is::<f16>()) {
             // FlashSdpaOp requires Q and V to share the same head dim (last axis).
             // When they differ (MLA / diff-head-sizes attention), fall back to the
             // generic SDPA expansion instead.
@@ -707,8 +714,8 @@ mod tests {
 
         let sdpa = Sdpa {
             scale: None,
-            datum_type: f32::datum_type(),
-            acc_datum_type: f32::datum_type(),
+            out_dt: f32::datum_type(),
+            compute_dt: f32::datum_type(),
             is_causal: false,
         };
         let out = model.wire_node("sdpa", sdpa, &[q, krep, vrep])?;
@@ -749,8 +756,8 @@ mod tests {
     fn sinks_bool_mask_matches_additive() -> TractResult<()> {
         let op = Sdpa {
             scale: None,
-            datum_type: f32::datum_type(),
-            acc_datum_type: f32::datum_type(),
+            out_dt: f32::datum_type(),
+            compute_dt: f32::datum_type(),
             is_causal: false,
         };
         let q = seq_tensor(&[1, 2, 4, 8], 1.0);
