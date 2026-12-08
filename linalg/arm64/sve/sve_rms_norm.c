@@ -48,11 +48,12 @@ void sve_rms_norm_f32_kernel(float *buf, int64_t n, float eps) {
         s3 = svmla_f32_x(ptrue, s3, x3, x3);
     }
     // Predicated tail: handles the (n % step) remainder, possibly distributed
-    // across up to 4 partial vl-chunks. No scalar epilogue.
+    // across up to 4 partial vl-chunks. No scalar epilogue. Merging (_m): with
+    // _x the inactive lanes may take x's zeros and drop their running sums.
     for (; i < n; i += vl) {
         svbool_t pg = svwhilelt_b32((uint64_t)i, (uint64_t)n);
         svfloat32_t x = svld1_f32(pg, buf + i);
-        s0 = svmla_f32_x(pg, s0, x, x);
+        s0 = svmla_f32_m(pg, s0, x, x);
     }
 
     // Reduce 4 accumulators → scalar via tree-add + horizontal reduce.

@@ -602,6 +602,7 @@ fn main() {
                 println!("cargo:rustc-cfg=tract_sme");
             }
             if include_sve() && compiler_supports_sve() {
+                println!("cargo:rerun-if-changed=arm64/sve");
                 // VLA SVE kernels (C intrinsics, fixed symbols — not suffix-templated).
                 cc::Build::new()
                     .file("arm64/sve/sve_mmm_f32.c")
