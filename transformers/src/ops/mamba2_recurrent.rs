@@ -133,8 +133,10 @@ impl TypedOp for Mamba2Recurrent {
     fn output_facts(&self, inputs: &[&TypedFact]) -> TractResult<TVec<TypedFact>> {
         ensure!(inputs.len() == 5);
         ensure!(
-            inputs.iter().all(|i| matches!(i.datum_type, DatumType::F16 | DatumType::F32)),
-            "Mamba2 inputs must be f16 or f32"
+            inputs
+                .iter()
+                .all(|i| matches!(i.datum_type, DatumType::F16 | DatumType::BF16 | DatumType::F32)),
+            "Mamba2 inputs must be f16, bf16 or f32"
         );
         ensure!(
             inputs[1].datum_type == inputs[0].datum_type
