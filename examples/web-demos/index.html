@@ -20,7 +20,8 @@
   .demos { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 16px; }
   a.demo { display: block; color: inherit; text-decoration: none; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
   a.demo:hover { border-color: var(--accent); }
-  .demo h2 { font-size: 17px; margin: 0 0 6px; color: var(--accent); }
+  .demo h2 { font-size: 17px; margin: 0; color: var(--accent); }
+  .demo .model { font-size: 13px; font-weight: 600; margin: 0 0 8px; }
   .demo p { margin: 0 0 8px; }
   .demo .meta { font-size: 13px; color: var(--muted); margin: 0; }
   .demo .meta.warn { color: var(--warn); }
@@ -35,44 +36,52 @@
   <p id="gpu"></p>
   <div class="demos">
     <a class="demo" href="sd15/" data-needs="shader-f16">
-      <h2>Stable Diffusion 1.5</h2>
-      <p>Text to image, 512 × 512, with a prompt, a negative prompt and a choice of sampler.</p>
+      <h2>Text to image</h2>
+      <p class="model">Stable Diffusion 1.5</p>
+      <p>512 × 512 pictures from a prompt, with a negative prompt and a choice of sampler.</p>
       <p class="meta">Downloads 2.1 GB of fp16 weights from Hugging Face on the first visit. Needs WebGPU with <code>shader-f16</code>.</p>
     </a>
     <a class="demo" href="bonsai-image/" data-needs="shader-f16">
-      <h2>Bonsai Image</h2>
-      <p>Text to image, up to 768 × 768, in four steps, with PrismML's ternary 4B Flux.2 Klein model.</p>
+      <h2>Text to image, in four steps</h2>
+      <p class="model">PrismML's Bonsai Image, a ternary 4B Flux.2 Klein</p>
+      <p>Pictures up to 768 × 768 from a prompt, in four denoising steps.</p>
       <p class="meta">Downloads 4.4 GB of packed weights from Hugging Face on the first visit. Needs WebGPU with <code>shader-f16</code>.</p>
     </a>
     <a class="demo" href="pixel-lab/">
       <h2>Background replacement</h2>
+      <p class="model">MediaPipe, PP-HumanSeg, MODNet, Longpipe or RVM</p>
       <p>Person segmentation on your camera, with the background blurred or replaced by a colour, live.</p>
       <p class="meta">Uses your camera. Downloads a 0.5 MB or 26 MB model from Hugging Face. Needs WebGPU.</p>
     </a>
     <a class="demo" href="nemotron/">
-      <h2>Speech recognition</h2>
-      <p>Streaming transcription of your microphone with NVIDIA's Nemotron 3.5 ASR, in dozens of languages.</p>
+      <h2>Live speech recognition</h2>
+      <p class="model">NVIDIA's Nemotron 3.5 ASR Streaming</p>
+      <p>Streaming transcription of your microphone as you speak, in dozens of languages.</p>
       <p class="meta">Uses your microphone. Downloads 2.6 GB of weights from Hugging Face on the first visit. Needs WebGPU.</p>
     </a>
     <a class="demo" href="hey-snips/">
-      <h2>Hey Snips</h2>
-      <p>Wake word detection on your microphone, streaming, from raw samples to a score every 10 ms.</p>
+      <h2>Wake word detection</h2>
+      <p class="model">Snips' “Hey Snips” detector</p>
+      <p>Listens to your microphone, streaming, from raw samples to a score every 10 ms.</p>
       <p class="meta">Uses your microphone. Runs on the CPU in WebAssembly, no WebGPU needed. 1.2 MB model.</p>
     </a>
     <a class="demo" href="ppocr/">
       <h2>Read a picture</h2>
+      <p class="model">PP-OCRv6 Tiny, Small or Medium</p>
       <p>Find the text in a sample page, a picture you choose, or a camera snapshot.</p>
-      <p class="meta">PP-OCRv6 Tiny, Small, or Medium from Hugging Face. Runs on tract, on the CPU or on WebGPU.</p>
+      <p class="meta">From Hugging Face. Runs on tract, on the CPU or on WebGPU.</p>
     </a>
     <a class="demo" href="supertonic/">
       <h2>Speak some text</h2>
+      <p class="model">Supertone's Supertonic 3 or 2</p>
       <p>Read text aloud in one of 31 languages, with ten voices, as fast as your GPU allows.</p>
-      <p class="meta">Supertone's Supertonic 3 or 2 from Hugging Face, the ONNX graphs as published. Runs on tract, on WebGPU or the CPU. 263 to 398 MB.</p>
+      <p class="meta">The ONNX graphs as published, from Hugging Face, 263 to 398 MB. Runs on tract, on WebGPU or the CPU.</p>
     </a>
     <a class="demo" href="bezier-piano/">
-      <h2>Bezier Piano</h2>
-      <p>Play glowing strings over your camera picture: a fingertip that crosses one plays a note.</p>
-      <p class="meta">Uses your camera. MediaPipe's hand models from Google, 7.8 MB, run as published. Runs on tract, on WebGPU or the CPU.</p>
+      <h2>Hand tracking</h2>
+      <p class="model">Google's MediaPipe hand models</p>
+      <p>Bezier Piano: play glowing strings over your camera picture, a fingertip that crosses one plays a note.</p>
+      <p class="meta">Uses your camera. 7.8 MB of models, run as published. Runs on tract, on WebGPU or the CPU.</p>
     </a>
   </div>
   <p class="note"><a href="https://github.com/sonos/tract/tree/main/examples">Source code</a> of the demos, in tract's examples.</p>
