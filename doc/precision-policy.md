@@ -30,7 +30,8 @@ correct. They break down in four places.
 ## 2. Proposed policy (AGENTS.md wording)
 
 > ## Numerical precision
-> Applies to every backend and kernel.
+> Applies to every backend and kernel. f64 is out of scope: it stays supported where
+> it is, and these rules do not cover it.
 >
 > **Declared compute type.** Every op has one:
 > - its `operating_dt` (EinSum and every matmul-family op, MoE and recurrent ops
@@ -38,7 +39,7 @@ correct. They break down in four places.
 > - its `acc_datum_type` (Sdpa);
 > - at least f32 for reductions (sums, means, norm statistics, softmax
 >   denominators);
-> - its input type otherwise.
+> - its input type otherwise, Conv and Deconv included.
 >
 > It is set on the declared model and carried through every rewrite and lowering.
 >
@@ -61,8 +62,9 @@ correct. They break down in four places.
 >   and activations as fed to the arithmetic, accumulators, epilogues. Only a
 >   tolerance (below) lifts this.
 > - `-inf` used as an additive mask or a reduction starting value keeps its meaning:
->   masked positions contribute nothing. A finite sentinel is fine; adding masks
->   together must not produce NaN.
+>   masked positions contribute nothing. A finite sentinel is fine if adding masks
+>   together stays finite (half the type's lowest value, not the lowest value
+>   itself); it must never produce NaN.
 > - `IsNaN` / `IsInf` and their inputs keep IEEE semantics. The plain CPU reference
 >   evaluation keeps IEEE semantics.
 > - A declared bf16 compute type accumulates in at least f32, matmul family
@@ -77,7 +79,8 @@ correct. They break down in four places.
 > kernel declares its signature in this vocabulary. A kernel that goes below the
 > declared compute type is selected only when tolerated; otherwise the op is
 > unsupported on that backend and placed like any other unsupported op. Explicit
-> transforms (`f32_to_f16`) change the declared types and are not tolerances.
+> transforms (`f32_to_f16`, `float_precision`) change the declared types and are not
+> tolerances.
 >
 > **Consistency.** The floor above is promised on every backend; identical results
 > across backends or platforms are not. Results are reproducible run to run for the
@@ -85,10 +88,11 @@ correct. They break down in four places.
 > to be independent of batch composition (autobatching may pick other kernels). The
 > CLI and every API binding share the same defaults.
 
-Transitional clause, removed in 0.24:
+Transitional clause, removed in 0.25:
 
-> Until 0.24, kernels marked `legacy("0.23")` may deviate under the `legacy-0.23`
-> profile (`TRACT_TOLERATE_PROFILE`). No new marks.
+> Kernels marked `legacy("0.23")` may deviate under the `legacy-0.23` profile
+> (`TRACT_TOLERATE_PROFILE`): the default through 0.23.x, one knob away in 0.24.x.
+> No new marks.
 
 ## 3. Concepts
 
@@ -102,6 +106,7 @@ This is mostly what tract already has, made consistent:
 | Sdpa | `acc_datum_type` | field |
 | reductions, norm statistics, softmax denominators | at least f32 for f16/bf16 inputs | new rule (3.4) |
 | element-wise | input type | implicit |
+| Conv, Deconv | input type (quantised: exact integer accumulation) | implicit |
 | MoeFfn, RoutedLinear, RoutedMatMul, GatedDeltaNetRecurrent, Mamba2Recurrent | `operating_dt` | **missing** |
 | PrefixMatMul | `operating_dt` | `Option`, `None` after the strict (NNEF) lowering |
 | GPU GEMM ops | carried from the source op | **dropped** by the translators |
@@ -168,8 +173,9 @@ type, optionally restricted to some nodes.
   5. deploy-config global;
   6. off.
 
-  So a deployer can grant or revoke per model, and a global `=none` is the
-  bisection switch for accuracy bugs.
+  So a deployer can grant or revoke per model. The environment knobs set to `none`
+  override every model property: that is the bisection switch for accuracy bugs. A
+  deploy-config global only applies to models that say nothing.
 - **Node scope:** a compact string, e.g. `"all"` or `"all,-lm_head,-attn.qk"`. It is
   parsed into the existing `NodeFilter`.
 - **Ways to set one:** an exporter writes the property; the `tolerate` transform
@@ -200,7 +206,8 @@ accumulates in bf16: NVIDIA bf16 MMA, x86 `VDPBF16PS` and AMX `TDPBF16PS`, Arm
 type, and oneDNN, XLA, MLX and ggml (`ggml_vec_dot_bf16`) accumulate bf16 dots in
 f32. With 8 mantissa bits, a bf16 running sum stops absorbing terms once it is about
 256 times larger than them: 4096 ones sum to 256. So bf16 accumulates in f32
-everywhere, matmuls included, which also keeps the rule simple.
+everywhere, matmuls included, which also keeps the rule simple. [`bf16.md`](bf16.md)
+states the same rule from the bf16 side.
 
 Compound ops split into roles. Statistics are `red.acc` (floor f32). Per-element
 steps (exp, normalise, affine) are element-wise (floor = input type). So the
@@ -218,7 +225,7 @@ finite-math compilation, flush-to-zero, saturating casts and fp8 e4m3 (which has
 inf). Three carve-outs keep what models actually rely on:
 
 1. **`-inf` masks and reduction starting values.** Metal kernels inject
-   `-INFINITY` in 7 shader files while being compiled assume-finite. That is a bug
+   `-INFINITY` in 4 shader files while being compiled assume-finite. That is a bug
    under the new rule; the fix is finite sentinels.
 2. **`IsNaN` / `IsInf`.**
 3. **The reference evaluation stays IEEE.** f16 overflow, the usual failure of
@@ -255,10 +262,10 @@ Classes:
 | id | deviation | where | class | way out |
 |---|---|---|---|---|
 | B1 | MeanOfSquares squares and sums in half (overflows) | CUDA `nn.cu`, `MeanOfSquaresOp` (MeanOp next to it uses float) | BUG | `acc_t = float` |
-| B2 | f16 sums on non-last axes / short rows are sequential half | CPU `core/src/ops/nn/reduce.rs` | BUG | f32 accumulation |
+| B2 | f16 sums on non-last axes are sequential half | CPU `core/src/ops/nn/reduce.rs` | BUG | f32 accumulation |
 | B3 | NNEF export fails for a matmul-shaped EinSum with acc ≠ input type | strict lowering in `prefix_matmul.rs` | BUG | fall back to `tract_core_einsum` |
-| B4 | `-INFINITY` masks and starting values under fast-math compilation | Metal, 7 `.metal` files | BUG | finite sentinels, mask addition safe |
-| B5 | `PrefixMatMul::eval` accumulates bf16 in bf16 (ndarray `dot` in the operating type); it is what runs a matmul a GPU backend leaves on the CPU | CPU `core/src/ops/einsum/prefix_matmul.rs` | BUG | evaluate through f32, round once |
+| B4 | `-INFINITY` masks and starting values under fast-math compilation | Metal, 4 `.metal` files | BUG | finite sentinels, mask addition safe |
+| B5 | `PrefixMatMul::eval` accumulates bf16 in bf16 (ndarray `dot` in the operating type); it is what runs a matmul a GPU backend leaves on the CPU | CPU `core/src/ops/einsum/prefix_matmul.rs` | BUG | done: evaluated through f32, rounded once (`aaec92953`) |
 | F1 | Sum / Prod accumulate in half | CUDA `nn.cu` `AddOp` / `MulOp` | FIX | f32 acc |
 | F2 | Sum / Prod accumulate in half | Metal `nn_ops.metal` | FIX | f32 acc |
 | F3 | non-contiguous softmax sums in half | CPU `softmax` generic path | FIX | f32 sum |
@@ -268,7 +275,7 @@ Classes:
 | L1 | dense ggml f32 / Q4_0 GEMM uses f16 tiles at f32 compute | Metal `ggml_mm_mv.metal` | LEGACY | f32-tile instantiation |
 | L2 | routed prefill puts Q4_0 in f16 tiles at f32 compute | Metal routed grouped GEMM | LEGACY | f32 tiles; re-enable the cases skipped in the routed suite |
 | L3 | f32 weights cast to f16 when activations are f16 | CUDA `convert_matmul_to_cuda` | LEGACY | follow `operating_dt`: cast activations up when it is f32 |
-| L4 | GGML dense quantises activations to Q8_1 | CUDA dense GGML path | LEGACY | dequant + f16/f32 GEMM/GEMV; q4 models carry `mm.act=q8_1` (section 9, question 2) |
+| L4 | GGML dense quantises activations to Q8_1 | CUDA dense GGML path | LEGACY | dequant + f16/f32 GEMM/GEMV; q4 models carry `mm.act=q8_1` (decided, section 9) |
 | L5 | flash attention casts Q, K, V and the mask to f16, f32 models included | CUDA `convert_sdpa_to_cuda_flash_attn` | LEGACY | f32 flash path or decomposed SDPA; f32 models opt in with `attn.*.act=f16` |
 | P1 | `TRACT_CUDA_ALLOW_TF32` (global, read at eval) | CUDA cuDNN conv | PORT | `mm.{w,act}=tf32`, decided at lowering as a per-op math type (cuDNN descriptor, cuBLASLt compute type, not per-handle math mode) |
 | P2 | `TRACT_AMX_BF16` (global, read in linalg) | x86 AMX | PORT | `mm.{w,act}=bf16`, passed through the kernel-selection query |
@@ -295,29 +302,31 @@ Compliant under the proposal, no change:
 
 ## 6. Migration
 
-Patch releases ship every 2–4 weeks and minors about 9 months apart, so the
-migration runs over 0.23.x.
+Patch releases ship every 2–4 weeks and minors about 9 months apart. The default
+flips with the 0.24 minor; 0.23.x builds the mechanism, fixes what is free, and
+makes strict available to try.
 
 **`legacy-0.23` freezes; it does not grant.** The profile does not expand into broad
 tolerances such as `mm.w=f16`, which would let new kernels take the same shortcuts.
 It admits exactly the marked kernels, and the CI-checked list may only shrink.
 
-- **P0, 0.23.11: no behaviour change except bug fixes.**
+- **P0, 0.23.12: no behaviour change except bug fixes.**
   - AGENTS.md rewording, with the transitional clause.
   - I1, then I2 + I3. The profile defaults to `legacy-0.23`, so `--audit-json` is
     unchanged and benches are neutral.
   - B1–B4, one PR each.
   - The Metal approximation check.
-- **P1, 0.23.12–13: consistency.**
+- **P1, 0.23.13 onwards: consistency.**
   - F1–F6 and P1–P3, one PR each, with before/after numbers.
   - I4 lands before F6.
   - Strict paths for L1–L5; each drops its marker.
-  - Benches run strict alongside legacy (per-bench `knobs`).
-- **P2, around 0.23.14, announced one release ahead.**
+  - `strict` is one knob away (`TRACT_TOLERATE_PROFILE=strict`); benches run it
+    alongside legacy (per-bench `knobs`).
+- **P2, 0.24.0, announced in the 0.23.x release notes.**
   - The default becomes `strict`; `legacy-0.23` is one knob away and logs a one-time
     warning.
   - `--print-profile legacy-0.23` emits the equivalent explicit tolerances.
-- **P3, 0.24.0.**
+- **P3, 0.25.0.**
   - Profile, markers, alias knobs and the transitional clause removed.
 
 ## 7. What tolerances enable afterwards
@@ -338,8 +347,8 @@ cuBLASLt TN GEMM on an RTX 5090, random operands, TFLOPS:
   GeForce parts (half-rate f32 accumulation); expect ~1× on data-centre parts.
 - **Truncating to bf16 inside the kernel** buys nothing over TF32 on CUDA.
 - **Cast to 16 bits around the matmul** (the output type stays f32): 3.8× for f32
-  models when compute-bound, 2.2× on decode. Works with f16; `DatumType::BF16` exists
-  now, but no bf16 tolerance does yet.
+  models when compute-bound, 2.2× on decode. Works with f16 and bf16; for bf16 it is
+  what `TRACT_AMX_BF16` does today on x86, and what P2 turns into a tolerance.
 - **fp8 / Q8 activations** need a scale scheme. Dynamic scaling (per token, MXFP8
   blocks) fits a tolerance. Calibrated scales belong to the exporter.
 - **Storing the whole model in bf16** changes types between ops, so it is a
@@ -362,21 +371,31 @@ cuBLASLt TN GEMM on an RTX 5090, random operands, TFLOPS:
 Floors per role, permissions carried by the model, and f32 reductions match
 existing practice. The end state is stricter than most runtimes' defaults.
 
-## 9. Open questions
+## 9. Decisions and open questions
 
-1. **Flip the default in a patch release** (around 0.23.14, proposed) or wait for
-   0.24?
-2. **Q8 activations for 4-bit weights (L4).** ORT and ggml do this by default.
-   Proposal: keep the policy strict and have q4 exporters (torch-to-nnef) write
-   `tract.tolerate.mm.act=q8_1` into the model.
-3. **f32 attention on CUDA (L5).** Is an f32 flash path worth it, or should f32
-   models fall back to the decomposed path unless they tolerate f16 attention?
-4. **F4.** If widening the arm64fp16 sum to f32 is not free, does it become a legacy
+Decided:
+
+- **The default flips with 0.24** (section 6), not in a 0.23 patch release.
+- **Q8 activations for 4-bit weights (L4)** stay behind a tolerance, although ORT and
+  ggml do this by default. q4 exporters (torch-to-nnef) write
+  `tract.tolerate.mm.act=q8_1` into the model; the node scope keeps sensitive linear
+  layers exact.
+- **Names** as proposed: `tolerate`, `legacy-0.23`, `TRACT_TOLERATE_PROFILE`, the
+  family/role keys.
+- **f64 is out of scope.** It stays supported where it is; the policy covers f32, f16,
+  bf16 and the quantised formats.
+
+Open:
+
+1. **f32 attention on CUDA (L5).** Leaning towards an f32 flash path rather than
+   falling back to the decomposed path: the VoxCPM2 numbers in section 5 show f16
+   attention changing long generations. Does it also beat decomposed f32 attention on
+   GPUs without fast f16?
+2. **F4.** If widening the arm64fp16 sum to f32 is not free, does it become a legacy
    entry?
-5. **Names:** `tolerate`, `legacy-0.23`, `TRACT_TOLERATE_PROFILE`, the family/role
-   keys.
-6. **Determinism.** Does run-to-run reproducibility hold on every GPU backend today
-   (split-K, atomics)? Is a strict-determinism knob wanted?
-7. **Vocabulary for later:** imprecise partial accumulation (`mm.acc=f32_fast`, fp8
+3. **Determinism.** Run-to-run reproducibility is promised (section 2). Where the
+   fastest kernel is not reproducible (atomics, split-K), proposal: it is opt-in, like a
+   tolerance. Does reproducibility hold on every GPU backend today?
+4. **Vocabulary for later:** imprecise partial accumulation (`mm.acc=f32_fast`, fp8
    `FAST_ACCUM`) and emulated formats (bf16x3, bf16x9, tf32x3) as formats with their
    effective precision.
