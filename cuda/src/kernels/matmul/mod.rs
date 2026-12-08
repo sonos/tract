@@ -351,17 +351,21 @@ where
     Ok(())
 }
 
-/// f16 GEMM with the per-output-feature `bias` (length `n`) added by cuBLASLt's bias
-/// epilogue, in the F32 accumulator before the output is rounded.
-fn dispatch_cublaslt_gemm_bias(
+/// f16 or bf16 GEMM with the per-output-feature `bias` (length `n`) added by cuBLASLt's bias
+/// epilogue, in the F32 accumulator before the output is rounded. `F` is the type of the
+/// activations, weights, bias and output.
+fn dispatch_cublaslt_gemm_bias<F: Datum>(
     stream: &TractCudaStream,
     weights: &DeviceTensor,
     activs: &DeviceTensor,
     c: &DeviceTensor,
     bias: &DeviceTensor,
     params: GemmParams,
-) -> TractResult<()> {
-    ensure!(params.dts == [DatumType::F16; 3] && bias.datum_type() == DatumType::F16);
+) -> TractResult<()>
+where
+    cudarc::cublaslt::CudaBlasLT: Matmul<F>,
+{
+    ensure!(params.dts == [F::datum_type(); 3] && bias.datum_type() == F::datum_type());
     ensure!(bias.len() == params.n);
     let events = stream.record_profile_events()?;
     let lt = stream.cublas_lt()?;
@@ -398,10 +402,10 @@ fn dispatch_cublaslt_gemm_bias(
         unsafe {
             lt.matmul(
                 cfg,
-                &w_view.transmute::<f16>(w_view.len() / size_of::<f16>()).unwrap(),
-                &act_view.transmute::<f16>(act_view.len() / size_of::<f16>()).unwrap(),
-                &mut c_view.transmute_mut::<f16>(c_view.len() / size_of::<f16>()).unwrap(),
-                Some(&bias_view.transmute::<f16>(params.n).unwrap()),
+                &w_view.transmute::<F>(w_view.len() / size_of::<F>()).unwrap(),
+                &act_view.transmute::<F>(act_view.len() / size_of::<F>()).unwrap(),
+                &mut c_view.transmute_mut::<F>(c_view.len() / size_of::<F>()).unwrap(),
+                Some(&bias_view.transmute::<F>(params.n).unwrap()),
                 None,
             )
         }?;
@@ -766,7 +770,11 @@ impl GgmlGemm {
 
         if let Some(bias) = bias {
             ensure!(get_ggml_q_fact(weights).is_none());
-            dispatch_cublaslt_gemm_bias(stream, weights, activs, out, bias, params)?;
+            if bias.datum_type() == DatumType::BF16 {
+                dispatch_cublaslt_gemm_bias::<bf16>(stream, weights, activs, out, bias, params)?;
+            } else {
+                dispatch_cublaslt_gemm_bias::<f16>(stream, weights, activs, out, bias, params)?;
+            }
         } else if let Some(bqf) = get_ggml_q_fact(weights) {
             let act_view = get_cuda_view(activs);
             let w_view = get_cuda_view(weights);

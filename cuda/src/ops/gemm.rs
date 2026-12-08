@@ -26,7 +26,8 @@ impl CudaGgmlGemm {
         let (a, b) = match inputs {
             [a, b] => (a, b),
             [a, b, bias] => {
-                ensure!(bias.datum_type == DatumType::F16 && a.datum_type == DatumType::F16);
+                ensure!(matches!(bias.datum_type, DatumType::F16 | DatumType::BF16));
+                ensure!(a.datum_type == bias.datum_type);
                 ensure!(bias.shape.iter().product::<TDim>() == b.shape[b.rank() - 2]);
                 (a, b)
             }
