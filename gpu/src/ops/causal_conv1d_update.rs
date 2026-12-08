@@ -46,8 +46,8 @@ impl EvalOp for GpuCausalConv1dUpdate {
     fn eval(&self, ctx: &EvalContext, inputs: TVec<TValue>) -> TractResult<TVec<TValue>> {
         ensure!(matches!(inputs.len(), 3 | 4));
         let t = inputs.iter().map(|v| v.to_device_tensor()).collect::<TractResult<TVec<_>>>()?;
-        let output = make_tensor_for_node_output(ctx, 0, DatumType::F16, t[0].shape())?;
-        let final_state = make_tensor_for_node_output(ctx, 1, DatumType::F16, t[2].shape())?;
+        let output = make_tensor_for_node_output(ctx, 0, t[0].datum_type(), t[0].shape())?;
+        let final_state = make_tensor_for_node_output(ctx, 1, t[2].datum_type(), t[2].shape())?;
         (self.dispatch)(t[0], t[1], t[2], t.get(3).copied(), &output, &final_state)?;
         Ok(tvec![output.into_tensor().into_tvalue(), final_state.into_tensor().into_tvalue()])
     }
@@ -57,7 +57,7 @@ impl TypedOp for GpuCausalConv1dUpdate {
     fn output_facts(&self, inputs: &[&TypedFact]) -> TractResult<TVec<TypedFact>> {
         crate::utils::facts_to_device_facts(inputs, |facts| {
             ensure!(matches!(facts.len(), 3 | 4));
-            ensure!(facts.iter().all(|fact| fact.datum_type == DatumType::F16));
+            ensure!(facts.iter().all(|fact| fact.datum_type == facts[0].datum_type));
             Ok(tvec![facts[0].without_value(), facts[2].without_value()])
         })
         .with_context(|| format!("invalid facts for {}", self.name()))

@@ -6,6 +6,11 @@ use tract_gpu::tensor::DeviceTensor;
 
 const MAX_TAPS: usize = 8;
 
+/// Kernels exist for every tensor in f16, or every tensor in bf16.
+fn is_supported_dt(dt: DatumType) -> bool {
+    dt == DatumType::F16 || (dt == DatumType::BF16 && crate::metal_supports_bf16())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn dispatch_eval(
     stream: &MetalStream,
@@ -16,8 +21,9 @@ pub fn dispatch_eval(
     output: &DeviceTensor,
     final_state: &DeviceTensor,
 ) -> TractResult<()> {
-    ensure!(input.datum_type() == DatumType::F16);
-    ensure!(weight.datum_type() == DatumType::F16 && state.datum_type() == DatumType::F16);
+    let dt = input.datum_type();
+    ensure!(is_supported_dt(dt));
+    ensure!(weight.datum_type() == dt && state.datum_type() == dt);
     // Layout matches the CPU op: input [b, C, S], weight [C, k],
     // state [b, C, k].
     ensure!(input.rank() == 3, "conv input must be [b, C, S], got {:?}", input.shape());
@@ -30,15 +36,16 @@ pub fn dispatch_eval(
         "conv state must be [b, C, k], got {:?}",
         state.shape()
     );
-    ensure!(output.shape() == input.shape() && output.datum_type() == DatumType::F16);
-    ensure!(final_state.shape() == state.shape() && final_state.datum_type() == DatumType::F16);
+    ensure!(output.shape() == input.shape() && output.datum_type() == dt);
+    ensure!(final_state.shape() == state.shape() && final_state.datum_type() == dt);
     if let Some(bias) = bias {
-        ensure!(bias.datum_type() == DatumType::F16 && bias.len() == channels);
+        ensure!(bias.datum_type() == dt && bias.len() == channels);
     }
     for tensor in [input, weight, state, output, final_state].into_iter().chain(bias) {
         stream.retain_tensor(tensor);
     }
-    let pipeline = stream.load_pipeline(LibraryName::GdnRecurrent, "causal_conv1d_update_f16")?;
+    let kernel_name = format!("causal_conv1d_update_{}", DeviceTensor::tname(dt)?);
+    let pipeline = stream.load_pipeline(LibraryName::GdnRecurrent, &kernel_name)?;
     let command_buffer = stream.command_buffer();
     command_buffer.encode(|encoder| {
         encoder.set_compute_pipeline_state(&pipeline);
@@ -82,14 +89,11 @@ pub fn metal_causal_conv1d_update_launch(
 crate::register_metal_op!(
     tract_transformers::ops::causal_conv1d_update::CausalConv1dUpdate,
     |source, node, _op| {
-        // The Metal kernel is f16-only; other dtype mixes (e.g. an all-f32
-        // test export) stay on the CPU op.
         let facts = source.node_input_facts(node.id)?;
         rule_if_some!(taps = facts[1].shape.last().and_then(|d| d.as_i64()));
         rule_if!(taps as usize <= MAX_TAPS);
-        if facts.iter().any(|f| f.datum_type != DatumType::F16) {
-            return Ok(None);
-        }
+        rule_if!(is_supported_dt(facts[0].datum_type));
+        rule_if!(facts.iter().all(|f| f.datum_type == facts[0].datum_type));
         Ok(Some(Box::new(tract_gpu::ops::causal_conv1d_update::GpuCausalConv1dUpdate {
             backend_name: "Metal",
             dispatch: metal_causal_conv1d_update_launch,
