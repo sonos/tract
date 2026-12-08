@@ -39,7 +39,7 @@ pub use silu_fused::arm64simd_silu_f32_4n_fused;
 pub use sum::arm64simd_sum_f32_16n;
 pub use unicast::*;
 
-use crate::block_quant::{PackedBlockQuantFormat, Q2_0_T, Q4_0, Q4_K, Q6_K, Q8_0};
+use crate::block_quant::{PackedBlockQuantFormat, Q2_0_T, Q4_0, Q4_K, Q5_K, Q6_K, Q8_0};
 use crate::pack::PackedFormat;
 
 use super::Kind;
@@ -78,6 +78,10 @@ fn q4kp32z16() -> PackedBlockQuantFormat {
     PackedBlockQuantFormat::new(&Q4_K, 32, 16, false)
 }
 
+fn q5kp32z16() -> PackedBlockQuantFormat {
+    PackedBlockQuantFormat::new(&Q5_K, 32, 16, false)
+}
+
 fn q6kp32z16() -> PackedBlockQuantFormat {
     PackedBlockQuantFormat::new(&Q6_K, 32, 16, false)
 }
@@ -102,6 +106,8 @@ MMMExternKernel!(aarch64; arm64simd_mmm_f32_32x1_gen<f32>(32, 1)@(16, 16)
     packing[9] = q6kf32 => |k| k.with_packing(q6kp32z16(), f32::packing(1));
     packing[10] = q80f16 => |k| k.with_packing(q80p32(), f16::packing(1));
     packing[11] = q80f32 => |k| k.with_packing(q80p32(), f32::packing(1));
+    packing[12] = q5kf16 => |k| k.with_packing(q5kp32z16(), f16::packing(1));
+    packing[13] = q5kf32 => |k| k.with_packing(q5kp32z16(), f32::packing(1));
 
     store(f16)
 );
