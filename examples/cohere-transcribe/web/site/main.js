@@ -4,8 +4,8 @@ const $ = (id) => document.getElementById(id);
 const RATE = 16000;
 const MAX_RECORDING = 300;
 
-const worker = new Worker("worker.js", { type: "module" });
-const state = { ready: false, busy: false, recording: null, manifest: null };
+let worker = null;
+const state = { ready: false, busy: false, recording: null, manifest: null, model: null };
 const status = (text, warn = false) => {
   $("status").textContent = text;
   $("status").className = warn ? "warn" : "";
@@ -19,6 +19,7 @@ function controls() {
   $("file-button").disabled = !idle;
   $("sample").disabled = !idle;
   $("lang").disabled = state.busy;
+  $("model").disabled = state.busy || !!state.recording;
   $("mode").disabled = state.busy;
 }
 
@@ -147,7 +148,7 @@ async function transcribeSample(index) {
   controls();
   status("Fetching the sample…");
   try {
-    const response = await fetch(state.manifest.hf + sample.file);
+    const response = await fetch(state.manifest.models[state.model].hf + sample.file);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const samples = await decode(await response.arrayBuffer());
     $("lang").value = sample.language;
@@ -159,7 +160,22 @@ async function transcribeSample(index) {
   }
 }
 
-worker.onmessage = ({ data }) => {
+// A worker per model: switching ends the current one, which frees its GPU memory.
+function startModel(id) {
+  worker?.terminate();
+  state.model = id;
+  state.ready = state.busy = false;
+  localStorage.setItem("model", id);
+  $("forget").hidden = true;
+  $("progress").hidden = true;
+  controls();
+  status("Starting…");
+  worker = new Worker("worker.js", { type: "module" });
+  worker.onmessage = onMessage;
+  worker.postMessage({ type: "start", model: id });
+}
+
+function onMessage({ data }) {
   if (data.type === "download") {
     $("progress").hidden = false;
     $("progress").max = data.total;
@@ -171,7 +187,8 @@ worker.onmessage = ({ data }) => {
   } else if (data.type === "ready") {
     state.ready = true;
     $("forget").hidden = false;
-    status(`Ready (loaded in ${(data.ms / 1000).toFixed(1)} s, ${data.half ? "f16" : "f32"}). Your audio is not recorded or sent anywhere.`);
+    const name = state.manifest.models[state.model].name;
+    status(`${name} ready (loaded in ${(data.ms / 1000).toFixed(1)} s, ${data.half ? "f16" : "f32"}). Your audio is not recorded or sent anywhere.`);
     controls();
   } else if (data.type === "text") {
     $("transcript").textContent = data.text;
@@ -195,7 +212,7 @@ worker.onmessage = ({ data }) => {
     status(`Error: ${data.message}`, true);
     controls();
   }
-};
+}
 
 $("record").onclick = () => (state.recording ? stopRecording() : record());
 $("file-button").onclick = () => $("file").click();
@@ -204,6 +221,7 @@ $("file").onchange = () => {
   $("file").value = "";
   if (file) transcribeFile(file);
 };
+$("model").onchange = () => startModel($("model").value);
 $("sample").onchange = () => {
   const index = $("sample").value;
   $("sample").value = "";
@@ -225,9 +243,21 @@ function languageName(code) {
   }
 }
 
+// Fills the menus; the models the GPU cannot run in f32 need shader-f16.
 async function setup() {
   const manifest = await (await fetch("manifest.json")).json();
   state.manifest = manifest;
+  const adapter = await navigator.gpu?.requestAdapter();
+  const half = !!adapter?.features.has("shader-f16");
+  for (const [id, m] of Object.entries(manifest.models)) {
+    const size = `${(m.size / 1e9).toFixed(1)} GB`;
+    const option = new Option(`Cohere Transcribe 2 ${m.name} (${size})`, id);
+    if (m.f16 && !half) {
+      option.disabled = true;
+      option.text += ": needs shader-f16";
+    }
+    $("model").append(option);
+  }
   const select = $("lang");
   select.append(new Option("Detect automatically", ""));
   for (const [label, code] of manifest.languages.map((c) => [languageName(c), c]).sort(([a], [b]) => a.localeCompare(b))) {
@@ -251,13 +281,16 @@ function check() {
   return null;
 }
 
-setup();
 buildInfo();
-controls();
 const problem = check();
 if (problem) {
   status(problem, true);
+  controls();
 } else {
-  status("Starting…");
-  worker.postMessage({ type: "start" });
+  setup().then(() => {
+    const saved = localStorage.getItem("model");
+    const option = [...$("model").options].find((o) => o.value === saved && !o.disabled);
+    $("model").value = option ? saved : "nano";
+    startModel($("model").value);
+  });
 }

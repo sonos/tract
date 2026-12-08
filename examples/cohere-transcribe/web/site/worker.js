@@ -51,7 +51,7 @@ async function storage() {
     return await navigator.storage.getDirectory();
   } catch (e) {
     throw new StorageUnavailable(
-      "This browser does not let the page store the model (0.9 GB) on this device, which happens " +
+      "This browser does not let the page store the model on this device, which happens " +
         "in private windows and when site data is blocked. Try a regular window.",
       { cause: e },
     );
@@ -65,28 +65,34 @@ function describe(e) {
   return e.stack && !e.stack.startsWith(head) ? `${head}\n${e.stack}` : e.stack || head;
 }
 
-const OPFS_DIR = "cohere-transcribe-2-nano";
+// Each model's weights in their own OPFS directory.
+let opfsDir = null;
 
-async function start() {
+async function start(id) {
   await initWasm();
   await asr.init();
-  // f16 halves the GPU memory and the time to prepare; without shader-f16, f32.
+  // f16 halves the GPU memory and the time to prepare; without shader-f16, f32, which the 2B
+  // model is too big for.
   const adapter = await navigator.gpu.requestAdapter();
   const half = !!adapter?.features.has("shader-f16");
   const manifest = await (await fetch("manifest.json")).json();
-  const tokenizer = await (await fetch(manifest.hf + manifest.tokenizer)).text();
+  const model = manifest.models[id];
+  if (!model) throw new Error(`no model ${id}`);
+  if (model.f16 && !half) throw new Error(`The ${model.name} model needs WebGPU's shader-f16, which this GPU lacks.`);
+  const tokenizer = await (await fetch(model.hf + manifest.tokenizer)).text();
 
   const root = await storage();
-  const dir = await root.getDirectoryHandle(OPFS_DIR, { create: true });
-  const handle = await cache(dir, manifest.weights, manifest.hf + manifest.weights, manifest.size, (loaded) =>
-    post({ type: "download", loaded, total: manifest.size }),
+  opfsDir = `cohere-transcribe-2-${id}`;
+  const dir = await root.getDirectoryHandle(opfsDir, { create: true });
+  const handle = await cache(dir, manifest.weights, model.hf + manifest.weights, model.size, (loaded) =>
+    post({ type: "download", loaded, total: model.size }),
   );
   weights = await handle.createSyncAccessHandle();
 
   post({ type: "loading" });
   const graphs = await Promise.all(
     manifest.graphs.map(async (name) => {
-      const response = await fetch(`models/${name}.nnef.tar`);
+      const response = await fetch(`models/${id}/${name}.nnef.tar`);
       if (!response.ok) throw new Error(`${name} graph: HTTP ${response.status}`);
       return new Uint8Array(await response.arrayBuffer());
     }),
@@ -132,7 +138,7 @@ async function transcribe({ samples, language, mode }) {
 self.onmessage = async ({ data }) => {
   try {
     if (data.type === "start") {
-      await start();
+      await start(data.model);
     } else if (data.type === "transcribe") {
       await transcribe(data);
     } else if (data.type === "cancel") {
@@ -142,7 +148,7 @@ self.onmessage = async ({ data }) => {
       weights?.close();
       weights = null;
       const root = await navigator.storage.getDirectory();
-      await root.removeEntry(OPFS_DIR, { recursive: true });
+      await root.removeEntry(opfsDir, { recursive: true });
       post({ type: "forgotten" });
     }
   } catch (e) {

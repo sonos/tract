@@ -1,6 +1,7 @@
 #!/bin/sh
-# The graph tars the demo loads, from ../export.py's export of CohereLabs/cohere-transcribe-2.0-nano
-# (as ../ci.sh makes it, in assets/model) and the Hugging Face model.safetensors at the revision
+# The graph tars the demo loads for one model, from ../export.py's export of it
+# (CohereLabs/cohere-transcribe-2.0-nano as ../ci.sh makes it, in assets/model, or
+# CohereLabs/cohere-transcribe-2.0) and its Hugging Face model.safetensors at the revision
 # site/manifest.json pins:
 #
 #   ./export.sh <export dir> <model.safetensors> <out dir>
