@@ -49,6 +49,7 @@ members = [
     "examples/nemotron-voicechat",
     "examples/tyger-voicechat",
     "examples/qwen3-asr",
+    "examples/cohere-transcribe",
     "examples/nnef-dump-mobilenet-v2",
     "examples/nnef-mobilenet-v2",
     "examples/onnx-mobilenet-v2",
