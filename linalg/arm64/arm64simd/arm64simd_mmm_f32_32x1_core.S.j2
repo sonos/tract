@@ -62,6 +62,10 @@
     beq         .q6kf16
     cmp         x4, #9
     beq         .q6kf32
+    cmp         x4, #10
+    beq         .q80f16
+    cmp         x4, #11
+    beq         .q80f32
 
     sub         x3, x3, #1
 
@@ -438,6 +442,57 @@
 
     subs        x3, x3, #256
     bne         .q6k{{bt}}_superblock
+
+    b           .non_linear_loop
+
+{% endfor %}
+// Q8_0, 32 rows in order. Per block: 32 f16 d, then 32 steps of 32 signed bytes.
+{% for bt in ["f16", "f32"] %}
+.q80{{bt}}:
+    mov         x5, x1
+    add         x1, x1, #64
+{% for i in range(0, 8) %}
+    eor         v{{ i + 16 }}.16b, v{{ i + 16 }}.16b, v{{ i + 16 }}.16b
+{% endfor %}
+    mov         x4, #32
+
+.p2align 4
+.q80{{bt}}_innerloop:
+        ld1         { v8.16b, v9.16b }, [ x1 ], #32
+{% if bt == "f16" %}
+        ld1         { v12.h }[0], [ x2 ], #2
+        fcvtl       v12.4s, v12.4h
+{% else %}
+        ld1         { v12.s }[0], [ x2 ], #4
+{% endif %}
+        sxtl        v0.8h, v8.8b
+        sxtl2       v2.8h, v8.16b
+        sxtl        v4.8h, v9.8b
+        sxtl2       v6.8h, v9.16b
+{% for i in range(0, 4) %}
+        sxtl2       v{{ 2 * i + 1 }}.4s, v{{ 2 * i }}.8h
+        sxtl        v{{ 2 * i }}.4s, v{{ 2 * i }}.4h
+{% endfor %}
+{% for i in range(0, 8) %}
+        scvtf       v{{ i }}.4s, v{{ i }}.4s
+{% endfor %}
+{% for i in range(0, 8) %}
+        fmla        v{{ i + 16 }}.4s, v{{ i }}.4s, v12.s[0]
+{% endfor %}
+
+    subs        x4, x4, #1
+    bne         .q80{{bt}}_innerloop
+
+{% for g in range(0, 4) %}
+    ldr         q0, [ x5, #{{ 16 * g }} ]
+    fcvtl       v1.4s, v0.4h
+    fcvtl2      v2.4s, v0.8h
+    fmla        v{{ 24 + 2 * g }}.4s, v1.4s, v{{ 16 + 2 * g }}.4s
+    fmla        v{{ 25 + 2 * g }}.4s, v2.4s, v{{ 17 + 2 * g }}.4s
+{% endfor %}
+
+    subs        x3, x3, #32
+    bne         .q80{{bt}}
 
     b           .non_linear_loop
 

@@ -245,6 +245,57 @@ unsafe fn kernel_packed_32_q6k_to_f32(input: *const u8, output: *mut u8, k: usiz
 
 bail_stub!(aarch64; unsafe fn kernel_packed_32_q6k_to_f32(*const u8, *mut u8, usize));
 
+panel_extractor!(aarch64; kernel_packed_32_q80_to_f32 as packed_32_q80_to_f32(
+    Box::new(super::q80p32()),
+    f32::packing(32).align(16)
+));
+
+// Same dequant into the 128-byte aligned f32 packing the Apple AMX kernels read.
+panel_extractor!(aarch64; kernel_packed_32_q80_to_f32 as packed_32_q80_to_f32_a128(
+    Box::new(super::q80p32()),
+    f32::packing(32).align(128)
+));
+
+// NEON dequant of a zipped (r=32) Q8_0 panel into an f32 packing(32) panel. Lanes compute
+// `q * d` as `dequant_q8_0` does.
+#[cfg(target_arch = "aarch64")]
+unsafe fn kernel_packed_32_q80_to_f32(input: *const u8, output: *mut u8, k: usize) {
+    use std::arch::aarch64::*;
+    unsafe {
+        debug_assert!(k % 32 == 0);
+        let mut i = input;
+        let mut o = output as *mut f32;
+        for _ in 0..k / 32 {
+            let mut d = [0f32; 32];
+            for (r, v) in d.iter_mut().enumerate() {
+                *v = (i as *const f16).add(r).read_unaligned().to_f32();
+            }
+            i = i.add(64);
+            for _ in 0..32 {
+                for half in 0..2 {
+                    let q = vld1q_s8(i.add(16 * half) as *const i8);
+                    let low = vmovl_s8(vget_low_s8(q));
+                    let high = vmovl_high_s8(q);
+                    let quads = [
+                        vmovl_s16(vget_low_s16(low)),
+                        vmovl_high_s16(low),
+                        vmovl_s16(vget_low_s16(high)),
+                        vmovl_high_s16(high),
+                    ];
+                    for (t, quad) in quads.into_iter().enumerate() {
+                        let d = vld1q_f32(d.as_ptr().add(16 * half + 4 * t));
+                        vst1q_f32(o, vmulq_f32(vcvtq_f32_s32(quad), d));
+                        o = o.add(4);
+                    }
+                }
+                i = i.add(32);
+            }
+        }
+    }
+}
+
+bail_stub!(aarch64; unsafe fn kernel_packed_32_q80_to_f32(*const u8, *mut u8, usize));
+
 panel_extractor!(aarch64; kernel_packed_32_q20t_to_f32 as packed_32_q20t_to_f32(
     Box::new(super::q20tp32()),
     f32::packing(32).align(16)
