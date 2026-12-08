@@ -6,6 +6,15 @@ use crate::context::{TractCudaStream, cuda_context};
 use crate::kernels::launch_args::TractLaunchArgs;
 use crate::kernels::{LibraryName, get_cuda_view};
 
+/// Kernels exist for query, key, value and beta in f16 or bf16 (`T`), with
+/// log_decay and state each in `T` or f32. Inputs in the op's order.
+fn is_supported_dts(dts: &[DatumType]) -> bool {
+    let t = dts[0];
+    matches!(t, DatumType::F16 | DatumType::BF16)
+        && [dts[1], dts[2], dts[4]].iter().all(|dt| *dt == t)
+        && [dts[3], dts[5]].iter().all(|dt| *dt == t || *dt == DatumType::F32)
+}
+
 #[derive(Debug, Clone)]
 pub struct CudaGdnRecurrent;
 
@@ -19,11 +28,8 @@ impl CudaGdnRecurrent {
         beta: &DeviceTensor,
         initial_state: &DeviceTensor,
     ) -> TractResult<(usize, usize, usize)> {
-        ensure!(query.datum_type() == DatumType::F16, "GDN query must be F16");
-        ensure!(key.datum_type() == DatumType::F16 && value.datum_type() == DatumType::F16);
-        ensure!(beta.datum_type() == DatumType::F16, "GDN beta must be F16");
-        ensure!(log_decay.datum_type() == DatumType::F32, "GDN decay must be F32");
-        ensure!(initial_state.datum_type() == DatumType::F32, "GDN state must be F32");
+        let dts = [query, key, value, log_decay, beta, initial_state].map(|t| t.datum_type());
+        ensure!(is_supported_dts(&dts), "unsupported GDN dtype combination: {dts:?}");
         ensure!(query.shape() == key.shape() && query.shape() == value.shape());
         ensure!(query.rank() == 4, "GDN q/k/v layout is [b, S, h, w]");
         ensure!(query.shape()[0] == 1, "the cuda GDN step loop requires batch 1");
@@ -59,14 +65,20 @@ impl CudaGdnRecurrent {
     ) -> TractResult<()> {
         let (steps, heads, width) =
             self.validate(query, key, value, log_decay, beta, initial_state)?;
-        ensure!(output.shape() == query.shape() && output.datum_type() == DatumType::F16);
+        let (dt, log_decay_dt, state_dt) =
+            (query.datum_type(), log_decay.datum_type(), initial_state.datum_type());
+        ensure!(output.shape() == query.shape() && output.datum_type() == dt);
         ensure!(
-            final_state.shape() == initial_state.shape()
-                && final_state.datum_type() == DatumType::F32
+            final_state.shape() == initial_state.shape() && final_state.datum_type() == state_dt
         );
 
-        let function = cuda_context()
-            .load_pipeline(LibraryName::GdnRecurrent, "tract_gdn_recurrent_f16".to_string())?;
+        let kernel_name = format!(
+            "tract_gdn_recurrent_{}_{}_{}",
+            DeviceTensor::tname(dt)?,
+            DeviceTensor::tname(log_decay_dt)?,
+            DeviceTensor::tname(state_dt)?
+        );
+        let function = cuda_context().load_pipeline(LibraryName::GdnRecurrent, kernel_name)?;
         // The kernel is single-step; loop over S host-side with per-step
         // views (the [1, S, h, w] layout is contiguous per step) and
         // ping-pong the state so consecutive steps never read the buffer
@@ -77,15 +89,17 @@ impl CudaGdnRecurrent {
         // this issues one launch per step, so a long CUDA prefill pays S
         // serialized kernel-launch overheads instead of ~S/GDN_CHUNK. A
         // chunked CUDA kernel is real follow-up work, not done here.
+        // A narrow state goes through the ping-pong buffer in its own type,
+        // rounding once per step where the CPU op rounds once per call.
         let scratch_state = if steps > 1 {
-            Some(unsafe { DeviceTensor::uninitialized_dt(DatumType::F32, initial_state.shape())? })
+            Some(unsafe { DeviceTensor::uninitialized_dt(state_dt, initial_state.shape())? })
         } else {
             None
         };
-        let qkv_step = heads * width * DatumType::F16.size_of();
-        let g_step = heads * DatumType::F32.size_of();
-        let b_step = heads * DatumType::F16.size_of();
-        let state_bytes = heads * width * width * DatumType::F32.size_of();
+        let qkv_step = heads * width * dt.size_of();
+        let g_step = heads * log_decay_dt.size_of();
+        let b_step = heads * dt.size_of();
+        let state_bytes = heads * width * width * state_dt.size_of();
         for s in 0..steps {
             let in_state = if s == 0 {
                 initial_state
@@ -136,9 +150,10 @@ impl CudaGdnRecurrent {
         initial_state: &DeviceTensor,
     ) -> TractResult<(DeviceTensor, DeviceTensor)> {
         self.validate(query, key, value, log_decay, beta, initial_state)?;
-        let output = unsafe { DeviceTensor::uninitialized_dt(DatumType::F16, query.shape())? };
-        let final_state =
-            unsafe { DeviceTensor::uninitialized_dt(DatumType::F32, initial_state.shape())? };
+        let output = unsafe { DeviceTensor::uninitialized_dt(query.datum_type(), query.shape())? };
+        let final_state = unsafe {
+            DeviceTensor::uninitialized_dt(initial_state.datum_type(), initial_state.shape())?
+        };
         self.dispatch_eval(
             stream,
             query,
@@ -191,23 +206,15 @@ crate::register_cuda_op!(
             return Ok(None);
         }
         // The dispatch loops the single-step kernel over S host-side, so
-        // symbolic or concrete S are both fine. Still required: f16 dtypes,
-        // ungrouped heads (q/k head count == v head count; no GQA-group
-        // indexing in this kernel yet) and batch 1 ([b, S, h, w] layout).
+        // symbolic or concrete S are both fine. Still required: ungrouped
+        // heads (q/k head count == v head count; no GQA-group indexing in
+        // this kernel yet) and batch 1 ([b, S, h, w] layout).
         let facts = source.node_input_facts(node.id)?;
         let dts: Vec<DatumType> = facts.iter().map(|f| f.datum_type).collect();
         let rank_ok = facts[0].rank() == 4;
         let batch_ok = rank_ok && facts[0].shape[0] == 1.to_dim();
         let ungrouped = facts[0].shape == facts[2].shape;
-        let dts_ok = dts
-            == [
-                DatumType::F16,
-                DatumType::F16,
-                DatumType::F16,
-                DatumType::F32,
-                DatumType::F16,
-                DatumType::F32,
-            ];
+        let dts_ok = is_supported_dts(&dts);
         if !rank_ok || !batch_ok || !ungrouped || !dts_ok {
             return Ok(None);
         }
@@ -280,5 +287,84 @@ mod tests {
             }
             Ok(())
         })
+    }
+
+    /// Multi-step CUDA-vs-CPU comparison; `dts` are the query/key/value/beta,
+    /// log_decay and state datum types.
+    fn multi_step_matches_cpu_op(dts: [DatumType; 3]) -> TractResult<()> {
+        use tract_transformers::ops::gdn_recurrent::GatedDeltaNetRecurrent;
+        let [dt, log_decay_dt, state_dt] = dts;
+        let (s_len, heads, width) = (5usize, 2usize, 128usize);
+        let n_vec = s_len * heads * width;
+        let n_gate = s_len * heads;
+        let n_state = heads * width * width;
+        let tensor = |shape: &[usize], v: Vec<f32>, dt: DatumType| -> TractResult<Tensor> {
+            Ok(Tensor::from_shape(shape, &v)?.cast_to_dt(dt)?.into_owned())
+        };
+        let q = tensor(
+            &[1, s_len, heads, width],
+            (0..n_vec).map(|i| ((i % 31) as f32 - 15.0) / 64.0).collect(),
+            dt,
+        )?;
+        let k = tensor(
+            &[1, s_len, heads, width],
+            (0..n_vec).map(|i| ((i % 29) as f32 - 14.0) / 64.0).collect(),
+            dt,
+        )?;
+        let v = tensor(
+            &[1, s_len, heads, width],
+            (0..n_vec).map(|i| ((i % 23) as f32 - 11.0) / 32.0).collect(),
+            dt,
+        )?;
+        let g = tensor(
+            &[1, s_len, heads],
+            (0..n_gate).map(|i| -0.05 - 0.1 * (i % 7) as f32).collect(),
+            log_decay_dt,
+        )?;
+        let beta = tensor(
+            &[1, s_len, heads],
+            (0..n_gate).map(|i| 0.125 + 0.08 * (i % 9) as f32).collect(),
+            dt,
+        )?;
+        let state = tensor(
+            &[1, heads, width, width],
+            (0..n_state).map(|i| ((i % 37) as f32 - 18.0) / 256.0).collect(),
+            state_dt,
+        )?;
+        let inputs = tvec![q, k, v, g, beta, state];
+        let cpu = GatedDeltaNetRecurrent::default().eval(
+            &EvalContext::out_of_plan(),
+            inputs.iter().map(|t| t.clone().into_tvalue()).collect(),
+        )?;
+        crate::with_cuda_stream(|stream| {
+            let d =
+                inputs.iter().map(|t| t.clone().into_device()).collect::<TractResult<Vec<_>>>()?;
+            let (output, next_state) =
+                CudaGdnRecurrent.eval(stream, &d[0], &d[1], &d[2], &d[3], &d[4], &d[5])?;
+            let output = output.to_host()?.into_tensor();
+            let next_state = next_state.to_host()?.into_tensor();
+            ensure!(output.datum_type() == dt && next_state.datum_type() == state_dt);
+            output
+                .cast_to::<f32>()?
+                .close_enough(&*cpu[0].cast_to::<f32>()?, Approximation::VeryApproximate)?;
+            next_state
+                .cast_to::<f32>()?
+                .close_enough(&*cpu[1].cast_to::<f32>()?, Approximation::VeryApproximate)
+        })
+    }
+
+    #[test]
+    fn bf16_multi_step_matches_cpu_op() -> TractResult<()> {
+        multi_step_matches_cpu_op([DatumType::BF16, DatumType::F32, DatumType::F32])
+    }
+
+    #[test]
+    fn bf16_gates_and_state_multi_step_matches_cpu_op() -> TractResult<()> {
+        multi_step_matches_cpu_op([DatumType::BF16; 3])
+    }
+
+    #[test]
+    fn f16_state_multi_step_matches_cpu_op() -> TractResult<()> {
+        multi_step_matches_cpu_op([DatumType::F16, DatumType::F32, DatumType::F16])
     }
 }

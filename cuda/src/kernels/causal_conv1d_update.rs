@@ -8,6 +8,11 @@ use crate::kernels::{LibraryName, get_cuda_view};
 
 const MAX_TAPS: usize = 8;
 
+/// Kernels exist for every tensor in f16, or every tensor in bf16.
+fn is_supported_dt(dt: DatumType) -> bool {
+    matches!(dt, DatumType::F16 | DatumType::BF16)
+}
+
 #[derive(Debug, Clone)]
 pub struct CudaCausalConv1dUpdate;
 
@@ -21,8 +26,9 @@ impl CudaCausalConv1dUpdate {
         weight: &DeviceTensor,
         state: &DeviceTensor,
     ) -> TractResult<(usize, usize, usize, usize)> {
-        ensure!(input.datum_type() == DatumType::F16);
-        ensure!(weight.datum_type() == DatumType::F16 && state.datum_type() == DatumType::F16);
+        let dt = input.datum_type();
+        ensure!(is_supported_dt(dt));
+        ensure!(weight.datum_type() == dt && state.datum_type() == dt);
         let kernel_width = *weight.shape().last().context("conv weight must have a kernel axis")?;
         ensure!(kernel_width <= MAX_TAPS, "the CUDA causal conv takes at most {MAX_TAPS} taps");
         ensure!(state.rank() >= 2, "conv state must be [b, C, K]");
@@ -60,14 +66,15 @@ impl CudaCausalConv1dUpdate {
         final_state: &DeviceTensor,
     ) -> TractResult<()> {
         let (batch, channels, kernel_width, s_len) = self.validate(input, weight, state)?;
+        let dt = input.datum_type();
         if let Some(bias) = bias {
-            ensure!(bias.datum_type() == DatumType::F16 && bias.len() == channels);
+            ensure!(bias.datum_type() == dt && bias.len() == channels);
         }
-        ensure!(output.shape() == input.shape() && output.datum_type() == DatumType::F16);
-        ensure!(final_state.shape() == state.shape() && final_state.datum_type() == DatumType::F16);
+        ensure!(output.shape() == input.shape() && output.datum_type() == dt);
+        ensure!(final_state.shape() == state.shape() && final_state.datum_type() == dt);
         let function = cuda_context().load_pipeline(
             LibraryName::GdnRecurrent,
-            "tract_causal_conv1d_update_f16".to_string(),
+            format!("tract_causal_conv1d_update_{}", DeviceTensor::tname(dt)?),
         )?;
         let i = get_cuda_view(input);
         let w = get_cuda_view(weight);
@@ -100,8 +107,8 @@ impl CudaCausalConv1dUpdate {
         weight: &DeviceTensor,
         state: &DeviceTensor,
     ) -> TractResult<(DeviceTensor, DeviceTensor)> {
-        let output = DeviceTensor::uninitialized_dt(DatumType::F16, input.shape())?;
-        let final_state = DeviceTensor::uninitialized_dt(DatumType::F16, state.shape())?;
+        let output = DeviceTensor::uninitialized_dt(input.datum_type(), input.shape())?;
+        let final_state = DeviceTensor::uninitialized_dt(state.datum_type(), state.shape())?;
         self.dispatch_eval(stream, input, weight, state, None, &output, &final_state)?;
         stream.synchronize()?;
         Ok((output, final_state))
@@ -132,13 +139,14 @@ pub fn cuda_causal_conv1d_update_launch(
 crate::register_cuda_op!(
     tract_transformers::ops::causal_conv1d_update::CausalConv1dUpdate,
     |source, node, _op| {
-        // The cuda kernel is f16-only; the op's layout is [b, C, S] and the
-        // kernel loops over S and batch (port of the Metal kernel).
+        // The op's layout is [b, C, S] and the kernel loops over S and batch
+        // (port of the Metal kernel).
         let facts = source.node_input_facts(node.id)?;
         rule_if_some!(taps = facts[1].shape.last().and_then(|d| d.as_i64()));
         rule_if!(taps as usize <= MAX_TAPS);
         let rank_ok = facts[0].rank() == 3;
-        let dts_ok = facts.iter().all(|f| f.datum_type == DatumType::F16);
+        let dts_ok = is_supported_dt(facts[0].datum_type)
+            && facts.iter().all(|f| f.datum_type == facts[0].datum_type);
         // The kernel loops over S and batch internally, so symbolic or
         // concrete values of either are fine.
         if !rank_ok || !dts_ok {
