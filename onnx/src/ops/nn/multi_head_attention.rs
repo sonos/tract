@@ -128,7 +128,7 @@ impl Expansion for MultiHeadAttention {
         let sdpa = Sdpa {
             scale: self.scale.map(tensor0),
             out_dt: dt,
-            compute_dt: DatumType::F32,
+            compute_dt: Some(DatumType::F32),
             is_causal: false,
         };
         let mut sdpa_inputs = tvec![q4, k4, v4];
