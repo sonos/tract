@@ -262,7 +262,7 @@ impl Expansion for AttentionOp {
         let sdpa = Sdpa {
             scale: self.scale.map(tensor0),
             out_dt: dt,
-            compute_dt: acc_dt,
+            compute_dt: Some(acc_dt),
             is_causal: sdpa_is_causal,
         };
         let y4 = model.wire_node(format!("{prefix}.sdpa"), sdpa, &sdpa_inputs)?[0];

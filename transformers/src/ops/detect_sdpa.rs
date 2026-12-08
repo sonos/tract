@@ -96,6 +96,25 @@ fn peel_scalar_mul(
 /// most two of them are accepted. A scalar constant `Mul` on Q or K, behind any chain of axis
 /// ops, is folded into the `Sdpa` scale. The fused op accumulates in the score einsum's
 /// operating type, so the exploded fallback computes what the model did.
+/// Compute type of a detected attention: unspecified when both einsums left theirs unspecified
+/// and the default policy already gives `computed` on the fused op's inputs, explicit otherwise.
+fn merged_compute_dt(
+    patch: &TypedModelPatch,
+    qk: &EinSum,
+    pv: &EinSum,
+    computed: DatumType,
+    sdpa_inputs: &[OutletId],
+) -> TractResult<Option<DatumType>> {
+    if qk.compute_dt.is_none() && pv.compute_dt.is_none() {
+        let facts =
+            sdpa_inputs.iter().map(|o| patch.outlet_fact(*o)).collect::<TractResult<TVec<_>>>()?;
+        if tract_core::ops::default_compute_dt(facts, false)? == computed {
+            return Ok(None);
+        }
+    }
+    Ok(Some(computed))
+}
+
 pub fn detect_sdpa_rule(
     _ctx: &(),
     model: &TypedModel,
@@ -210,10 +229,11 @@ pub fn detect_sdpa_rule(
     let k = canonical(&mut patch, "k", k_src, &k_replay, k_order)?;
     let v = canonical(&mut patch, "v", v_outlet, &[], v_order)?;
 
+    let computed = qk.effective_compute_dt(&model.node_input_facts(qk_node.id)?)?;
     let sdpa = Sdpa {
         scale: Some(tensor0(q_scale * k_scale)),
         out_dt: dt,
-        compute_dt: qk.effective_compute_dt(&model.node_input_facts(qk_node.id)?)?,
+        compute_dt: merged_compute_dt(&patch, qk, pv, computed, &[q, k, v])?,
         is_causal: false,
     };
     let mut wire = patch.wire_node(format!("{node_name}.sdpa"), sdpa, &[q, k, v])?[0];
@@ -706,7 +726,7 @@ pub fn detect_sdpa_chain_rule(
     let sdpa = Sdpa {
         scale: Some(tensor0(chain.scale * q_scale * k_scale)),
         out_dt: dt,
-        compute_dt,
+        compute_dt: merged_compute_dt(&patch, qk, pv, compute_dt, &inputs)?,
         is_causal: false,
     };
     let mut wire = patch.wire_node(format!("{node_name}.sdpa"), sdpa, &inputs)?[0];
@@ -832,7 +852,7 @@ mod tests {
         ];
         let fused = fuse_and_compare(model, inputs, Approximation::Approximate)?;
         let sdpa = fused.nodes().iter().find_map(|n| n.op_as::<Sdpa>()).unwrap();
-        ensure!(sdpa.compute_dt == f32::datum_type());
+        ensure!(sdpa.compute_dt == Some(f32::datum_type()));
         Ok(())
     }
 
@@ -918,6 +938,51 @@ mod tests {
             seq_tensor(&[s, h, d], 0.3),
         ];
         fuse_and_compare(model, inputs, Approximation::Close)?;
+        Ok(())
+    }
+
+    /// Compute type of the Sdpa fused from a plain f32 attention whose einsums declare
+    /// `compute_dt`, or leave it unspecified.
+    fn fused_compute_dt(compute_dt: Option<DatumType>) -> TractResult<Option<DatumType>> {
+        let (h, s, d) = (2, 5, 8);
+        let dt = f32::datum_type();
+        let einsum = |expr: &str| -> TractResult<EinSum> {
+            let axes = expr.parse()?;
+            Ok(match compute_dt {
+                Some(compute_dt) => EinSum::new(axes, compute_dt),
+                None => EinSum::with_default_compute(axes, dt),
+            })
+        };
+        let mut model = TypedModel::default();
+        let q = model.add_source("q", dt.fact([1, s, h, d]))?;
+        let k = model.add_source("k", dt.fact([1, s, h, d]))?;
+        let v = model.add_source("v", dt.fact([s, h, d]))?;
+        let scores = model.wire_node("qk", einsum("ambk,anbk->bmn")?, &[q, k])?[0];
+        let probs = model.wire_node(
+            "softmax",
+            Softmax::new(tvec![2], None, SoftmaxKind::Softmax),
+            &[scores],
+        )?[0];
+        let out = model.wire_node("pv", einsum("bmk,kbn->mbn")?, &[probs, v])?;
+        model.select_output_outlets(&out)?;
+        let inputs = tvec![
+            seq_tensor(&[1, s, h, d], 0.1),
+            seq_tensor(&[1, s, h, d], 0.2),
+            seq_tensor(&[s, h, d], 0.3),
+        ];
+        let fused = fuse_and_compare(model, inputs, Approximation::Close)?;
+        Ok(fused.nodes().iter().find_map(|n| n.op_as::<Sdpa>()).unwrap().compute_dt)
+    }
+
+    #[test]
+    fn unspecified_einsums_give_unspecified_sdpa() -> TractResult<()> {
+        ensure!(fused_compute_dt(None)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn explicit_einsums_give_explicit_sdpa() -> TractResult<()> {
+        ensure!(fused_compute_dt(Some(f32::datum_type()))? == Some(f32::datum_type()));
         Ok(())
     }
 }

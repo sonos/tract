@@ -548,7 +548,7 @@ mod tests {
             tract_transformers::ops::sdpa::Sdpa {
                 scale: None,
                 out_dt: f32::datum_type(),
-                compute_dt: f32::datum_type(),
+                compute_dt: Some(f32::datum_type()),
                 is_causal: false,
             },
             &[q, k, v],
@@ -604,7 +604,7 @@ mod tests {
             tract_transformers::ops::sdpa::Sdpa {
                 scale: None,
                 out_dt: f32::datum_type(),
-                compute_dt: f32::datum_type(),
+                compute_dt: Some(f32::datum_type()),
                 is_causal: false,
             },
             &[q, k, v],
@@ -664,7 +664,7 @@ mod tests {
         let sdpa = tract_transformers::ops::sdpa::Sdpa {
             scale: None,
             out_dt: f32::datum_type(),
-            compute_dt: f32::datum_type(),
+            compute_dt: Some(f32::datum_type()),
             is_causal: false,
         };
         let out = model.wire_node("sdpa", sdpa, &[q, k, v])?;
@@ -710,7 +710,7 @@ mod tests {
             tract_transformers::ops::sdpa::Sdpa {
                 scale: None,
                 out_dt: f32::datum_type(),
-                compute_dt: f32::datum_type(),
+                compute_dt: Some(f32::datum_type()),
                 is_causal: false,
             },
             &[q, k, v],
@@ -817,7 +817,7 @@ mod tests {
                 tract_transformers::ops::sdpa::Sdpa {
                     scale: None,
                     out_dt: f32::datum_type(),
-                    compute_dt: f32::datum_type(),
+                    compute_dt: Some(f32::datum_type()),
                     is_causal: false,
                 },
                 &ins,
@@ -904,7 +904,7 @@ mod tests {
                     tract_transformers::ops::sdpa::Sdpa {
                         scale: None,
                         out_dt: f32::datum_type(),
-                        compute_dt: f32::datum_type(),
+                        compute_dt: Some(f32::datum_type()),
                         is_causal: false,
                     },
                     &ins,
@@ -980,7 +980,7 @@ mod tests {
                 tract_transformers::ops::sdpa::Sdpa {
                     scale: None,
                     out_dt: f32::datum_type(),
-                    compute_dt: f32::datum_type(),
+                    compute_dt: Some(f32::datum_type()),
                     is_causal: false,
                 },
                 &[cur, k, v],
@@ -1077,7 +1077,7 @@ mod tests {
                         tract_transformers::ops::sdpa::Sdpa {
                             scale: None,
                             out_dt: dt,
-                            compute_dt: f32::datum_type(),
+                            compute_dt: Some(f32::datum_type()),
                             is_causal: false,
                         },
                         &ins,

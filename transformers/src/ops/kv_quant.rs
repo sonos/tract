@@ -633,7 +633,7 @@ mod tests {
             Sdpa {
                 scale: None,
                 out_dt: f32::datum_type(),
-                compute_dt: f32::datum_type(),
+                compute_dt: Some(f32::datum_type()),
                 is_causal: false,
             },
             &[q, kc[0], vc[0]],

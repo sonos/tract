@@ -34,8 +34,8 @@ pub fn create_sdpa_mask_graph(
     let mut patch = TypedModelPatch::default();
     let mut inputs = patch.taps(model, &node.inputs)?;
 
-    let mask =
-        wire_attention_mask(&mut patch, &node.name, op.compute_dt, mode, rank, q_len, k_len)?;
+    let compute_dt = op.effective_compute_dt(&in_facts)?;
+    let mask = wire_attention_mask(&mut patch, &node.name, compute_dt, mode, rank, q_len, k_len)?;
     inputs.push(mask);
 
     let mut new_op = op.clone();
