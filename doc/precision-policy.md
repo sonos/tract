@@ -77,12 +77,11 @@ correct. They break down in four places.
 >   What a kernel produces after an emergent inf or NaN (overflow, 0/0) is
 >   unspecified.
 >
-> **Footguns.** The first two are floors, which only a tolerance lowers; the rest
-> always hold.
-> - Reductions accumulate in at least f32 (their declared compute type, above): f16
->   sums overflow, and half-precision running sums stop absorbing terms.
-> - A declared bf16 compute type accumulates in at least f32, matmul family
->   included: bf16 is a storage format.
+> **Footguns.** The first is a floor, which only a tolerance lowers; the rest always
+> hold.
+> - Accumulators are at least f32 in reductions, whatever the input type, and in
+>   every op whose declared compute type is bf16, matmul family included. In half
+>   precision, running sums overflow (f16) or stop absorbing terms (bf16).
 > - `-inf` used as an additive mask or a reduction starting value keeps its meaning:
 >   masked positions contribute nothing. A finite sentinel is fine if adding masks
 >   together stays finite (half the type's lowest value, not the lowest value
