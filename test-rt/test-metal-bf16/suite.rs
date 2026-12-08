@@ -34,10 +34,6 @@ fn ignore_unit(t: &[String], _case: &dyn Test) -> bool {
     if ["q_flavours", "routed_linear", "routed_combine", "route_topk"].contains(&&**section) {
         return true;
     }
-    // Ops that take f16 or f32 only, on CPU and Metal.
-    if ["causal_conv1d_update"].contains(&&**section) {
-        return true;
-    }
     // bf16 rounding of a 256-wide Mamba2 state, compounded over the steps, passes the CPU
     // suite's SuperApproximate but not VeryApproximate.
     if section == "mamba2_recurrent" && unit == "state_256_f32" {

@@ -1,16 +1,24 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// Optional in-kernel beta activation: replicates the elementwise Sigmoid
-// functor (element_wise.metal) on half EXACTLY, so folding the upstream
-// sigmoid dispatch into the GDN read is bit-identical to the unfused graph.
-inline half gdn_beta(device const half *beta, int ix, int sigmoid_beta) {
-  half x = beta[ix];
-  if (sigmoid_beta) {
-    half y = 1 / (1 + metal::exp(-metal::abs(x)));
-    return (x < 0) ? 1 - y : y;
-  }
-  return x;
+// Replicates the elementwise Sigmoid functor (element_wise.metal) EXACTLY,
+// in half on half and through f32 on bfloat (its ViaF32 instance), so
+// folding the upstream sigmoid dispatch into the GDN read is bit-identical
+// to the unfused graph.
+template <typename T> inline T gdn_sigmoid(T x) {
+  T y = 1 / (1 + metal::exp(-metal::abs(x)));
+  return (x < 0) ? 1 - y : y;
+}
+
+#if __METAL_VERSION__ >= 310
+template <> inline bfloat gdn_sigmoid(bfloat x) {
+  return bfloat(gdn_sigmoid(float(x)));
+}
+#endif
+
+template <typename T>
+inline T gdn_beta(device const T *beta, int ix, int sigmoid_beta) {
+  return sigmoid_beta ? gdn_sigmoid(beta[ix]) : beta[ix];
 }
 
 // Gated delta rule over the whole sequence. Layout matches the CPU op:
@@ -20,15 +28,21 @@ inline half gdn_beta(device const half *beta, int ix, int sigmoid_beta) {
 // One thread per (batch, value head, column); each thread owns its
 // state column exclusively, so the sequential S loop is race-free
 // (later steps read this thread's own prior writes in final_state).
-kernel void gdn_recurrent_f16(
-    device const half *query [[buffer(0)]],
-    device const half *key [[buffer(1)]],
-    device const half *value [[buffer(2)]],
-    device const float *log_decay [[buffer(3)]],
-    device const half *beta [[buffer(4)]],
-    device const float *initial_state [[buffer(5)]],
-    device half *output [[buffer(6)]],
-    device float *final_state [[buffer(7)]],
+//
+// With a half or bfloat state, state_in and final_state alias the same
+// narrow buffer: a multi-step call rounds the state once per step, where
+// the CPU op and the chunked path round once per call. Precision-equivalent
+// to the CPU op only for a single-step call (decode).
+template <typename T, typename LD, typename ST>
+kernel void gdn_recurrent(
+    device const T *query [[buffer(0)]],
+    device const T *key [[buffer(1)]],
+    device const T *value [[buffer(2)]],
+    device const LD *log_decay [[buffer(3)]],
+    device const T *beta [[buffer(4)]],
+    device const ST *initial_state [[buffer(5)]],
+    device T *output [[buffer(6)]],
+    device ST *final_state [[buffer(7)]],
     constant int &heads [[buffer(8)]],
     constant int &width [[buffer(9)]],
     constant int &s_len [[buffer(10)]],
@@ -58,77 +72,8 @@ kernel void gdn_recurrent_f16(
     }
     const float q_inv = rsqrt(q_norm + 1.0e-6f);
     const float k_inv = rsqrt(k_norm + 1.0e-6f);
-    const float decay = exp(log_decay[gate_ix]);
-    device const float *state_in = (s == 0) ? initial_state : final_state;
-    float predicted = 0.0f;
-    for (int row = 0; row < width; ++row) {
-      predicted += float(key[qk_base + row]) * k_inv
-          * state_in[matrix_base + row * width + column] * decay;
-    }
-    const float residual =
-        (float(value[vector_base + column]) - predicted)
-        * float(gdn_beta(beta, gate_ix, sigmoid_beta));
-    float result = 0.0f;
-    for (int row = 0; row < width; ++row) {
-      const int offset = matrix_base + row * width + column;
-      const float next = state_in[offset] * decay
-          + float(key[qk_base + row]) * k_inv * residual;
-      final_state[offset] = next;
-      result += float(query[qk_base + row]) * q_inv * next;
-    }
-    output[vector_base + column] = half(result * out_scale);
-  }
-}
-
-// Variant with an f16 recurrent state (graph exported with -idt f16):
-// identical math, f32 accumulation per step, but -- unlike the CPU op and
-// the chunked path, which keep state in f32 across every step of a
-// multi-step call and round to half only once at the end -- this kernel
-// rounds `final_state` to half after EVERY step and reads it back
-// rounded on the next one, since state_in/final_state alias the same
-// half buffer. Precision-equivalent to the CPU op only for a single-step
-// call (decode); for a multi-step call (2 <= s_len < GDN_CHUNK) this
-// accumulates extra per-step rounding error the CPU op does not have.
-kernel void gdn_recurrent_f16_state_f16(
-    device const half *query [[buffer(0)]],
-    device const half *key [[buffer(1)]],
-    device const half *value [[buffer(2)]],
-    device const float *log_decay [[buffer(3)]],
-    device const half *beta [[buffer(4)]],
-    device const half *initial_state [[buffer(5)]],
-    device half *output [[buffer(6)]],
-    device half *final_state [[buffer(7)]],
-    constant int &heads [[buffer(8)]],
-    constant int &width [[buffer(9)]],
-    constant int &s_len [[buffer(10)]],
-    constant int &batch [[buffer(11)]],
-    constant int &k_heads [[buffer(12)]],
-    constant int &sigmoid_beta [[buffer(13)]],
-    uint gid [[thread_position_in_grid]]) {
-  const int column = gid % width;
-  const int head = (gid / width) % heads;
-  const int b = gid / (width * heads);
-  if (b >= batch) return;
-  const int groups = heads / k_heads;
-  const int qk_head = head / groups;
-  const int matrix_base = (b * heads + head) * width * width;
-  const float out_scale = rsqrt(float(width));
-  for (int s = 0; s < s_len; ++s) {
-    const int vector_base = ((b * s_len + s) * heads + head) * width;
-    const int qk_base = ((b * s_len + s) * k_heads + qk_head) * width;
-    const int gate_ix = (b * s_len + s) * heads + head;
-    float q_norm = 0.0f;
-    float k_norm = 0.0f;
-    for (int row = 0; row < width; ++row) {
-      const float q = float(query[qk_base + row]);
-      const float k = float(key[qk_base + row]);
-      q_norm += q * q;
-      k_norm += k * k;
-    }
-    const float q_inv = rsqrt(q_norm + 1.0e-6f);
-    const float k_inv = rsqrt(k_norm + 1.0e-6f);
-    const float decay = exp(log_decay[gate_ix]);
-    device const half *state_in = (s == 0) ? initial_state : final_state;
+    const float decay = exp(float(log_decay[gate_ix]));
+    device const ST *state_in = (s == 0) ? initial_state : final_state;
     float predicted = 0.0f;
     for (int row = 0; row < width; ++row) {
       predicted += float(key[qk_base + row]) * k_inv
@@ -142,29 +87,29 @@ kernel void gdn_recurrent_f16_state_f16(
       const int offset = matrix_base + row * width + column;
       const float next = float(state_in[offset]) * decay
           + float(key[qk_base + row]) * k_inv * residual;
-      final_state[offset] = half(next);
+      final_state[offset] = ST(next);
       result += float(query[qk_base + row]) * q_inv * next;
     }
-    output[vector_base + column] = half(result * out_scale);
+    output[vector_base + column] = T(result * out_scale);
   }
 }
-
 
 // Stateful causal depthwise conv1d + SiLU over the whole sequence.
 // Layout matches the CPU op: input/output [b, C, S], weight [C, k],
 // state [b, C, k]. One thread per (batch, channel): the sequential S
 // loop reads the thread's own sliding window.
-kernel void causal_conv1d_update_f16(
-    device const half *input [[buffer(0)]],
-    device const half *weight [[buffer(1)]],
-    device const half *initial_state [[buffer(2)]],
-    device half *output [[buffer(3)]],
-    device half *final_state [[buffer(4)]],
+template <typename T>
+kernel void causal_conv1d_update(
+    device const T *input [[buffer(0)]],
+    device const T *weight [[buffer(1)]],
+    device const T *initial_state [[buffer(2)]],
+    device T *output [[buffer(3)]],
+    device T *final_state [[buffer(4)]],
     constant int &channels [[buffer(5)]],
     constant int &kernel_width [[buffer(6)]],
     constant int &s_len [[buffer(7)]],
     constant int &batch [[buffer(8)]],
-    device const half *bias [[buffer(9)]],
+    device const T *bias [[buffer(9)]],
     constant int &has_bias [[buffer(10)]],
     uint gid [[thread_position_in_grid]]) {
   const int channel = gid % channels;
@@ -191,10 +136,10 @@ kernel void causal_conv1d_update_f16(
     for (int tap = 0; tap < kernel_width; ++tap) {
       sum += window[tap] * float(weight[weight_base + tap]);
     }
-    output[input_base + t] = half(sum / (1.0f + exp(-sum)));
+    output[input_base + t] = T(sum / (1.0f + exp(-sum)));
   }
   for (int tap = 0; tap < kernel_width; ++tap) {
-    final_state[state_base + tap] = half(window[tap]);
+    final_state[state_base + tap] = T(window[tap]);
   }
 }
 
@@ -207,19 +152,17 @@ kernel void causal_conv1d_update_f16(
 // (column, chunk-rows) slice of the state exclusively, so the sequential S
 // loop only ever reads back its own device writes.
 //
-// With ST=half (gdn_recurrent_f16_state_f16_tg): same per-step half
-// rounding caveat as gdn_recurrent_f16_state_f16 above -- state_in and
-// final_state alias the same half buffer, so a multi-step call rounds
-// once per step instead of once per call like the CPU op.
-template <typename ST>
+// A narrow state carries the same per-step rounding caveat as
+// gdn_recurrent above.
+template <typename T, typename LD, typename ST>
 kernel void gdn_recurrent_tg(
-    device const half *query [[buffer(0)]],
-    device const half *key [[buffer(1)]],
-    device const half *value [[buffer(2)]],
-    device const float *log_decay [[buffer(3)]],
-    device const half *beta [[buffer(4)]],
+    device const T *query [[buffer(0)]],
+    device const T *key [[buffer(1)]],
+    device const T *value [[buffer(2)]],
+    device const LD *log_decay [[buffer(3)]],
+    device const T *beta [[buffer(4)]],
     device const ST *initial_state [[buffer(5)]],
-    device half *output [[buffer(6)]],
+    device T *output [[buffer(6)]],
     device ST *final_state [[buffer(7)]],
     constant int &heads [[buffer(8)]],
     constant int &width [[buffer(9)]],
@@ -268,7 +211,7 @@ kernel void gdn_recurrent_tg(
       k_part[r] = k2;
     }
     device const ST *state_in = (s == 0) ? initial_state : final_state;
-    const float decay = exp(log_decay[gate_ix]);
+    const float decay = exp(float(log_decay[gate_ix]));
     float pred = 0.0f;
     for (int row = row0; row < row0 + rows_per_chunk; ++row) {
       pred += float(key[qk_base + row])
@@ -305,7 +248,7 @@ kernel void gdn_recurrent_tg(
       for (int rr = 0; rr < rchunks; ++rr) {
         result += res_part[rr * width + col];
       }
-      output[vector_base + col] = half(result * q_inv * out_scale);
+      output[vector_base + col] = T(result * q_inv * out_scale);
     }
     // pred_part/q_part/k_part are rewritten next step: make sure every
     // thread is done reading them (and r==0 done reading res_part).
@@ -313,27 +256,11 @@ kernel void gdn_recurrent_tg(
   }
 }
 
-template [[host_name("gdn_recurrent_f16_tg")]] [[kernel]] void
-gdn_recurrent_tg<float>(
-    device const half *, device const half *, device const half *,
-    device const float *, device const half *, device const float *,
-    device half *, device float *, constant int &, constant int &,
-    constant int &, constant int &, constant int &, constant int &,
-    threadgroup float *, uint2, uint2, uint2);
-
-template [[host_name("gdn_recurrent_f16_state_f16_tg")]] [[kernel]] void
-gdn_recurrent_tg<half>(
-    device const half *, device const half *, device const half *,
-    device const float *, device const half *, device const half *,
-    device half *, device half *, constant int &, constant int &,
-    constant int &, constant int &, constant int &, constant int &,
-    threadgroup float *, uint2, uint2, uint2);
-
 // Chunked gated delta rule (prefill path). Mathematically the standard
 // chunk-parallel decomposition of the recurrence (HF transformers
 // torch_chunk_gated_delta_rule semantics): the sequence is cut into chunks
 // of GDN_CHUNK steps; everything state-independent is computed for all
-// chunks in parallel (gdn_chunk_prepare_f16), then a scan kernel walks the
+// chunks in parallel (gdn_chunk_prepare), then a scan kernel walks the
 // chunks sequentially with dense matrix work instead of one step at a time
 // (gdn_chunk_scan). All compute f32, matching the CPU op which keeps an f32
 // state across the whole call and rounds once on output.
@@ -355,12 +282,13 @@ constant int GDN_CHUNK = 64;
 
 // One threadgroup per (batch, value head, chunk); everything here is
 // state-independent so the whole grid runs in parallel.
-[[kernel]] void gdn_chunk_prepare_f16(
-    device const half *query [[buffer(0)]],
-    device const half *key [[buffer(1)]],
-    device const half *value [[buffer(2)]],
-    device const float *log_decay [[buffer(3)]],
-    device const half *beta [[buffer(4)]],
+template <typename T, typename LD>
+kernel void gdn_chunk_prepare(
+    device const T *query [[buffer(0)]],
+    device const T *key [[buffer(1)]],
+    device const T *value [[buffer(2)]],
+    device const LD *log_decay [[buffer(3)]],
+    device const T *beta [[buffer(4)]],
     device float *value_p [[buffer(5)]],
     device float *k_cumdecay [[buffer(6)]],
     device float *attn_local [[buffer(7)]],
@@ -424,7 +352,7 @@ constant int GDN_CHUNK = 64;
   if (tid == 0) {
     float acc = 0.0f;
     for (int i = 0; i < cn; ++i) {
-      acc += log_decay[(b * s_len + s0 + i) * heads + head];
+      acc += float(log_decay[(b * s_len + s0 + i) * heads + head]);
       g_cum[i] = acc;
     }
   }
@@ -545,7 +473,7 @@ constant int GDN_COL_BLOCK = 16;
 
 // Sequential scan over chunks with dense per-chunk matrix work on one
 // column block of one head's state.
-template <typename ST>
+template <typename T, typename ST>
 kernel void gdn_chunk_scan(
     device const float *value_p [[buffer(0)]],
     device const float *k_cumdecay [[buffer(1)]],
@@ -554,7 +482,7 @@ kernel void gdn_chunk_scan(
     device const float *w_t [[buffer(4)]],
     device const float *eg_last [[buffer(5)]],
     device const ST *initial_state [[buffer(6)]],
-    device half *output [[buffer(7)]],
+    device T *output [[buffer(7)]],
     device ST *final_state [[buffer(8)]],
     constant int &heads [[buffer(9)]],
     constant int &width [[buffer(10)]],
@@ -623,7 +551,7 @@ kernel void gdn_chunk_scan(
       for (int j = 0; j <= i; ++j) {
         acc += al[j] * vn_blk[j * CB + c];
       }
-      output[((b * s_len + s0 + i) * heads + head) * width + c0 + c] = half(acc);
+      output[((b * s_len + s0 + i) * heads + head) * width + c0 + c] = T(acc);
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -649,18 +577,29 @@ kernel void gdn_chunk_scan(
   }
 }
 
-template [[host_name("gdn_chunk_scan_f32_state")]] [[kernel]] void
-gdn_chunk_scan<float>(
-    device const float *, device const float *, device const float *,
-    device const float *, device const float *, device const float *,
-    device const float *, device half *, device float *,
-    constant int &, constant int &, constant int &,
-    constant int &, constant int &, uint, uint, uint);
+#define GDN_INSTANTIATE_RECURRENT(tn, T, ln, LD, sn, ST)                      \
+  template [[host_name("gdn_recurrent_" #tn "_" #ln "_" #sn)]] [[kernel]]    \
+  decltype(gdn_recurrent<T, LD, ST>) gdn_recurrent<T, LD, ST>;               \
+  template [[host_name("gdn_recurrent_tg_" #tn "_" #ln "_" #sn)]] [[kernel]] \
+  decltype(gdn_recurrent_tg<T, LD, ST>) gdn_recurrent_tg<T, LD, ST>;
 
-template [[host_name("gdn_chunk_scan_f16_state")]] [[kernel]] void
-gdn_chunk_scan<half>(
-    device const float *, device const float *, device const float *,
-    device const float *, device const float *, device const float *,
-    device const half *, device half *, device half *,
-    constant int &, constant int &, constant int &,
-    constant int &, constant int &, uint, uint, uint);
+#define GDN_INSTANTIATE(tn, T)                                                 \
+  GDN_INSTANTIATE_RECURRENT(tn, T, f32, float, f32, float)                     \
+  GDN_INSTANTIATE_RECURRENT(tn, T, f32, float, tn, T)                          \
+  GDN_INSTANTIATE_RECURRENT(tn, T, tn, T, f32, float)                          \
+  GDN_INSTANTIATE_RECURRENT(tn, T, tn, T, tn, T)                               \
+  template [[host_name("gdn_chunk_prepare_" #tn "_f32")]] [[kernel]]         \
+  decltype(gdn_chunk_prepare<T, float>) gdn_chunk_prepare<T, float>;         \
+  template [[host_name("gdn_chunk_prepare_" #tn "_" #tn)]] [[kernel]]        \
+  decltype(gdn_chunk_prepare<T, T>) gdn_chunk_prepare<T, T>;                 \
+  template [[host_name("gdn_chunk_scan_" #tn "_f32")]] [[kernel]]            \
+  decltype(gdn_chunk_scan<T, float>) gdn_chunk_scan<T, float>;               \
+  template [[host_name("gdn_chunk_scan_" #tn "_" #tn)]] [[kernel]]           \
+  decltype(gdn_chunk_scan<T, T>) gdn_chunk_scan<T, T>;                       \
+  template [[host_name("causal_conv1d_update_" #tn)]] [[kernel]]             \
+  decltype(causal_conv1d_update<T>) causal_conv1d_update<T>;
+
+GDN_INSTANTIATE(f16, half)
+#if __METAL_VERSION__ >= 310
+GDN_INSTANTIATE(bf16, bfloat)
+#endif

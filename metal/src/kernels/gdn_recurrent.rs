@@ -12,6 +12,15 @@ tract_core::declare_knob!(
      per-token threadgroup-parallel kernel for every sequence length."
 );
 
+/// Kernels exist for query, key, value and beta in f16 or bf16 (`T`), with
+/// log_decay and state each in `T` or f32. Inputs in the op's order.
+fn is_supported_dts(dts: &[DatumType]) -> bool {
+    let t = dts[0];
+    (t == DatumType::F16 || (t == DatumType::BF16 && crate::metal_supports_bf16()))
+        && [dts[1], dts[2], dts[4]].iter().all(|dt| *dt == t)
+        && [dts[3], dts[5]].iter().all(|dt| *dt == t || *dt == DatumType::F32)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn dispatch_eval(
     stream: &MetalStream,
@@ -25,11 +34,9 @@ fn dispatch_eval(
     final_state: &DeviceTensor,
     sigmoid_beta: bool,
 ) -> TractResult<()> {
-    ensure!(query.datum_type() == DatumType::F16);
-    ensure!(key.datum_type() == DatumType::F16 && value.datum_type() == DatumType::F16);
-    ensure!(log_decay.datum_type() == DatumType::F32);
-    ensure!(beta.datum_type() == DatumType::F16);
-    ensure!(matches!(initial_state.datum_type(), DatumType::F16 | DatumType::F32));
+    ensure!(is_supported_dts(
+        &[query, key, value, log_decay, beta, initial_state].map(|t| t.datum_type())
+    ));
     ensure!(query.shape() == key.shape());
     // Layout matches the CPU op: q/k [b, S, hk, w], v/output [b, S, hv, w]
     // with hv = G * hk (GQA), gates [b, S, hv], state [b, hv, w, w].
@@ -53,13 +60,18 @@ fn dispatch_eval(
         "GDN state must be [b, hv, w, w], got {:?}",
         initial_state.shape()
     );
-    ensure!(output.shape() == value.shape() && output.datum_type() == DatumType::F16);
-    ensure!(final_state.shape() == initial_state.shape());
+    ensure!(output.shape() == value.shape() && output.datum_type() == query.datum_type());
+    ensure!(
+        final_state.shape() == initial_state.shape()
+            && final_state.datum_type() == initial_state.datum_type()
+    );
 
     for tensor in [query, key, value, log_decay, beta, initial_state, output, final_state] {
         stream.retain_tensor(tensor);
     }
-    let f16_state = initial_state.datum_type() == DatumType::F16;
+    let t = DeviceTensor::tname(query.datum_type())?;
+    let ld = DeviceTensor::tname(log_decay.datum_type())?;
+    let st = DeviceTensor::tname(initial_state.datum_type())?;
 
     // Prefill-shaped steps run the chunked gated delta rule: chunk-local
     // matrices for all chunks in parallel, then a (head, column-block) scan
@@ -78,7 +90,6 @@ fn dispatch_eval(
             output,
             final_state,
             (batch, s_len, k_heads, heads, width),
-            f16_state,
             sigmoid_beta,
         );
     }
@@ -87,9 +98,8 @@ fn dispatch_eval(
     // [width x rchunks], row loops split across chunks and reduced through
     // threadgroup memory. Needs the whole column set in one threadgroup;
     // exotic widths fall back to the thread-per-column kernel.
-    let tg_kernel_name =
-        if f16_state { "gdn_recurrent_f16_state_f16_tg" } else { "gdn_recurrent_f16_tg" };
-    let tg_pipeline = stream.load_pipeline(LibraryName::GdnRecurrent, tg_kernel_name)?;
+    let tg_kernel_name = format!("gdn_recurrent_tg_{t}_{ld}_{st}");
+    let tg_pipeline = stream.load_pipeline(LibraryName::GdnRecurrent, &tg_kernel_name)?;
     let max_tg = tg_pipeline.max_total_threads_per_threadgroup() as usize;
     let mut rchunks = 1;
     while rchunks < 16 && width % (rchunks * 2) == 0 && width * rchunks * 2 <= max_tg.min(1024) {
@@ -134,8 +144,8 @@ fn dispatch_eval(
         return Ok(());
     }
 
-    let kernel_name = if f16_state { "gdn_recurrent_f16_state_f16" } else { "gdn_recurrent_f16" };
-    let pipeline = stream.load_pipeline(LibraryName::GdnRecurrent, kernel_name)?;
+    let kernel_name = format!("gdn_recurrent_{t}_{ld}_{st}");
+    let pipeline = stream.load_pipeline(LibraryName::GdnRecurrent, &kernel_name)?;
     let command_buffer = stream.command_buffer();
     command_buffer.encode(|encoder| {
         encoder.set_compute_pipeline_state(&pipeline);
@@ -188,7 +198,6 @@ fn dispatch_chunked(
     output: &DeviceTensor,
     final_state: &DeviceTensor,
     dims: (usize, usize, usize, usize, usize),
-    f16_state: bool,
     sigmoid_beta: bool,
 ) -> TractResult<()> {
     let (batch, s_len, k_heads, heads, width) = dims;
@@ -205,7 +214,10 @@ fn dispatch_chunked(
         stream.retain_tensor(t);
     }
 
-    let prep = stream.load_pipeline(LibraryName::GdnRecurrent, "gdn_chunk_prepare_f16")?;
+    let t = DeviceTensor::tname(query.datum_type())?;
+    let prep_name =
+        format!("gdn_chunk_prepare_{t}_{}", DeviceTensor::tname(log_decay.datum_type())?);
+    let prep = stream.load_pipeline(LibraryName::GdnRecurrent, &prep_name)?;
     let tg_width = prep.max_total_threads_per_threadgroup().min(256);
     let command_buffer = stream.command_buffer();
     command_buffer.encode(|encoder| {
@@ -241,8 +253,9 @@ fn dispatch_chunked(
     // pays this drain.
     stream.wait_until_completed()?;
 
-    let scan_name = if f16_state { "gdn_chunk_scan_f16_state" } else { "gdn_chunk_scan_f32_state" };
-    let scan = stream.load_pipeline(LibraryName::GdnRecurrent, scan_name)?;
+    let scan_name =
+        format!("gdn_chunk_scan_{t}_{}", DeviceTensor::tname(initial_state.datum_type())?);
+    let scan = stream.load_pipeline(LibraryName::GdnRecurrent, &scan_name)?;
     let col_blocks = width.div_ceil(GDN_COL_BLOCK);
     let tg_width = scan.max_total_threads_per_threadgroup().min(256);
     let command_buffer = stream.command_buffer();
@@ -308,18 +321,9 @@ pub fn metal_gdn_recurrent_launch(
 crate::register_metal_op!(
     tract_transformers::ops::gdn_recurrent::GatedDeltaNetRecurrent,
     |source, node, op| {
-        // The Metal kernel is f16-only (q/k/v/beta f16, gates/state f32);
-        // other dtype mixes (e.g. an all-f32 test export) stay on the CPU op.
         let facts = source.node_input_facts(node.id)?;
         let dts: Vec<DatumType> = facts.iter().map(|f| f.datum_type).collect();
-        // q/k/v/beta f16, log_decay f32; the recurrent state may be f16
-        // (graph exported with -idt f16) or f32, each has its kernel.
-        if dts[..5]
-            != [DatumType::F16, DatumType::F16, DatumType::F16, DatumType::F32, DatumType::F16]
-            || !matches!(dts[5], DatumType::F16 | DatumType::F32)
-        {
-            return Ok(None);
-        }
+        rule_if!(is_supported_dts(&dts));
         Ok(Some(Box::new(tract_gpu::ops::gdn_recurrent::GpuGatedDeltaNetRecurrent {
             backend_name: "Metal",
             dispatch: metal_gdn_recurrent_launch,
@@ -405,6 +409,16 @@ mod tests {
         state_dt: DatumType,
         s_len: usize,
     ) -> TractResult<()> {
+        multi_step_matches_cpu_op_dts(groups, [DatumType::F16, DatumType::F32, state_dt], s_len)
+    }
+
+    /// `dts` are the query/key/value/beta, log_decay and state datum types.
+    fn multi_step_matches_cpu_op_dts(
+        groups: usize,
+        dts: [DatumType; 3],
+        s_len: usize,
+    ) -> TractResult<()> {
+        let [dt, log_decay_dt, state_dt] = dts;
         use tract_transformers::ops::gdn_recurrent::GatedDeltaNetRecurrent;
         with_borrowed_metal_stream(|stream| {
             let (b, k_heads, width) = (1usize, 2usize, 32usize);
@@ -419,15 +433,15 @@ mod tests {
             let sf = (0..n_state).map(|i| ((i % 37) as f32 - 18.0) / 256.0).collect::<Vec<_>>();
             let gf = (0..n_gate).map(|i| -0.05 - 0.1 * (i % 7) as f32).collect::<Vec<_>>();
             let bf = (0..n_gate).map(|i| 0.125 + 0.08 * (i % 9) as f32).collect::<Vec<_>>();
-            let as_f16 = |v: &[f32]| v.iter().copied().map(f16::from_f32).collect::<Vec<_>>();
-            let q = Tensor::from_shape(&[b, s_len, k_heads, width], &as_f16(&qf))?;
-            let k = Tensor::from_shape(&[b, s_len, k_heads, width], &as_f16(&kf))?;
-            let v = Tensor::from_shape(&[b, s_len, heads, width], &as_f16(&vf))?;
-            let g = Tensor::from_shape(&[b, s_len, heads], &gf)?;
-            let beta = Tensor::from_shape(&[b, s_len, heads], &as_f16(&bf))?;
-            let state = Tensor::from_shape(&[b, heads, width, width], &sf)?
-                .cast_to_dt(state_dt)?
-                .into_owned();
+            let tensor = |shape: &[usize], v: &[f32], dt: DatumType| -> TractResult<Tensor> {
+                Ok(Tensor::from_shape(shape, v)?.cast_to_dt(dt)?.into_owned())
+            };
+            let q = tensor(&[b, s_len, k_heads, width], &qf, dt)?;
+            let k = tensor(&[b, s_len, k_heads, width], &kf, dt)?;
+            let v = tensor(&[b, s_len, heads, width], &vf, dt)?;
+            let g = tensor(&[b, s_len, heads], &gf, log_decay_dt)?;
+            let beta = tensor(&[b, s_len, heads], &bf, dt)?;
+            let state = tensor(&[b, heads, width, width], &sf, state_dt)?;
 
             let cpu = GatedDeltaNetRecurrent::default().eval(
                 &EvalContext::out_of_plan(),
@@ -447,19 +461,20 @@ mod tests {
             let gd = g.into_device()?;
             let betad = beta.into_device()?;
             let stated = state.into_device()?;
-            let output = DeviceTensor::uninitialized_dt(DatumType::F16, vd.shape())?;
+            let output = DeviceTensor::uninitialized_dt(dt, vd.shape())?;
             let next = DeviceTensor::uninitialized_dt(state_dt, stated.shape())?;
             dispatch_eval(stream, &qd, &kd, &vd, &gd, &betad, &stated, &output, &next, false)?;
             stream.wait_until_completed()?;
 
+            let approx = if dts.contains(&DatumType::BF16) {
+                Approximation::VeryApproximate
+            } else {
+                Approximation::Approximate
+            };
             let output = output.to_host()?.into_tensor();
             let next = next.to_host()?.into_tensor();
-            output
-                .cast_to::<f32>()?
-                .close_enough(&*cpu[0].cast_to::<f32>()?, Approximation::Approximate)?;
-            next.cast_to::<f32>()?
-                .into_owned()
-                .close_enough(&*cpu[1].cast_to::<f32>()?, Approximation::Approximate)?;
+            output.cast_to::<f32>()?.close_enough(&*cpu[0].cast_to::<f32>()?, approx)?;
+            next.cast_to::<f32>()?.into_owned().close_enough(&*cpu[1].cast_to::<f32>()?, approx)?;
             Ok(())
         })
     }
@@ -506,6 +521,26 @@ mod tests {
         multi_step_matches_cpu_op_len(2, DatumType::F16, 200)
     }
 
+    #[test]
+    fn bf16_recurrent_matches_cpu_op() -> TractResult<()> {
+        multi_step_matches_cpu_op_dts(2, [DatumType::BF16, DatumType::F32, DatumType::F32], 5)
+    }
+
+    #[test]
+    fn bf16_recurrent_bf16_gates_and_state_matches_cpu_op() -> TractResult<()> {
+        multi_step_matches_cpu_op_dts(2, [DatumType::BF16; 3], 5)
+    }
+
+    #[test]
+    fn bf16_chunked_prefill_matches_cpu_op() -> TractResult<()> {
+        multi_step_matches_cpu_op_dts(2, [DatumType::BF16, DatumType::F32, DatumType::F32], 200)
+    }
+
+    #[test]
+    fn bf16_chunked_prefill_bf16_gates_and_state_matches_cpu_op() -> TractResult<()> {
+        multi_step_matches_cpu_op_dts(2, [DatumType::BF16; 3], 200)
+    }
+
     /// Exactly one full chunk (the threshold boundary).
     #[test]
     fn qwen35_chunked_prefill_single_chunk_matches_cpu_op() -> TractResult<()> {
@@ -516,6 +551,14 @@ mod tests {
     /// standalone Metal sigmoid dispatch followed by the unfolded kernel, at
     /// decode (tg kernel) and prefill (chunked) shapes, for both state dtypes.
     fn sigmoid_beta_fold_is_exact_case(state_dt: DatumType, s_len: usize) -> TractResult<()> {
+        sigmoid_beta_fold_is_exact_dts(DatumType::F16, state_dt, s_len)
+    }
+
+    fn sigmoid_beta_fold_is_exact_dts(
+        dt: DatumType,
+        state_dt: DatumType,
+        s_len: usize,
+    ) -> TractResult<()> {
         with_borrowed_metal_stream(|stream| {
             let (b, k_heads, groups, width) = (1usize, 2usize, 2usize, 32usize);
             let heads = k_heads * groups;
@@ -523,33 +566,31 @@ mod tests {
             let n_vec = b * s_len * heads * width;
             let n_gate = b * s_len * heads;
             let n_state = b * heads * width * width;
-            let as_f16 = |v: Vec<f32>| v.into_iter().map(f16::from_f32).collect::<Vec<_>>();
-            let q = Tensor::from_shape(
+            let device = |shape: &[usize], v: Vec<f32>| -> TractResult<DeviceTensor> {
+                Tensor::from_shape(shape, &v)?.cast_to_dt(dt)?.into_owned().into_device()
+            };
+            let q = device(
                 &[b, s_len, k_heads, width],
-                &as_f16((0..n_qk).map(|i| ((i % 31) as f32 - 15.0) / 64.0).collect()),
-            )?
-            .into_device()?;
-            let k = Tensor::from_shape(
+                (0..n_qk).map(|i| ((i % 31) as f32 - 15.0) / 64.0).collect(),
+            )?;
+            let k = device(
                 &[b, s_len, k_heads, width],
-                &as_f16((0..n_qk).map(|i| ((i % 29) as f32 - 14.0) / 64.0).collect()),
-            )?
-            .into_device()?;
-            let v = Tensor::from_shape(
+                (0..n_qk).map(|i| ((i % 29) as f32 - 14.0) / 64.0).collect(),
+            )?;
+            let v = device(
                 &[b, s_len, heads, width],
-                &as_f16((0..n_vec).map(|i| ((i % 23) as f32 - 11.0) / 32.0).collect()),
-            )?
-            .into_device()?;
+                (0..n_vec).map(|i| ((i % 23) as f32 - 11.0) / 32.0).collect(),
+            )?;
             let g = Tensor::from_shape(
                 &[b, s_len, heads],
                 &(0..n_gate).map(|i| -0.05 - 0.1 * (i % 7) as f32).collect::<Vec<f32>>(),
             )?
             .into_device()?;
             // Raw beta logits, both signs exercised.
-            let beta_raw = Tensor::from_shape(
+            let beta_raw = device(
                 &[b, s_len, heads],
-                &as_f16((0..n_gate).map(|i| ((i % 13) as f32 - 6.0) / 3.0).collect()),
-            )?
-            .into_device()?;
+                (0..n_gate).map(|i| ((i % 13) as f32 - 6.0) / 3.0).collect(),
+            )?;
             let state = Tensor::from_shape(
                 &[b, heads, width, width],
                 &(0..n_state).map(|i| ((i % 37) as f32 - 18.0) / 256.0).collect::<Vec<f32>>(),
@@ -559,19 +600,19 @@ mod tests {
             .into_device()?;
 
             // Reference: standalone Metal sigmoid dispatch, then unfolded GDN.
-            let beta_sig = DeviceTensor::uninitialized_dt(DatumType::F16, beta_raw.shape())?;
+            let beta_sig = DeviceTensor::uninitialized_dt(dt, beta_raw.shape())?;
             crate::kernels::element_wise::dispatch_eval(
                 stream,
                 &tract_core::ops::nn::Sigmoid {},
                 &beta_raw,
                 &beta_sig,
             )?;
-            let out_ref = DeviceTensor::uninitialized_dt(DatumType::F16, v.shape())?;
+            let out_ref = DeviceTensor::uninitialized_dt(dt, v.shape())?;
             let next_ref = DeviceTensor::uninitialized_dt(state_dt, state.shape())?;
             dispatch_eval(stream, &q, &k, &v, &g, &beta_sig, &state, &out_ref, &next_ref, false)?;
 
             // Folded: raw beta straight into the kernel.
-            let out_fold = DeviceTensor::uninitialized_dt(DatumType::F16, v.shape())?;
+            let out_fold = DeviceTensor::uninitialized_dt(dt, v.shape())?;
             let next_fold = DeviceTensor::uninitialized_dt(state_dt, state.shape())?;
             dispatch_eval(stream, &q, &k, &v, &g, &beta_raw, &state, &out_fold, &next_fold, true)?;
             stream.wait_until_completed()?;
@@ -606,6 +647,16 @@ mod tests {
     #[test]
     fn sigmoid_beta_fold_is_exact_chunked_f16_state() -> TractResult<()> {
         sigmoid_beta_fold_is_exact_case(DatumType::F16, 200)
+    }
+
+    #[test]
+    fn sigmoid_beta_fold_is_exact_bf16_decode() -> TractResult<()> {
+        sigmoid_beta_fold_is_exact_dts(DatumType::BF16, DatumType::BF16, 5)
+    }
+
+    #[test]
+    fn sigmoid_beta_fold_is_exact_bf16_chunked() -> TractResult<()> {
+        sigmoid_beta_fold_is_exact_dts(DatumType::BF16, DatumType::F32, 200)
     }
 
     /// Timing harness on the real qwen3.5-35B GDN geometry (S=512 prefill

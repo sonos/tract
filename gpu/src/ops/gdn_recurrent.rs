@@ -76,12 +76,7 @@ impl TypedOp for GpuGatedDeltaNetRecurrent {
     fn output_facts(&self, inputs: &[&TypedFact]) -> TractResult<TVec<TypedFact>> {
         crate::utils::facts_to_device_facts(inputs, |facts| {
             ensure!(facts.len() == 6);
-            ensure!(facts[0].datum_type == DatumType::F16);
-            ensure!(facts[1].datum_type == DatumType::F16);
-            ensure!(facts[2].datum_type == DatumType::F16);
-            ensure!(facts[3].datum_type == DatumType::F32);
-            ensure!(facts[4].datum_type == DatumType::F16);
-            ensure!(matches!(facts[5].datum_type, DatumType::F16 | DatumType::F32));
+            ensure!([1, 2, 4].iter().all(|&ix| facts[ix].datum_type == facts[0].datum_type));
             // Output = value shape (hv heads), query dtype (matches the CPU
             // reference op: `out.datum_type = inputs[0].datum_type`).
             let mut out = facts[2].without_value();
