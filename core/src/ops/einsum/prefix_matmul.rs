@@ -12,6 +12,10 @@ pub struct EinSumToPrefixMatmulCtx {
     pub ensure_strict_matmul_semantic: bool,
 }
 
+/// Rewrites matmul-shaped [`EinSum`](super::EinSum)s as [`PrefixMatMul`]s. With
+/// `ensure_strict_matmul_semantic`, the result must be expressible as a plain matmul, which carries no
+/// compute type: einsums whose `operating_dt` differs from the matmul semantic type of their inputs are
+/// left untouched, so a serializer can still write them as einsums.
 pub fn rewrite_einsum_to_prefix_matmul(
     model: &mut TypedModel,
     ensure_strict_matmul_semantic: bool,
@@ -49,6 +53,16 @@ fn rule(
 ) -> TractResult<Option<TypedModelPatch>> {
     // PrefixMatMul cannot carry the bias and input quantization parameters of a quantized einsum.
     rule_if!(op.q_params.is_none() && node.inputs.len() == 2);
+    if ctx.ensure_strict_matmul_semantic {
+        let facts = model.node_input_facts(node.id)?;
+        let semantic_dt = matmul_semantic_output_dt(
+            &facts[0].datum_type,
+            facts[0].is_plain(),
+            &facts[1].datum_type,
+            facts[1].is_plain(),
+        );
+        rule_if!(op.operating_dt == semantic_dt);
+    }
     let prefix: String = op
         .axes
         .iter_all_axes()
@@ -98,28 +112,7 @@ fn rule(
     let transpose_c = transposed(&c_order_es, &prefix, m, n, true)?;
     let c_transform = if transpose_c { c_transform_t } else { c_transform };
 
-    let operating_dt = if ctx.ensure_strict_matmul_semantic {
-        let input_facts = model.node_input_facts(node.id)?;
-        let a_dt = input_facts[0].datum_type;
-        let b_dt = input_facts[1].datum_type;
-        let operating_dt = op.operating_dt;
-        let a_plain = input_facts[0].is_plain();
-        let b_plain = input_facts[1].is_plain();
-        let allowed_dt = matmul_semantic_output_dt(&a_dt, a_plain, &b_dt, b_plain);
-
-        ensure!(
-            operating_dt == allowed_dt,
-            format!(
-                "Strict matmul semantic require operating_dt to be {allowed_dt:?} \
-                for (a: {a_dt:?}, b:{b_dt:?}) but got {:?}.",
-                op.operating_dt
-            )
-        );
-
-        None
-    } else {
-        Some(op.operating_dt)
-    };
+    let operating_dt = if ctx.ensure_strict_matmul_semantic { None } else { Some(op.operating_dt) };
 
     wire = patch.wire_node(
         node_name,
