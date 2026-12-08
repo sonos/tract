@@ -1,0 +1,24 @@
+{
+  "hf": "https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano/resolve/5c711e69110b7a9759876fe2e1ad4d831ab7bdc8/",
+  "tokenizer": "tokenizer.json",
+  "weights": "model.safetensors",
+  "size": 912147414,
+  "graphs": ["preprocessor", "encoder", "decoder"],
+  "languages": ["ar", "de", "el", "en", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt", "vi", "zh"],
+  "samples": [
+    { "file": "tests/audio/en_us-1671__row_000110.wav", "language": "en" },
+    { "file": "tests/audio/fr_fr-1765__row_000184.wav", "language": "fr" },
+    { "file": "tests/audio/de_de-1756__row_000453.wav", "language": "de" },
+    { "file": "tests/audio/es_419-1664__row_000265.wav", "language": "es" },
+    { "file": "tests/audio/it_it-1694__row_000233.wav", "language": "it" },
+    { "file": "tests/audio/pt_br-1797__row_000323.wav", "language": "pt" },
+    { "file": "tests/audio/nl_nl-1689__row_000342.wav", "language": "nl" },
+    { "file": "tests/audio/pl_pl-1769__row_000040.wav", "language": "pl" },
+    { "file": "tests/audio/el_gr-1752__row_000511.wav", "language": "el" },
+    { "file": "tests/audio/ar_eg-1672__row_000408.wav", "language": "ar" },
+    { "file": "tests/audio/vi_vn-1675__row_000005.wav", "language": "vi" },
+    { "file": "tests/audio/ja_jp-1744__row_000641.wav", "language": "ja" },
+    { "file": "tests/audio/ko_kr-1679__row_000071.wav", "language": "ko" },
+    { "file": "tests/audio/cmn_hans_cn-1972__row_000562.wav", "language": "zh" }
+  ]
+}
