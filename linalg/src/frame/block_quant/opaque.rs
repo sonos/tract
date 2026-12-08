@@ -393,6 +393,11 @@ mod tests {
     }
 
     #[test]
+    fn q8_0_zipped_pack_then_extract() -> TractResult<()> {
+        pack_then_extract_with(&Q8_0, 37, 32, 1)
+    }
+
+    #[test]
     fn q4_k_pack_then_extract() -> TractResult<()> {
         pack_then_extract(&Q4_K)
     }

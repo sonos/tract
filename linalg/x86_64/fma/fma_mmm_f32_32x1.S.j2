@@ -64,6 +64,12 @@ Windows ABI:
     cmp     r8, 9
     jz      {{L}}q6kf16
 
+    cmp     r8, 10
+    jz      {{L}}q80f32
+
+    cmp     r8, 11
+    jz      {{L}}q80f16
+
 {{align}} 16
 {{L}}main_loop_packed_packed:
     vbroadcastss    ymm15,  dword ptr [rcx]
@@ -427,6 +433,52 @@ Windows ABI:
 
     sub             rbx, 256
     jnz             {{L}}q6k{{bt}}_superblock
+
+    jmp             {{L}}non_linear_loop
+{% endfor %}
+
+{% for bt in ["f32", "f16"] %}
+{{L}}q80{{bt}}:
+    // zipped Q8_0 panel (q8_0_zip.rs): per block 32 d, then 32 steps of 32 signed bytes.
+    // ymm0-3: acc
+    // ymm8-11: block sums of q * b
+    // ymm15: b value
+    // r9: d
+
+{{L}}q80{{bt}}_block:
+    mov             r9, rax
+    add             rax, 64
+    vxorps          ymm8, ymm8, ymm8
+    vxorps          ymm9, ymm9, ymm9
+    vxorps          ymm10, ymm10, ymm10
+    vxorps          ymm11, ymm11, ymm11
+    mov             rdx, 32
+
+{{L}}q80{{bt}}_innerloop:
+{% if bt == "f32" %}
+    vbroadcastss    ymm15, dword ptr [rcx]
+{% else %}
+    vpbroadcastw    ymm15, word ptr [rcx]
+    vcvtph2ps       ymm15, xmm15
+{% endif %}
+{% for t in range(0, 4) %}
+    vpmovsxbd       ymm{{12 + t % 2}}, qword ptr [rax + {{8 * t}}]
+    vcvtdq2ps       ymm{{12 + t % 2}}, ymm{{12 + t % 2}}
+    vfmadd231ps     ymm{{8 + t}}, ymm15, ymm{{12 + t % 2}}
+{% endfor %}
+
+    add             rax, 32
+    add             rcx, {{4 if bt == "f32" else 2}}
+    sub             rdx, 1
+    jnz             {{L}}q80{{bt}}_innerloop
+
+{% for t in range(0, 4) %}
+    vcvtph2ps       ymm12, xmmword ptr [r9 + {{16 * t}}]
+    vfmadd231ps     ymm{{t}}, ymm12, ymm{{8 + t}}
+{% endfor %}
+
+    sub             rbx, 32
+    jnz             {{L}}q80{{bt}}_block
 
     jmp             {{L}}non_linear_loop
 {% endfor %}
