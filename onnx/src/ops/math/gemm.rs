@@ -63,8 +63,11 @@ impl Expansion for Gemm {
         let (a, b, c) = (inputs[0], inputs[1], inputs.get(2));
         let axes = AxesMapping::for_numpy_matmul(2, self.trans_a, self.trans_b, false)?;
         let dt = model.outlet_fact(a)?.datum_type;
-        let mut wire =
-            model.wire_node(format!("{name}.ab"), EinSum::new(axes, dt), [a, b].as_ref())?[0];
+        let mut wire = model.wire_node(
+            format!("{name}.ab"),
+            EinSum::with_default_compute(axes, dt),
+            [a, b].as_ref(),
+        )?[0];
         if self.alpha != 1.0 {
             let alpha = tensor0(self.alpha)
                 .cast_to_dt(dt)?

@@ -99,7 +99,7 @@ impl WireBody for GRU {
         let h_size = body.outlet_fact(R)?.shape[1].clone();
 
         let dt = body.outlet_fact(Xt)?.datum_type;
-        let matmul_t = EinSum::new("mk,nk->mn".parse()?, dt);
+        let matmul_t = EinSum::with_default_compute("mk,nk->mn".parse()?, dt);
 
         wire!(Xt_WT = matmul_t.clone(), Xt, W);
 

@@ -53,15 +53,16 @@ fn rule(
 ) -> TractResult<Option<TypedModelPatch>> {
     // PrefixMatMul cannot carry the bias and input quantization parameters of a quantized einsum.
     rule_if!(!op.quantized && node.inputs.len() == 2);
+    let facts = model.node_input_facts(node.id)?;
+    let compute_dt = op.effective_compute_dt(&facts)?;
     if ctx.ensure_strict_matmul_semantic {
-        let facts = model.node_input_facts(node.id)?;
         let semantic_dt = matmul_semantic_output_dt(
             &facts[0].datum_type,
             facts[0].is_plain(),
             &facts[1].datum_type,
             facts[1].is_plain(),
         );
-        rule_if!(op.compute_dt == semantic_dt);
+        rule_if!(compute_dt == semantic_dt);
     }
     let prefix: String = op
         .axes
@@ -112,7 +113,7 @@ fn rule(
     let transpose_c = transposed(&c_order_es, &prefix, m, n, true)?;
     let c_transform = if transpose_c { c_transform_t } else { c_transform };
 
-    let operating_dt = if ctx.ensure_strict_matmul_semantic { None } else { Some(op.compute_dt) };
+    let operating_dt = if ctx.ensure_strict_matmul_semantic { None } else { Some(compute_dt) };
 
     wire = patch.wire_node(
         node_name,
@@ -580,7 +581,7 @@ mod test {
         let qp = QParams::ZpScale { zero_point: 0, scale: 0.1 };
         let op = EinSum {
             axes: "mk,kn,m,,,,,,->mn".parse()?,
-            compute_dt: i32::datum_type(),
+            compute_dt: Some(i32::datum_type()),
             out_dt: DatumType::QI8(qp),
             quantized: true,
         };

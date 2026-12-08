@@ -26,5 +26,5 @@ fn matmul_load(builder: &mut ModelBuilder, invocation: &ResolvedInvocation) -> T
     let axes: TVec<usize> = invocation.named_arg_as(builder, "axes")?;
     let fact = builder.model.outlet_fact(a)?;
     let axes = from_legacy_axes_spec(&axes, fact.rank())?;
-    builder.wire(EinSum::new(axes, fact.datum_type), &[a, b])
+    builder.wire(EinSum::with_default_compute(axes, fact.datum_type), &[a, b])
 }

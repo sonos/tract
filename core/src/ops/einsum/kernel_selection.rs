@@ -8,6 +8,7 @@ use tract_linalg::mmm::{MMMInputFormat, Query, Suitable, pick_by_shape, retain_b
 use crate::internal::*;
 use crate::ops::matmul::ModePicker;
 
+use super::EinSum;
 use super::einsum_matmul::EinSumMatMul;
 
 pub type Impl = Suitable;
@@ -216,6 +217,7 @@ pub fn strategize(model: &TypedModel, node: &TypedNode, op: &EinSumMatMul) -> Tr
 pub fn query(model: &TypedModel, node: &TypedNode, op: &EinSumMatMul) -> TractResult<Query> {
     let (a_fact, b_fact) = model.node_input_facts(node.id)?.into_iter().collect_tuple().unwrap();
     let b_dt = b_fact.datum_type;
+    let compute_dt = op.op.effective_compute_dt(&[a_fact, b_fact])?;
 
     let a_weight = a_fact
         .weight_type()
@@ -224,8 +226,8 @@ pub fn query(model: &TypedModel, node: &TypedNode, op: &EinSumMatMul) -> TractRe
     Ok(Query {
         weight: a_weight,
         activation: b_dt,
-        accumulators: op.acceptable_accumulators(),
-        store: Some(op.compute_dt.unquantized()),
+        accumulators: EinSum::acceptable_accumulators(compute_dt),
+        store: Some(compute_dt.unquantized()),
         allow_extractor: true,
         m: op.m.as_i64().map(|d| d as usize),
         k: op.k.as_i64().map(|d| d as usize),

@@ -213,7 +213,7 @@ pub fn detect_sdpa_rule(
     let sdpa = Sdpa {
         scale: Some(tensor0(q_scale * k_scale)),
         out_dt: dt,
-        compute_dt: qk.compute_dt,
+        compute_dt: qk.effective_compute_dt(&model.node_input_facts(qk_node.id)?)?,
         is_causal: false,
     };
     let mut wire = patch.wire_node(format!("{node_name}.sdpa"), sdpa, &[q, k, v])?[0];
@@ -596,7 +596,13 @@ pub fn detect_sdpa_chain_rule(
     rule_if!(q_fact.datum_type.is_float() && k_fact.datum_type.is_float());
     let sm_dt = model.outlet_fact(node.inputs[0])?.datum_type;
     let compute_dt = if dt == DatumType::F16
-        && [qk.compute_dt, sm_dt, pv.compute_dt].iter().all(|t| *t == DatumType::F16)
+        && [
+            qk.effective_compute_dt(&model.node_input_facts(qk_node.id)?)?,
+            sm_dt,
+            pv.effective_compute_dt(&model.node_input_facts(pv_node.id)?)?,
+        ]
+        .iter()
+        .all(|t| *t == DatumType::F16)
     {
         DatumType::F16
     } else {

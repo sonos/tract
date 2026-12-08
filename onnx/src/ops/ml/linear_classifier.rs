@@ -177,7 +177,7 @@ impl Expansion for LinearClassifier {
         let axes = AxesMapping::for_numpy_matmul(2, false, false, false)?;
         let mut scores = model.wire_node(
             format!("{prefix}.matmul"),
-            EinSum::new(axes, model.outlet_fact(x)?.datum_type),
+            EinSum::with_default_compute(axes, model.outlet_fact(x)?.datum_type),
             [x, w].as_ref(),
         )?;
 

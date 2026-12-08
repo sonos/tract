@@ -69,7 +69,7 @@ impl WireBody for LSTM {
         // pack instead of four, and a contiguous weight stream — mirroring how
         // TFLite/XNNPACK run an LSTM as one FC per gate group. ONNX gate order
         // in W/R is i, o, f, c.
-        let matmul_t = EinSum::new("mk,nk->mn".parse()?, dt);
+        let matmul_t = EinSum::with_default_compute("mk,nk->mn".parse()?, dt);
         wire!(Xt_WT = matmul_t.clone(), Xt, W);
         wire!(Ht_1_RT = matmul_t.clone(), Ht_1, R);
         wire!(Xt_WiT = array::Slice::new(1, 0.to_dim() * &h_size, 1.to_dim() * &h_size), Xt_WT);

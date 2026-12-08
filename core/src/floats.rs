@@ -245,7 +245,7 @@ impl FloatPrecisionTranslator {
             } else if let Some(op) = node.op_as::<EinSum>() {
                 let translate = |dt: DatumType| if dt == self.from_dt { self.to_dt } else { dt };
                 Box::new(EinSum {
-                    compute_dt: translate(op.compute_dt),
+                    compute_dt: op.compute_dt.map(translate),
                     out_dt: translate(op.out_dt),
                     ..op.clone()
                 })
