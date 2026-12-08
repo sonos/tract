@@ -28,6 +28,7 @@ pub fn parameters() -> Vec<Parameter> {
         TypeName::String.named("acc"),
         TypeName::String.named("output").default(""),
         TypeName::String.named("compute_dt"),
+        TypeName::String.named("out_dt"),
     ]
 }
 
@@ -45,11 +46,12 @@ pub fn parameters_q() -> Vec<Parameter> {
         TypeName::Integer.tensor().named("c0"),
         TypeName::Scalar.tensor().named("c_scale"),
         TypeName::String.named("compute_dt"),
+        TypeName::String.named("out_dt"),
     ]
 }
 
 pub fn ser(ast: &mut IntoAst, node: &TypedNode, op: &EinSum) -> TractResult<Option<Arc<RValue>>> {
-    if op.q_params.is_some() { ser_einsum_q(ast, node, op) } else { ser_einsum(ast, node, op) }
+    if op.quantized { ser_einsum_q(ast, node, op) } else { ser_einsum(ast, node, op) }
 }
 
 pub fn ser_matmul(
@@ -57,11 +59,7 @@ pub fn ser_matmul(
     node: &TypedNode,
     op: &EinSumMatMul,
 ) -> TractResult<Option<Arc<RValue>>> {
-    if op.op.q_params.is_some() {
-        ser_einsum_q(ast, node, &op.op)
-    } else {
-        ser_einsum(ast, node, &op.op)
-    }
+    if op.op.quantized { ser_einsum_q(ast, node, &op.op) } else { ser_einsum(ast, node, &op.op) }
 }
 
 pub fn ser_einsum(
@@ -76,7 +74,7 @@ pub fn ser_einsum(
         &[
             ("expr", string(einsum.axes.to_string())),
             ("compute_dt", datum_type(einsum.compute_dt)),
-            ("output", einsum.q_params.map(datum_type).unwrap_or_else(|| string(""))),
+            ("out_dt", datum_type(einsum.out_dt)),
         ],
     )))
 }
@@ -93,7 +91,7 @@ pub fn ser_einsum_q(
         &[
             ("expr", string(einsum.axes.to_string())),
             ("compute_dt", datum_type(einsum.compute_dt)),
-            ("output", einsum.q_params.map(datum_type).unwrap_or_else(|| string(""))),
+            ("out_dt", datum_type(einsum.out_dt)),
             ("bias", inputs[2].clone()),
             ("a0", inputs[3].clone()),
             ("a_scale", inputs[4].clone()),
@@ -111,7 +109,12 @@ pub fn de_einsum(
 ) -> TractResult<Value> {
     let expr = invocation.named_arg_as::<String>(builder, "expr")?.parse::<AxesMapping>()?;
     let inputs: TVec<OutletId> = invocation.named_arg_as(builder, "inputs")?;
-    let einsum = EinSum::new(expr, de_compute_dt(builder, invocation)?);
+    let compute_dt = de_compute_dt(builder, invocation)?;
+    let out_dt = match invocation.get_named_arg_as::<String>(builder, "out_dt")? {
+        Some(dt) => dt.parse()?,
+        None => compute_dt,
+    };
+    let einsum = EinSum { axes: expr, compute_dt, out_dt, quantized: false };
     builder.wire(einsum, &inputs)
 }
 
@@ -125,14 +128,15 @@ pub fn de_einsum_q(
         inputs.push(invocation.named_arg_as(builder, &qp.id.0)?);
     }
     let compute_dt = de_compute_dt(builder, invocation)?;
-    let output_dt = if let Some(odt) =
-        invocation.get_named_arg_as::<String>(builder, "output")?.filter(|odt| odt.len() > 0)
-    {
-        odt.parse()?
-    } else {
-        bail!("Expected an output type for tract_core_einsum_q")
+    let out_dt = match invocation.get_named_arg_as::<String>(builder, "out_dt")? {
+        Some(dt) => dt,
+        None => invocation
+            .get_named_arg_as::<String>(builder, "output")?
+            .filter(|dt| !dt.is_empty())
+            .context("Expected an output type for tract_core_einsum_q")?,
     };
-    let einsum = EinSum::newq(expr, compute_dt, output_dt);
+    let out_dt = out_dt.parse()?;
+    let einsum = EinSum::newq(expr, compute_dt, out_dt);
     builder.wire(einsum, &inputs)
 }
 

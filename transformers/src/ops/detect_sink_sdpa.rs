@@ -24,7 +24,7 @@ fn sink_qk_branch(
     rule_if!(fold.op_as::<AxisOp>() == Some(&AxisOp::Reshape(0, groups.clone(), heads.clone())));
     let dot = model.node(fold.inputs[0].node);
     rule_if_some!(op = dot.op_as::<EinSum>());
-    rule_if!(dot.inputs.len() == 2 && op.q_params.is_none() && op.compute_dt == DatumType::F16);
+    rule_if!(dot.inputs.len() == 2 && !op.quantized && op.compute_dt == DatumType::F16);
     rule_if!(same_axes(&op.axes, "bhgsd,bhgtd->hgst")?);
     let q_fold = model.node(dot.inputs[0].node);
     rule_if!(q_fold.op_as::<AxisOp>() == Some(&AxisOp::Reshape(1, heads.clone(), groups.clone())));
@@ -75,7 +75,7 @@ pub fn detect_sink_sdpa_rule(
     use tract_core::ops::math::{Add, Mul, Sub};
     use tract_core::ops::nn::{Reduce, Reducer, Softmax, SoftmaxKind};
 
-    rule_if!(node.inputs.len() == 2 && pv.q_params.is_none() && pv.compute_dt == DatumType::F16);
+    rule_if!(node.inputs.len() == 2 && !pv.quantized && pv.compute_dt == DatumType::F16);
     rule_if!(same_axes(&pv.axes, "hgsk,bhkd->hgsd")?);
     let fold = model.node(node.inputs[0].node);
     rule_if_some!(AxisOp::Reshape(0, heads, groups) = fold.op_as::<AxisOp>());

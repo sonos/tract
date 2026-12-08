@@ -44,18 +44,19 @@ pub fn block_quant_aware_input_shape(fact: &TypedFact) -> TractResult<Cow<'_, [T
 pub struct EinSum {
     pub axes: AxesMapping,
     pub compute_dt: DatumType,
-    // if present, assume we're a binary op.
-    // 9 inputs are: A,B,bias, A0,Ascale, B0,BScale, C0,Cscale
-    pub q_params: Option<DatumType>,
+    pub out_dt: DatumType,
+    /// Quantized einsums are binary with 9 inputs: A, B, bias, A0, A scale, B0, B scale, C0,
+    /// C scale.
+    pub quantized: bool,
 }
 
 impl EinSum {
     pub fn new(axes: AxesMapping, compute_dt: DatumType) -> EinSum {
-        EinSum { axes, compute_dt, q_params: None }
+        EinSum { axes, compute_dt, out_dt: compute_dt, quantized: false }
     }
 
-    pub fn newq(axes: AxesMapping, compute_dt: DatumType, output_type: DatumType) -> EinSum {
-        EinSum { axes, compute_dt, q_params: Some(output_type) }
+    pub fn newq(axes: AxesMapping, compute_dt: DatumType, out_dt: DatumType) -> EinSum {
+        EinSum { axes, compute_dt, out_dt, quantized: true }
     }
 
     pub fn actual_input_shapes_from_facts<'m>(
@@ -148,8 +149,8 @@ impl Op for EinSum {
 
     fn info(&self) -> TractResult<Vec<String>> {
         let mut info = vec![format!("{} ({:?})", self.axes, self.compute_dt)];
-        if let Some(qp) = self.q_params {
-            info.push(format!("Quantized output: {qp:?}"));
+        if self.quantized {
+            info.push(format!("Quantized output: {:?}", self.out_dt));
         }
         Ok(info)
     }
@@ -177,8 +178,8 @@ impl EvalOp for EinSum {
             }
         }
 
-        let output = if let Some(qp) = self.q_params {
-            eval::eval_q(&self.axes, qp, inputs)
+        let output = if self.quantized {
+            eval::eval_q(&self.axes, self.out_dt, inputs)
         } else {
             dispatch_numbers!(eval::eval_t(self.compute_dt)(&self.axes, inputs))
         }?;
@@ -202,14 +203,17 @@ impl TypedOp for EinSum {
                     .is_ok()
             );
         }
-        if let Some(qp) = self.q_params {
+        if self.quantized {
             ensure!(inputs.len() == 9);
-            Ok(tvec!(qp.fact(eval::output_shape(&self.axes, &shapes[0..2])?)))
+            Ok(tvec!(self.out_dt.fact(eval::output_shape(&self.axes, &shapes[0..2])?)))
         } else {
-            Ok(tvec!(TypedFact::dt_shape(
-                self.compute_dt,
-                eval::output_shape(&self.axes, &shapes)?
-            )))
+            ensure!(
+                self.out_dt == self.compute_dt,
+                "EinSum: out_dt ({:?}) must match compute_dt ({:?}) on a non-quantized einsum",
+                self.out_dt,
+                self.compute_dt
+            );
+            Ok(tvec!(TypedFact::dt_shape(self.out_dt, eval::output_shape(&self.axes, &shapes)?)))
         }
     }
 
@@ -423,8 +427,8 @@ impl TypedOp for EinSum {
         node: &TypedNode,
     ) -> TractResult<Option<TypedModelPatch>> {
         rule_if!(
-            (self.q_params.is_none() && node.inputs.len() == 2)
-                || (self.q_params.is_some() && node.inputs.len() == 9)
+            (!self.quantized && node.inputs.len() == 2)
+                || (self.quantized && node.inputs.len() == 9)
         );
         // Some EinSums are introduced during codegen itself (e.g. ConvTranspose lowering
         // emits an EinSum + DeconvSum pair). Those don't get a chance to go through declutter
@@ -544,7 +548,7 @@ fn unit_k_to_broadcast_mul(
     model: &TypedModel,
     node: &TypedNode,
 ) -> TractResult<Option<TypedModelPatch>> {
-    if op.q_params.is_some() || node.inputs.len() != 2 {
+    if op.quantized || node.inputs.len() != 2 {
         return Ok(None);
     }
     let input_facts = model.node_input_facts(node.id)?;

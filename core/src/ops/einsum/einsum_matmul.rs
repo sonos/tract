@@ -199,7 +199,7 @@ fn merge_same_role_axes_rule(
         for &drop in &drop_set {
             new_axes = new_axes.remove_axis(drop)?;
         }
-        let new_op = EinSum { axes: new_axes, compute_dt: op.compute_dt, q_params: op.q_params };
+        let new_op = EinSum { axes: new_axes, ..op.clone() };
         let mut result = patch.wire_node(node_name, new_op, &wires)?;
 
         // Reshape output to split the merged axis back
@@ -505,7 +505,7 @@ impl TypedOp for EinSumMatMul {
     ) -> TractResult<Option<TypedModelPatch>> {
         // deal with parametric quantization extra inputs
         if node.inputs.len() == 9 {
-            ensure!(self.op.q_params.is_some());
+            ensure!(self.op.quantized);
             return dequant(model, node, self).map(Some);
         }
         ensure!(node.inputs.len() == 2);
@@ -526,6 +526,7 @@ impl TypedOp for EinSumMatMul {
         if (a.datum_type == DatumType::BF16 || b.datum_type == DatumType::BF16) && !bf16_wired {
             let mut f32_op = self.clone();
             f32_op.op.compute_dt = f32::datum_type();
+            f32_op.op.out_dt = f32::datum_type();
             let keep = [bf16_dot || bf16_weights(a, b), bf16_dot || bf16_weights(b, a)];
             return crate::ops::cast::wire_bf16_through_f32(model, node, f32_op, &keep).map(Some);
         }
@@ -670,7 +671,7 @@ pub(crate) fn detect_rule(
     _name: &str,
     op: &EinSum,
 ) -> TractResult<Option<TypedModelPatch>> {
-    rule_if!(node.inputs.len() == (2 + op.q_params.is_some() as usize * 7));
+    rule_if!(node.inputs.len() == (2 + op.quantized as usize * 7));
     let input_facts = model.node_input_facts(node.id)?;
     let input_shapes = op.actual_input_shapes_from_facts(&input_facts)?;
     let output_shape = super::eval::output_shape(&op.axes, &input_shapes)?;
@@ -885,11 +886,7 @@ fn dequant(
 
     let mut output = patch.wire_node(
         &node.name,
-        EinSum {
-            q_params: None,
-            axes: op.axes.extract_sub_mapping(&[0, 1], &[0])?,
-            compute_dt: op.compute_dt,
-        },
+        EinSum::new(op.axes.extract_sub_mapping(&[0, 1], &[0])?, op.compute_dt),
         &[a, b],
     )?;
 
@@ -911,7 +908,7 @@ fn dequant(
     let k = model.outlet_fact(node.inputs[0])?.shape[k_axis.inputs[0][0]].clone();
     let output = compensate_zero_points(&mut patch, name, output[0], k, a0, b0, sum_a[0], sum_b[0])
         .context("Zero point compensation")?;
-    let output = requant(&mut patch, name, output, op.q_params.unwrap(), abc_scale, c0)?;
+    let output = requant(&mut patch, name, output, op.out_dt, abc_scale, c0)?;
     patch.shunt_outside(model, node.id.into(), output)?;
     Ok(patch)
 }

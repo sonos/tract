@@ -103,7 +103,7 @@ pub fn detect_sdpa_rule(
     node_name: &str,
     pv: &EinSum,
 ) -> TractResult<Option<TypedModelPatch>> {
-    rule_if!(pv.q_params.is_none() && node.inputs.len() == 2);
+    rule_if!(!pv.quantized && node.inputs.len() == 2);
     rule_if_some!(s_slot = (0..2).find(|&i| model.node(node.inputs[i].node).op_is::<Softmax>()));
     let v_slot = 1 - s_slot;
     let sm_node = model.node(node.inputs[s_slot].node);
@@ -114,7 +114,7 @@ pub fn detect_sdpa_rule(
 
     let qk_node = model.node(sm_node.inputs[0].node);
     rule_if_some!(qk = qk_node.op_as::<EinSum>());
-    rule_if!(qk.q_params.is_none() && qk_node.inputs.len() == 2);
+    rule_if!(!qk.quantized && qk_node.inputs.len() == 2);
     rule_if!(qk_node.outputs[0].successors.len() == 1);
     let key_in_qk = qk.axes.axis((InOut::Out(0), key_axis))?;
     rule_if_some!(k_slot = (0..2).find(|&i| !key_in_qk.inputs[i].is_empty()));
@@ -513,7 +513,7 @@ pub fn detect_sdpa_chain_rule(
     let (qk_node, pv_node) = (model.node(qk_id), model.node(pv_id));
     let qk = qk_node.op_as::<EinSum>().unwrap();
     let pv = pv_node.op_as::<EinSum>().unwrap();
-    rule_if!(qk.q_params.is_none() && pv.q_params.is_none());
+    rule_if!(!qk.quantized && !pv.quantized);
     rule_if!(qk_node.inputs.len() == 2 && pv_node.inputs.len() == 2);
 
     // Score einsum: the last output axis is the keys (K only), the one before the rows (Q only).

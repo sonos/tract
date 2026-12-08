@@ -76,7 +76,7 @@ impl Expansion for MatMulInference {
             format!("{a_prefix}{mk},{b_prefix}{kn}->{c_prefix}{mn}").parse()?
         };
         let dt = target.outlet_fact(inputs[0])?.datum_type;
-        target.wire_node(prefix, EinSum { axes, compute_dt: dt, q_params: None }, inputs)
+        target.wire_node(prefix, EinSum::new(axes, dt), inputs)
     }
 }
 

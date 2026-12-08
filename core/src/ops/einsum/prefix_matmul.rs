@@ -52,7 +52,7 @@ fn rule(
     op: &EinSumMatMul,
 ) -> TractResult<Option<TypedModelPatch>> {
     // PrefixMatMul cannot carry the bias and input quantization parameters of a quantized einsum.
-    rule_if!(op.q_params.is_none() && node.inputs.len() == 2);
+    rule_if!(!op.quantized && node.inputs.len() == 2);
     if ctx.ensure_strict_matmul_semantic {
         let facts = model.node_input_facts(node.id)?;
         let semantic_dt = matmul_semantic_output_dt(
@@ -581,7 +581,8 @@ mod test {
         let op = EinSum {
             axes: "mk,kn,m,,,,,,->mn".parse()?,
             compute_dt: i32::datum_type(),
-            q_params: Some(DatumType::QI8(qp)),
+            out_dt: DatumType::QI8(qp),
+            quantized: true,
         };
         let mut model = TypedModelPatch::default();
         let inputs = [

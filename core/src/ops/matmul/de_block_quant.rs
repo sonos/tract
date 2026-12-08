@@ -153,11 +153,7 @@ mod test {
         let mut model = TypedModel::default();
         let x = model.add_source("x", f32::fact(x_shape))?;
         let w = model.wire_node("w", Const::new(w.clone().into_arc_tensor())?, &[])?[0];
-        let out = model.wire_node(
-            "mm",
-            EinSum { axes: axes.parse()?, compute_dt: f32::datum_type(), q_params: None },
-            &[x, w],
-        )?;
+        let out = model.wire_node("mm", EinSum::new(axes.parse()?, f32::datum_type()), &[x, w])?;
         model.select_output_outlets(&out)?;
         model.into_decluttered()
     }

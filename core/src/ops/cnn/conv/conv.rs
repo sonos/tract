@@ -939,11 +939,11 @@ impl Conv {
                 if bias_fact.rank() == 1 {
                     axes = axes.linking('O', (InOut::In(2), 0))?;
                 }
-                let op = EinSum { axes, compute_dt: i32::datum_type(), q_params: self.q_params };
+                let op = EinSum::newq(axes, i32::datum_type(), self.q_params.unwrap());
                 patch.wire_node(format!("{name}.einsum"), op, &taps)?[0]
             } else {
                 axes = axes.remove_slot(InOut::In(2))?;
-                let op = EinSum { axes, compute_dt: input_facts[0].datum_type, q_params: None };
+                let op = EinSum::new(axes, input_facts[0].datum_type);
                 let mut wire = patch.wire_node(format!("{name}.einsum"), op, &taps[0..2])?[0];
 
                 if !bias_fact.konst.as_ref().map(|f| f.is_zero()).transpose()?.unwrap_or(false) {
