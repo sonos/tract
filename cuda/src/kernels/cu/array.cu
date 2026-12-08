@@ -476,6 +476,7 @@ INSTANTIATE_GATHER_ND(i64, int64_t)
 
 INSTANTIATE_RESIZE_AXIS(f32, float)
 INSTANTIATE_RESIZE_AXIS(f16, __half)
+INSTANTIATE_RESIZE_AXIS(bf16, __nv_bfloat16)
 
 // Cumulative sum along one axis of a contiguous tensor viewed as (outer, len, inner):
 // one thread per (outer, inner) lane walks the axis, accumulating in Acc. `exclusive`

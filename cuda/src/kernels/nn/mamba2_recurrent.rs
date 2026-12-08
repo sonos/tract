@@ -12,12 +12,14 @@ use tract_transformers::ops::mamba2_recurrent::Mamba2Recurrent;
 const MAX_STATE: usize = 256;
 const ROWS_PER_BLOCK: usize = 8;
 
-fn is_supported_dt(dt: DatumType) -> bool {
-    matches!(dt, DatumType::F32 | DatumType::F16)
+/// Kernels exist for x, log_decay and state all in f32 or f16, or all in f32 or bf16.
+fn is_supported_dts(dts: [DatumType; 3]) -> bool {
+    dts.iter().all(|dt| matches!(dt, DatumType::F32 | DatumType::F16))
+        || dts.iter().all(|dt| matches!(dt, DatumType::F32 | DatumType::BF16))
 }
 
 pub fn kernel_name(x: DatumType, log_decay: DatumType, state: DatumType) -> TractResult<String> {
-    ensure!([x, log_decay, state].into_iter().all(is_supported_dt));
+    ensure!(is_supported_dts([x, log_decay, state]));
     Ok(format!(
         "mamba2_recurrent_{}_{}_{}",
         DeviceTensor::tname(x)?,
@@ -27,7 +29,7 @@ pub fn kernel_name(x: DatumType, log_decay: DatumType, state: DatumType) -> Trac
 }
 
 pub fn kernel_names() -> Vec<String> {
-    let dts = [DatumType::F32, DatumType::F16];
+    let dts = [DatumType::F32, DatumType::F16, DatumType::BF16];
     let mut names = vec![];
     for x in dts {
         for d in dts {
@@ -94,7 +96,7 @@ pub fn cuda_mamba2_recurrent_dispatch(
 
 crate::register_cuda_op!(Mamba2Recurrent, |source, node, _op| {
     let facts = source.node_input_facts(node.id)?;
-    rule_if!(facts.iter().all(|f| is_supported_dt(f.datum_type)));
+    rule_if!(is_supported_dts([facts[0].datum_type, facts[3].datum_type, facts[4].datum_type]));
     rule_if!(facts[1].datum_type == facts[0].datum_type);
     rule_if!(facts[2].datum_type == facts[0].datum_type);
     rule_if_some!(d_state = facts[1].shape.last().and_then(|d| d.as_i64()));
