@@ -109,6 +109,28 @@ static inline float f32_of(uint64_t bits) {
     return f;
 }
 
+#ifdef TRACT_SVE_BF16
+#define BF16_ITEM_SIZE 0x102
+
+// Round to nearest even, NaN kept quiet: the bits of tract's bf16 cast.
+static inline uint16_t bf16_of_f32(float f) {
+    uint32_t u;
+    memcpy(&u, &f, 4);
+    if ((u & 0x7fffffff) > 0x7f800000) return (uint16_t)((u >> 16) | 0x40);
+    u += 0x7fff + ((u >> 16) & 1);
+    return (uint16_t)(u >> 16);
+}
+
+static inline float f32_of_bf16(const uint8_t *p) {
+    uint16_t h;
+    memcpy(&h, p, 2);
+    uint32_t u = (uint32_t)h << 16;
+    float f;
+    memcpy(&f, &u, 4);
+    return f;
+}
+#endif
+
 // Store the MRxNR tile to memory with arbitrary row/col byte strides.
 static void store_tile(float ab[MR][NR], const spec_t *s) {
     uint8_t *ptr = (uint8_t *)s->f0;
@@ -116,6 +138,13 @@ static void store_tile(float ab[MR][NR], const spec_t *s) {
     for (long i = 0; i < MR; i++)
         for (long j = 0; j < NR; j++) {
             uint8_t *p = ptr + i * rstride + j * cstride;
+#ifdef TRACT_SVE_BF16
+            if (isz == BF16_ITEM_SIZE) {
+                uint16_t h = bf16_of_f32(ab[i][j]);
+                memcpy(p, &h, 2);
+                continue;
+            }
+#endif
             if (isz == 4)
                 *(float *)p = ab[i][j];
             else
@@ -161,6 +190,14 @@ intptr_t KERNEL(const spec_t *ops) {
             case ADD_UNICAST: {
                 uint8_t *ptr = (uint8_t *)s->f0;
                 long rstride = (long)s->f1, cstride = (long)s->f2;
+#ifdef TRACT_SVE_BF16
+                if ((long)s->f3 == BF16_ITEM_SIZE) {
+                    for (long i = 0; i < MR; i++)
+                        for (long j = 0; j < NR; j++)
+                            ab[i][j] += f32_of_bf16(ptr + i * rstride + j * cstride);
+                    break;
+                }
+#endif
                 for (long i = 0; i < MR; i++)
                     for (long j = 0; j < NR; j++)
                         ab[i][j] += *(const float *)(ptr + i * rstride + j * cstride);

@@ -69,7 +69,7 @@ MMMExternKernel!(aarch64;
     packing[2] = bf16bf16 => |k| k.with_packing(crate::pack::PackedHalfPairs::bf16(32), crate::pack::PackedHalfPairs::bf16(32));
     // Packing 3: f16 x f16 by K pairs, accumulated in f32 with the widening FMOPA.
     packing[3] = f16f16 => |k| k.with_packing(crate::pack::PackedHalfPairs::f16(32), crate::pack::PackedHalfPairs::f16(32));
-    store(f16)
+    store(f16, bf16)
     row_major_store(true)
 );
 

@@ -35,6 +35,28 @@ typedef struct {
     uint64_t f0, f1, f2, f3;
 } spec_t;
 
+#ifdef TRACT_SVE_BF16
+#define BF16_ITEM_SIZE 0x102
+
+// Round to nearest even, NaN kept quiet: the bits of tract's bf16 cast.
+static inline uint16_t bf16_of_f32(float f) {
+    uint32_t u;
+    memcpy(&u, &f, 4);
+    if ((u & 0x7fffffff) > 0x7f800000) return (uint16_t)((u >> 16) | 0x40);
+    u += 0x7fff + ((u >> 16) & 1);
+    return (uint16_t)(u >> 16);
+}
+
+static inline float f32_of_bf16(const uint8_t *p) {
+    uint16_t h;
+    memcpy(&h, p, 2);
+    uint32_t u = (uint32_t)h << 16;
+    float f;
+    memcpy(&f, &u, 4);
+    return f;
+}
+#endif
+
 static inline float f32_of(uint64_t bits) {
     float f;
     uint32_t lo = (uint32_t)bits;
@@ -104,6 +126,13 @@ intptr_t KERNEL(const spec_t *ops) {
                 long rstride = (long)s->f1, isz = (long)s->f3;
                 for (long m = 0; m < MR; m++) {
                     uint8_t *p = ptr + m * rstride;
+#ifdef TRACT_SVE_BF16
+                    if (isz == BF16_ITEM_SIZE) {
+                        uint16_t h = bf16_of_f32(ab[m]);
+                        memcpy(p, &h, 2);
+                        continue;
+                    }
+#endif
                     if (isz == 4)
                         *(float *)p = ab[m];
                     else
@@ -119,6 +148,12 @@ intptr_t KERNEL(const spec_t *ops) {
             case ADD_UNICAST: {
                 uint8_t *ptr = (uint8_t *)s->f0;
                 long rstride = (long)s->f1;
+#ifdef TRACT_SVE_BF16
+                if ((long)s->f3 == BF16_ITEM_SIZE) {
+                    for (long m = 0; m < MR; m++) ab[m] += f32_of_bf16(ptr + m * rstride);
+                    break;
+                }
+#endif
                 for (long m = 0; m < MR; m++) ab[m] += *(const float *)(ptr + m * rstride);
                 break;
             }
