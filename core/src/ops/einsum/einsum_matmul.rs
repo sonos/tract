@@ -199,8 +199,7 @@ fn merge_same_role_axes_rule(
         for &drop in &drop_set {
             new_axes = new_axes.remove_axis(drop)?;
         }
-        let new_op =
-            EinSum { axes: new_axes, operating_dt: op.operating_dt, q_params: op.q_params };
+        let new_op = EinSum { axes: new_axes, compute_dt: op.compute_dt, q_params: op.q_params };
         let mut result = patch.wire_node(node_name, new_op, &wires)?;
 
         // Reshape output to split the merged axis back
@@ -461,7 +460,7 @@ impl Debug for EinSumMatMul {
             f,
             "EinsumMatMul: {} {:?} m: {}={}; k: {}={}; n: {}={}",
             self.op.axes,
-            self.op.operating_dt,
+            self.op.compute_dt,
             self.m_axis,
             self.m,
             self.k_axis,
@@ -520,13 +519,13 @@ impl TypedOp for EinSumMatMul {
                 && !bf16_dot
                 && bf16_runnable(f32::datum_type())
         };
-        let bf16_wired = self.op.operating_dt == f32::datum_type()
+        let bf16_wired = self.op.compute_dt == f32::datum_type()
             && (bf16_dot
                 || (bf16_weights(a, b) && b.datum_type == f32::datum_type())
                 || (bf16_weights(b, a) && a.datum_type == f32::datum_type()));
         if (a.datum_type == DatumType::BF16 || b.datum_type == DatumType::BF16) && !bf16_wired {
             let mut f32_op = self.clone();
-            f32_op.op.operating_dt = f32::datum_type();
+            f32_op.op.compute_dt = f32::datum_type();
             let keep = [bf16_dot || bf16_weights(a, b), bf16_dot || bf16_weights(b, a)];
             return crate::ops::cast::wire_bf16_through_f32(model, node, f32_op, &keep).map(Some);
         }
@@ -889,7 +888,7 @@ fn dequant(
         EinSum {
             q_params: None,
             axes: op.axes.extract_sub_mapping(&[0, 1], &[0])?,
-            operating_dt: op.operating_dt,
+            compute_dt: op.compute_dt,
         },
         &[a, b],
     )?;

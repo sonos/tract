@@ -780,7 +780,7 @@ pub fn matmul(builder: &mut ModelBuilder, invocation: &ResolvedInvocation) -> Tr
         }
         let axes = AxesMapping::for_numpy_matmul(a_rank, false, b_trans, false)?;
         return builder
-            .wire(ops::einsum::EinSum { axes, operating_dt: b_dt, q_params: None }, &[a, b]);
+            .wire(ops::einsum::EinSum { axes, compute_dt: b_dt, q_params: None }, &[a, b]);
     }
     if builder.model.outlet_fact(b)?.is_exotic() {
         let mut a = a;
@@ -791,7 +791,7 @@ pub fn matmul(builder: &mut ModelBuilder, invocation: &ResolvedInvocation) -> Tr
         }
         let axes = AxesMapping::for_numpy_matmul(b_rank, false, !a_trans, true)?;
         return builder
-            .wire(ops::einsum::EinSum { axes, operating_dt: a_dt, q_params: None }, &[b, a]);
+            .wire(ops::einsum::EinSum { axes, compute_dt: a_dt, q_params: None }, &[b, a]);
     }
     ensure!(a_rank == b_rank);
     let c_rank = a_rank.max(b_rank);
@@ -819,11 +819,11 @@ pub fn matmul(builder: &mut ModelBuilder, invocation: &ResolvedInvocation) -> Tr
         let c_scale = builder.model.add_const(format!("{name}.c_scale"), rctensor0(c_qp.1))?;
 
         builder.wire(
-            ops::einsum::EinSum { axes, operating_dt: i32::datum_type(), q_params: Some(c_dt) },
+            ops::einsum::EinSum { axes, compute_dt: i32::datum_type(), q_params: Some(c_dt) },
             &[a, b, bias, a0, a_scale, b0, b_scale, c0, c_scale],
         )
     } else {
-        builder.wire(ops::einsum::EinSum { axes, operating_dt: a_dt, q_params: None }, &[a, b])
+        builder.wire(ops::einsum::EinSum { axes, compute_dt: a_dt, q_params: None }, &[a, b])
     }
 }
 

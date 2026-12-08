@@ -39,7 +39,7 @@ pub fn detect_grouped_masked_sdpa_rule(
     rule_if_some!(qk = scores.op_as::<EinSum>());
     rule_if!(scores.inputs.len() == 2 && qk.q_params.is_none());
     rule_if!(same_axes(&qk.axes, "bhsd,bhkd->hsk")?);
-    rule_if!(qk.operating_dt == DatumType::F32 && pv.operating_dt == DatumType::F16);
+    rule_if!(qk.compute_dt == DatumType::F32 && pv.compute_dt == DatumType::F16);
     let q_cast = model.node(scores.inputs[0].node);
     let k_cast = model.node(scores.inputs[1].node);
     rule_if!(q_cast.op_as::<Cast>().is_some_and(|c| c.to == DatumType::F32));
@@ -114,7 +114,7 @@ pub fn detect_masked_mha_sdpa_rule(
     use tract_core::ops::nn::SoftmaxKind;
 
     rule_if!(node.inputs.len() == 2 && pv.q_params.is_none());
-    rule_if!(pv.operating_dt == DatumType::F16 && same_axes(&pv.axes, "hsk,bhkd->shd")?);
+    rule_if!(pv.compute_dt == DatumType::F16 && same_axes(&pv.axes, "hsk,bhkd->shd")?);
     let cast = model.node(node.inputs[0].node);
     rule_if!(cast.op_as::<Cast>().is_some_and(|c| c.to == DatumType::F16));
     let softmax = model.node(cast.inputs[0].node);
@@ -139,7 +139,7 @@ pub fn detect_masked_mha_sdpa_rule(
     let scores = model.node(scores_outlet.node);
     rule_if_some!(qk = scores.op_as::<EinSum>());
     rule_if!(scores.inputs.len() == 2 && qk.q_params.is_none());
-    rule_if!(qk.operating_dt == DatumType::F16 && same_axes(&qk.axes, "bhsd,bhkd->hsk")?);
+    rule_if!(qk.compute_dt == DatumType::F16 && same_axes(&qk.axes, "bhsd,bhkd->hsk")?);
     let (q, k, v) = (scores.inputs[0], scores.inputs[1], node.inputs[1]);
     let (qf, kf, vf) = (model.outlet_fact(q)?, model.outlet_fact(k)?, model.outlet_fact(v)?);
     rule_if!(

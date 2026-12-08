@@ -61,7 +61,7 @@ fn rule(
             &facts[1].datum_type,
             facts[1].is_plain(),
         );
-        rule_if!(op.operating_dt == semantic_dt);
+        rule_if!(op.compute_dt == semantic_dt);
     }
     let prefix: String = op
         .axes
@@ -112,7 +112,7 @@ fn rule(
     let transpose_c = transposed(&c_order_es, &prefix, m, n, true)?;
     let c_transform = if transpose_c { c_transform_t } else { c_transform };
 
-    let operating_dt = if ctx.ensure_strict_matmul_semantic { None } else { Some(op.operating_dt) };
+    let operating_dt = if ctx.ensure_strict_matmul_semantic { None } else { Some(op.compute_dt) };
 
     wire = patch.wire_node(
         node_name,
@@ -580,7 +580,7 @@ mod test {
         let qp = QParams::ZpScale { zero_point: 0, scale: 0.1 };
         let op = EinSum {
             axes: "mk,kn,m,,,,,,->mn".parse()?,
-            operating_dt: i32::datum_type(),
+            compute_dt: i32::datum_type(),
             q_params: Some(DatumType::QI8(qp)),
         };
         let mut model = TypedModelPatch::default();

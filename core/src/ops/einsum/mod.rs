@@ -43,19 +43,19 @@ pub fn block_quant_aware_input_shape(fact: &TypedFact) -> TractResult<Cow<'_, [T
 #[derive(Clone, Hash, PartialEq, Eq)]
 pub struct EinSum {
     pub axes: AxesMapping,
-    pub operating_dt: DatumType,
+    pub compute_dt: DatumType,
     // if present, assume we're a binary op.
     // 9 inputs are: A,B,bias, A0,Ascale, B0,BScale, C0,Cscale
     pub q_params: Option<DatumType>,
 }
 
 impl EinSum {
-    pub fn new(axes: AxesMapping, operating_dt: DatumType) -> EinSum {
-        EinSum { axes, operating_dt, q_params: None }
+    pub fn new(axes: AxesMapping, compute_dt: DatumType) -> EinSum {
+        EinSum { axes, compute_dt, q_params: None }
     }
 
-    pub fn newq(axes: AxesMapping, operating_dt: DatumType, output_type: DatumType) -> EinSum {
-        EinSum { axes, operating_dt, q_params: Some(output_type) }
+    pub fn newq(axes: AxesMapping, compute_dt: DatumType, output_type: DatumType) -> EinSum {
+        EinSum { axes, compute_dt, q_params: Some(output_type) }
     }
 
     pub fn actual_input_shapes_from_facts<'m>(
@@ -125,19 +125,19 @@ impl EinSum {
     }
 
     pub fn acceptable_accumulators(&self) -> TVec<DatumType> {
-        if self.operating_dt.is_integer() {
+        if self.compute_dt.is_integer() {
             tvec!(i32::datum_type())
-        } else if self.operating_dt == f16::datum_type() {
+        } else if self.compute_dt == f16::datum_type() {
             tvec!(f16::datum_type(), f32::datum_type())
         } else {
-            tvec!(self.operating_dt)
+            tvec!(self.compute_dt)
         }
     }
 }
 
 impl Debug for EinSum {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "EinSum {} ({:?})", self.axes, self.operating_dt)
+        write!(f, "EinSum {} ({:?})", self.axes, self.compute_dt)
     }
 }
 
@@ -147,7 +147,7 @@ impl Op for EinSum {
     }
 
     fn info(&self) -> TractResult<Vec<String>> {
-        let mut info = vec![format!("{} ({:?})", self.axes, self.operating_dt)];
+        let mut info = vec![format!("{} ({:?})", self.axes, self.compute_dt)];
         if let Some(qp) = self.q_params {
             info.push(format!("Quantized output: {qp:?}"));
         }
@@ -180,7 +180,7 @@ impl EvalOp for EinSum {
         let output = if let Some(qp) = self.q_params {
             eval::eval_q(&self.axes, qp, inputs)
         } else {
-            dispatch_numbers!(eval::eval_t(self.operating_dt)(&self.axes, inputs))
+            dispatch_numbers!(eval::eval_t(self.compute_dt)(&self.axes, inputs))
         }?;
         Ok(tvec!(output.into_tvalue()))
     }
@@ -207,7 +207,7 @@ impl TypedOp for EinSum {
             Ok(tvec!(qp.fact(eval::output_shape(&self.axes, &shapes[0..2])?)))
         } else {
             Ok(tvec!(TypedFact::dt_shape(
-                self.operating_dt,
+                self.compute_dt,
                 eval::output_shape(&self.axes, &shapes)?
             )))
         }
@@ -338,7 +338,7 @@ impl TypedOp for EinSum {
                     .unwrap_or_else(|| 1.to_dim())
             })
             .product::<TDim>();
-        Ok(tvec!((Cost::FMA(self.operating_dt), oshape.iter().product::<TDim>() * ks)))
+        Ok(tvec!((Cost::FMA(self.compute_dt), oshape.iter().product::<TDim>() * ks)))
     }
 
     fn slice(
@@ -599,13 +599,13 @@ fn unit_k_to_broadcast_mul(
     let name = &node.name;
 
     for (slot, wire) in wires.iter_mut().enumerate() {
-        // Promote inputs to operating_dt so the result type matches EinSum::output_facts
-        // (e.g. i8 inputs with i32 operating_dt for an integer matmul that has been dequantized).
+        // Promote inputs to compute_dt so the result type matches EinSum::output_facts
+        // (e.g. i8 inputs with i32 compute_dt for an integer matmul that has been dequantized).
         let cur_dt = patch.outlet_fact(*wire)?.datum_type;
-        if cur_dt != op.operating_dt {
+        if cur_dt != op.compute_dt {
             *wire = patch.wire_node(
                 format!("{name}.cast_in{slot}"),
-                crate::ops::cast::cast(op.operating_dt),
+                crate::ops::cast::cast(op.compute_dt),
                 &[*wire],
             )?[0];
         }

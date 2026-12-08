@@ -32,10 +32,10 @@ impl Expansion for EinSum {
             .map(|o| model.outlet_fact(*o).map(|f| f.rank()))
             .collect::<TractResult<TVec<_>>>()?;
         let expr = resolve_ellipsis(&self.expr, &ranks)?;
-        let operating_dt = model.outlet_fact(inputs[0])?.datum_type;
+        let compute_dt = model.outlet_fact(inputs[0])?.datum_type;
         model.wire_node(
             prefix,
-            tract_core::ops::einsum::EinSum { axes: expr, operating_dt, q_params: None },
+            tract_core::ops::einsum::EinSum { axes: expr, compute_dt, q_params: None },
             inputs,
         )
     }

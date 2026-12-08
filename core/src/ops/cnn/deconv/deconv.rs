@@ -146,7 +146,7 @@ impl Deconv {
         }
         let einsum = target.wire_node(
             format!("{name}.einsum"),
-            EinSum { axes: expr.parse()?, operating_dt: kernel_fact.datum_type, q_params: None },
+            EinSum { axes: expr.parse()?, compute_dt: kernel_fact.datum_type, q_params: None },
             &[kernel[0], input[0]],
         )?;
 

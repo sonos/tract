@@ -127,7 +127,7 @@ impl MatmulBlockQuantProblem {
         let axes_str = if !self.weights_in_b { "gmk,nk->mn" } else { "mk,gnk->mn" };
         let output = model.wire_node(
             "einsum",
-            EinSum { axes: axes_str.parse()?, operating_dt: f32::datum_type(), q_params: None },
+            EinSum { axes: axes_str.parse()?, compute_dt: f32::datum_type(), q_params: None },
             &inputs,
         )?;
 

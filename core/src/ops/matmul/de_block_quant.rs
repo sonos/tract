@@ -155,7 +155,7 @@ mod test {
         let w = model.wire_node("w", Const::new(w.clone().into_arc_tensor())?, &[])?[0];
         let out = model.wire_node(
             "mm",
-            EinSum { axes: axes.parse()?, operating_dt: f32::datum_type(), q_params: None },
+            EinSum { axes: axes.parse()?, compute_dt: f32::datum_type(), q_params: None },
             &[x, w],
         )?;
         model.select_output_outlets(&out)?;
