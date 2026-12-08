@@ -148,6 +148,13 @@ extern "C" __global__ void routed_combine_f16(const float *values,
   routed_combine<half>(values, weights, out, tokens, d, k);
 }
 
+extern "C" __global__ void routed_combine_bf16(const float *values,
+                                               const float *weights,
+                                               __nv_bfloat16 *out, int tokens,
+                                               int d, int k) {
+  routed_combine<__nv_bfloat16>(values, weights, out, tokens, d, k);
+}
+
 #define ROUTED_WARPS 4
 
 #define ROUTED_ROWS 4
@@ -177,6 +184,21 @@ struct w_f16 {
     const half2 *p = (const half2 *)((const half *)w + row * row_len + k);
     const float2 lo = __half22float2(p[0]);
     const float2 hi = __half22float2(p[1]);
+    return make_float4(lo.x, lo.y, hi.x, hi.y);
+  }
+};
+
+struct w_bf16 {
+  static __device__ __forceinline__ float scale(const void *, long long, int,
+                                                int) {
+    return 1.0f;
+  }
+  static __device__ __forceinline__ float4 codes4(const void *w, long long row,
+                                                  int row_len, int k) {
+    const __nv_bfloat162 *p =
+        (const __nv_bfloat162 *)((const __nv_bfloat16 *)w + row * row_len + k);
+    const float2 lo = __bfloat1622float2(p[0]);
+    const float2 hi = __bfloat1622float2(p[1]);
     return make_float4(lo.x, lo.y, hi.x, hi.y);
   }
 };
@@ -304,6 +326,7 @@ static __device__ void routed_mul_vec_plain(const T *w, const float *x,
 
 INSTANTIATE_ROUTED_MUL_VEC_PLAIN(f32, float)
 INSTANTIATE_ROUTED_MUL_VEC_PLAIN(f16, half)
+INSTANTIATE_ROUTED_MUL_VEC_PLAIN(bf16, __nv_bfloat16)
 
 // activation: 0 none, 1 silu, 2 tanh gelu, 3 relu, 4 clamped swiglu (pairs),
 // 5 squared relu.
@@ -446,6 +469,8 @@ static __device__ void routed_mul_vec_plain_pair(
 
 INSTANTIATE_ROUTED_PAIR(f32, routed_mul_vec_plain_pair<float>, float)
 INSTANTIATE_ROUTED_PAIR(f16, routed_mul_vec_plain_pair<half>, half)
+INSTANTIATE_ROUTED_PAIR(bf16, routed_mul_vec_plain_pair<__nv_bfloat16>,
+                        __nv_bfloat16)
 INSTANTIATE_ROUTED_PAIR(q4_0, routed_mul_vec_q_pair<w_q40>, void)
 INSTANTIATE_ROUTED_PAIR(q2_0_t, routed_mul_vec_q_pair<w_q20t>, void)
 
@@ -696,5 +721,6 @@ static __device__ void routed_mv_grouped(const void *w, const float *x,
 
 INSTANTIATE_ROUTED_TILED(f32, w_f32)
 INSTANTIATE_ROUTED_TILED(f16, w_f16)
+INSTANTIATE_ROUTED_TILED(bf16, w_bf16)
 INSTANTIATE_ROUTED_BLOCK_QUANT(q4_0, w_q40)
 INSTANTIATE_ROUTED_BLOCK_QUANT(q2_0_t, w_q20t)
