@@ -4,7 +4,7 @@
 //! Declutter leaves convolutions in the layout the model declares. [`TypedModel::optimize`] first calls [`plan`] on the
 //! decluttered model with [`CnnLayout::Mincut`] when the CPU has an NHWC depthwise kernel, [`CnnLayout::Keep`] otherwise;
 //! before lowering, the CUDA, Metal and wgpu transforms call [`plan_with`] with [`CnnLayout::Mincut`] and their own
-//! [`mincut::LayoutCosts`]. The layouts themselves do not depend on the host.
+//! [`mincut::LayoutCosts`]. On the CPU the costs depend on the host: [`mincut::LayoutCosts::host`].
 //! [`TRACT_CNN_LAYOUT`] overrides the layout every caller asks for.
 
 use crate::internal::*;
@@ -96,9 +96,9 @@ pub(super) fn declutter_axis_op(
     op.declutter(model, node)
 }
 
-/// Move the decluttered `model` to `layout`, or to [`TRACT_CNN_LAYOUT`] when set.
+/// Move the decluttered `model` to `layout`, or to [`TRACT_CNN_LAYOUT`] when set, with the costs of this host's CPU.
 pub fn plan(model: &mut TypedModel, layout: CnnLayout) -> TractResult<()> {
-    plan_with(model, layout, &mincut::LayoutCosts::CPU)
+    plan_with(model, layout, &mincut::LayoutCosts::host())
 }
 
 /// [`plan`], with the cost constants `costs` for [`CnnLayout::Mincut`]. The other layouts ignore them.
@@ -421,8 +421,7 @@ mod tests {
         model.select_output_outlets(&[a, b]).unwrap();
         let reference = model.into_decluttered().unwrap();
         let mut model = reference.clone();
-        crate::optim::cnn_layout::plan(&mut model, crate::optim::cnn_layout::CnnLayout::Mincut)
-            .unwrap();
+        plan_with(&mut model, CnnLayout::Mincut, &mincut::LayoutCosts::CPU).unwrap();
         assert!(depthwise_in(&model).unwrap().pool_spec.data_format.c_is_last(), "{model}");
         assert!(
             model.nodes.iter().all(|n| !matches!(n.op_as::<AxisOp>(), Some(AxisOp::Move(..)))),
@@ -441,8 +440,7 @@ mod tests {
     fn mincut_flips_only_depthwise_convs_that_prefer_nhwc() {
         for (channels, flipped) in [(256, true), (32, false)] {
             let mut model = pw_dw_pw(channels, 8).into_decluttered().unwrap();
-            crate::optim::cnn_layout::plan(&mut model, crate::optim::cnn_layout::CnnLayout::Mincut)
-                .unwrap();
+            plan_with(&mut model, CnnLayout::Mincut, &mincut::LayoutCosts::CPU).unwrap();
             let dw = depthwise_in(&model).unwrap();
             assert_eq!(
                 dw.pool_spec.data_format.c_is_last(),
@@ -460,18 +458,22 @@ mod tests {
     fn mincut_depthwise_preference_overrides_the_shape_rule() {
         use crate::optim::cnn_layout::mincut::DepthwisePreference;
         use crate::optim::cnn_layout::mincut::LayoutCosts;
-        for (depthwise, channels, flipped) in [
-            (DepthwisePreference::NhwcFrom(16), 32, true),
-            (DepthwisePreference::NhwcFrom(16), 8, false),
-            (DepthwisePreference::Nchw, 256, false),
+        let graded = LayoutCosts::ARM64_VECTOR.depthwise;
+        for (depthwise, channels, size, flipped) in [
+            (DepthwisePreference::NhwcFrom(16), 32, 8, true),
+            (DepthwisePreference::NhwcFrom(16), 8, 8, false),
+            (DepthwisePreference::Nchw, 256, 8, false),
+            (graded, 32, 8, true),
+            (graded, 32, 224, false),
+            (graded, 256, 112, false),
         ] {
             let costs = LayoutCosts { depthwise, ..LayoutCosts::CPU };
-            let mut model = pw_dw_pw(channels, 8).into_decluttered().unwrap();
+            let mut model = pw_dw_pw(channels, size).into_decluttered().unwrap();
             crate::optim::cnn_layout::plan_with(&mut model, CnnLayout::Mincut, &costs).unwrap();
             assert_eq!(
                 depthwise_in(&model).unwrap().pool_spec.data_format.c_is_last(),
                 flipped,
-                "{channels} channels: {model}"
+                "{channels} channels, {size} wide: {model}"
             );
         }
     }
