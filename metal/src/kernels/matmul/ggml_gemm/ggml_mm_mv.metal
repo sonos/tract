@@ -673,6 +673,15 @@ void dequantize_f16(device const half4x4 * src, short il, thread type4x4 & reg) 
     reg = (type4x4)(*src);
 }
 
+#if __METAL_VERSION__ >= 310
+typedef matrix<bfloat, 4, 4> bfloat4x4;
+
+template <typename type4x4>
+void dequantize_bf16(device const bfloat4x4 * src, short il, thread type4x4 & reg) {
+    reg = (type4x4)(*src);
+}
+#endif
+
 // NOTE: this is not dequantizing - we are simply fitting the template
 template <typename type4x4>
 void dequantize_f32(device const float4x4 * src, short il, thread type4x4 & reg) {
@@ -964,6 +973,9 @@ kernel void kernel_routed_mv_plain(
 
 template [[host_name("kernel_routed_mv_f32")]] kernel decltype(kernel_routed_mv_plain<float, float4>) kernel_routed_mv_plain<float, float4>;
 template [[host_name("kernel_routed_mv_f16")]] kernel decltype(kernel_routed_mv_plain<half, half4>)   kernel_routed_mv_plain<half, half4>;
+#if __METAL_VERSION__ >= 310
+template [[host_name("kernel_routed_mv_bf16")]] kernel decltype(kernel_routed_mv_plain<bfloat, bfloat4>) kernel_routed_mv_plain<bfloat, bfloat4>;
+#endif
 
 // Fused routed w1/w3 gemv pair + swiglu epilogue: one dispatch computes
 // g = w1 x (+bias1), u = w3 x (+bias3) and writes act(g, u). Same shape
@@ -1318,3 +1330,6 @@ template [[host_name("kernel_routed_mm_q4_0")]]   kernel decltype(kernel_routed_
 template [[host_name("kernel_routed_mm_q2_0_t")]] kernel decltype(kernel_routed_mm<half,  half4x4,  simdgroup_half8x8,  block_q2_0_t, 2, dequantize_q2_0_t>) kernel_routed_mm<half,  half4x4,  simdgroup_half8x8,  block_q2_0_t, 2, dequantize_q2_0_t>;
 template [[host_name("kernel_routed_mm_f16")]]    kernel decltype(kernel_routed_mm<half,  half4x4,  simdgroup_half8x8,  half4x4,      1, dequantize_f16>)    kernel_routed_mm<half,  half4x4,  simdgroup_half8x8,  half4x4,      1, dequantize_f16>;
 template [[host_name("kernel_routed_mm_f32")]]    kernel decltype(kernel_routed_mm<float, float4x4, simdgroup_float8x8, float4x4,     1, dequantize_f32>)    kernel_routed_mm<float, float4x4, simdgroup_float8x8, float4x4,     1, dequantize_f32>;
+#if __METAL_VERSION__ >= 310
+template [[host_name("kernel_routed_mm_bf16")]]   kernel decltype(kernel_routed_mm<float, float4x4, simdgroup_float8x8, bfloat4x4,    1, dequantize_bf16>)   kernel_routed_mm<float, float4x4, simdgroup_float8x8, bfloat4x4,    1, dequantize_bf16>;
+#endif

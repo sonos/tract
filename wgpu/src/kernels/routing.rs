@@ -363,7 +363,8 @@ fn combine(
     })
 }
 
-const WGPU_ROUTING_KERNELS: RoutingKernels = RoutingKernels { select, combine };
+const WGPU_ROUTING_KERNELS: RoutingKernels =
+    RoutingKernels { select, combine, combine_bf16: || false };
 
 register_wgpu_op!(RouteSelect, |source, node, op| {
     Ok(GpuRouteSelect::from_tract_core(source, node, op, "Wgpu", WGPU_ROUTING_KERNELS)?
@@ -376,7 +377,7 @@ fn units(format: GpuWeightFormat, k: usize) -> usize {
     match format {
         GpuWeightFormat::Q40 => k / 32 * 4,
         GpuWeightFormat::Q20T => k / 32 * 2,
-        GpuWeightFormat::F16 | GpuWeightFormat::F32 => k / 4,
+        GpuWeightFormat::F16 | GpuWeightFormat::BF16 | GpuWeightFormat::F32 => k / 4,
     }
 }
 
@@ -396,7 +397,9 @@ const WGPU_ROUTED_TUNING: RoutedTuning = RoutedTuning {
 fn format_of(dt: DatumType, block: Option<&BlockQuantFact>, k: usize) -> Option<GpuWeightFormat> {
     match block {
         Some(b) => GpuWeightFormat::of_block_quant_fact(b),
-        None if k.is_multiple_of(4) => GpuWeightFormat::of(&WeightType::Plain(dt)),
+        None if k.is_multiple_of(4) => {
+            GpuWeightFormat::of(&WeightType::Plain(dt)).filter(|f| *f != GpuWeightFormat::BF16)
+        }
         None => None,
     }
 }
@@ -468,6 +471,7 @@ fn mv_unit_body(format: GpuWeightFormat) -> &'static str {
             acc[r] = acc[r] + dot(wv, xv);
         }"#
         }
+        GpuWeightFormat::BF16 => unreachable!("wgpu has no bf16 routed kernels"),
         GpuWeightFormat::F32 => {
             r#"
         let xb = x_base + 4u * unit;
@@ -629,6 +633,7 @@ fn mm_ld_b(format: GpuWeightFormat) -> &'static str {
     let pair = unpack2x16float(wbuf[params.code_off + e / 2u]);
     return select(pair.x, pair.y, (e & 1u) == 1u);"
         }
+        GpuWeightFormat::BF16 => unreachable!("wgpu has no bf16 routed kernels"),
         GpuWeightFormat::F32 => {
             "    return bitcast<f32>(wbuf[params.code_off + (ctx.x * params.n + c) * params.k + k]);"
         }
@@ -798,6 +803,7 @@ fn project_sorted(
                 GpuWeightFormat::Q40 => "routed_mm_q4_0",
                 GpuWeightFormat::Q20T => "routed_mm_q2_0_t",
                 GpuWeightFormat::F16 => "routed_mm_f16",
+                GpuWeightFormat::BF16 => unreachable!("wgpu has no bf16 routed kernels"),
                 GpuWeightFormat::F32 => "routed_mm_f32",
             }),
             || mm_module(format),
@@ -863,6 +869,7 @@ fn project(
                 GpuWeightFormat::Q40 => "routed_mv_q4_0",
                 GpuWeightFormat::Q20T => "routed_mv_q2_0_t",
                 GpuWeightFormat::F16 => "routed_mv_f16",
+                GpuWeightFormat::BF16 => unreachable!("wgpu has no bf16 routed kernels"),
                 GpuWeightFormat::F32 => "routed_mv_f32",
             }),
             || mv_module(format),
@@ -1160,6 +1167,7 @@ fn fused_pair(
                 GpuWeightFormat::Q40 => "routed_mv_pair_q4_0",
                 GpuWeightFormat::Q20T => "routed_mv_pair_q2_0_t",
                 GpuWeightFormat::F16 => "routed_mv_pair_f16",
+                GpuWeightFormat::BF16 => unreachable!("wgpu has no bf16 routed kernels"),
                 GpuWeightFormat::F32 => "routed_mv_pair_f32",
             }),
             || mv_pair_module(format),

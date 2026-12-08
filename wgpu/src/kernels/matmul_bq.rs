@@ -103,7 +103,7 @@ impl WgpuBqFact {
 pub(crate) fn bq_format(format: &dyn BlockQuant) -> Option<GpuWeightFormat> {
     match GpuWeightFormat::of_block_quant(format)? {
         format @ (GpuWeightFormat::Q40 | GpuWeightFormat::Q20T) => Some(format),
-        GpuWeightFormat::F16 | GpuWeightFormat::F32 => None,
+        GpuWeightFormat::F16 | GpuWeightFormat::BF16 | GpuWeightFormat::F32 => None,
     }
 }
 
@@ -392,7 +392,7 @@ pub fn wgpu_bq_dispatch(
         let (format, q4) = match weight_format {
             GpuWeightFormat::Q40 => (0u32, true),
             GpuWeightFormat::Q20T => (1u32, false),
-            GpuWeightFormat::F16 | GpuWeightFormat::F32 => {
+            GpuWeightFormat::F16 | GpuWeightFormat::BF16 | GpuWeightFormat::F32 => {
                 bail!("plain weights are no block-quant")
             }
         };
