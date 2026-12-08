@@ -61,6 +61,8 @@
     <p class="sub">Speech recognition in 14 languages, verbatim or clean, on your GPU through WebGPU with <a href="https://github.com/sonos/tract">tract</a>. Your audio never leaves your machine.</p>
   </header>
   <div class="panel">
+    <label for="model">Model</label>
+    <select id="model" disabled></select>
     <label for="lang">Language</label>
     <select id="lang"></select>
     <label for="mode">Transcript</label>
@@ -83,11 +85,12 @@
     <p id="stats"></p>
   </div>
   <p class="note">
-    The model is Cohere's
+    The models are Cohere's
     <a href="https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano">Cohere Transcribe 2 Nano</a>
-    (Apache-2.0, 450M parameters): a FastConformer encoder and a Transformer decoder. Its 0.9 GB of
-    weights come straight from Hugging Face on the first visit and stay on this device for the
-    next ones. tract computes the log-Mel features on the CPU, then runs the encoder over the whole
+    (450M parameters) and <a href="https://huggingface.co/CohereLabs/cohere-transcribe-2.0">Cohere
+    Transcribe 2</a> (2B), Apache-2.0: a FastConformer encoder and a Transformer decoder. Their
+    weights, 0.9 GB and 4.3 GB, come straight from Hugging Face on the first use of each and stay
+    on this device for the next ones. tract computes the log-Mel features on the CPU, then runs the encoder over the whole
     clip and the decoder token by token on the GPU, in f16 where the GPU supports it. Audio longer
     than 30 s is cut at quiet points into clips of at most 35 s. The samples are from Google's
     <a href="https://huggingface.co/datasets/google/fleurs">FLEURS</a> (CC BY 4.0).
