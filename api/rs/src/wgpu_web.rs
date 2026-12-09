@@ -40,6 +40,29 @@ impl Tensor {
         )?;
         Ok(Self(std::sync::Arc::new(tensor.into_tensor())))
     }
+
+    /// Sample `crop` of a WebCodecs `VideoFrame` into RGB NCHW f32 `[1, 3, height, width]` on
+    /// the GPU, reading the frame in place without a copy. `crop` is `[x, y, width, height]` in
+    /// the frame's display pixels and is resized bilinearly; samples past the frame's edge clamp
+    /// to it. Each channel is mapped from [0, 1] to `(value - mean) / std`; `std` must be finite
+    /// and nonzero. The work is submitted before this returns, so the frame may be closed then.
+    pub fn from_video_frame(
+        frame: &web_sys::VideoFrame,
+        crop: [f32; 4],
+        width: u32,
+        height: u32,
+        mean: [f32; 3],
+        std: [f32; 3],
+    ) -> Result<Self> {
+        let tensor = tract_wgpu::tensor_from_video_frame_region(
+            frame,
+            crop,
+            width,
+            height,
+            tract_wgpu::Normalization { mean, std },
+        )?;
+        Ok(Self(std::sync::Arc::new(tensor.into_tensor())))
+    }
 }
 
 /// An RGBA8 mask texture shared with JavaScript on the inference device.

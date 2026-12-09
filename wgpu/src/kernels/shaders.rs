@@ -42,6 +42,8 @@ pub enum LayoutKind {
     Binary,
     Resize,
     Ingest,
+    /// Reads a `texture_external` imported from a browser video source.
+    IngestExternal,
     /// Writes a tensor into a storage texture the caller owns.
     Export,
     /// A fused elementwise chain: `n` storage buffers, the last one the output.
@@ -60,6 +62,7 @@ impl LayoutKind {
             Self::Binary => "tract-wgpu-binary-layout",
             Self::Resize => "tract-wgpu-resize-layout",
             Self::Ingest => "tract-wgpu-ingest-layout",
+            Self::IngestExternal => "tract-wgpu-ingest-external-layout",
             Self::Export => "tract-wgpu-export-layout",
             Self::Chain(_) => "tract-wgpu-chain-layout",
             Self::TailWrites { .. } => "tract-wgpu-tail-writes-layout",
@@ -71,7 +74,7 @@ impl LayoutKind {
             Self::Unary => 2,
             Self::Binary => 3,
             Self::Resize => 4,
-            Self::Ingest => 1,
+            Self::Ingest | Self::IngestExternal => 1,
             Self::Export => 1,
             Self::Chain(n) => n as u32,
             Self::TailWrites { n, .. } => n as u32,
@@ -113,16 +116,21 @@ impl LayoutKind {
                 },
             ];
         }
-        if self == Self::Ingest {
+        if self == Self::Ingest || self == Self::IngestExternal {
+            let source = if self == Self::Ingest {
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                }
+            } else {
+                wgpu::BindingType::ExternalTexture
+            };
             return vec![
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
                     visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
+                    ty: source,
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
@@ -223,6 +231,7 @@ pub enum ModuleKind {
     Softmax,
     Ingest,
     IngestBuffer,
+    IngestExternal,
     Export,
     MatMul,
 }
@@ -255,6 +264,7 @@ impl ModuleKey {
             ModuleKind::Resize => LayoutKind::Resize,
             ModuleKind::Ingest => LayoutKind::Ingest,
             ModuleKind::IngestBuffer => LayoutKind::Unary,
+            ModuleKind::IngestExternal => LayoutKind::IngestExternal,
             ModuleKind::Export => LayoutKind::Export,
         }
     }
@@ -274,6 +284,7 @@ impl ModuleKey {
             ModuleKind::Softmax => softmax_wgsl(self.dtype),
             ModuleKind::Ingest => ingest_wgsl(self.dtype),
             ModuleKind::IngestBuffer => include_str!("ingest_buffer.wgsl").to_string(),
+            ModuleKind::IngestExternal => crate::kernels::ingest::ingest_external_wgsl(),
             ModuleKind::Export => export_wgsl(self.dtype),
             ModuleKind::MatMul => matmul_wgsl(self.dtype),
         }
