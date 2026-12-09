@@ -344,9 +344,33 @@ impl Segmenter {
         if canvas.width() != self.width || canvas.height() != self.height {
             return Err(JsValue::from_str("Canvas does not match the model resolution"));
         }
-        let mut inputs = vec![
+        self.infer(
             tract::Tensor::from_canvas_normalized(canvas, self.mean, self.std).map_err(js_error)?,
-        ];
+        )
+    }
+
+    /// [`Segmenter::run`] on `crop` (`[x, y, width, height]` in display pixels) of a camera
+    /// frame, resized to the model resolution on the GPU. The frame is read in place, so it
+    /// may be closed once this returns.
+    pub fn run_frame(&self, frame: &web_sys::VideoFrame, crop: Vec<f32>) -> Result<(), JsValue> {
+        let Ok(crop) = <[f32; 4]>::try_from(crop) else {
+            return Err(JsValue::from_str("Expected a crop of four values"));
+        };
+        self.infer(
+            tract::Tensor::from_video_frame(
+                frame,
+                crop,
+                self.width,
+                self.height,
+                self.mean,
+                self.std,
+            )
+            .map_err(js_error)?,
+        )
+    }
+
+    fn infer(&self, input: tract::Tensor) -> Result<(), JsValue> {
+        let mut inputs = vec![input];
         inputs.extend(self.recurrent.borrow().iter().cloned());
         let outputs = self.state.borrow_mut().run(inputs).map_err(js_error)?;
         if !self.recurrent.borrow().is_empty() {

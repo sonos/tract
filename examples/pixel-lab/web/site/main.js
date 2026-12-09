@@ -9,6 +9,9 @@ const {inspectorView, textureBytes} = await stamped('inspector.mjs');
 
 const $ = id => document.getElementById(id);
 const status = text => ($('status').textContent = text);
+// Camera frames go to the worker as VideoFrames when its GPU devices can read them in place, and
+// as ImageBitmaps otherwise. ?ingest=canvas always sends ImageBitmaps.
+const allowsVideoFrames = new URLSearchParams(location.search).get('ingest') !== 'canvas';
 const bar = fraction => ($('bar').style.width = `${Math.round(fraction * 100)}%`);
 const go = $('go');
 const video = $('camera-feed');
@@ -314,13 +317,17 @@ setInterval(() => ((state.tick = performance.now()), watch()), 1000);
 
 function stop(message = 'Camera stopped.') {
   state.generation++;
+  const holdsFrame = state.running && state.videoFrames;
   state.running = false;
   state.inFlight = state.waiting = null;
   state.pump = emptyPump();
   if (state.callback !== null) video.cancelVideoFrameCallback(state.callback);
   state.callback = null;
-  state.client?.close();
+  const client = state.client;
   state.client = null;
+  // Let the worker close the camera frame it keeps before it is terminated.
+  if (holdsFrame) client?.request('release', {}, [], 1000).catch(() => {}).finally(() => client.close());
+  else client?.close();
   state.stream?.getTracks().forEach(track => track.stop());
   state.stream = null;
   video.pause();
@@ -466,6 +473,7 @@ async function start() {
     state.f16 = prepared.f16;
     state.sharedDevice = prepared.sharedDevice;
     state.cooperative = prepared.cooperative;
+    state.videoFrames = allowsVideoFrames && prepared.videoFrames;
     if (generation !== state.generation) return;
     await applyBackground();
     bar(1);
@@ -484,24 +492,27 @@ async function start() {
     // mask onto each new camera frame, and does not invent frames the camera never sent.
     const launchSend = () => {
       state.inFlight = (async () => {
+        let image;
         try {
-          state.waiting = {stage: 'createImageBitmap', since: performance.now()};
-          const bitmap = await createImageBitmap(video);
-          if (!state.running || generation !== state.generation) return bitmap.close();
+          state.waiting = {stage: 'grab frame', since: performance.now()};
+          image = state.videoFrames ? new VideoFrame(video) : await createImageBitmap(video);
+          if (!state.running || generation !== state.generation) return image.close();
           state.waiting = {stage: 'frame request', since: performance.now()};
           const moving = $('motion').checked;
           if (moving) state.motionAllocated = true;
           const reply = await state.client.request('frame', {
-            bitmap,
+            image,
             refine: $('refine').checked,
             hold: holdsUncertainMask(model($('model').value)) && $('hold').checked,
             view: $('view').value,
             motion: moving,
-          }, [bitmap], 15000);
+          }, [image], 15000);
           state.lastReply = {...reply, at: performance.now()};
           state.sent++;
           if (reply.dropped) state.drops++;
         } catch (error) {
+          // A frame the worker never received. Closing one it did receive does nothing.
+          image?.close();
           if (generation === state.generation) stop(`Stopped: ${error.message || error}`);
         } finally {
           if (generation !== state.generation) return;

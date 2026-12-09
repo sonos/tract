@@ -23,6 +23,9 @@ let rvmSize = null;
 // How the latest camera frame was drawn. A finished mask is shown with these,
 // instead of waiting for the next camera frame.
 let shown = null;
+// The newest camera frame as a VideoFrame, kept open so an inference can read it in place, with
+// the part of it the canvas shows. Null when the page sends ImageBitmaps.
+let latest = null;
 // The picture last counted on the output. Redrawing that same picture is not a new frame.
 let lastPresented = null;
 // Last mask, view and refine actually drawn to the canvas, used to skip a repeat composite when Motion is off.
@@ -127,7 +130,7 @@ class MaskRelay {
     this.busy = true;
     try {
       const started = performance.now();
-      segmenter.run(modelCanvas);
+      runModel();
       const encoder = tractDevice.createCommandEncoder({label: 'mask pack+readback'});
       const pass = encoder.beginRenderPass({
         colorAttachments: [{
@@ -169,7 +172,7 @@ class SharedMask {
     this.busy = true;
     try {
       const started = performance.now();
-      segmenter.run(modelCanvas);
+      runModel();
       // Covers what is submitted so far, which is the inference without the composite.
       const inferred = tractPoll.track(tractDevice.queue.onSubmittedWorkDone());
       composer.setMaskFrame(this.frameId);
@@ -180,6 +183,38 @@ class SharedMask {
       this.busy = false;
     }
   }
+}
+
+function runModel() {
+  if (latest) segmenter.run_frame(latest.frame, latest.crop);
+  else segmenter.run(modelCanvas);
+}
+
+// Whether this GPU device can read a VideoFrame in place. A browser without it gets ImageBitmaps.
+async function importsVideoFrames(gpu) {
+  if (typeof VideoFrame === 'undefined') return false;
+  let frame;
+  try {
+    const canvas = new OffscreenCanvas(2, 2);
+    canvas.getContext('2d').fillRect(0, 0, 2, 2);
+    frame = new VideoFrame(canvas, {timestamp: 0});
+    gpu.pushErrorScope('validation');
+    try {
+      gpu.importExternalTexture({source: frame});
+    } finally {
+      if (await gpu.popErrorScope()) return false;
+    }
+    return true;
+  } catch {
+    return false;
+  } finally {
+    frame?.close();
+  }
+}
+
+function keepLatest(frame, crop) {
+  latest?.frame.close();
+  latest = frame && {frame, crop};
 }
 
 // Composite the latest uploaded frame again. Skipped when too many draws are
@@ -239,7 +274,7 @@ function inferLatest() {
   mask.frameId = inferredFrame;
   composer.setInferenceFrame(inferredFrame);
   if (motion) composer.captureKey(inferredFrame);
-  modelContext.drawImage(frameCanvas, 0, 0, modelCanvas.width, modelCanvas.height);
+  if (!latest) modelContext.drawImage(frameCanvas, 0, 0, modelCanvas.width, modelCanvas.height);
   mask.infer().then(inferLatest, error => post({fatal: `Inference failed: ${error?.message || error}`}));
 }
 
@@ -309,6 +344,7 @@ async function command(type, payload) {
     composer.setHold(canHold);
     frameCanvas = new OffscreenCanvas(payload.canvas.width, payload.canvas.height);
     frameContext = frameCanvas.getContext('2d');
+    keepLatest(null);
     framesSeen = inferredFrame = 0;
     lastPresented = null;
     lastPresentedMaskId = -1;
@@ -316,7 +352,8 @@ async function command(type, payload) {
     rvmSize = m.kind === 'rvm' ? {width, height} : null;
     post({status: `Compiling shaders for ${m.name}…`});
     await tractPoll.track(tractDevice.queue.onSubmittedWorkDone());
-    return {ops, ratio, f16: runsF16(m, payload.f16), cooperative: usesCooperative(tractDevice), sharedDevice: shared};
+    const videoFrames = await importsVideoFrames(tractDevice) && await importsVideoFrames(device);
+    return {ops, ratio, f16: runsF16(m, payload.f16), cooperative: usesCooperative(tractDevice), sharedDevice: shared, videoFrames};
   }
   if (type === 'ratio') {
     if (!rvmSize) throw new Error('R factor is only for RVM');
@@ -331,6 +368,10 @@ async function command(type, payload) {
       holdInference = false;
       inferLatest();
     }
+  }
+  if (type === 'release') {
+    keepLatest(null);
+    return {};
   }
   if (type === 'harmonize') {
     composer.setHarmonize(payload.enabled);
@@ -358,21 +399,31 @@ async function command(type, payload) {
     return {};
   }
   if (type === 'frame') {
-    const bitmap = payload.bitmap;
+    const image = payload.image;
     if (gpuFrames >= MAX_GPU_FRAMES) {
-      bitmap.close();
+      image.close();
       return {dropped: true, gpuFrames, inferring: mask.busy};
     }
+    const isFrame = typeof VideoFrame !== 'undefined' && image instanceof VideoFrame;
+    let kept = false;
     try {
-      const scale = Math.max(frameCanvas.width / bitmap.width, frameCanvas.height / bitmap.height);
+      const imageWidth = isFrame ? image.displayWidth : image.width;
+      const imageHeight = isFrame ? image.displayHeight : image.height;
+      const scale = Math.max(frameCanvas.width / imageWidth, frameCanvas.height / imageHeight);
       const width = frameCanvas.width / scale, height = frameCanvas.height / scale;
-      frameContext.drawImage(bitmap, (bitmap.width - width) / 2, (bitmap.height - height) / 2, width, height, 0, 0, frameCanvas.width, frameCanvas.height);
+      const crop = [(imageWidth - width) / 2, (imageHeight - height) / 2, width, height];
+      if (!isFrame) frameContext.drawImage(image, ...crop, 0, 0, frameCanvas.width, frameCanvas.height);
       const frameId = ++framesSeen;
+      if (isFrame) {
+        keepLatest(image, crop);
+        kept = true;
+      }
       motion = Boolean(payload.motion);
       if (motion) await composer.ensureMotion();
-      composer.uploadFrame(frameCanvas, frameId);
+      if (isFrame) composer.uploadVideoFrame(image, crop, frameId);
+      else composer.uploadFrame(frameCanvas, frameId);
       inferLatest();
-    } finally { bitmap.close(); }
+    } finally { if (!kept) image.close(); }
     const hold = canHold && payload.hold;
     shown = {refine: payload.refine, view: payload.view, motion, hold};
     // With Motion off, skip redrawing an identical held picture; uploadFrame and infer still run.

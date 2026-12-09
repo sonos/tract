@@ -223,6 +223,15 @@ const LOW_SCALE=4;
 const HIGH_SCALE=8;
 // Medium strength from the replacement harmonization pass: chroma only.
 const HARMONIZE_STRENGTH=0.14;
+// A camera VideoFrame, read in place, resampled into a ring slot. crop is the shown part of the
+// frame, as an origin and size in [0, 1].
+const VIDEO_UPLOAD = FULLSCREEN + `
+@group(0) @binding(0) var src: texture_external;
+@group(0) @binding(1) var smp: sampler;
+@group(0) @binding(2) var<uniform> crop: vec4f;
+@fragment fn fs(in: VsOut) -> @location(0) vec4f {
+  return vec4f(textureSampleBaseClampToEdge(src, smp, crop.xy + in.uv * crop.zw).rgb, 1.0);
+}`;
 const RING=8;
 const SAMPLED=GPUTextureUsage.TEXTURE_BINDING|GPUTextureUsage.COPY_DST|GPUTextureUsage.RENDER_ATTACHMENT;
 const RING_USAGE=SAMPLED|GPUTextureUsage.COPY_SRC;
@@ -260,14 +269,17 @@ export class Compositor {
       const module=device.createShaderModule({code});
       return device.createRenderPipelineAsync({layout:'auto',vertex:{module,entryPoint:'vs'},fragment:{module,entryPoint:'fs',targets:[{format:target}]},primitive:{topology:'triangle-list'}});
     };
-    const [composite,blurLow,blurHigh,downsample,hold]=await Promise.all([
-      pipeline(COMPOSITE,format),pipeline(BLUR_LOW,'rgba8unorm'),pipeline(BLUR_HIGH,'rgba8unorm'),pipeline(DOWNSAMPLE,'rgba8unorm'),pipeline(HOLD,'rgba8unorm'),
+    const [composite,blurLow,blurHigh,downsample,hold,videoUpload]=await Promise.all([
+      pipeline(COMPOSITE,format),pipeline(BLUR_LOW,'rgba8unorm'),pipeline(BLUR_HIGH,'rgba8unorm'),pipeline(DOWNSAMPLE,'rgba8unorm'),pipeline(HOLD,'rgba8unorm'),pipeline(VIDEO_UPLOAD,'rgba8unorm'),
     ]);
-    return new Compositor(device,maskTexture,canvas,context,composite,blurLow,blurHigh,downsample,hold);
+    return new Compositor(device,maskTexture,canvas,context,composite,blurLow,blurHigh,downsample,hold,videoUpload);
   }
 
-  constructor(device,maskTexture,canvas,context,composite,blurLow,blurHigh,downsample,holdPipeline) {
-    Object.assign(this,{device,maskTexture,context,composite,blurLow,blurHigh,downsample,holdPipeline});
+  constructor(device,maskTexture,canvas,context,composite,blurLow,blurHigh,downsample,holdPipeline,videoUpload) {
+    Object.assign(this,{device,maskTexture,context,composite,blurLow,blurHigh,downsample,holdPipeline,videoUpload});
+    this.videoCrop=device.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+    this.videoCropKey='';
+    this.ringViews=new WeakMap();
     this.width=canvas.width;this.height=canvas.height;
     this.sampler=device.createSampler({magFilter:'linear',minFilter:'linear',addressModeU:'clamp-to-edge',addressModeV:'clamp-to-edge'});
     this.frame=device.createTexture({size:[this.width,this.height],format:'rgba8unorm',usage:SAMPLED});
@@ -452,13 +464,43 @@ export class Compositor {
     this.inferenceFrameId = frameId;
   }
 
-  uploadFrame(source, frameId = 0) {
+  claimSlot(frameId) {
     const keep = new Set([this.maskFrameId, this.inferenceFrameId].filter(id => id >= 0 && id !== frameId));
     const index = ringSlot(this.ring.map(slot => slot.frameId), frameId, keep);
-    if (index < 0) return;
+    if (index < 0) return null;
     const slot = this.ring[index];
     slot.frameId = frameId;
-    this.device.queue.copyExternalImageToTexture({source}, {texture: slot.texture}, [this.width, this.height]);
+    return slot;
+  }
+
+  uploadFrame(source, frameId = 0) {
+    const slot = this.claimSlot(frameId);
+    if (slot) this.device.queue.copyExternalImageToTexture({source}, {texture: slot.texture}, [this.width, this.height]);
+  }
+
+  // Resample crop ([x, y, width, height] in display pixels) of a VideoFrame into the ring on the
+  // GPU. The frame is read in place, so it may be closed once this returns.
+  uploadVideoFrame(frame, crop, frameId = 0) {
+    const slot = this.claimSlot(frameId);
+    if (!slot) return;
+    const uv = new Float32Array([crop[0] / frame.displayWidth, crop[1] / frame.displayHeight, crop[2] / frame.displayWidth, crop[3] / frame.displayHeight]);
+    const key = uv.join();
+    if (key !== this.videoCropKey) {
+      this.device.queue.writeBuffer(this.videoCrop, 0, uv);
+      this.videoCropKey = key;
+    }
+    const group = this.device.createBindGroup({layout: this.videoUpload.getBindGroupLayout(0), entries: [
+      {binding: 0, resource: this.device.importExternalTexture({source: frame})},
+      {binding: 1, resource: this.sampler},
+      {binding: 2, resource: {buffer: this.videoCrop}},
+    ]});
+    const encoder = this.device.createCommandEncoder({label: 'camera upload'});
+    const pass = encoder.beginRenderPass({colorAttachments: [{view: this.cached(this.ringViews, slot.texture, () => slot.texture.createView()), loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 1]}]});
+    pass.setPipeline(this.videoUpload);
+    pass.setBindGroup(0, group);
+    pass.draw(3);
+    pass.end();
+    this.device.queue.submit([encoder.finish()]);
   }
 
   // The frame an inference has just started on. Its pyramid is what later frames warp from.
