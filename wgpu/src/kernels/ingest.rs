@@ -1,6 +1,6 @@
 //! RGBA8 texture → NCHW f32 ingest.
 //!
-//! Native: [`Queue::write_texture`] (bytes_per_row 256-aligned).
+//! Native: [`Queue::write_texture`] straight from the caller's packed rows.
 //! Wasm: same CPU-bytes path, plus [`Queue::copy_external_image_to_texture`]
 //! for canvases and bitmaps (one GPU copy), and
 //! `tensor_from_video_frame_region`, which samples a `VideoFrame` imported
@@ -136,26 +136,6 @@ fn create_rgba8_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu:
     })
 }
 
-fn pad_rgba_rows(width: u32, height: u32, rgba: &[u8]) -> TractResult<(Vec<u8>, u32)> {
-    let row = width.checked_mul(4).context("width overflow")?;
-    ensure!(
-        rgba.len() == row as usize * height as usize,
-        "RGBA8 length {} != {width}x{height}x4",
-        rgba.len()
-    );
-    let padded_row = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    if padded_row == row {
-        return Ok((rgba.to_vec(), row));
-    }
-    let mut out = vec![0u8; padded_row as usize * height as usize];
-    for y in 0..height as usize {
-        let src = y * row as usize;
-        let dst = y * padded_row as usize;
-        out[dst..dst + row as usize].copy_from_slice(&rgba[src..src + row as usize]);
-    }
-    Ok((out, padded_row))
-}
-
 /// One RGBA texture and one bind group for this size and output buffer.
 fn prepare_ingest(
     q: &crate::WgpuQueue,
@@ -270,11 +250,16 @@ pub(crate) fn tensor_from_rgba8_normalized(
     normalization: Normalization,
 ) -> TractResult<DeviceTensor> {
     ensure!(width > 0 && height > 0, "ingest size must be > 0");
+    let row = width.checked_mul(4).context("width overflow")?;
+    ensure!(
+        (row as usize).checked_mul(height as usize) == Some(rgba.len()),
+        "RGBA8 length {} != {width}x{height}x4",
+        rgba.len()
+    );
     wgpu_context();
     with_wgpu_queue(|q| {
         let output = output_tensor(width, height)?;
         let (texture, group) = prepare_ingest(q, width, height, &output)?;
-        let (padded, bpr) = pad_rgba_rows(width, height, rgba)?;
         q.context().queue().write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &texture,
@@ -282,10 +267,10 @@ pub(crate) fn tensor_from_rgba8_normalized(
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            &padded,
+            rgba,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(bpr),
+                bytes_per_row: Some(row),
                 rows_per_image: Some(height),
             },
             wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
@@ -569,6 +554,26 @@ mod tests {
                 ],
             )?;
             close(&host, &expected)
+        })
+    }
+
+    #[test]
+    fn rgba8_ingest_odd_width() -> TractResult<()> {
+        with_wgpu_queue(|q| {
+            let (width, height) = (3u32, 2u32);
+            let rgba: Vec<u8> = (0..width * height)
+                .flat_map(|i| [i as u8 * 40, 255 - i as u8 * 40, 7, 0])
+                .collect();
+            let gpu = crate::tensor_from_rgba8(width, height, &rgba)?;
+            q.flush()?;
+            let host = gpu.to_host()?.into_tensor();
+            let planes: Vec<f32> = (0..3)
+                .flat_map(|c| rgba.chunks(4).map(move |px| f32::from(px[c]) / 255.))
+                .collect();
+            let expected = Tensor::from_shape(&[1, 3, height as usize, width as usize], &planes)?;
+            close(&host, &expected)?;
+            ensure!(crate::tensor_from_rgba8(width, height, &rgba[1..]).is_err());
+            Ok(())
         })
     }
 
