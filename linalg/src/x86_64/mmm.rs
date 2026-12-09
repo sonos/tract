@@ -132,6 +132,8 @@ MMMExternKernel! { x86_64; fma_mmm_f32_32x1<f32>(32,1)@(256,4) isa(X86_64Avx, X8
     packing[11] = q80f16 => |k| k.with_packing(pq80_r32(), f16::packing(1));
     packing[12] = q5kf32 => |k| k.with_packing_a(pq5k_r32());
     packing[13] = q5kf16 => |k| k.with_packing(pq5k_r32(), f16::packing(1));
+    packing[14] = q20tf32 => |k| k.with_packing_a(pq20t_r32());
+    packing[15] = q20tf16 => |k| k.with_packing(pq20t_r32(), f16::packing(1));
 
     boost(FMA_F32_PEER)
     store(f16)
