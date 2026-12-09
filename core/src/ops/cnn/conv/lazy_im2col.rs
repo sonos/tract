@@ -247,7 +247,10 @@ impl LazyIm2colInput {
         start >= 0 && start as usize + len <= self.tensor.len() * self.tensor.datum_type().size_of()
     }
 
-    /// The gather of `R` consecutive elements, one vector load per row.
+    /// The gather of `R` consecutive elements, one vector load per row. Every byte offset is a
+    /// multiple of `size_of::<T>()`, so each row is `T`-aligned and read as a slice of the input:
+    /// an unaligned read would be assembled from single bytes on targets without fast
+    /// misaligned access (riscv64gc).
     fn input_run<T: Datum + Copy, const R: usize>(
         &self,
         writer: &mut impl PackingWriter<T>,
@@ -259,8 +262,8 @@ impl LazyIm2colInput {
             let ptr = ptr.wrapping_offset(self.im2col.n_byte_offsets[n as usize]);
             let k_range = k_range.start as usize..k_range.end as usize;
             for k_offset in &self.im2col.k_byte_offsets[k_range] {
-                let row = ptr.wrapping_offset(*k_offset) as *const [T; R];
-                writer.write_slice(&row.read_unaligned());
+                let row = ptr.wrapping_offset(*k_offset) as *const T;
+                writer.write_slice(std::slice::from_raw_parts(row, R));
             }
         }
     }
