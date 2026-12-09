@@ -21,6 +21,8 @@ use std::sync::OnceLock;
 pub struct CacheInfo {
     /// L1 data cache (per core), bytes. `0` if unknown.
     pub l1_data: usize,
+    /// L1 data cache associativity (ways). `0` if unknown.
+    pub l1_data_ways: usize,
     /// L2 cache (per perf-core / cluster), bytes. `0` if unknown.
     pub l2: usize,
     /// L3 / last-level cache, bytes. `0` if unknown.
@@ -242,6 +244,7 @@ fn detect() -> CacheInfo {
         l1_data: sysctl_usize("hw.perflevel0.l1dcachesize")
             .or_else(|| sysctl_usize("hw.l1dcachesize"))
             .unwrap_or(0),
+        l1_data_ways: 0,
         l2: sysctl_usize("hw.perflevel0.l2cachesize")
             .or_else(|| sysctl_usize("hw.l2cachesize"))
             .unwrap_or(0),
@@ -305,6 +308,9 @@ fn detect() -> CacheInfo {
             1 if ctype == "data" || ctype == "unified" => {
                 if ci.l1_data == 0 {
                     ci.l1_data = size;
+                    ci.l1_data_ways = read(format!("{base}ways_of_associativity"))
+                        .and_then(|s| s.trim().parse().ok())
+                        .unwrap_or(0);
                 }
             }
             2 if ci.l2 == 0 => {
