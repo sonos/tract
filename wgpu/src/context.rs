@@ -301,6 +301,7 @@ impl WgpuContext {
                 memory_hints: wgpu::MemoryHints::Performance,
                 trace: wgpu::Trace::Off,
                 experimental_features: experimental,
+                default_queue: wgpu::QueueDescriptor { label: None },
             })
             .await
             .map_err(|e| anyhow!("request_device failed: {e}"))

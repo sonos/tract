@@ -130,6 +130,7 @@ fn create_rgba8_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu:
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: ingest_usages(),
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
