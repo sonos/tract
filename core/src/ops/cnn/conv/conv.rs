@@ -463,13 +463,22 @@ impl Conv {
         let padded = padding.iter().any(|axis| axis.pad_before != 0 || axis.pad_after != 0);
         let taps = geo.patch.standard_layout_data_field.len();
         let r = mmm.packings()[packing].1.r();
-        let axis_tap_masks = if padded && taps <= 64 && r <= 64 && !x_fact.datum_type.is_quantized()
-        {
-            let masks = axis_tap_masks(&geo.patch);
-            Some(masks).filter(|masks| mostly_interior(masks, taps, r))
-        } else {
-            None
-        };
+        // x86 and Apple cores gain from the unpadded read even on aliasing planes.
+        let aliasing =
+            !cfg!(any(target_arch = "x86", target_arch = "x86_64", target_vendor = "apple"))
+                && geo.patch.spec.strides.iter().all(|&s| s == 1)
+                && unpadded_planes_alias(
+                    &tract_linalg::cache::cache_info(),
+                    input_shape.c_stride() * x_fact.datum_type.size_of(),
+                    self.input_channels() / self.group,
+                );
+        let axis_tap_masks =
+            if padded && taps <= 64 && r <= 64 && !x_fact.datum_type.is_quantized() && !aliasing {
+                let masks = axis_tap_masks(&geo.patch);
+                Some(masks).filter(|masks| mostly_interior(masks, taps, r))
+            } else {
+                None
+            };
         let masked = axis_tap_masks.is_some();
         if padded && !masked {
             let mut pads = vec![(0, 0); x_fact.rank()];
@@ -1492,6 +1501,31 @@ fn mostly_interior(axis_tap_masks: &[Vec<u64>], taps: usize, r: usize) -> bool {
     border * 4 <= panels
 }
 
+/// Whether a stride-1 lazy im2col gathering `channels` channel planes `plane_bytes` apart straight
+/// from the unpadded input would thrash the L2, making the padded copy, whose planes are not page
+/// multiples, the better source. Each panel reads every plane at the same in-page offset, so
+/// page-multiple planes compete for the same L2 sets. The threshold is `l2 / alignment` channels,
+/// the alignment being the largest power of two dividing the plane, capped by the L1 way span
+/// (planes colliding in L1 too halve what L2 must hold) and at least a page. Without a detected
+/// L1 and L2 geometry the threshold is `TRACT_LAZY_IM2COL_ALIAS_MIN_CHANNELS` (32, which covers a
+/// 256 KiB L2).
+fn unpadded_planes_alias(
+    cache: &tract_linalg::cache::CacheInfo,
+    plane_bytes: usize,
+    channels: usize,
+) -> bool {
+    if plane_bytes == 0 || !plane_bytes.is_multiple_of(4096) {
+        return false;
+    }
+    if cache.l1_data == 0 || cache.l1_data_ways == 0 || cache.l2 == 0 {
+        let min = TRACT_LAZY_IM2COL_ALIAS_MIN_CHANNELS.get();
+        return min > 0 && channels >= min;
+    }
+    let way_span = cache.l1_data / cache.l1_data_ways;
+    let shared_alignment = (plane_bytes & plane_bytes.wrapping_neg()).min(way_span).max(4096);
+    channels >= cache.l2 / shared_alignment
+}
+
 /// Default minimum kernel volume for picking LazyIm2col over eager Im2col.
 ///
 /// LazyIm2col has per-output-position gather indirection overhead; eager Im2col has
@@ -1544,6 +1578,12 @@ crate::declare_knob!(
     usize,
     DEFAULT_LAZY_IM2COL_MAX_EAGER_BYTES,
     "Eager-im2col scratch-size ceiling, in bytes, above which lazy im2col is preferred."
+);
+crate::declare_knob!(
+    scopable TRACT_LAZY_IM2COL_ALIAS_MIN_CHANNELS,
+    usize,
+    32,
+    "Input channels from which a stride-1 lazy im2col keeps the Pad over page-multiple channel planes when the cache geometry is unknown; 0 never keeps it."
 );
 
 fn lazy_im2col_min_kernel() -> usize {
@@ -1817,6 +1857,32 @@ mod test {
             check_padded_lazy(half, false, (2, 20, 20), 3, (9, 9), SameUpper, 1, 1, 1)?;
         }
         Ok(())
+    }
+
+    #[test]
+    fn unpadded_planes_alias_thresholds() {
+        use tract_linalg::cache::CacheInfo;
+        let a53 = |l2| CacheInfo { l1_data: 32 << 10, l1_data_ways: 4, l2, ..Default::default() };
+        let plane16 = 128 * 128 * 4;
+        let plane25 = 160 * 160 * 4;
+        let off_page = 161 * 161 * 4;
+        assert!(!unpadded_planes_alias(&a53(256 << 10), plane16, 16));
+        assert!(unpadded_planes_alias(&a53(256 << 10), plane16, 32));
+        assert!(!unpadded_planes_alias(&a53(256 << 10), plane25, 48));
+        assert!(unpadded_planes_alias(&a53(256 << 10), plane25, 64));
+        assert!(!unpadded_planes_alias(&a53(512 << 10), plane16, 32));
+        assert!(unpadded_planes_alias(&a53(512 << 10), plane16, 64));
+        assert!(!unpadded_planes_alias(&a53(512 << 10), plane25, 96));
+        assert!(unpadded_planes_alias(&a53(512 << 10), plane25, 128));
+        assert!(!unpadded_planes_alias(&a53(256 << 10), off_page, 512));
+        let unknown = CacheInfo::default();
+        assert!(!unpadded_planes_alias(&unknown, plane25, 16));
+        assert!(unpadded_planes_alias(&unknown, plane25, 32));
+        assert!(!unpadded_planes_alias(&unknown, off_page, 512));
+        let off =
+            tract_data::knobs::KnobScope::new([("TRACT_LAZY_IM2COL_ALIAS_MIN_CHANNELS", "0")])
+                .unwrap();
+        assert!(!off.enter(|| unpadded_planes_alias(&unknown, plane25, 512)));
     }
 
     fn run_lazy(
