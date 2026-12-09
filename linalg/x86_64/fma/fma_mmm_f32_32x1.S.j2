@@ -76,6 +76,12 @@ Windows ABI:
     cmp     r8, 13
     jz      {{L}}q5kf16
 
+    cmp     r8, 14
+    jz      {{L}}q20tf32
+
+    cmp     r8, 15
+    jz      {{L}}q20tf16
+
 {{align}} 16
 {{L}}main_loop_packed_packed:
     vbroadcastss    ymm15,  dword ptr [rcx]
@@ -602,6 +608,94 @@ Windows ABI:
 
     sub             rbx, 256
     jnz             {{L}}q5k{{bt}}_superblock
+
+    jmp             {{L}}non_linear_loop
+{% endfor %}
+
+{% if msvc %}
+{{align}} 16
+{{L}}q20t_spread_lo:
+    {{long}} 00000000h, 01010101h, 02020202h, 03030303h
+{{L}}q20t_spread_hi:
+    {{long}} 04040404h, 05050505h, 06060606h, 07070707h
+{{L}}q20t_shifts:
+    {{long}} 0, 2, 4, 6, 0, 2, 4, 6
+{{L}}q20t_three:
+    {{long}} 3
+{{L}}q20t_one:
+    {{long}} 1
+{% else %}
+{{align}} 16
+{{L}}q20t_spread_lo:
+    {{long}} 0x00000000, 0x01010101, 0x02020202, 0x03030303
+{{L}}q20t_spread_hi:
+    {{long}} 0x04040404, 0x05050505, 0x06060606, 0x07070707
+{{L}}q20t_shifts:
+    {{long}} 0, 2, 4, 6, 0, 2, 4, 6
+{{L}}q20t_three:
+    {{long}} 3
+{{L}}q20t_one:
+    {{long}} 1
+{% endif %}
+
+{% for bt in ["f32", "f16"] %}
+{{L}}q20t{{bt}}:
+    // Q2_0_T panel (q20t.rs, r=32): per block 32 f16 scales, then 32 steps of 32 2-bit
+    // codes, row r in bits 2 * (r % 4) of byte r / 4. Code c stands for c - 1.
+    // ymm0-3: acc
+    // ymm8-11: block sums of (c - 1) * b
+    // ymm12: 1, ymm13: per-lane shifts, ymm14: 3
+    // ymm15: b value
+    // r9: scales
+    vbroadcastss    ymm12, dword ptr [{{offset}} {{L}}q20t_one]
+    vmovdqu         ymm13, ymmword ptr [{{offset}} {{L}}q20t_shifts]
+    vbroadcastss    ymm14, dword ptr [{{offset}} {{L}}q20t_three]
+
+{{L}}q20t{{bt}}_block:
+    mov             r9, rax
+    add             rax, 64
+    vxorps          ymm8, ymm8, ymm8
+    vxorps          ymm9, ymm9, ymm9
+    vxorps          ymm10, ymm10, ymm10
+    vxorps          ymm11, ymm11, ymm11
+    mov             rdx, 32
+
+{{L}}q20t{{bt}}_innerloop:
+{% if bt == "f32" %}
+    vbroadcastss    ymm15, dword ptr [rcx]
+{% else %}
+    vpbroadcastw    ymm15, word ptr [rcx]
+    vcvtph2ps       ymm15, xmm15
+{% endif %}
+    vmovq           xmm4, qword ptr [rax]
+    vpshufb         xmm6, xmm4, xmmword ptr [{{offset}} {{L}}q20t_spread_hi]
+    vpshufb         xmm4, xmm4, xmmword ptr [{{offset}} {{L}}q20t_spread_lo]
+    vpermilpd       xmm5, xmm4, 1
+    vpermilpd       xmm7, xmm6, 1
+    vpmovzxbd       ymm4, xmm4
+    vpmovzxbd       ymm5, xmm5
+    vpmovzxbd       ymm6, xmm6
+    vpmovzxbd       ymm7, xmm7
+{% for t in range(0, 4) %}
+    vpsrlvd         ymm{{4 + t}}, ymm{{4 + t}}, ymm13
+    vpand           ymm{{4 + t}}, ymm{{4 + t}}, ymm14
+    vpsubd          ymm{{4 + t}}, ymm{{4 + t}}, ymm12
+    vcvtdq2ps       ymm{{4 + t}}, ymm{{4 + t}}
+    vfmadd231ps     ymm{{8 + t}}, ymm15, ymm{{4 + t}}
+{% endfor %}
+
+    add             rax, 8
+    add             rcx, {{4 if bt == "f32" else 2}}
+    sub             rdx, 1
+    jnz             {{L}}q20t{{bt}}_innerloop
+
+{% for t in range(0, 4) %}
+    vcvtph2ps       ymm4, xmmword ptr [r9 + {{16 * t}}]
+    vfmadd231ps     ymm{{t}}, ymm4, ymm{{8 + t}}
+{% endfor %}
+
+    sub             rbx, 32
+    jnz             {{L}}q20t{{bt}}_block
 
     jmp             {{L}}non_linear_loop
 {% endfor %}
