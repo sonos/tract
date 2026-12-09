@@ -29,4 +29,4 @@ console_error_panic_hook = "0.1"
 getrandom = { workspace = true, features = ["wasm_js"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["OffscreenCanvas"] }
+web-sys = { version = "0.3", features = ["OffscreenCanvas", "VideoFrame"] }
