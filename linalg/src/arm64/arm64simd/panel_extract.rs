@@ -383,6 +383,12 @@ panel_extractor!(aarch64; kernel_packed_32_q20t_to_f32 as packed_32_q20t_to_f32(
     f32::packing(32).align(16)
 ));
 
+// Same unpack into the 128-byte aligned f32 packing the Apple AMX kernels read.
+panel_extractor!(aarch64; kernel_packed_32_q20t_to_f32 as packed_32_q20t_to_f32_a128(
+    Box::new(super::q20tp32()),
+    f32::packing(32).align(128)
+));
+
 // NEON unpack of a ternary (Q2_0_T) r=32, zip=0 panel into an f32 packing(32) panel.
 // Per 32-block: 32 f16 row-scales then 32 k-positions, each with 32 rows of 2-bit codes
 // (8 bytes). Row `r` of a position is `(byte[r/4] >> 2*(r%4)) & 3`: a table lookup spreads

@@ -108,6 +108,8 @@ MMMExternKernel!(aarch64; arm64simd_mmm_f32_32x1_gen<f32>(32, 1)@(16, 16)
     packing[11] = q80f32 => |k| k.with_packing(q80p32(), f32::packing(1));
     packing[12] = q5kf16 => |k| k.with_packing(q5kp32z16(), f16::packing(1));
     packing[13] = q5kf32 => |k| k.with_packing(q5kp32z16(), f32::packing(1));
+    packing[14] = q20tf16 => |k| k.with_packing(q20tp32(), f16::packing(1));
+    packing[15] = q20tf32 => |k| k.with_packing(q20tp32(), f32::packing(1));
 
     store(f16)
 );
