@@ -5,7 +5,7 @@ use nu_ansi_term::Color::*;
 use tract_core::internal::*;
 use tract_core::tract_data::itertools::Itertools;
 use tract_libcli::terminal::si_prefix;
-use tract_linalg::hwbench::bandwidth::{l1_bandwidth_seq, main_memory_bandwith_seq};
+use tract_linalg::hwbench::bandwidth::{l1_bandwidth_seq, main_memory_bandwith_seq, what_is_big};
 use tract_linalg::hwbench::runner::{run_bench, run_bench_fitting};
 use tract_linalg::mmm::{AsInputValue, FusedSpec};
 
@@ -186,7 +186,10 @@ pub(crate) fn handle(matches: &clap::ArgMatches) -> TractResult<()> {
             }
         }
         if !params.no_memory {
-            let bw = threads
+            let budget = mem_available_bytes().map_or(usize::MAX, |avail| avail / 4 * 3);
+            let (fit, skipped): (Vec<usize>, Vec<usize>) =
+                threads.iter().partition(|&&t| t.saturating_mul(what_is_big()) <= budget);
+            let bw = fit
                 .iter()
                 .map(|&t| Bandwidth { threads: t, bytes_per_s: main_memory_bandwith_seq(t) })
                 .collect_vec();
@@ -194,6 +197,13 @@ pub(crate) fn handle(matches: &clap::ArgMatches) -> TractResult<()> {
                 report.main_memory = Some(bw);
             } else {
                 print_bandwidth("# Main memory", "L∞", &bw);
+                if !skipped.is_empty() {
+                    println!(
+                        "skipped {} threads: {} per thread exceeds ¾ of available memory\n",
+                        skipped.iter().join(", "),
+                        si_prefix(what_is_big() as f64, "B")
+                    );
+                }
             }
         }
     }
@@ -393,6 +403,14 @@ fn llc_bytes() -> usize {
         })
         .max();
     max.unwrap_or(32 * 1024 * 1024)
+}
+
+/// `MemAvailable` from `/proc/meminfo`, in bytes; `None` where it can't be read (non-Linux).
+fn mem_available_bytes() -> Option<usize> {
+    let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = meminfo.lines().find(|l| l.starts_with("MemAvailable:"))?;
+    let kib = line.split_whitespace().nth(1)?.parse::<usize>().ok()?;
+    Some(kib * 1024)
 }
 
 fn bench_shape(
