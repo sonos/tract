@@ -60,6 +60,7 @@ pub use crate::kernels::ingest::{
 #[cfg(target_arch = "wasm32")]
 pub use crate::kernels::ingest::{
     tensor_from_external_image, tensor_from_external_image_normalized, tensor_from_video_frame,
+    tensor_from_video_frame_region,
 };
 
 /// The `GPUDevice` this backend runs on, so a compositor in the page can be

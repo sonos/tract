@@ -2,8 +2,10 @@
 //!
 //! Native: [`Queue::write_texture`] (bytes_per_row 256-aligned).
 //! Wasm: same CPU-bytes path, plus [`Queue::copy_external_image_to_texture`]
-//! for `VideoFrame` / `ImageBitmap` (wgpu 30 web `create_external_texture`
-//! is unimplemented). One GPU copy; the frame never lands as an f32 CPU tensor.
+//! for canvases and bitmaps (one GPU copy), and
+//! `tensor_from_video_frame_region`, which samples a `VideoFrame` imported
+//! with `importExternalTexture` (no copy). The frame never lands as an f32 CPU
+//! tensor.
 
 use tract_core::internal::*;
 use tract_gpu::tensor::DeviceTensor;
@@ -344,6 +346,58 @@ pub fn tensor_from_video_frame(frame: web_sys::VideoFrame) -> TractResult<Device
     tensor_from_external_image(wgpu::ExternalImageSource::VideoFrame(frame), width, height)
 }
 
+/// Samples `crop` (`[x, y, width, height]` in the frame's display pixels) of a
+/// WebCodecs `VideoFrame` into NCHW f32 `[1, 3, height, width]`, bilinearly
+/// resized and with each channel mapped by `normalization`. The frame is read
+/// in place through `importExternalTexture`, without a copy. Samples outside
+/// the frame clamp to its edge. The work is submitted before this returns, so
+/// the caller may close the frame right after.
+#[cfg(target_arch = "wasm32")]
+pub fn tensor_from_video_frame_region(
+    frame: &web_sys::VideoFrame,
+    crop: [f32; 4],
+    width: u32,
+    height: u32,
+    normalization: Normalization,
+) -> TractResult<DeviceTensor> {
+    ensure!(width > 0 && height > 0, "ingest size must be > 0");
+    ensure!(
+        frame.display_width() > 0 && frame.display_height() > 0,
+        "the VideoFrame is closed or empty"
+    );
+    ensure!(
+        crop.iter().all(|v| v.is_finite()) && crop[2] > 0.0 && crop[3] > 0.0,
+        "crop needs a finite origin and a positive size"
+    );
+    let scale_offset = normalization.scale_offset()?;
+    wgpu_context();
+    with_wgpu_queue(|q| {
+        let source = wgpu::webgpu::ExternalTextureSource::VideoFrame(Clone::clone(frame));
+        let external = q
+            .context()
+            .device()
+            .import_external_texture(&source)
+            .map_err(|_| anyhow!("importExternalTexture needs the WebGPU backend"))?;
+        let output = output_tensor(width, height)?;
+        q.retain_tensor(&output);
+        let pipeline = q.context().pipeline(PipelineKey {
+            module: ModuleKey { kind: ModuleKind::IngestExternal, dtype: ShaderDtype::F32 },
+            entry: EntryPoint::plain("external_to_nchw_f32"),
+        })?;
+        let group = q.context().bind_group_ingest_external(
+            &external,
+            &get_wgpu_buffer(&output).inner,
+            q.uniform(),
+        )?;
+        let mut words = vec![element_offset(&output, 0) as u32, width, height, 0];
+        words.extend(scale_offset.iter().chain(crop.iter()).map(|v| v.to_bits()));
+        let dyn_off = q.alloc_uniform(&pack_u32s(&words))?;
+        q.dispatch("ingest_external", &pipeline, &group, dyn_off, width as u64 * height as u64)?;
+        q.flush()?;
+        Ok(output)
+    })
+}
+
 /// Writes a single-channel tensor into a texture the caller owns, so a mask can
 /// be composited on the GPU instead of read back.
 pub fn tensor_to_texture(
@@ -434,6 +488,52 @@ fn rgba_to_nchw_f32(@builtin(global_invocation_id) gid: vec3<u32>) {{
     outp[o] = px.r;
     outp[o + hw] = px.g;
     outp[o + 2u * hw] = px.b;
+}}
+"#
+    )
+}
+
+pub(crate) fn ingest_external_wgsl() -> String {
+    format!(
+        r#"
+struct Params {{
+    off_out: u32,
+    width: u32,
+    height: u32,
+    _p: u32,
+    scale: vec4<f32>,
+    offset: vec4<f32>,
+    crop: vec4<f32>,
+}}
+
+@group(0) @binding(0) var src: texture_external;
+@group(0) @binding(1) var<storage, read_write> outp: array<f32>;
+@group(0) @binding(2) var<uniform> params: Params;
+
+fn texel(p: vec2<i32>, last: vec2<i32>) -> vec3<f32> {{
+    return textureLoad(src, clamp(p, vec2<i32>(0), last)).rgb;
+}}
+
+@compute @workgroup_size({WORKGROUP})
+fn external_to_nchw_f32(@builtin(global_invocation_id) gid: vec3<u32>) {{
+    let i = gid.y * {GRID_LIMIT}u * {WORKGROUP}u + gid.x;
+    let hw = params.width * params.height;
+    if (i >= hw) {{ return; }}
+    let x = i % params.width;
+    let y = i / params.width;
+    let last = vec2<i32>(textureDimensions(src)) - vec2<i32>(1);
+    let step = params.crop.zw / vec2<f32>(f32(params.width), f32(params.height));
+    let pos = params.crop.xy + (vec2<f32>(f32(x), f32(y)) + 0.5) * step - 0.5;
+    let base = floor(pos);
+    let t = pos - base;
+    let p = vec2<i32>(base);
+    let top = mix(texel(p, last), texel(p + vec2<i32>(1, 0), last), t.x);
+    let bottom = mix(texel(p + vec2<i32>(0, 1), last), texel(p + vec2<i32>(1, 1), last), t.x);
+    let rgb = mix(top, bottom, t.y) * params.scale.rgb + params.offset.rgb;
+    let o = params.off_out + i;
+    outp[o] = rgb.r;
+    outp[o + hw] = rgb.g;
+    outp[o + 2u * hw] = rgb.b;
 }}
 "#
     )

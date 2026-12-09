@@ -630,7 +630,10 @@ impl WgpuContext {
         buffers: &[&WgpuBuffer],
         uniform: &wgpu::Buffer,
     ) -> TractResult<Arc<wgpu::BindGroup>> {
-        ensure!(kind != LayoutKind::Ingest, "Ingest layout binds a texture; use bind_group_ingest");
+        ensure!(
+            kind != LayoutKind::Ingest && kind != LayoutKind::IngestExternal,
+            "Ingest layouts bind a texture; use bind_group_ingest or bind_group_ingest_external"
+        );
         ensure!(buffers.len() <= 8, "bind group has {} buffers, max 8", buffers.len());
         let mut ids = [0u64; 8];
         for (i, b) in buffers.iter().enumerate() {
@@ -701,6 +704,33 @@ impl WgpuContext {
         let (bgl, _) = self.layout(LayoutKind::Ingest)?;
         let entries = [
             wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
+            wgpu::BindGroupEntry { binding: 1, resource: output.as_entire_binding() },
+            uniform_entry(2, uniform),
+        ];
+        let id = self.next_gpu_id();
+        let label = format!("tb{id}");
+        LAST_BG_ID.with(|c| c.set(id));
+        Ok(Arc::new(self.inner.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(&label),
+            layout: &bgl,
+            entries: &entries,
+        })))
+    }
+
+    /// Bind an imported external texture for one ingest dispatch. Not cached: every
+    /// import is a new texture that expires with its source.
+    pub fn bind_group_ingest_external(
+        &self,
+        texture: &wgpu::ExternalTexture,
+        output: &wgpu::Buffer,
+        uniform: &wgpu::Buffer,
+    ) -> TractResult<Arc<wgpu::BindGroup>> {
+        let (bgl, _) = self.layout(LayoutKind::IngestExternal)?;
+        let entries = [
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::ExternalTexture(texture),
+            },
             wgpu::BindGroupEntry { binding: 1, resource: output.as_entire_binding() },
             uniform_entry(2, uniform),
         ];
