@@ -5,7 +5,7 @@ set -ex
 [ -e .venv ] || python3 -m venv .venv
 source .venv/bin/activate
 
-pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install "torch==2.11.*" "torchaudio==2.11.*" --index-url https://download.pytorch.org/whl/cpu
 pip install "torch_to_nnef>=0.25.4" soundfile "transformers[audio] @ git+https://github.com/huggingface/transformers"
 
 mkdir -p assets
