@@ -426,8 +426,7 @@ pub fn conv_to_winograd_f43(
         transpose_a: false,
         transpose_b: false,
         transpose_c: false,
-        quantize_output: None,
-        operating_dt: None,
+        compute_dt: None,
     };
     wire = patch.wire_node(format!("{name}.wino.m"), no_transpose, &[w_u, wire])?[0];
     wire = patch.wire_node(
@@ -441,13 +440,8 @@ pub fn conv_to_winograd_f43(
     // the permuted 6-D view instead: the elementwise kernel reads its operand
     // through strides and writes contiguous, folding the decode into a dispatch
     // that already ran. Without a bias the two Moves stand alone.
-    let all_transposed = PrefixMatMul {
-        transpose_a: true,
-        transpose_b: true,
-        transpose_c: true,
-        quantize_output: None,
-        operating_dt: None,
-    };
+    let all_transposed =
+        PrefixMatMul { transpose_a: true, transpose_b: true, transpose_c: true, compute_dt: None };
     wire = patch.wire_node(format!("{name}.wino.y"), all_transposed, &[wire, w_at])?[0];
     wire = patch.wire_node(
         format!("{name}.wino.tiles"),

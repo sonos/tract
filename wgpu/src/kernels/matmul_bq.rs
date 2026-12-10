@@ -886,13 +886,7 @@ mod tests {
     }
 
     fn mm(transpose_a: bool, transpose_b: bool, transpose_c: bool, dt: DatumType) -> PrefixMatMul {
-        PrefixMatMul {
-            transpose_a,
-            transpose_b,
-            transpose_c,
-            quantize_output: None,
-            operating_dt: Some(dt),
-        }
+        PrefixMatMul { transpose_a, transpose_b, transpose_c, compute_dt: Some(dt) }
     }
 
     fn assert_gemm(model: &TypedModel) -> TractResult<()> {

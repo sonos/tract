@@ -1100,8 +1100,7 @@ mod tests {
             transpose_a: false,
             transpose_b: true,
             transpose_c: false,
-            quantize_output: None,
-            operating_dt: Some(DatumType::F32),
+            compute_dt: Some(DatumType::F32),
         };
 
         let mut model = TypedModel::default();
