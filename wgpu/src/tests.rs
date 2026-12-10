@@ -1092,3 +1092,190 @@ fn softmax_rows_match_cpu() -> TractResult<()> {
     }
     Ok(())
 }
+
+fn taped_frame(shape: &[usize], seed: u64) -> TractResult<Tensor> {
+    let values = fill(seed, shape.iter().product());
+    Tensor::from_shape(shape, &values.iter().map(|v| v * 0.1).collect::<Vec<_>>())
+}
+
+/// Prepares `model` for the wgpu runtime with launch tapes on.
+fn prepare_taped(model: TypedModel) -> TractResult<Box<dyn Runnable>> {
+    use tract_core::knobs::KnobScope;
+    crate::context::wgpu_context();
+    let rt = tract_core::runtime::runtime_for_name("wgpu")?.context("no wgpu runtime")?;
+    KnobScope::new([("TRACT_WGPU_LAUNCH_TAPE", "true")])?.enter(|| rt.prepare(model))
+}
+
+fn tapes_held() -> TractResult<usize> {
+    with_wgpu_queue(|q| Ok(q.tapes_held()))
+}
+
+/// Runs `model` on every shape in turn, on host and device inputs, and checks every output
+/// against the CPU once they have all been computed.
+fn taped_runs_match_cpu(model: TypedModel, shapes: &[&[usize]]) -> TractResult<()> {
+    let cpu = Arc::new(SimplePlan::new(model.clone())?);
+    let gpu = prepare_taped(model)?;
+    let mut state = gpu.spawn()?;
+    let mut kept = vec![];
+    for (ix, shape) in shapes.iter().enumerate() {
+        let frame = taped_frame(shape, ix as u64)?;
+        let input =
+            if ix % 2 == 0 { frame.clone() } else { frame.clone().into_device()?.into_tensor() };
+        let inputs = tvec!(input.into());
+        let output = if ix % 3 == 0 { gpu.run(inputs)? } else { state.run(inputs)? }.remove(0);
+        kept.push((frame, output));
+    }
+    for (frame, output) in kept {
+        let expected = cpu.run(tvec!(frame.into()))?.remove(0).into_tensor();
+        output.into_tensor().close_enough(&expected, Approximation::Approximate)?;
+    }
+    Ok(())
+}
+
+/// [`residual_chain`] on `[1, 16, S, 128]`.
+fn symbolic_residual_chain() -> TractResult<TypedModel> {
+    use tract_core::ops::math::add;
+    let mut model = TypedModel::default();
+    let s = model.symbols.sym("S");
+    let mut x = model.add_source("x", f32::fact(dims![1, 16, s, 128]))?;
+    let source = x;
+    for i in 0..8 {
+        let y = model.wire_node(format!("mul{i}"), mul(), &[x, source])?[0];
+        x = model.wire_node(format!("add{i}"), add(), &[y, source])?[0];
+    }
+    model.select_output_outlets(&[x])?;
+    Ok(model)
+}
+
+#[test]
+fn launch_tape_replays_planned_model() -> TractResult<()> {
+    let shape: &[usize] = &[1, 4, 32, 32];
+    taped_runs_match_cpu(residual_chain(shape)?, &[shape; 8])
+}
+
+/// A symbolic model takes its buffers from the pool, and a small frame budget has the taped run
+/// submit several times over.
+#[test]
+fn launch_tape_replays_across_submissions() -> TractResult<()> {
+    use tract_core::knobs::KnobScope;
+    KnobScope::new([("TRACT_WGPU_FRAME_BUDGET_MB", "1")])?
+        .enter(|| taped_runs_match_cpu(symbolic_residual_chain()?, &[&[1, 16, 128, 128][..]; 6]))
+}
+
+#[test]
+fn launch_tape_follows_the_input_shape() -> TractResult<()> {
+    let (a, b): (&[usize], &[usize]) = (&[1, 16, 8, 128], &[1, 16, 16, 128]);
+    taped_runs_match_cpu(symbolic_residual_chain()?, &[a, a, a, a, b, a, b, b, b, b, a])
+}
+
+#[test]
+fn launch_tape_is_recorded_on_the_second_run_and_dropped_with_its_runnable() -> TractResult<()> {
+    let shape = [1, 4, 32, 32];
+    let gpu = prepare_taped(residual_chain(&shape)?)?;
+    let mut held = vec![];
+    for seed in 0..3 {
+        gpu.run(tvec!(taped_frame(&shape, seed)?.into()))?;
+        held.push(tapes_held()?);
+    }
+    drop(gpu);
+    with_wgpu_queue(|q| q.flush())?;
+    held.push(tapes_held()?);
+    ensure!(held == [0, 1, 1, 0], "tapes held: {held:?}");
+    Ok(())
+}
+
+#[test]
+fn launch_tape_is_per_thread() -> TractResult<()> {
+    let shape = [1, 4, 32, 32];
+    let model = residual_chain(&shape)?;
+    let cpu = Arc::new(SimplePlan::new(model.clone())?);
+    let gpu = prepare_taped(model)?;
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..3)
+            .map(|thread| {
+                let (gpu, cpu) = (&gpu, &cpu);
+                scope.spawn(move || -> TractResult<()> {
+                    for run in 0..5 {
+                        let frame = taped_frame(&shape, thread * 10 + run)?;
+                        let got = gpu.run(tvec!(frame.clone().into()))?.remove(0);
+                        let expected = cpu.run(tvec!(frame.into()))?.remove(0).into_tensor();
+                        got.into_tensor().close_enough(&expected, Approximation::Approximate)?;
+                    }
+                    Ok(())
+                })
+            })
+            .collect();
+        threads.into_iter().try_for_each(|thread| thread.join().unwrap())
+    })
+}
+
+/// A state the model takes and returns goes round through the replays.
+#[test]
+fn launch_tape_carries_explicit_state() -> TractResult<()> {
+    use tract_core::ops::math::add;
+    let mut model = TypedModel::default();
+    let x = model.add_source("x", f32::fact([256]))?;
+    let state = model.add_source("state", f32::fact([256]))?;
+    let next = model.wire_node("next", add(), &[x, state])?[0];
+    let y = model.wire_node("y", mul(), &[next, x])?[0];
+    model.select_output_outlets(&[y, next])?;
+    let cpu = Arc::new(SimplePlan::new(model.clone())?);
+    let gpu = prepare_taped(model)?;
+    let zero = || Tensor::zero::<f32>(&[256]).unwrap().into_tvalue();
+    let (mut taped, mut expected) = (zero(), zero());
+    for seed in 1..6 {
+        let x = taped_frame(&[256], seed)?;
+        let got = gpu.run(tvec!(x.clone().into(), taped))?;
+        let want = cpu.run(tvec!(x.into(), expected))?;
+        close(&got[0].clone().into_tensor(), &want[0])?;
+        (taped, expected) = (got[1].clone(), want[1].clone());
+    }
+    ensure!(tapes_held()? > 0, "the model was not taped");
+    Ok(())
+}
+
+#[test]
+fn launch_tape_leaves_a_stateful_model_alone() -> TractResult<()> {
+    use tract_pulse_opl::ops::Delay;
+    let mut model = TypedModel::default();
+    let x = model.add_source("x", f32::fact([1, 8]))?;
+    let y = model.wire_node("delay", Delay::new_typed(&f32::fact([1, 8]), 1, 2, 0), &[x])?[0];
+    model.select_output_outlets(&[y])?;
+    let gpu = prepare_taped(model)?;
+    ensure!(gpu.downcast_ref::<Arc<TypedSimplePlan>>().is_some(), "the model was wrapped");
+    Ok(())
+}
+
+#[test]
+fn launch_tape_refuses_host_transfers() -> TractResult<()> {
+    with_wgpu_queue(|q| {
+        let input = taped_frame(&[256], 1)?;
+        let device = input.clone().into_device()?;
+        ensure!(q.tape_launches(|| input.into_device())?.1.is_none(), "taped an upload");
+        ensure!(q.tape_launches(|| device.to_host())?.1.is_none(), "taped a readback");
+        Ok(())
+    })
+}
+
+#[test]
+fn launch_tape_keeps_its_buffers() -> TractResult<()> {
+    use tract_core::ops::nn::sigmoid;
+    with_wgpu_queue(|q| {
+        let input = Tensor::from_shape(&[256], &fill(3, 256))?.into_device()?;
+        let shape = input.shape().to_vec();
+        let output = DeviceTensor::uninitialized_dt(DatumType::F32, &shape)?;
+        let id = crate::utils::get_wgpu_buffer(&output).id;
+        let (_, tape) =
+            q.tape_launches(|| wgpu_element_wise_dispatch(&*sigmoid().0, &input, &output))?;
+        ensure!(tape.is_some(), "no tape");
+        drop((input, output));
+        q.flush()?;
+        let next = DeviceTensor::uninitialized_dt(DatumType::F32, &shape)?;
+        ensure!(crate::utils::get_wgpu_buffer(&next).id != id, "the pool reused a taped buffer");
+        drop((next, tape));
+        q.flush()?;
+        let next = DeviceTensor::uninitialized_dt(DatumType::F32, &shape)?;
+        ensure!(crate::utils::get_wgpu_buffer(&next).id == id, "a dropped tape kept its buffer");
+        Ok(())
+    })
+}

@@ -25,6 +25,7 @@ compile_error!(
 use crate::kernels::shaders::{
     EntryPoint, GRID_LIMIT, LayoutKind, ModuleKey, PipelineKey, ShaderDtype,
 };
+use crate::launch_tape::TapeSlot;
 use crate::pipeline::Pipeline;
 use crate::tensor::WgpuTensor;
 
@@ -1103,6 +1104,7 @@ impl DeviceContext for WgpuContext {
     }
 }
 
+#[derive(Clone)]
 struct Dispatch {
     label: &'static str,
     pipeline: Arc<Pipeline>,
@@ -1113,6 +1115,29 @@ struct Dispatch {
     bg_id: u32,
     dynamic_offset: u32,
     groups: [u32; 3],
+}
+
+/// The launches of one run, in order, each with its uniform block.
+pub(crate) struct TapedLaunches {
+    launches: Vec<(Dispatch, Vec<u8>)>,
+    /// Held so that the pool gives their buffers to nothing else.
+    _tensors: Vec<DeviceTensor>,
+    uniform: wgpu::Buffer,
+}
+
+impl std::fmt::Debug for TapedLaunches {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TapedLaunches").field("launches", &self.launches.len()).finish()
+    }
+}
+
+/// A tape being recorded. Bytes crossing between host and device spoil it: a replay launches
+/// kernels only.
+#[derive(Default)]
+struct Recording {
+    launches: Vec<(Dispatch, Vec<u8>)>,
+    tensors: Vec<DeviceTensor>,
+    spoiled: bool,
 }
 
 /// GPU time attributed to one kernel family over a run.
@@ -1183,6 +1208,11 @@ pub struct WgpuQueue {
     uniform_cursor: Cell<u64>,
     retained: RefCell<Vec<DeviceTensor>>,
     retained_textures: RefCell<Vec<wgpu::Texture>>,
+    retained_tapes: RefCell<Vec<Arc<TapedLaunches>>>,
+    recording: RefCell<Option<Recording>>,
+    /// What this thread knows of each taped runnable, by the address of its token, which the
+    /// weak reference keeps from being reused.
+    tapes: RefCell<HashMap<usize, (Weak<()>, TapeSlot)>>,
     staging: RefCell<Option<wgpu::Buffer>>,
     pub(crate) ingest: RefCell<Option<IngestSlot>>,
     pub(crate) export_group: RefCell<Option<ExportSlot>>,
@@ -1322,6 +1352,9 @@ impl WgpuQueue {
             uniform_cursor: Cell::new(0),
             retained: RefCell::new(vec![]),
             retained_textures: RefCell::new(vec![]),
+            retained_tapes: RefCell::new(vec![]),
+            recording: RefCell::new(None),
+            tapes: RefCell::new(HashMap::new()),
             staging: RefCell::new(None),
             ingest: RefCell::new(None),
             export_group: RefCell::new(None),
@@ -1348,6 +1381,9 @@ impl WgpuQueue {
         std::mem::forget(self.export_group.replace(None));
         std::mem::forget(std::mem::take(&mut *self.retained.borrow_mut()));
         std::mem::forget(std::mem::take(&mut *self.retained_textures.borrow_mut()));
+        std::mem::forget(std::mem::take(&mut *self.retained_tapes.borrow_mut()));
+        std::mem::forget(self.recording.replace(None));
+        std::mem::forget(std::mem::take(&mut *self.tapes.borrow_mut()));
         std::mem::forget(std::mem::take(&mut *self.buffer_slots.borrow_mut()));
         std::mem::forget(std::mem::take(&mut *self.partition_sets.borrow_mut()));
         std::mem::forget(std::mem::take(&mut *self.repacked.borrow_mut()));
@@ -1445,6 +1481,7 @@ impl WgpuQueue {
     pub fn count_upload(&self, bytes: u64) -> TractResult<()> {
         self.frame_bytes.set(self.frame_bytes.get() + bytes);
         self.upload_pending.set(true);
+        self.spoil_recording();
         if self.submit_past_budget() {
             self.context.poll_wait()?;
         }
@@ -1460,6 +1497,9 @@ impl WgpuQueue {
     }
 
     pub fn retain_tensor(&self, t: &DeviceTensor) {
+        if let Some(recording) = self.recording.borrow_mut().as_mut() {
+            recording.tensors.push(t.clone());
+        }
         self.retained.borrow_mut().push(t.clone());
     }
 
@@ -1542,10 +1582,7 @@ impl WgpuQueue {
         if groups.contains(&0) {
             return Ok(());
         }
-        if DISPATCH_CAPTURE.with(Cell::get) {
-            DISPATCH_LABELS.with(|labels| labels.borrow_mut().push(label));
-        }
-        self.pending.borrow_mut().push(Dispatch {
+        let dispatch = Dispatch {
             label,
             pipeline: pipeline.clone(),
             bind_group: bind_group.clone(),
@@ -1553,8 +1590,75 @@ impl WgpuQueue {
             bg_id: LAST_BG_ID.with(|c| c.get()),
             dynamic_offset,
             groups,
-        });
+        };
+        if let Some(recording) = self.recording.borrow_mut().as_mut() {
+            let at = dynamic_offset as usize;
+            let params = self.uniform_staging.borrow()[at..at + UNIFORM_ALIGN as usize].to_vec();
+            recording.launches.push((dispatch.clone(), params));
+        }
+        self.queue_dispatch(dispatch);
         self.submit_past_budget();
+        Ok(())
+    }
+
+    fn queue_dispatch(&self, dispatch: Dispatch) {
+        if DISPATCH_CAPTURE.with(Cell::get) {
+            DISPATCH_LABELS.with(|labels| labels.borrow_mut().push(dispatch.label));
+        }
+        self.pending.borrow_mut().push(dispatch);
+    }
+
+    /// Runs `f` and tapes the launches it queues on this thread, whether or not it submits them.
+    /// There is no tape when `f` launches nothing or moves bytes between host and device.
+    pub(crate) fn tape_launches<R>(
+        &self,
+        f: impl FnOnce() -> TractResult<R>,
+    ) -> TractResult<(R, Option<TapedLaunches>)> {
+        ensure!(self.recording.borrow().is_none(), "A launch tape is already being recorded");
+        *self.recording.borrow_mut() = Some(Recording::default());
+        let out = f();
+        let recording = self.recording.take().context("The launch tape recording was lost")?;
+        let out = out?;
+        if recording.spoiled || recording.launches.is_empty() {
+            return Ok((out, None));
+        }
+        let taped = TapedLaunches {
+            launches: recording.launches,
+            _tensors: recording.tensors,
+            uniform: self.uniform().clone(),
+        };
+        Ok((out, Some(taped)))
+    }
+
+    fn spoil_recording(&self) {
+        if let Some(recording) = self.recording.borrow_mut().as_mut() {
+            recording.spoiled = true;
+        }
+    }
+
+    pub(crate) fn take_tape_slot(&self, token: &Arc<()>) -> Option<TapeSlot> {
+        self.tapes.borrow_mut().remove(&Arc::as_ptr(token).addr()).map(|(_, slot)| slot)
+    }
+
+    pub(crate) fn set_tape_slot(&self, token: &Arc<()>, slot: TapeSlot) {
+        let slot = (Arc::downgrade(token), slot);
+        self.tapes.borrow_mut().insert(Arc::as_ptr(token).addr(), slot);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tapes_held(&self) -> usize {
+        let tapes = self.tapes.borrow();
+        tapes.values().filter(|(_, slot)| matches!(slot, TapeSlot::Taped(..))).count()
+    }
+
+    /// Queues the launches of `tape` behind the work already pending.
+    pub(crate) fn replay_launches(&self, tape: &Arc<TapedLaunches>) -> TractResult<()> {
+        ensure!(tape.uniform == *self.uniform(), "Launch tape recorded on another thread");
+        for (dispatch, params) in &tape.launches {
+            let dynamic_offset = self.alloc_uniform(params)?;
+            self.queue_dispatch(Dispatch { dynamic_offset, ..dispatch.clone() });
+        }
+        self.retained_tapes.borrow_mut().push(tape.clone());
         Ok(())
     }
 
@@ -1644,6 +1748,7 @@ impl WgpuQueue {
         dst: &wgpu::Buffer,
         copy_len: u64,
     ) -> TractResult<()> {
+        self.spoil_recording();
         self.upload_uniforms();
         self.drain_pending();
         self.encoder().copy_buffer_to_buffer(src, offset, dst, 0, copy_len);
@@ -1692,6 +1797,7 @@ impl WgpuQueue {
         self.upload_pending.set(false);
         self.retained.borrow_mut().clear();
         self.retained_textures.borrow_mut().clear();
+        self.retained_tapes.borrow_mut().clear();
         self.uniform_cursor.set(0);
         self.slot_cursor.borrow_mut().clear();
         self.frame_bytes.set(0);
@@ -1707,6 +1813,7 @@ impl WgpuQueue {
     pub fn flush(&self) -> TractResult<()> {
         self.submit_frame();
         self.partition_sets.borrow_mut().retain(|_, (plan, _)| plan.strong_count() > 0);
+        self.tapes.borrow_mut().retain(|_, (runnable, _)| runnable.strong_count() > 0);
         self.context.poll_wait()?;
         self.context.trim_bind_groups();
         Ok(())
@@ -1718,6 +1825,7 @@ impl WgpuQueue {
         offset: u64,
         copy_len: u64,
     ) -> TractResult<()> {
+        self.spoil_recording();
         {
             let mut staging = self.staging.borrow_mut();
             let need_new = staging.as_ref().map(|b| b.size() < copy_len).unwrap_or(true);
