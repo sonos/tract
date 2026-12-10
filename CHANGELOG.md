@@ -13,12 +13,21 @@ For normal usage we recommend adopting the **`tract` facade crate** (the public 
 
 ### bf16
 
+- **bf16 runs end to end on the CPU, CUDA and Metal.** Models trained in bf16 (LLMs, DiTs, the ones that overflow in f16) load and run as declared, at half the memory of f32 and without requantization: native bf16 matmul kernels on x86 and arm64 CPUs, and the ops of transformer, diffusion, MoE and recurrent models on the device on CUDA and Metal, all accumulating in f32.
 - **bf16 is a first-class float type.** `DatumType::BF16` loads from safetensors (`BF16`), ONNX (`BFLOAT16`) and NNEF (`.dat` item type 0x0100), and is exposed in the API, the C header and the Python bindings (0x62). Models declared in bf16 run in bf16 as declared; converting from or to f32 is an explicit `float_precision` transform. bf16 and f16 promote to f32, not to each other. See [`doc/bf16.md`](doc/bf16.md).
 - **CUDA runs bf16 models on the device**, with f32 accumulation in matmuls, attention, norms, softmax and reductions: cuBLAS GEMMs and a bf16 matvec for decode-sized products, flash attention on the bf16 tensor cores (head dims 64, 80, 128 and 256; 40 and 160 unmasked), cuDNN convolutions, pools and group norm, and the element-wise, norm, softmax, rope and gather kernels. On a 5090, Mistral-Nemo 12B, Gemma-3 12B and Z-Image-Turbo run resident in bf16 within 1.2x of torch bf16, decode at torch speed or faster.
-- **The CPU runs bf16 models**: element-wise, binary, reduce, softmax, convolution, deconvolution and matmul evaluate through their f32 implementation and round once to bf16, so matmuls accumulate in f32. Metal and wgpu do not take bf16 yet: a bf16 model falls back to the CPU there.
+- **CPU bf16 matmul kernels**, accumulating in f32 and storing bf16 directly: AVX512_BF16 (`VDPBF16PS`) GEMM and GEMV on x86, BFDOT on arm64 cores with FEAT_BF16, BFMOPA on SME, SVE bf16, and the Apple AMX bf16 tile. Constant bf16 weights stay bf16, with no f32 copy; on x86 hosts without AVX512_BF16 they unpack to the f32 kernels one panel at a time. Element-wise, binary, reduce, softmax, convolution and deconvolution evaluate through their f32 implementation and round once to bf16.
+- **Metal runs bf16 models on the device** on macOS 14 and later: MLX and MPP GEMM and GEMV, MLX attention, convolution, pooling, group norm, the fused RmsNorm, the element-wise, norm, rope and gather kernels, all with f32 accumulation. On an M4, bf16 matches f16 speed and outruns f32 on large GEMMs; the M1 has no bf16 hardware: it runs bf16 models correctly, large GEMMs at f32 speed.
+- **MoE, Mamba-2, GDN and the causal conv update run bf16 on CUDA and Metal**, as do ClampedSwiGlu, resize, and CUDA's fused GEMM bias. wgpu does not take bf16 yet: a bf16 model falls back to the CPU there.
 - **Transformer fusions accept bf16**: exporter-style decomposed attention is detected as Sdpa, split-half RoPE as ApplyRope, x·sigmoid(x) as SiLU, and the GPU RmsNorm rules fold the f32 upcast, the bf16 rounding, the scale and the residual add. CUDA folds the casts around an f32-table ApplyRope and replaces the NaN guard after the attention softmax on the device.
 - `--save-outputs-npz` writes bf16 outputs widened to f32, and `--allow-float-casts` feeds bf16 inputs from f32 bundles.
 - Fixes: CUDA's rotate_half ran one thread per block and failed past 65535 rows; a GEMM over an empty contraction left its output unwritten, and cuBLAS errors were dropped.
+
+### GPU
+
+- **CUDA's GDN recurrence runs a whole sequence in one launch**, its state in registers, and takes batch, grouped heads (GQA), widths up to 1024 and f32 inputs: on a 5090, a 512-token Qwen3.5-sized prefill takes 1.5 ms instead of 6 ms, and grouped models no longer fall back to the CPU. CUDA folds the beta sigmoid into the op, like Metal (`TRACT_GPU_DISABLE_GDN_BETA_SIGMOID`, formerly `TRACT_METAL_DISABLE_GDN_BETA_SIGMOID`).
+- ClampedSwiGlu runs on the device on CUDA, and in f16 on Metal; the GDN recurrence and causal conv update take f32 on Metal, and the causal conv update on CUDA.
+- Fix: CUDA accepted GDN widths other than 128 and failed at run time.
 
 ### Named weights and lazy loading
 
