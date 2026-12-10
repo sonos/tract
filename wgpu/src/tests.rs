@@ -892,6 +892,37 @@ fn frame_budget_submits_early() -> TractResult<()> {
     Ok(())
 }
 
+/// Generated programs give the same values compiled on workers or on the recording thread. The
+/// chains differ in length, so the second run compiles programs of its own.
+#[test]
+fn compiles_on_workers_or_inline() -> TractResult<()> {
+    use tract_core::knobs::KnobScope;
+    use tract_core::ops::math::{add, mul};
+    crate::context::wgpu_context();
+    let rt = tract_core::runtime::runtime_for_name("wgpu")?.context("no wgpu runtime")?;
+    let input = Tensor::from_shape(&[1, 64], &fill(3, 64))?;
+    for (disabled, len) in [("0", 5), ("1", 6)] {
+        let mut model = TypedModel::default();
+        let source = model.add_source("x", f32::fact([1, 64]))?;
+        let mut x = source;
+        for i in 0..len {
+            let k = model.add_const(format!("k{i}"), rctensor2(&[[(i + 7) as f32 / 16.]]))?;
+            let y = model.wire_node(format!("mul{i}"), mul(), &[x, k])?[0];
+            x = model.wire_node(format!("add{i}"), add(), &[y, source])?[0];
+        }
+        model.select_output_outlets(&[x])?;
+        let cpu = Arc::new(SimplePlan::new(model.clone())?);
+        let cpu = cpu.run(tvec!(input.clone().into()))?.remove(0);
+        KnobScope::new([("TRACT_DISABLE_WGPU_PARALLEL_COMPILE", disabled)])?.enter(
+            || -> TractResult<()> {
+                let out = rt.prepare(model)?.run(tvec!(input.clone().into()))?.remove(0);
+                out.into_tensor().close_enough(&cpu, Approximation::Approximate)
+            },
+        )?;
+    }
+    Ok(())
+}
+
 /// Eight multiply-adds against the source: more intermediates than the plan needs partitions.
 fn residual_chain(shape: &[usize]) -> TractResult<TypedModel> {
     use tract_core::ops::math::{add, mul};
