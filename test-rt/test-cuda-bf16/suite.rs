@@ -43,6 +43,10 @@ fn ignore_unit(t: &[String], case: &dyn Test) -> bool {
     if section == "mamba2_recurrent" && unit == "state_256_f32" {
         return true;
     }
+    // f16 cases mix f16 inputs with the f32 ones the bf16 translation rewrites.
+    if section == "gdn_recurrent" && unit.ends_with("_f16") {
+        return true;
+    }
     // Exact comparisons on integers past 256, which bf16 can not hold.
     (section == "topk" && (unit.starts_with("row_") || unit == "consumed_outputs"))
         || (section == "sdpa" && unit == "proptest_f32")
