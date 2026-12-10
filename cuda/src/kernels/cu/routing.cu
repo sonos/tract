@@ -356,6 +356,26 @@ static __device__ __forceinline__ float routed_pair(float g, float u,
   return routed_activate(g, activation) * u;
 }
 
+template <typename T>
+static __device__ void clamped_swiglu(const T *gate, const T *up, float *out,
+                                      float alpha, float limit, long long len) {
+  const long long ix = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+  if (ix < len) {
+    out[ix] = routed_pair((float)gate[ix], (float)up[ix], 4, alpha, limit);
+  }
+}
+
+#define INSTANTIATE_CLAMPED_SWIGLU(name, T)                                    \
+  extern "C" __global__ void clamped_swiglu_##name(                            \
+      const T *gate, const T *up, float *out, float alpha, float limit,        \
+      long long len) {                                                         \
+    clamped_swiglu<T>(gate, up, out, alpha, limit, len);                       \
+  }
+
+INSTANTIATE_CLAMPED_SWIGLU(f32, float)
+INSTANTIATE_CLAMPED_SWIGLU(f16, half)
+INSTANTIATE_CLAMPED_SWIGLU(bf16, __nv_bfloat16)
+
 extern "C" __global__ void routed_postamble(
     const float *gate, const float *up, const float *bias,
     const float *bias_up, const long long *expert_ids, float *out, int routes,

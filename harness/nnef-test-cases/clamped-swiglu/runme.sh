@@ -10,7 +10,7 @@ $TRACT_RUN --nnef-tract-core . run --input-from-bundle io.npz --assert-output-bu
 
 for rt in $TRACT_RUNTIMES
 do
-    case "$rt" in --metal) backend=Metal;; *) continue;; esac
+    case "$rt" in --cuda) backend=Cuda;; --metal) backend=Metal;; *) continue;; esac
     for dt in f32 f16 bf16
     do
         $TRACT_RUN --nnef-tract-core . -t "float_precision(from:\"f32\",to:\"$dt\")" $rt run \
