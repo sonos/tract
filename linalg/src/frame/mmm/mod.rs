@@ -229,32 +229,6 @@ impl<K: MatMatMulKer> MatMatMul for K {
         scratch: &mut dyn ScratchSpace,
         non_linear: &[FusedSpec],
     ) -> TractResult<()> {
-        // The kernel walks `ceil(m / mr)` panels of `a` and `ceil(n / nr)` of `b`,
-        // `k` records each, without bounds checks.
-        let mut has_empty_product = false;
-        for spec in non_linear {
-            if let FusedSpec::AddMatMul { a, b, .. } = spec {
-                ensure!(
-                    a.k() == b.k() && (a.k() == 0 || (a.mn() >= m && b.mn() >= n)),
-                    "AddMatMul operands do not fit a {m}x{n} product: a is {}x{}, b is {}x{}",
-                    a.mn(),
-                    a.k(),
-                    b.k(),
-                    b.mn()
-                );
-                has_empty_product |= a.k() == 0;
-            }
-        }
-        if has_empty_product {
-            // A product over an empty contracted dim adds nothing, and its operands
-            // may hold fewer panels than `m` and `n` call for: keep them out of the kernel.
-            let kept: TVec<FusedSpec> = non_linear
-                .iter()
-                .filter(|spec| !matches!(spec, FusedSpec::AddMatMul { a, .. } if a.k() == 0))
-                .cloned()
-                .collect();
-            return unsafe { self.run_with_scratch_space(m, n, scratch, &kept) };
-        }
         // Every AddMatMul must pass panels packed the way the named packing index
         // expects; a mismatch reads the panels at the wrong stride and runs off the
         // buffer. Guard it here so any caller — not just OptMatMul — is caught.
