@@ -6,9 +6,10 @@ use tract_gpu::tensor::DeviceTensor;
 
 const MAX_TAPS: usize = 8;
 
-/// Kernels exist for every tensor in f16, or every tensor in bf16.
+/// Kernels exist for every tensor in one of f32, f16 or bf16.
 fn is_supported_dt(dt: DatumType) -> bool {
-    dt == DatumType::F16 || (dt == DatumType::BF16 && crate::metal_supports_bf16())
+    matches!(dt, DatumType::F32 | DatumType::F16)
+        || (dt == DatumType::BF16 && crate::metal_supports_bf16())
 }
 
 #[allow(clippy::too_many_arguments)]
