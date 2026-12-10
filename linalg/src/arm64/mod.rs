@@ -161,10 +161,24 @@ fn apple_sysctl_u64(key: &str) -> Option<u64> {
 /// dispatch). Distinct chips need distinct models: e.g. M1 has AMX, M4 has SME.
 #[cfg(target_os = "macos")]
 fn apple_chip() -> Option<&'static str> {
-    let brand = apple_get_syscall("machdep.cpu.brand_string");
-    [("M1", "m1"), ("M2", "m2"), ("M3", "m3"), ("M4", "m4")]
-        .into_iter()
-        .find_map(|(needle, id)| brand.contains(needle).then_some(id))
+    apple_chip_from_brand(&apple_get_syscall("machdep.cpu.brand_string"))
+}
+
+#[cfg(target_os = "macos")]
+fn apple_chip_from_brand(brand: &str) -> Option<&'static str> {
+    brand.split_whitespace().find_map(|word| match word {
+        "M1" => Some("m1"),
+        "M2" => Some("m2"),
+        "M3" => Some("m3"),
+        "M4" => Some("m4"),
+        _ => None,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn brand_has_amx(brand: &str) -> bool {
+    !brand.contains("(Virtual)")
+        && matches!(apple_chip_from_brand(brand), Some("m1" | "m2" | "m3" | "m4"))
 }
 
 #[cfg(all(test, any(target_os = "macos", target_os = "ios")))]
@@ -185,11 +199,24 @@ mod tests {
     fn apple_get_syscall_does_not_panic() {
         let _ = apple_get_syscall("machdep.cpu.brand_string");
     }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn amx_is_limited_to_known_chips() {
+        for brand in ["Apple M1", "Apple M1 Pro", "Apple M2 Ultra", "Apple M3 Max", "Apple M4"] {
+            assert!(brand_has_amx(brand), "{brand}");
+        }
+        for brand in ["Apple M1 (Virtual)", "Apple M6", "Apple M6 Pro", "Apple M10", ""] {
+            assert!(!brand_has_amx(brand), "{brand}");
+        }
+    }
 }
 
+/// Whether the Apple AMX kernels can run here. AMX is undocumented, has no feature flag to query
+/// and traps on chips that dropped it, so it is only reported on the chips known to execute it.
 #[cfg(target_os = "macos")]
 pub fn has_amx() -> bool {
-    !apple_get_syscall("machdep.cpu.brand_string").contains("(Virtual)")
+    brand_has_amx(&apple_get_syscall("machdep.cpu.brand_string"))
 }
 
 #[cfg(target_os = "ios")]
