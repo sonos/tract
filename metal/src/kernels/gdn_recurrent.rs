@@ -12,11 +12,12 @@ tract_core::declare_knob!(
      per-token threadgroup-parallel kernel for every sequence length."
 );
 
-/// Kernels exist for query, key, value and beta in f16 or bf16 (`T`), with
+/// Kernels exist for query, key, value and beta in f32, f16 or bf16 (`T`), with
 /// log_decay and state each in `T` or f32. Inputs in the op's order.
 fn is_supported_dts(dts: &[DatumType]) -> bool {
     let t = dts[0];
-    (t == DatumType::F16 || (t == DatumType::BF16 && crate::metal_supports_bf16()))
+    (matches!(t, DatumType::F32 | DatumType::F16)
+        || (t == DatumType::BF16 && crate::metal_supports_bf16()))
         && [dts[1], dts[2], dts[4]].iter().all(|dt| *dt == t)
         && [dts[3], dts[5]].iter().all(|dt| *dt == t || *dt == DatumType::F32)
 }

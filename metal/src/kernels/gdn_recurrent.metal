@@ -599,6 +599,14 @@ kernel void gdn_chunk_scan(
   template [[host_name("causal_conv1d_update_" #tn)]] [[kernel]]             \
   decltype(causal_conv1d_update<T>) causal_conv1d_update<T>;
 
+GDN_INSTANTIATE_RECURRENT(f32, float, f32, float, f32, float)
+template [[host_name("gdn_chunk_prepare_f32_f32")]] [[kernel]]
+decltype(gdn_chunk_prepare<float, float>) gdn_chunk_prepare<float, float>;
+template [[host_name("gdn_chunk_scan_f32_f32")]] [[kernel]]
+decltype(gdn_chunk_scan<float, float>) gdn_chunk_scan<float, float>;
+template [[host_name("causal_conv1d_update_f32")]] [[kernel]]
+decltype(causal_conv1d_update<float>) causal_conv1d_update<float>;
+
 GDN_INSTANTIATE(f16, half)
 #if __METAL_VERSION__ >= 310
 GDN_INSTANTIATE(bf16, bfloat)
