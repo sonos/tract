@@ -369,7 +369,8 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
             use FusedKerSpec as FKS;
             use FusedSpec as FS;
             let ScratchSpaceImpl { ker_specs, loc_dependent, .. } = self;
-            debug_assert!(specs.len() + 2 == ker_specs.len());
+            // Empty products have no kernel spec.
+            debug_assert!(ker_specs.len() <= specs.len() + 2);
             for LocDependent { spec, ker_spec, loc, buffer_a, buffer_b } in loc_dependent {
                 let spec = specs.get_unchecked(*spec);
                 let it = match spec {
