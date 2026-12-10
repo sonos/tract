@@ -1,6 +1,7 @@
 use infra::Test;
 use suite_unit::bin_einsum::{BinEinsumProblem, BinEinsumProblemParams};
 use suite_unit::conv_q::{QConvProblem, QConvProblemParams};
+use suite_unit::gdn_recurrent::{GdnRecurrentParams, GdnRecurrentProblem};
 use suite_unit::max_pool::{MaxPoolProblem, MaxPoolProblemParams};
 use suite_unit::sum_pool::{SumPoolProblem, SumPoolProblemParams};
 use tract_core::ops::cnn::PaddingSpec;
@@ -32,6 +33,11 @@ fn mk_suite() -> infra::TestSuite {
         BinEinsumProblemParams { max_dims: 7, ..Default::default() },
     );
     unit.ignore_case(&ignore_unit);
+    unit.get_sub_mut("gdn_recurrent").add_arbitrary_with_filter::<GdnRecurrentProblem>(
+        "proptest_f32",
+        GdnRecurrentParams { dt: Some(tract_core::internal::DatumType::F32) },
+        |p| !p.sigmoid_beta,
+    );
     unit.get_sub_mut("conv_q").add_arbitrary_with_filter::<QConvProblem>(
         "proptest",
         QConvProblemParams::default(),
@@ -109,6 +115,11 @@ test_unsqueeze
 
 /// Routing ops are MoE lowering products without NNEF serializers.
 fn ignore_unit(t: &[String], tc: &dyn Test) -> bool {
+    if let Some(gdn) = tc.downcast_ref::<GdnRecurrentProblem>()
+        && gdn.sigmoid_beta
+    {
+        return true;
+    }
     if ["q_flavours", "routed_linear", "routed_combine", "route_topk"].contains(&&*t[0]) {
         return true;
     }
