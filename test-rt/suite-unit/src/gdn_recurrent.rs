@@ -16,7 +16,8 @@ pub struct GdnRecurrentProblem {
     dt: DatumType,
     log_decay_dt: DatumType,
     state_dt: DatumType,
-    sigmoid_beta: bool,
+    /// The op applies the beta sigmoid itself; that form has no NNEF serialization.
+    pub sigmoid_beta: bool,
     query: ArrayD<f32>,
     key: ArrayD<f32>,
     value: ArrayD<f32>,

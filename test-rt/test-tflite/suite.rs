@@ -275,6 +275,7 @@ fn ignore_unit(t: &[String], case: &dyn Test) -> bool {
         "diag_gather",
         "elmwise",
         "gather_elements",
+        "gdn_recurrent",
         "gelu_approximate",
         "gelu_exact",
         "group_norm",
