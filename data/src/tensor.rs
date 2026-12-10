@@ -358,12 +358,32 @@ impl Tensor {
     /// done on non-plain storage. `try_as_plain_ram` is the fallible way in.
     #[inline]
     fn plain_ram_storage(&self) -> &PlainStorage {
-        self.storage.materialize_plain_ram().expect("Non-plain storage")
+        match &self.storage {
+            storage::StorageKind::Plain(plain) => plain,
+            exotic => Self::exotic_plain_ram(exotic),
+        }
     }
 
     #[inline]
     fn plain_ram_storage_mut(&mut self) -> &mut PlainStorage {
-        self.storage.as_plain_ram_mut().expect("Non-plain storage")
+        match &mut self.storage {
+            storage::StorageKind::Plain(plain) => plain,
+            exotic => Self::exotic_plain_ram_mut(exotic),
+        }
+    }
+
+    // Out of line so the accessors inline to a match on the plain case: the error
+    // construction stays out of hot callers' code.
+    #[cold]
+    #[inline(never)]
+    fn exotic_plain_ram(storage: &storage::StorageKind) -> &PlainStorage {
+        storage.materialize_plain_ram().expect("Non-plain storage")
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn exotic_plain_ram_mut(storage: &mut storage::StorageKind) -> &mut PlainStorage {
+        storage.as_plain_ram_mut().expect("Non-plain storage")
     }
 
     pub fn storage_as<T: TensorStorage>(&self) -> Option<&T> {
