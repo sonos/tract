@@ -23,6 +23,7 @@ pub mod diag_gather;
 pub mod downsample;
 pub mod elmwise;
 pub mod gather_elements;
+pub mod gdn_recurrent;
 pub mod gelu_approximate;
 pub mod gelu_exact;
 pub mod group_norm;
@@ -70,6 +71,7 @@ pub fn suite() -> TractResult<TestSuite> {
     suite.add("diag_gather", diag_gather::suite()?);
     suite.add("downsample", downsample::suite()?);
     suite.add("gather_elements", gather_elements::suite()?);
+    suite.add("gdn_recurrent", gdn_recurrent::suite()?);
     suite.add("matmul_q40", matmul_block_quant::suite_q40()?);
     suite.add("matmul_q20t", matmul_block_quant::suite_q20t()?);
     suite.add("max_pool", max_pool::suite()?);
