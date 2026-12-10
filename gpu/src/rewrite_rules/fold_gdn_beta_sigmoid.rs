@@ -1,11 +1,11 @@
+use crate::rule_ensure;
 use tract_core::internal::*;
 use tract_core::ops::element_wise::ElementWiseOp;
 use tract_core::ops::nn::Sigmoid;
-use tract_gpu::rule_ensure;
 use tract_transformers::ops::gdn_recurrent::GatedDeltaNetRecurrent;
 
 tract_core::declare_knob!(
-    scopable TRACT_METAL_DISABLE_GDN_BETA_SIGMOID,
+    scopable TRACT_GPU_DISABLE_GDN_BETA_SIGMOID,
     bool,
     false,
     "Disable folding a singleton Sigmoid feeding GatedDeltaNetRecurrent's \
@@ -13,12 +13,10 @@ tract_core::declare_knob!(
 );
 
 /// Fold a singleton `Sigmoid` feeding the beta input of a
-/// `GatedDeltaNetRecurrent` into the op itself (`sigmoid_beta`): the Metal
-/// kernel replicates the elementwise sigmoid on half bit-exactly, so this
-/// only removes the standalone dispatch. The sigmoid node must have no other
-/// consumer (beta is per-(step, head), nothing else reads it in practice;
-/// a shared output would keep the sigmoid alive AND fold, still correct but
-/// no dispatch win, so we skip it).
+/// `GatedDeltaNetRecurrent` into the op itself (`sigmoid_beta`), for GPU
+/// kernels that apply the sigmoid themselves: this removes the standalone
+/// dispatch. The sigmoid node must have no other consumer, or it would stay
+/// alive and fold with no dispatch win.
 pub fn fold_gdn_beta_sigmoid(
     _ctx: &(),
     model: &TypedModel,
@@ -27,7 +25,7 @@ pub fn fold_gdn_beta_sigmoid(
     op: &GatedDeltaNetRecurrent,
 ) -> TractResult<Option<TypedModelPatch>> {
     rule_ensure!(!op.sigmoid_beta);
-    rule_ensure!(!TRACT_METAL_DISABLE_GDN_BETA_SIGMOID.get());
+    rule_ensure!(!TRACT_GPU_DISABLE_GDN_BETA_SIGMOID.get());
     let beta_outlet = node.inputs[4];
     let beta_node = model.node(beta_outlet.node);
     let Some(ew) = beta_node.op_as::<ElementWiseOp>() else { return Ok(None) };
