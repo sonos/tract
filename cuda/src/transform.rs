@@ -158,6 +158,10 @@ impl CudaTransform {
             .with_rule_for("fuse_scaled_rms_norm_in_cast", fuse_scaled_rms_norm_in_cast)
             .with_rule_for("fuse_scaled_rms_norm_out_cast", fuse_scaled_rms_norm_out_cast)
             .with_rule_for("split_multi_axis_reduce", split_multi_axis_reduce)
+            .with_rule_for(
+                "fold_gdn_beta_sigmoid",
+                tract_gpu::rewrite_rules::fold_gdn_beta_sigmoid::fold_gdn_beta_sigmoid,
+            )
             .rewrite(&(), model)?;
         Rewriter::default()
             .with_rule_for("rewrite_nhwc_kernel_to_ohwi", rewrite_rules::nhwc_kernel_to_ohwi)
