@@ -4,7 +4,6 @@ use std::collections::HashSet;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
 use tract_core::tract_linalg::block_quant::BlockQuantStorage;
 
@@ -36,15 +35,15 @@ const UNIFORM_SLOTS: u64 = 256;
 const UNIFORM_BYTES: u64 = UNIFORM_ALIGN * UNIFORM_SLOTS;
 const WORKGROUP: u32 = 64;
 
-static DISPATCH_CAPTURE: AtomicBool = AtomicBool::new(false);
-
 std::thread_local! {
+    static DISPATCH_CAPTURE: Cell<bool> = const { Cell::new(false) };
     static DISPATCH_LABELS: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Record kernel labels passed to [`WgpuQueue::dispatch_grid`]. Off by default.
+/// Record kernel labels passed to [`WgpuQueue::dispatch_grid`] on the calling
+/// thread. Off by default.
 pub fn set_dispatch_capture(on: bool) {
-    DISPATCH_CAPTURE.store(on, Ordering::Relaxed);
+    DISPATCH_CAPTURE.with(|c| c.set(on));
 }
 
 /// Labels recorded since the previous take.
@@ -1548,7 +1547,7 @@ impl WgpuQueue {
         if groups.contains(&0) {
             return Ok(());
         }
-        if DISPATCH_CAPTURE.load(Ordering::Relaxed) {
+        if DISPATCH_CAPTURE.with(Cell::get) {
             DISPATCH_LABELS.with(|labels| labels.borrow_mut().push(label));
         }
         self.pending.borrow_mut().push(Dispatch {
