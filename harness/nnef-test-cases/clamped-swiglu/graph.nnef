@@ -1,0 +1,10 @@
+version 1.0;
+
+extension tract_registry tract_core;
+
+graph network(gate, up) -> (output)
+{
+    gate = external<scalar>(shape = [2, 7, 48]);
+    up = external<scalar>(shape = [2, 7, 48]);
+    output = tract_core_clamped_swiglu(gate, up, alpha = 1.702, limit = 7.0);
+}

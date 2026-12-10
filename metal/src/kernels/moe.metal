@@ -139,9 +139,10 @@ enum RouteGateMode : uint {
     }
 }
 
-[[kernel]] void clamped_swiglu_f32(
-    device const float *gate_in [[buffer(0)]],
-    device const float *up_in [[buffer(1)]],
+template <typename T>
+[[kernel]] void clamped_swiglu(
+    device const T *gate_in [[buffer(0)]],
+    device const T *up_in [[buffer(1)]],
     device float *output [[buffer(2)]],
     constant float &alpha [[buffer(3)]],
     constant float &limit [[buffer(4)]],
@@ -152,11 +153,20 @@ enum RouteGateMode : uint {
         return;
     }
 
-    const float gate = min(gate_in[gid], limit);
-    const float up = clamp(up_in[gid], -limit, limit);
+    const float gate = min(float(gate_in[gid]), limit);
+    const float up = clamp(float(up_in[gid]), -limit, limit);
     const float glu = gate / (1.0f + exp(-alpha * gate));
     output[gid] = (up + 1.0f) * glu;
 }
+
+template [[host_name("clamped_swiglu_f32")]] [[kernel]]
+decltype(clamped_swiglu<float>) clamped_swiglu<float>;
+template [[host_name("clamped_swiglu_f16")]] [[kernel]]
+decltype(clamped_swiglu<half>) clamped_swiglu<half>;
+#if __METAL_VERSION__ >= 310
+template [[host_name("clamped_swiglu_bf16")]] [[kernel]]
+decltype(clamped_swiglu<bfloat>) clamped_swiglu<bfloat>;
+#endif
 
 // Token-major routes (token * k + slot): each output element sums its own k
 // routes.
