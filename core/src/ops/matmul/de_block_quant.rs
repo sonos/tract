@@ -1,5 +1,5 @@
 use tract_linalg::block_quant::{
-    BlockQuant, BlockQuantFact, BlockQuantStorage, Q4_0, ggml_formats,
+    BlockQuant, BlockQuantFact, BlockQuantStorage, Q2_0_T, Q4_0, ggml_formats,
 };
 
 use crate::internal::*;
@@ -9,7 +9,7 @@ use crate::transform::ModelTransform;
 use tract_itertools::Itertools;
 
 /// `block_quant(format: "Q4_K")`: the block format the transform quantizes to, Q4_0 when
-/// left out. One of Q4_0 or the ggml formats (Q8_0, Q4_K, Q5_K, Q6_K, IQ2_S).
+/// left out. One of Q4_0, Q2_0_T or the ggml formats (Q8_0, Q4_K, Q5_K, Q6_K, IQ2_S).
 #[derive(Debug, serde::Deserialize)]
 pub struct BlockQuantConfig {
     #[serde(default = "BlockQuantConfig::default_format")]
@@ -42,7 +42,7 @@ impl Default for BlockQuantTransform {
 impl BlockQuantTransform {
     pub fn from_config(config: BlockQuantConfig) -> TractResult<Self> {
         let name = config.format;
-        let formats = std::iter::once(&Q4_0 as &dyn BlockQuant).chain(ggml_formats());
+        let formats = [&Q4_0 as &dyn BlockQuant, &Q2_0_T].into_iter().chain(ggml_formats());
         let known = formats.clone().map(|f| f.to_string()).join(", ");
         let format = formats
             .into_iter()
@@ -208,12 +208,18 @@ mod test {
     }
 
     #[test]
+    fn block_quant_to_q2_0_t() -> TractResult<()> {
+        check_format(&Q2_0_T, "mk,kn->mn", &[7, 256], &[256, 256], 0)
+    }
+
+    #[test]
     fn block_quant_format_from_config() -> TractResult<()> {
         let parse = |format: &str| {
             BlockQuantTransform::from_config(BlockQuantConfig { format: format.into() })
         };
         assert_eq!(BlockQuantTransform::from_config(Default::default())?.0.to_string(), "Q4_0");
         assert_eq!(parse("Q4_K")?.0.to_string(), "Q4_K");
+        assert_eq!(parse("Q2_0_T")?.0.to_string(), "Q2_0_T");
         assert!(parse("Q3_K").is_err());
         Ok(())
     }
