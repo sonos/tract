@@ -31,6 +31,7 @@ mod context;
 pub mod coverage;
 pub mod jspi;
 pub mod kernels;
+mod launch_tape;
 mod memory;
 pub mod ops;
 mod pipeline;
@@ -102,6 +103,7 @@ pub fn mask_texture(
 }
 pub use crate::transform::WgpuTransform;
 
+use crate::launch_tape::TapedRunnable;
 use crate::utils::get_wgpu_buffer;
 use tract_gpu::tensor::DeviceTensor;
 
@@ -153,7 +155,11 @@ impl Runtime for WgpuRuntime {
             memory::WgpuTurnHandler::for_plan(&runnable, options.memory_sizing_hints.as_ref())?;
         runnable = runnable.with_turn_handler(handler);
 
-        Ok(Box::new(Arc::new(runnable)))
+        let plan = Arc::new(runnable);
+        if launch_tape::TRACT_WGPU_LAUNCH_TAPE.get() && TapedRunnable::fits(&plan)? {
+            return Ok(Box::new(TapedRunnable::new(plan)));
+        }
+        Ok(Box::new(plan))
     }
 
     fn check(&self) -> TractResult<()> {
