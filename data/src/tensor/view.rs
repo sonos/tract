@@ -183,6 +183,19 @@ impl<'a> TensorView<'a> {
         Ok(())
     }
 
+    /// Like [`Self::offset_axis`], checking only in debug builds.
+    ///
+    /// # Safety
+    /// `axis` is below the view's rank and the moved origin stays within its bytes.
+    #[inline]
+    pub unsafe fn offset_axis_unchecked(&mut self, axis: usize, pos: usize) {
+        debug_assert!(axis < self.rank());
+        let offset =
+            pos * unsafe { *self.strides.get_unchecked(axis) } as usize * self.dt.size_of();
+        debug_assert!(offset <= self.bytes.len());
+        self.bytes = unsafe { self.bytes.get_unchecked(offset..) };
+    }
+
     /// The view's origin, typed. Errors on a datum type mismatch.
     #[inline]
     pub fn as_ptr<D: Datum>(&self) -> TractResult<*const D> {
@@ -288,6 +301,19 @@ impl<'a> TensorViewMut<'a> {
         ensure!(offset <= self.bytes.len(), "TensorViewMut offset out of storage");
         self.bytes = &mut std::mem::take(&mut self.bytes)[offset..];
         Ok(())
+    }
+
+    /// Like [`Self::offset_axis`], checking only in debug builds.
+    ///
+    /// # Safety
+    /// `axis` is below the view's rank and the moved origin stays within its bytes.
+    #[inline]
+    pub unsafe fn offset_axis_unchecked(&mut self, axis: usize, pos: usize) {
+        debug_assert!(axis < self.rank());
+        let offset =
+            pos * unsafe { *self.strides.get_unchecked(axis) } as usize * self.dt.size_of();
+        debug_assert!(offset <= self.bytes.len());
+        self.bytes = unsafe { std::mem::take(&mut self.bytes).get_unchecked_mut(offset..) };
     }
 
     /// The view's origin, typed. Errors on a datum type mismatch.

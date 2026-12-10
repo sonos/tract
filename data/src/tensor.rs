@@ -2326,6 +2326,41 @@ impl Tensor {
         Ok(view)
     }
 
+    /// Like [`Self::view_offsetting`], checking only in debug builds.
+    ///
+    /// # Safety
+    /// `coords` has the tensor's rank and is inside its shape.
+    #[inline]
+    pub unsafe fn view_offsetting_unchecked(&self, coords: &[usize]) -> view::TensorView<'_> {
+        debug_assert!(
+            coords.len() == self.rank() && coords.iter().zip(self.shape()).all(|(p, d)| p < d)
+        );
+        let mut view = self.view();
+        for (axis, &pos) in coords.iter().enumerate() {
+            unsafe { view.offset_axis_unchecked(axis, pos) };
+        }
+        view
+    }
+
+    /// Like [`Self::view_offsetting_mut`], checking only in debug builds.
+    ///
+    /// # Safety
+    /// `coords` has the tensor's rank and is inside its shape.
+    #[inline]
+    pub unsafe fn view_offsetting_mut_unchecked(
+        &mut self,
+        coords: &[usize],
+    ) -> view::TensorViewMut<'_> {
+        debug_assert!(
+            coords.len() == self.rank() && coords.iter().zip(self.shape()).all(|(p, d)| p < d)
+        );
+        let mut view = self.view_mut();
+        for (axis, &pos) in coords.iter().enumerate() {
+            unsafe { view.offset_axis_unchecked(axis, pos) };
+        }
+        view
+    }
+
     /// Offsets the tensor as an i8 type if it's an u8 type, otherwise passes it unchanged.
     pub fn offset_u8_as_i8(self: &Arc<Self>) -> Arc<Self> {
         let mut t = if let DatumType::U8 = self.dt.unquantized() {

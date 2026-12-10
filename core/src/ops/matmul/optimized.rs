@@ -149,12 +149,12 @@ impl ProtoFusedSpec {
             ProtoFusedSpec::LeakyRelu(v) => FusedSpec::LeakyRelu(&inputs[*v]),
             ProtoFusedSpec::BinPerRow(v, op, map) => {
                 let mut v = inputs[*v].view();
-                map.translate_view(output_coords, &mut v);
+                unsafe { map.translate_view(output_coords, &mut v) };
                 FusedSpec::BinPerRow(v, *op)
             }
             ProtoFusedSpec::BinPerCol(v, op, map) => {
                 let mut v = inputs[*v].view();
-                map.translate_view(output_coords, &mut v);
+                unsafe { map.translate_view(output_coords, &mut v) };
                 FusedSpec::BinPerCol(v, *op)
             }
             ProtoFusedSpec::AddRowColProducts(row, col) => {
@@ -167,9 +167,7 @@ impl ProtoFusedSpec {
             },
             ProtoFusedSpec::Scaler(scaler) => scaler.as_fused_spec(),
             ProtoFusedSpec::Store(oss) => unsafe {
-                let mut view = output
-                    .view_offsetting_mut(output_coords)
-                    .expect("output coords inside the output");
+                let mut view = output.view_offsetting_mut_unchecked(output_coords);
                 FusedSpec::Store(oss[mode].wrap(&mut view))
             },
         };
@@ -351,11 +349,14 @@ impl ProtoFusedSpec {
 pub struct MapOutputAxisToInput(pub TVec<(usize, usize)>);
 
 impl MapOutputAxisToInput {
+    /// Moves `v`'s origin to the input item `output_coords` maps to.
+    ///
+    /// # Safety
+    /// `output_coords` is inside the output, and the mapped coords inside `v`.
     #[inline]
-    fn translate_view(&self, output_coords: &[usize], v: &mut TensorView) {
+    unsafe fn translate_view(&self, output_coords: &[usize], v: &mut TensorView) {
         for &(out_axis, in_axis) in &self.0 {
-            v.offset_axis(in_axis, output_coords[out_axis])
-                .expect("output coords map inside the input");
+            unsafe { v.offset_axis_unchecked(in_axis, *output_coords.get_unchecked(out_axis)) };
         }
     }
 
