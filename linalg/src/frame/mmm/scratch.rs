@@ -239,6 +239,21 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
                 }
                 FS::LeakyRelu(t) => FKS::LeakyRelu(*t.try_as_plain_ram()?.to_scalar()?),
                 FS::AddMatMul { a, b, packing } => {
+                    // The kernel walks `ceil(m / mr)` panels of `a` and `ceil(n / nr)` of `b`,
+                    // `k` records each, without bounds checks.
+                    let k = a.k();
+                    ensure!(
+                        k == b.k() && (k == 0 || (a.mn() >= m && b.mn() >= n)),
+                        "AddMatMul operands do not fit a {m}x{n} product: a is {}x{k}, b is {}x{}",
+                        a.mn(),
+                        b.k(),
+                        b.mn()
+                    );
+                    if k == 0 {
+                        // An empty product adds nothing, and its operands may hold fewer
+                        // panels than `m` and `n` call for: keep it out of the kernel.
+                        continue;
+                    }
                     let mut ld = ld(ix, self.ker_specs.len(), offset);
                     offset += std::mem::size_of::<AddMatMulTemp>();
                     if let Some(tmp) = a.scratch_panel_buffer_layout() {
