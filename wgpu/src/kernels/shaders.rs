@@ -350,25 +350,6 @@ impl EntryPoint {
     }
 }
 
-/// The dtypes this device can run a kernel for.
-pub fn dtypes(shader_f16: bool) -> &'static [ShaderDtype] {
-    if shader_f16 { &[ShaderDtype::F32, ShaderDtype::F16] } else { &[ShaderDtype::F32] }
-}
-
-/// Every pipeline a module serves: each of `stems` at each dtype the device
-/// can run.
-pub fn keys_for(kind: ModuleKind, stems: &[&'static str], shader_f16: bool) -> Vec<PipelineKey> {
-    dtypes(shader_f16)
-        .iter()
-        .flat_map(|dt| {
-            stems.iter().map(|stem| PipelineKey {
-                module: ModuleKey { kind, dtype: *dt },
-                entry: EntryPoint::typed(stem, *dt),
-            })
-        })
-        .collect()
-}
-
 /// The set's own `&'static str` for `name`, matched the way an op reaches us
 /// from tract: case-insensitively, and without allocating to lowercase it.
 pub fn op_in_set(set: &'static [&'static str], name: &str) -> Option<&'static str> {

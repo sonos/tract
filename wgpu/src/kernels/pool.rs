@@ -5,18 +5,10 @@ use tract_gpu::tensor::DeviceTensor;
 
 use crate::kernels::shaders::{
     EntryPoint, GRID_LIMIT, LayoutKind, ModuleKey, ModuleKind, PipelineKey, ShaderDtype, WORKGROUP,
-    keys_for, pack_u32s, preamble,
+    pack_u32s, preamble,
 };
 use crate::utils::{element_offset, get_wgpu_buffer};
 use crate::with_wgpu_queue;
-
-pub fn all_pipeline_keys(shader_f16: bool) -> Vec<PipelineKey> {
-    keys_for(
-        ModuleKind::Pool,
-        &["max_pool_2d", "sum_pool_2d", "global_avg_pool_2d", "global_max_pool_2d"],
-        shader_f16,
-    )
-}
 
 /// f16/f32 pools over one or two spatial axes with a static shape, in any data format, with or
 /// without a batch axis.

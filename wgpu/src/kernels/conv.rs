@@ -5,7 +5,7 @@ use tract_gpu::tensor::DeviceTensor;
 use crate::kernels::conv_splitk;
 use crate::kernels::shaders::{
     ChainStep, EntryPoint, GRID_LIMIT, LayoutKind, ModuleKey, ModuleKind, PipelineKey, ShaderDtype,
-    WORKGROUP, binary_ops_wgsl, epilogue_body, keys_for, pack_u32s, preamble, unary_ops_wgsl,
+    WORKGROUP, binary_ops_wgsl, epilogue_body, pack_u32s, preamble, unary_ops_wgsl,
 };
 use crate::kernels::tiled_gemm::{
     MATMUL_TILE, MATMUL_TILE_K, TILED_THREADS, tile_rows, tiled_gemm_core, tiled_gemm_core_vec4,
@@ -13,10 +13,6 @@ use crate::kernels::tiled_gemm::{
 };
 use crate::utils::{element_offset, get_wgpu_buffer};
 use crate::with_wgpu_queue;
-
-pub fn all_pipeline_keys(shader_f16: bool) -> Vec<PipelineKey> {
-    keys_for(ModuleKind::Conv, &["conv2d"], shader_f16)
-}
 
 /// Whether the implicit-GEMM kernel should serve this convolution: per group,
 /// enough output channels, pixels and reduction to fill a good part of its

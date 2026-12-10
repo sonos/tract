@@ -6,19 +6,13 @@ use tract_gpu::utils::transpose_launch;
 
 use crate::kernels::shaders::{
     AT8, EntryPoint, GRID_LIMIT, LayoutKind, ModuleKey, ModuleKind, PipelineKey, ShaderDtype,
-    WORKGROUP, keys_for, pack_u32s, pad8_stride, pad8_u32, preamble,
+    WORKGROUP, pack_u32s, pad8_stride, pad8_u32, preamble,
 };
 use crate::utils::{element_offset, get_wgpu_buffer};
 use crate::with_wgpu_queue;
 
 /// Axes the copy shader's `Params` carries a shape and two strides for.
 const PARAM_AXES: usize = 8;
-
-pub fn all_pipeline_keys(shader_f16: bool) -> Vec<PipelineKey> {
-    let mut keys = keys_for(ModuleKind::Copy, &["copy"], shader_f16);
-    keys.extend(keys_for(ModuleKind::Transpose, &["copy_transpose"], shader_f16));
-    keys
-}
 
 /// Copies `input` into `output` under the given strides. A copy that is a
 /// batch of 2-D transposes (see [`transpose_launch`]) goes through the tiled

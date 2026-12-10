@@ -8,22 +8,6 @@ use crate::kernels::shaders::{
 use crate::utils::{element_offset, get_wgpu_buffer};
 use crate::{register_wgpu_op, with_wgpu_queue};
 
-pub fn all_pipeline_keys(shader_f16: bool) -> Vec<PipelineKey> {
-    if !shader_f16 {
-        return vec![];
-    }
-    vec![
-        PipelineKey {
-            module: ModuleKey { kind: ModuleKind::Cast, dtype: ShaderDtype::F32 },
-            entry: EntryPoint::plain("cast_f32_f16"),
-        },
-        PipelineKey {
-            module: ModuleKey { kind: ModuleKind::Cast, dtype: ShaderDtype::F16 },
-            entry: EntryPoint::plain("cast_f16_f32"),
-        },
-    ]
-}
-
 pub fn is_supported_dt(dt: DatumType) -> bool {
     matches!(dt, DatumType::F32 | DatumType::F16)
 }

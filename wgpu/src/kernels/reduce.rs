@@ -4,7 +4,7 @@ use tract_gpu::tensor::DeviceTensor;
 
 use crate::kernels::shaders::{
     EntryPoint, GRID_LIMIT, LayoutKind, ModuleKey, ModuleKind, PipelineKey, ShaderDtype, WORKGROUP,
-    keys_for, op_in_set, pack_u32s, preamble,
+    op_in_set, pack_u32s, preamble,
 };
 use crate::utils::{element_offset, get_wgpu_buffer};
 use crate::{register_wgpu_op, with_wgpu_queue};
@@ -19,10 +19,6 @@ const REDUCE_OPS: &[&str] = &[
     "reduce_mean",
     "reduce_mean_of_squares",
 ];
-
-pub fn all_pipeline_keys(shader_f16: bool) -> Vec<PipelineKey> {
-    keys_for(ModuleKind::Reduce, REDUCE_OPS, shader_f16)
-}
 
 fn reshape_to_rank_3(shape: &[usize], axis: usize) -> [usize; 3] {
     let outer: usize = shape[..axis].iter().product();

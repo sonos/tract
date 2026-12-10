@@ -4,25 +4,10 @@ use tract_gpu::tensor::DeviceTensor;
 
 use crate::kernels::shaders::{
     EntryPoint, GRID_LIMIT, LayoutKind, ModuleKey, ModuleKind, PipelineKey, ShaderDtype, WORKGROUP,
-    Width, dtypes, op_in_set, pack_u32s, preamble, unary_ops_vec4_wgsl, unary_ops_wgsl,
+    Width, op_in_set, pack_u32s, preamble, unary_ops_vec4_wgsl, unary_ops_wgsl,
 };
 use crate::utils::{element_offset, get_wgpu_buffer};
 use crate::{register_wgpu_op, with_wgpu_queue};
-
-pub fn all_pipeline_keys(shader_f16: bool) -> Vec<PipelineKey> {
-    let mut keys = Vec::new();
-    for dt in dtypes(shader_f16) {
-        for name in ELEMENT_WISE_OPS {
-            for width in [Width::Scalar, Width::Vec4] {
-                keys.push(PipelineKey {
-                    module: ModuleKey { kind: ModuleKind::ElementWise, dtype: *dt },
-                    entry: EntryPoint::wide(name, width, *dt),
-                });
-            }
-        }
-    }
-    keys
-}
 
 pub fn is_supported(mini_op: &dyn ElementWiseMiniOp, dt: DatumType) -> bool {
     let name = mini_op.name().to_lowercase();

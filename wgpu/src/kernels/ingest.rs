@@ -42,20 +42,6 @@ impl Normalization {
     }
 }
 
-pub fn all_pipeline_keys(_shader_f16: bool) -> Vec<PipelineKey> {
-    let mut keys = vec![PipelineKey {
-        module: ModuleKey { kind: ModuleKind::Ingest, dtype: ShaderDtype::F32 },
-        entry: EntryPoint::plain("rgba_to_nchw_f32"),
-    }];
-    for entry in ["rgb565_to_nchw_f32", "nv12_to_nchw_f32"] {
-        keys.push(PipelineKey {
-            module: ModuleKey { kind: ModuleKind::IngestBuffer, dtype: ShaderDtype::F32 },
-            entry: EntryPoint::plain(entry),
-        });
-    }
-    keys
-}
-
 fn packed_image_pixels(width: u32, height: u32) -> TractResult<u32> {
     ensure!(width > 0 && height > 0, "ingest size must be > 0");
     let pixels = width.checked_mul(height).context("ingest dimensions overflow")?;

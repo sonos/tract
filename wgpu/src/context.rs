@@ -436,8 +436,6 @@ impl WgpuContext {
         };
         #[cfg(target_arch = "wasm32")]
         crate::wasm_record::tract_install_record_hooks();
-        #[cfg(not(target_arch = "wasm32"))]
-        ctxt.preload_pipelines()?;
         Ok(ctxt)
     }
 
@@ -479,14 +477,6 @@ impl WgpuContext {
 
     pub fn timestamps(&self) -> bool {
         self.inner.device.features().contains(wgpu::Features::TIMESTAMP_QUERY)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn preload_pipelines(&self) -> TractResult<()> {
-        for key in crate::kernels::all_pipeline_keys(self.shader_f16()) {
-            let _ = self.pipeline(key);
-        }
-        Ok(())
     }
 
     pub fn layout(

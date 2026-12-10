@@ -4,17 +4,13 @@ use tract_gpu::tensor::DeviceTensor;
 
 use crate::kernels::shaders::{
     EntryPoint, GRID_LIMIT, LayoutKind, ModuleKey, ModuleKind, PipelineKey, ShaderDtype, WORKGROUP,
-    Width, keys_for, pack_u32s, preamble,
+    Width, pack_u32s, preamble,
 };
 use crate::utils::{element_offset, get_wgpu_buffer};
 use crate::{register_wgpu_op, with_wgpu_queue};
 
 const ROW_WG: u32 = 256;
 const ROW_MIN_K: usize = 128;
-
-pub fn all_pipeline_keys(shader_f16: bool) -> Vec<PipelineKey> {
-    keys_for(ModuleKind::Softmax, &["softmax", "softmax_rows", "softmax_strided"], shader_f16)
-}
 
 fn reshape_to_rank_3(shape: &[usize], axis: usize) -> [usize; 3] {
     let outer: usize = shape[..axis].iter().product();

@@ -7,16 +7,12 @@ use tract_gpu::tensor::DeviceTensor;
 
 use crate::kernels::shaders::{
     EntryPoint, GRID_LIMIT, LayoutKind, ModuleKey, ModuleKind, PipelineKey, ShaderDtype, WORKGROUP,
-    keys_for, pack_u32s, preamble,
+    pack_u32s, preamble,
 };
 use crate::ops::resize2d::WgpuResize2d;
 use crate::transform::{Mapping, convert_const, input_on_device};
 use crate::utils::{element_offset, get_wgpu_buffer};
 use crate::with_wgpu_queue;
-
-pub fn all_pipeline_keys(shader_f16: bool) -> Vec<PipelineKey> {
-    keys_for(ModuleKind::Resize, &["resize_axis"], shader_f16)
-}
 
 /// Both trailing axes in one launch; `rows` and `cols` are (indices, weights,
 /// window) plans as [`wgpu_resize_axis_dispatch`] takes them. `output_planes`
