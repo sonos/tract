@@ -11,8 +11,8 @@ use tract_gpu::tensor::DeviceTensor;
 use crate::context::{RepackKey, RepackLayout};
 use crate::kernels::shaders::{
     AT8, ChainStep, EntryPoint, GRID_LIMIT, LayoutKind, ModuleKey, ModuleKind, PipelineKey,
-    ShaderDtype, WORKGROUP, binary_ops_wgsl, epilogue_body_at, keys_for, pack_u32s, preamble,
-    rpad8_dims, rpad8_strides, unary_ops_wgsl,
+    ShaderDtype, WORKGROUP, binary_ops_wgsl, epilogue_body_at, pack_u32s, preamble, rpad8_dims,
+    rpad8_strides, unary_ops_wgsl,
 };
 use crate::kernels::tiled_gemm::{
     MATMUL_TILE, TILED_THREADS, tile_rows, tiled_gemm_core_vec4, tiled_gemm_tiles,
@@ -22,10 +22,6 @@ use crate::with_wgpu_queue;
 
 /// Rank the 8 stride slots can address, two of them being the matmul axes.
 pub const MAX_RANK: usize = 8;
-
-pub fn all_pipeline_keys(shader_f16: bool) -> Vec<PipelineKey> {
-    keys_for(ModuleKind::MatMul, &["matmul"], shader_f16)
-}
 
 /// `m`, `k`, `n` read off the trailing two axes of `a` and `b`.
 pub fn mkn(

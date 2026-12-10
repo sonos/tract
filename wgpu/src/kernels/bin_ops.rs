@@ -4,26 +4,11 @@ use tract_gpu::tensor::DeviceTensor;
 
 use crate::kernels::shaders::{
     AT8, EntryPoint, GRID_LIMIT, LayoutKind, ModuleKey, ModuleKind, PipelineKey, ShaderDtype,
-    WORKGROUP, Width, binary_ops_vec4_wgsl, binary_ops_wgsl, broadcast_strides, dtypes, op_in_set,
+    WORKGROUP, Width, binary_ops_vec4_wgsl, binary_ops_wgsl, broadcast_strides, op_in_set,
     pack_u32s, pad8_u32, preamble,
 };
 use crate::utils::{element_offset, get_wgpu_buffer};
 use crate::{register_wgpu_op, with_wgpu_queue};
-
-pub fn all_pipeline_keys(shader_f16: bool) -> Vec<PipelineKey> {
-    let mut keys = Vec::new();
-    for dt in dtypes(shader_f16) {
-        for name in BINARY_OPS {
-            for width in [Width::Scalar, Width::Vec4, Width::Vec4Splat, Width::Vec4Row] {
-                keys.push(PipelineKey {
-                    module: ModuleKey { kind: ModuleKind::Binary, dtype: *dt },
-                    entry: EntryPoint::wide(name, width, *dt),
-                });
-            }
-        }
-    }
-    keys
-}
 
 /// A wider thread only pays when the left operand runs with the output and the
 /// right one either does too, is constant across the four values, or spans only
