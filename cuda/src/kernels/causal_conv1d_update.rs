@@ -8,9 +8,9 @@ use crate::kernels::{LibraryName, get_cuda_view};
 
 const MAX_TAPS: usize = 8;
 
-/// Kernels exist for every tensor in f16, or every tensor in bf16.
+/// Kernels exist for every tensor in one of f32, f16 or bf16.
 fn is_supported_dt(dt: DatumType) -> bool {
-    matches!(dt, DatumType::F16 | DatumType::BF16)
+    matches!(dt, DatumType::F32 | DatumType::F16 | DatumType::BF16)
 }
 
 #[derive(Debug, Clone)]

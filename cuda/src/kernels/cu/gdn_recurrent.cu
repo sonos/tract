@@ -195,5 +195,6 @@ static __device__ void causal_conv1d_update(
                             batch);                                           \
   }
 
+INSTANTIATE_CAUSAL_CONV1D_UPDATE(f32, float)
 INSTANTIATE_CAUSAL_CONV1D_UPDATE(f16, __half)
 INSTANTIATE_CAUSAL_CONV1D_UPDATE(bf16, __nv_bfloat16)
