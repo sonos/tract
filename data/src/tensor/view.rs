@@ -246,7 +246,11 @@ pub struct TensorViewMut<'a> {
 impl<'a> TensorViewMut<'a> {
     pub(crate) fn of_tensor(tensor: &'a mut Tensor) -> TensorViewMut<'a> {
         let Tensor { dt, shape, strides, storage, .. } = tensor;
-        let bytes = storage.as_plain_ram_mut().expect("Non-plain storage").as_bytes_mut();
+        let plain = match storage {
+            StorageKind::Plain(plain) => plain,
+            exotic => Tensor::exotic_plain_ram_mut(exotic),
+        };
+        let bytes = plain.as_bytes_mut();
         TensorViewMut { dt: *dt, bytes, shape, strides }
     }
 
