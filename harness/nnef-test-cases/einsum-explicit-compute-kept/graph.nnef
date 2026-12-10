@@ -1,0 +1,10 @@
+version 1.0;
+
+extension tract_registry tract_core;
+
+graph network(a, b) -> (c)
+{
+  a = tract_core_external(shape = [4, 8], datum_type = 'f32');
+  b = tract_core_external(shape = [8, 3], datum_type = 'f32');
+  c = tract_core_einsum([a, b], expr = "mk,kn->mn", compute_dt = "f32", out_dt = "f32");
+}

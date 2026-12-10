@@ -952,7 +952,7 @@ impl Conv {
                 patch.wire_node(format!("{name}.einsum"), op, &taps)?[0]
             } else {
                 axes = axes.remove_slot(InOut::In(2))?;
-                let op = EinSum::new(axes, input_facts[0].datum_type);
+                let op = EinSum::with_default_compute(axes, input_facts[0].datum_type);
                 let mut wire = patch.wire_node(format!("{name}.einsum"), op, &taps[0..2])?[0];
 
                 if !bias_fact.konst.as_ref().map(|f| f.is_zero()).transpose()?.unwrap_or(false) {

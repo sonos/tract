@@ -6,23 +6,33 @@ use super::eval::dequant_inputs;
 use crate::internal::*;
 use crate::ops::einsum::block_quant_aware_input_shape;
 
-#[derive(Debug, Default)]
-pub struct EinSumToPrefixMatmulCtx {
-    pub ensure_strict_matmul_semantic: bool,
+/// What [`rewrite_einsum_to_prefix_matmul`] produces matmuls for, which decides the einsums it
+/// rewrites. A standard matmul carries no compute type, so the serialization targets only take
+/// einsums whose output type is the standard matmul one, and emit `compute_dt: None`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PrefixMatMulTarget {
+    /// Lowering for execution: every non-quantized matmul einsum, carrying its resolved compute
+    /// type.
+    #[default]
+    Device,
+    /// A format that writes a standard matmul or falls back to an einsum (NNEF): only einsums
+    /// with an unspecified compute type, so a dump/load cycle keeps it unspecified.
+    StandardMatMulOrEinSum,
+    /// A format with no einsum fallback (tflite): unspecified compute types, or explicit ones
+    /// equal to the standard matmul type of the inputs.
+    StandardMatMulOnly,
 }
 
-/// Rewrites matmul-shaped [`EinSum`](super::EinSum)s as [`PrefixMatMul`]s. With
-/// `ensure_strict_matmul_semantic`, the result must be expressible as a plain matmul, which carries no
-/// compute type: einsums whose `compute_dt` differs from the matmul semantic type of their inputs are
-/// left untouched, so a serializer can still write them as einsums.
+/// Rewrites matmul-shaped [`EinSum`](super::EinSum)s as [`PrefixMatMul`]s for `target`. Einsums
+/// the target cannot express are left untouched, so a serializer can still write them as
+/// einsums.
 pub fn rewrite_einsum_to_prefix_matmul(
     model: &mut TypedModel,
-    ensure_strict_matmul_semantic: bool,
+    target: PrefixMatMulTarget,
 ) -> TractResult<()> {
     super::einsum_matmul::merge_consecutive_same_role_axes(model)?;
     super::einsum_matmul::detect_all(model)?;
-    let ctx = EinSumToPrefixMatmulCtx { ensure_strict_matmul_semantic };
-    Rewriter::default().with_rule_for("einsum-to-prefix-matmul", rule).rewrite(&ctx, model)
+    Rewriter::default().with_rule_for("einsum-to-prefix-matmul", rule).rewrite(&target, model)
 }
 
 /// Whether the translation to [`PrefixMatMul`] sets the transpose flag of an interface whose axes are `order`: it
@@ -44,7 +54,7 @@ pub(crate) fn transposed(
 }
 
 fn rule(
-    ctx: &EinSumToPrefixMatmulCtx,
+    target: &PrefixMatMulTarget,
     model: &TypedModel,
     node: &TypedNode,
     node_name: &str,
@@ -54,7 +64,7 @@ fn rule(
     rule_if!(!op.quantized && node.inputs.len() == 2);
     let facts = model.node_input_facts(node.id)?;
     let compute_dt = op.effective_compute_dt(&facts)?;
-    if ctx.ensure_strict_matmul_semantic {
+    if *target != PrefixMatMulTarget::Device {
         let semantic_dt = matmul_semantic_output_dt(
             &facts[0].datum_type,
             facts[0].is_plain(),
@@ -62,6 +72,9 @@ fn rule(
             facts[1].is_plain(),
         );
         rule_if!(compute_dt == semantic_dt);
+        if *target == PrefixMatMulTarget::StandardMatMulOrEinSum {
+            rule_if!(op.compute_dt.is_none());
+        }
     }
     let prefix: String = op
         .axes
@@ -112,7 +125,7 @@ fn rule(
     let transpose_c = transposed(&c_order_es, &prefix, m, n, true)?;
     let c_transform = if transpose_c { c_transform_t } else { c_transform };
 
-    let compute_dt = if ctx.ensure_strict_matmul_semantic { None } else { Some(compute_dt) };
+    let compute_dt = (*target == PrefixMatMulTarget::Device).then_some(compute_dt);
 
     wire = patch.wire_node(
         node_name,
@@ -365,7 +378,7 @@ mod test {
             let sb = model.add_source("b", f32::fact(self.b.shape()))?;
             let einsum = model.wire_node(
                 "einsum",
-                EinSum::new(self.expr.parse().unwrap(), f32::datum_type()),
+                EinSum::with_default_compute(self.expr.parse().unwrap(), f32::datum_type()),
                 &[sa, sb],
             )?;
             model.select_output_outlets(&einsum)?;
@@ -373,7 +386,10 @@ mod test {
             let b = self.b.clone().into_tvalue();
             let inputs = tvec!(a, b);
             let reference = TypedRunnableModel::new(model.clone())?.run(inputs.clone())?.remove(0);
-            rewrite_einsum_to_prefix_matmul(&mut model, true)?;
+            rewrite_einsum_to_prefix_matmul(
+                &mut model,
+                PrefixMatMulTarget::StandardMatMulOrEinSum,
+            )?;
             assert!(model.nodes.iter().all(|n| !n.op_is::<EinSum>()));
             let test = TypedRunnableModel::new(model)?.run(inputs)?.remove(0);
             reference.close_enough(&test, true)
@@ -577,7 +593,7 @@ mod test {
         ];
         let wire = model.wire_node("einsum", op.clone(), &inputs)?;
         model.select_output_outlets(&wire)?;
-        rewrite_einsum_to_prefix_matmul(&mut model, true)?;
+        rewrite_einsum_to_prefix_matmul(&mut model, PrefixMatMulTarget::StandardMatMulOrEinSum)?;
         assert!(model.nodes.iter().all(|n| !n.op_is::<EinSum>()));
         Ok(())
     }
