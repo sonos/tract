@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 #[cfg(feature = "onnx")]
+use tract_core::knobs::KnobScope;
 use tract_core::ops::konst::Const;
 use tract_extra::WithTractExtra;
 #[cfg(feature = "profile")]
@@ -475,9 +476,7 @@ impl RuntimeInterface for Runtime {
         options: impl Into<RunOptionsSpec>,
     ) -> Result<Self::Runnable> {
         let options = options.into().parse()?;
-        if options == RunOptions::default() {
-            return Ok(Runnable(self.0.prepare(model.0)?.into()));
-        }
+        let scope = KnobScope::new(options.knobs.iter().map(|(name, value)| (&**name, &**value)))?;
         let mut hints = SymbolValues::default();
         for (name, &value) in &options.memory_sizing_hints {
             anyhow::ensure!(value >= 0, "Negative memory sizing hint for {name}");
@@ -486,10 +485,11 @@ impl RuntimeInterface for Runtime {
             hints.set(&symbol, value);
         }
         let options = tract_core::runtime::RunOptions {
-            memory_sizing_hints: Some(hints),
+            memory_sizing_hints: (!options.memory_sizing_hints.is_empty()).then_some(hints),
             ..Default::default()
         };
-        Ok(Runnable(self.0.prepare_with_options(model.0, &options)?.into()))
+        let runnable = scope.enter(|| self.0.prepare_with_options(model.0, &options))?;
+        Ok(Runnable(runnable.into()))
     }
 }
 

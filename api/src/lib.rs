@@ -221,6 +221,13 @@ pub struct RunOptions {
     /// run. Each name must be a symbol of the prepared model and each value
     /// nonnegative.
     pub memory_sizing_hints: BTreeMap<String, i64>,
+
+    /// Knob values for this model, by knob name, in force while it is
+    /// prepared. Only knobs read at that time are accepted: a name no knob
+    /// carries, a knob that only takes a process-wide value, or a value that
+    /// does not parse as the knob's type is an error. Knobs are tuning and
+    /// debugging switches; their names are not part of the stable API.
+    pub knobs: BTreeMap<String, String>,
 }
 
 impl RunOptions {
@@ -231,6 +238,12 @@ impl RunOptions {
     /// Size memory for symbol `name` taking `value`.
     pub fn memory_sizing_hint(mut self, name: impl Into<String>, value: i64) -> Self {
         self.memory_sizing_hints.insert(name.into(), value);
+        self
+    }
+
+    /// Set knob `name` to `value` while the model is prepared.
+    pub fn knob(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.knobs.insert(name.into(), value.into());
         self
     }
 

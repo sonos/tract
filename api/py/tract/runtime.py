@@ -30,8 +30,16 @@ class RunOptions:
         runnable = tract.runtime_for_name("metal").prepare(model, options)
     """
 
-    def __init__(self, *, memory_sizing_hints: Optional[Dict[str, int]] = None):
+    def __init__(
+        self,
+        *,
+        memory_sizing_hints: Optional[Dict[str, int]] = None,
+        knobs: Optional[Dict[str, Union[str, int, float, bool]]] = None,
+    ):
         self._memory_sizing_hints = dict(memory_sizing_hints) if memory_sizing_hints else {}
+        self._knobs = {}
+        for name, value in (knobs or {}).items():
+            self.knob(name, value)
 
     def memory_sizing_hint(self, name: str, value: int) -> "RunOptions":
         """
@@ -43,9 +51,22 @@ class RunOptions:
         self._memory_sizing_hints[name] = value
         return self
 
+    def knob(self, name: str, value: Union[str, int, float, bool]) -> "RunOptions":
+        """
+        Set knob ``name`` to ``value`` while the model is prepared. Returns self for chaining.
+
+        Only knobs read at that time are accepted: preparing fails on a name no knob carries, a
+        knob that only takes a process-wide value, or a value that does not parse as the knob's
+        type. Knob names are not part of the stable API.
+        """
+        if isinstance(value, bool):
+            value = "true" if value else "false"
+        self._knobs[name] = str(value)
+        return self
+
     def to_json(self) -> str:
         """Serialize to the JSON the runtime expects."""
-        return json.dumps({"memory_sizing_hints": self._memory_sizing_hints})
+        return json.dumps({"memory_sizing_hints": self._memory_sizing_hints, "knobs": self._knobs})
 
 class Runtime:
     """
