@@ -403,7 +403,8 @@ impl OptMatMulPack {
         bc_shape[self.k_axis] = 1;
         bc_shape[self.mn_axis] = 1;
         for (value, coord) in storage.values_mut().iter_mut().zip(indices(&*bc_shape)) {
-            let view = input.view_offsetting(coord.slice())?;
+            // `coord` walks `bc_shape`, which is `input`'s shape with two axes at 1.
+            let view = unsafe { input.view_offsetting_unchecked(coord.slice()) };
             let packed = value.downcast_mut::<EagerPackedInput>().unwrap();
             format.repack_tensor_view(packed, &view, self.k_axis, self.mn_axis)?;
         }
