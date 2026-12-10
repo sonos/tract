@@ -20,7 +20,7 @@ const CHUNK: usize = 256;
 /// scalar FCVT are baseline on aarch64, so no target-feature gate is needed.
 #[cfg(target_arch = "aarch64")]
 #[inline]
-unsafe fn cvt_f16_to_f32(src: &[f16], dst: &mut [f32]) {
+pub(crate) unsafe fn cvt_f16_to_f32(src: &[f16], dst: &mut [f32]) {
     let n = src.len();
     debug_assert!(dst.len() >= n);
     unsafe {
@@ -86,7 +86,7 @@ bail_stub!(aarch64; unsafe fn cvt_f16_to_f32(&[f16], &mut [f32]));
 /// `f16::from_f32`.
 #[cfg(target_arch = "aarch64")]
 #[inline]
-unsafe fn cvt_f32_to_f16(src: &[f32], dst: &mut [f16]) {
+pub(crate) unsafe fn cvt_f32_to_f16(src: &[f32], dst: &mut [f16]) {
     let n = src.len();
     debug_assert!(dst.len() >= n);
     unsafe {

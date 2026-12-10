@@ -1,6 +1,7 @@
 use crate::internal::*;
 use crate::ops::array::MultiBroadcastTo;
-use tract_data::half::slice::HalfFloatSliceExt;
+use tract_linalg::half_slice::f16_to_f32;
+use tract_linalg::half_slice::f32_to_f16;
 use tract_linalg::multithread::par_chunks_mut;
 
 pub fn cast(to: DatumType) -> Cast {
@@ -141,8 +142,8 @@ impl EvalOp for Cast {
     }
 }
 
-/// An f16 to f32 or f32 to f16 cast, converted with the half slice conversions
-/// across the executor's threads; `None` for any other pair of types.
+/// An f16 to f32 or f32 to f16 cast, converted across the executor's threads; `None` for any
+/// other pair of types.
 pub(crate) fn par_half_cast(input: &Tensor, to: DatumType) -> TractResult<Option<Tensor>> {
     let from = input.datum_type();
     if !matches!((from, to), (DatumType::F16, DatumType::F32) | (DatumType::F32, DatumType::F16)) {
@@ -156,13 +157,13 @@ pub(crate) fn par_half_cast(input: &Tensor, to: DatumType) -> TractResult<Option
         if from == DatumType::F16 {
             let src = src.as_slice::<f16>()?;
             par_chunks_mut(dst.as_slice_mut::<f32>()?, 1, len, |first, chunk| {
-                src[first..][..chunk.len()].convert_to_f32_slice(chunk);
+                f16_to_f32(&src[first..][..chunk.len()], chunk);
                 Ok(())
             })?;
         } else {
             let src = src.as_slice::<f32>()?;
             par_chunks_mut(dst.as_slice_mut::<f16>()?, 1, len, |first, chunk| {
-                chunk.convert_from_f32_slice(&src[first..][..chunk.len()]);
+                f32_to_f16(&src[first..][..chunk.len()], chunk);
                 Ok(())
             })?;
         }

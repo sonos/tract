@@ -12,7 +12,8 @@ use tract_num_traits::Zero;
 
 use crate::internal::*;
 use ndarray::prelude::*;
-use tract_data::half::slice::HalfFloatSliceExt;
+use tract_linalg::half_slice::f16_to_f32;
+use tract_linalg::half_slice::f32_to_f16;
 use tract_linalg::routines::Func;
 
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq, Default)]
@@ -199,12 +200,12 @@ impl Softmax {
                     tract_linalg::multithread::par_chunks_mut(data, row_len, total, |_, chunk| {
                         let mut wide = vec![0f32; row_len];
                         for row in chunk.chunks_mut(row_len) {
-                            row.convert_to_f32_slice(&mut wide);
+                            f16_to_f32(row, &mut wide);
                             match rows_kernel {
                                 Some(rows_kernel) => rows_kernel(&mut wide, row_len),
                                 None => softmax_inner_slice_f32(&mut wide, kind, &kernels)?,
                             }
-                            row.convert_from_f32_slice(&wide);
+                            f32_to_f16(&wide, row);
                         }
                         Ok(())
                     })?;

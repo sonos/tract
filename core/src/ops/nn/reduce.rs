@@ -2,6 +2,7 @@ use crate::internal::Axis;
 use crate::internal::*;
 use crate::ops::binary::TypedBinOp;
 use crate::ops::cast::cast;
+use crate::ops::cast::par_half_cast;
 use crate::ops::change_axes::wire_with_rank_broadcast;
 use crate::ops::element_wise::ElementWiseOp;
 use crate::ops::math::{Mul, Square, div, square};
@@ -11,6 +12,8 @@ use std::iter::Sum;
 use std::mem::transmute;
 use tract_data::internal::ClampCast;
 use tract_data::itertools::Itertools;
+use tract_linalg::half_slice::f16_to_f32;
+use tract_linalg::multithread::par_chunks_mut;
 use tract_linalg::routines::Func;
 use tract_ndarray::prelude::*;
 use tract_num_traits::{AsPrimitive, Bounded};
@@ -336,7 +339,19 @@ impl Reducer {
                 .for_each(|x| *x *= norm);
             return Ok(output);
         }
-        let input = input.cast_to::<f32>()?;
+        let leading = input.rank() - axes.len();
+        let row_len = input.shape()[leading..].iter().product::<usize>();
+        if dt == f16::datum_type()
+            && axes.iter().all(|&a| a >= leading)
+            && row_len >= MEAN_F16_BLOCK
+        {
+            return mean_f16_rows(input, leading);
+        }
+        let wide = par_half_cast(input, f32::datum_type())?;
+        let input = match &wide {
+            Some(wide) => Cow::Borrowed(wide),
+            None => input.cast_to::<f32>()?,
+        };
         let mut output = unsafe { self.sum::<f32>(axes, &input) };
         let norm = output.len() as f32 / input.len() as f32;
         output.try_as_plain_ram_mut()?.as_slice_mut::<f32>()?.iter_mut().for_each(|x| *x *= norm);
@@ -352,6 +367,40 @@ impl Reducer {
         output.try_as_plain_ram_mut()?.as_slice_mut::<f32>()?.iter_mut().for_each(|x| *x *= norm);
         Ok(output.cast_to_dt(dt)?.into_owned())
     }
+}
+
+/// How many elements [`mean_f16_rows`] widens at a time.
+const MEAN_F16_BLOCK: usize = 1024;
+
+/// Mean of an f16 tensor over the axes from `leading` on, which must not be empty. Widens to f32
+/// a block at a time, so that no f32 copy of the input is made.
+fn mean_f16_rows(input: &Tensor, leading: usize) -> TractResult<Tensor> {
+    let mut shape: TVec<usize> = input.shape().into();
+    let row_len = shape[leading..].iter().product::<usize>();
+    shape[leading..].fill(1);
+    let mut output = Tensor::zero::<f16>(&shape)?;
+    let plain = input.try_as_plain_ram()?;
+    let src = plain.as_slice::<f16>()?;
+    let sum = Func::ReduceSum.reduce_f32()?;
+    par_chunks_mut(
+        output.try_as_plain_ram_mut()?.as_slice_mut::<f16>()?,
+        1,
+        src.len(),
+        |first_row, means| {
+            let mut wide = [0f32; MEAN_F16_BLOCK];
+            for (mean, row) in means.iter_mut().zip(src[first_row * row_len..].chunks(row_len)) {
+                let mut total = 0f32;
+                for block in row.chunks(MEAN_F16_BLOCK) {
+                    let wide = &mut wide[..block.len()];
+                    f16_to_f32(block, wide);
+                    total += sum.run(wide)?;
+                }
+                *mean = f16::from_f32(total / row_len as f32);
+            }
+            Ok(())
+        },
+    )?;
+    Ok(output)
 }
 
 fn argmax_t<T>(v: ArrayViewD<T>, last: bool) -> i64
@@ -869,6 +918,59 @@ mod tests {
             })
             .unwrap();
             assert_eq!(got4, got);
+        }
+    }
+
+    /// An f16 mean must match the f64 one, special values and sums past the f16 range included,
+    /// over trailing axes in rows shorter and longer than a block and over other axes.
+    #[cfg(not(target_os = "wasi"))]
+    #[test]
+    fn mean_f16_matches_f64() {
+        #[cfg(target_family = "wasm")]
+        let pool = tract_linalg::multithread::Executor::RayonGlobal;
+        #[cfg(not(target_family = "wasm"))]
+        let pool = tract_linalg::multithread::Executor::multithread(4);
+        for (shape, axes) in [
+            (vec![1usize, 24, 72, 72], vec![2usize, 3]),
+            (vec![3, 5, 1031], vec![2]),
+            (vec![3, 5, 1024], vec![2]),
+            (vec![2, 7, 3, 5], vec![2, 3]),
+            (vec![40, 60], vec![0, 1]),
+            (vec![2, 48, 40, 3], vec![1, 2]),
+            (vec![2048, 3], vec![0]),
+        ] {
+            let len: usize = shape.iter().product();
+            for scale in [1f32, 1000.0] {
+                let mut data: Vec<f16> = (0..len)
+                    .map(|i| f16::from_f32((((i * 37) % 113) as f32 - 40.0) * 0.5 * scale))
+                    .collect();
+                if scale == 1.0 {
+                    data[len / 2] = f16::INFINITY;
+                    data[0] = f16::NAN;
+                }
+                let t = Tensor::from_shape(&shape, &data).unwrap();
+                let wide = t.cast_to::<f64>().unwrap();
+                let want = Reducer::Mean.reduce(&axes, &wide).unwrap();
+                let got = Reducer::Mean.reduce(&axes, &t).unwrap();
+                let threaded =
+                    tract_linalg::multithread::multithread_tract_scope(pool.clone(), || {
+                        Reducer::Mean.reduce(&axes, &t)
+                    })
+                    .unwrap();
+                assert_eq!(got.datum_type(), f16::datum_type());
+                assert_eq!(got.shape(), want.shape());
+                for got in [&got, &threaded] {
+                    let got = got.cast_to::<f64>().unwrap();
+                    let got = got.to_plain_array_view::<f64>().unwrap();
+                    let want = want.to_plain_array_view::<f64>().unwrap();
+                    for (g, w) in got.iter().zip(want.iter()) {
+                        assert!(
+                            g == w || g.is_nan() && w.is_nan() || (g - w).abs() <= w.abs() * 1e-3,
+                            "{shape:?} over {axes:?}: got {g}, want {w}"
+                        );
+                    }
+                }
+            }
         }
     }
 
