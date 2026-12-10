@@ -384,6 +384,34 @@ async function start() {
     const clipUrl = new URLSearchParams(location.search).has('deskmem') ? 'vcd-seated.mp4' : '';
     let capturedWidth = 0;
     let capturedHeight = 0;
+    // The worker loads the model and compiles its shaders while the camera opens. Until then the
+    // status asks for the camera, and what the worker says last shows once it is open.
+    let cameraOpen = false;
+    let workerStatus = '';
+    const showWorker = text => {
+      workerStatus = text;
+      if (!cameraOpen) return;
+      state.lastWorker = {at: performance.now(), status: text};
+      status(text);
+    };
+    bar(0);
+    state.client = new GpuClient(message => {
+      if (generation !== state.generation) return;
+      if (message.download !== undefined) bar(message.download);
+      if (message.status) showWorker(message.status);
+      if (message.fatal) stop(message.fatal);
+      if (message.compositeMs !== undefined && state.running) {
+        if (message.synced !== undefined) state.lastReply = {warped: message.warped, held: message.held, synced: message.synced, at: performance.now()};
+        noteComposite(message.compositeMs, message.advanced);
+      }
+      if (message.mask !== undefined && state.running) maskReady(message.mask);
+    });
+    const f16 = offersF16(m) && $('f16').checked;
+    const sharedDevice = $('shared-device').checked;
+    const cooperative = $('cooperative').checked;
+    const options = {model: m.id, ratio: 'auto', f16, cooperative, sharedDevice};
+    const preparing = state.client.request('prepare', {...options, size: {width: size.width, height: size.height}}, [], 180000);
+    preparing.catch(() => {});
     if (clipUrl) {
       status('Opening the recording…');
       video.srcObject = null;
@@ -430,23 +458,11 @@ async function start() {
     output.height = capturedHeight;
     previous.replaceWith(output);
     const canvas = output.transferControlToOffscreen();
-    bar(0);
-    state.client = new GpuClient(message => {
-      if (generation !== state.generation) return;
-      if (message.status) state.lastWorker = {at: performance.now(), status: message.status};
-      if (message.download !== undefined) bar(message.download);
-      if (message.status) status(message.status);
-      if (message.fatal) stop(message.fatal);
-      if (message.compositeMs !== undefined && state.running) {
-        if (message.synced !== undefined) state.lastReply = {warped: message.warped, held: message.held, synced: message.synced, at: performance.now()};
-        noteComposite(message.compositeMs, message.advanced);
-      }
-      if (message.mask !== undefined && state.running) maskReady(message.mask);
-    });
-    const f16 = offersF16(m) && $('f16').checked;
-    const sharedDevice = $('shared-device').checked;
-    const cooperative = $('cooperative').checked;
-    const prepared = await state.client.request('init', {canvas, model: m.id, ratio: 'auto', f16, cooperative, sharedDevice}, [canvas], 180000);
+    cameraOpen = true;
+    if (workerStatus) showWorker(workerStatus);
+    await preparing;
+    if (generation !== state.generation) return;
+    const prepared = await state.client.request('init', {...options, canvas}, [canvas], 180000);
     state.f16 = prepared.f16;
     state.sharedDevice = prepared.sharedDevice;
     state.cooperative = prepared.cooperative;

@@ -354,4 +354,13 @@ impl Segmenter {
         }
         self.mask.write(&outputs[self.alpha_index]).map_err(js_error)
     }
+
+    /// Runs the model once on `canvas`, leaving the recurrent memory as it was, so the browser
+    /// starts compiling its shaders before there is a camera frame. Returns before it is done.
+    pub fn warm_up(&self, canvas: web_sys::OffscreenCanvas) -> Result<(), JsValue> {
+        let recurrent = self.recurrent.borrow().clone();
+        let ran = self.run(canvas);
+        *self.recurrent.borrow_mut() = recurrent;
+        ran
+    }
 }
