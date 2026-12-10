@@ -1855,7 +1855,7 @@ pub fn try_dispatch(
 pub(crate) fn dispatch_groups(
     q: &WgpuQueue,
     label: &'static str,
-    pipeline: &std::sync::Arc<wgpu::ComputePipeline>,
+    pipeline: &std::sync::Arc<crate::pipeline::Pipeline>,
     layout: LayoutKind,
     a: &DeviceTensor,
     b: &DeviceTensor,

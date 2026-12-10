@@ -25,6 +25,7 @@ compile_error!(
 use crate::kernels::shaders::{
     EntryPoint, GRID_LIMIT, LayoutKind, ModuleKey, PipelineKey, ShaderDtype,
 };
+use crate::pipeline::Pipeline;
 use crate::tensor::WgpuTensor;
 
 pub const UNIFORM_ALIGN: u64 = 256;
@@ -168,12 +169,12 @@ struct WgpuContextInner {
     shader_f16: bool,
     subgroup_caps: crate::kernels::subgroup::SubgroupCaps,
     modules: RwLock<HashMap<ModuleKey, wgpu::ShaderModule>>,
-    pipelines: RwLock<HashMap<PipelineKey, (Arc<wgpu::ComputePipeline>, u32)>>,
+    pipelines: RwLock<HashMap<PipelineKey, (Arc<Pipeline>, u32)>>,
     /// Keyed by [`ProgramKey`], the pair of hashes of whatever names a
     /// generated program: a frame looks these up once per dispatch, and
     /// formatting a string for each of them was a measurable share of the
     /// host time under wasm.
-    chain_pipelines: RwLock<HashMap<ProgramKey, (Arc<wgpu::ComputePipeline>, u32)>>,
+    chain_pipelines: RwLock<HashMap<ProgramKey, (Arc<Pipeline>, u32)>>,
     layouts: RwLock<HashMap<LayoutKind, (wgpu::BindGroupLayout, wgpu::PipelineLayout)>>,
     bind_groups: Mutex<HashMap<BindGroupKey, (Arc<wgpu::BindGroup>, u32)>>,
     /// Staging buffers for downloads, each with whether a download still
@@ -537,7 +538,7 @@ impl WgpuContext {
     /// Handles come out of the caches behind an `Arc`: on the web backend a
     /// `wgpu` handle clone is two calls into JavaScript, and a frame clones
     /// each dispatch's pipeline and bind group several times over.
-    pub fn pipeline(&self, key: PipelineKey) -> TractResult<Arc<wgpu::ComputePipeline>> {
+    pub fn pipeline(&self, key: PipelineKey) -> TractResult<Arc<Pipeline>> {
         {
             let cache = self.inner.pipelines.read().map_err(|e| anyhow!("{e}"))?;
             if let Some((p, id)) = cache.get(&key) {
@@ -555,17 +556,18 @@ impl WgpuContext {
         let entry = key.entry.name();
         let id = self.next_gpu_id();
         let label = format!("tp{id}");
-        let pipeline =
-            self.inner.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let device = self.inner.device.clone();
+        let pipeline = Pipeline::new(move || {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(&label),
                 layout: Some(&pl),
                 module: &module,
                 entry_point: Some(&entry),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 cache: None,
-            });
+            })
+        });
         LAST_PIPE_ID.with(|c| c.set(id));
-        let pipeline = Arc::new(pipeline);
         cache.insert(key, (pipeline.clone(), id));
         Ok(pipeline)
     }
@@ -578,7 +580,7 @@ impl WgpuContext {
         layout: LayoutKind,
         entry: EntryPoint,
         source: impl FnOnce() -> String,
-    ) -> TractResult<Arc<wgpu::ComputePipeline>> {
+    ) -> TractResult<Arc<Pipeline>> {
         let key = ProgramKey::of(&key);
         {
             let cache = self.inner.chain_pipelines.read().map_err(|e| anyhow!("{e}"))?;
@@ -592,24 +594,27 @@ impl WgpuContext {
             LAST_PIPE_ID.with(|c| c.set(*id));
             return Ok(p.clone());
         }
-        let module = self.inner.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(layout.label()),
-            source: wgpu::ShaderSource::Wgsl(source().into()),
-        });
+        let source = source();
+        let entry = entry.name();
         let (_bgl, pl) = self.layout(layout)?;
         let id = self.next_gpu_id();
         let label = format!("tp{id}");
-        let pipeline =
-            self.inner.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let device = self.inner.device.clone();
+        let pipeline = Pipeline::new(move || {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(layout.label()),
+                source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
+            });
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(&label),
                 layout: Some(&pl),
                 module: &module,
-                entry_point: Some(&entry.name()),
+                entry_point: Some(&entry),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 cache: None,
-            });
+            })
+        });
         LAST_PIPE_ID.with(|c| c.set(id));
-        let pipeline = Arc::new(pipeline);
         cache.insert(key, (pipeline.clone(), id));
         Ok(pipeline)
     }
@@ -1100,7 +1105,7 @@ impl DeviceContext for WgpuContext {
 
 struct Dispatch {
     label: &'static str,
-    pipeline: Arc<wgpu::ComputePipeline>,
+    pipeline: Arc<Pipeline>,
     bind_group: Arc<wgpu::BindGroup>,
     #[allow(dead_code)]
     pipe_id: u32,
@@ -1511,7 +1516,7 @@ impl WgpuQueue {
     pub fn dispatch(
         &self,
         label: &'static str,
-        pipeline: &Arc<wgpu::ComputePipeline>,
+        pipeline: &Arc<Pipeline>,
         bind_group: &Arc<wgpu::BindGroup>,
         dynamic_offset: u32,
         n_elements: u64,
@@ -1529,7 +1534,7 @@ impl WgpuQueue {
     pub fn dispatch_grid(
         &self,
         label: &'static str,
-        pipeline: &Arc<wgpu::ComputePipeline>,
+        pipeline: &Arc<Pipeline>,
         bind_group: &Arc<wgpu::BindGroup>,
         dynamic_offset: u32,
         groups: [u32; 3],
@@ -1594,7 +1599,7 @@ impl WgpuQueue {
                 timestamp_writes: None,
             });
             for d in &pending {
-                pass.set_pipeline(&d.pipeline);
+                pass.set_pipeline(d.pipeline.get());
                 pass.set_bind_group(0, &*d.bind_group, &[d.dynamic_offset]);
                 pass.dispatch_workgroups(d.groups[0], d.groups[1], d.groups[2]);
             }
@@ -1664,7 +1669,7 @@ impl WgpuQueue {
                     end_of_pass_write_index: Some(base + 1),
                 }),
             });
-            pass.set_pipeline(&d.pipeline);
+            pass.set_pipeline(d.pipeline.get());
             pass.set_bind_group(0, &*d.bind_group, &[d.dynamic_offset]);
             pass.dispatch_workgroups(d.groups[0], d.groups[1], d.groups[2]);
         }
