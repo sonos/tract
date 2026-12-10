@@ -379,7 +379,7 @@ impl Translate<TypedFact, Box<dyn TypedOp>, TypedFact, Box<dyn TypedOp>> for Met
         let input_facts = source.node_input_facts(node.id)?;
         if let Some(op) = node.op_as::<PrefixMatMul>() {
             let facts: Vec<TypedFact> = input_facts.iter().map(|f| (*f).clone()).collect();
-            if !op.transpose_c && op.quantize_output.is_none() && check_matmul_in_dts(&facts) {
+            if !op.transpose_c && check_matmul_in_dts(&facts) {
                 let mut device_inputs =
                     sync_inputs_if_required(target, node, mapping, DeviceSyncKind::ToDevice)?;
                 let outlet_ids = convert_matmul_to_metal(
@@ -582,10 +582,10 @@ fn convert_matmul_to_metal(
         model.node_input_facts(node.id)?.iter().map(|f| (*f).clone()).collect();
 
     // The metal GEMMs accumulate in their input dtype, so a matmul asking for a wider
-    // `operating_dt` than its inputs must have them cast up: an SDPA scores matmul is
+    // `compute_dt` than its inputs must have them cast up: an SDPA scores matmul is
     // wired f32 precisely because its f16 products can leave f16 range, and a f16 GEMM
     // would saturate them to inf.
-    if let Some(acc) = op.operating_dt {
+    if let Some(acc) = op.compute_dt {
         for i in 0..2 {
             let dt = owned_facts[i].datum_type;
             if dt.is_float() && acc.is_float() && dt.size_of() < acc.size_of() {

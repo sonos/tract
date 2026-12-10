@@ -12,11 +12,7 @@ use crate::ops::ring_gemm::WgpuRingGemm;
 /// output, with no epilogue.
 fn untransposed_a_gemm(node: &TypedNode) -> Option<&WgpuGemm> {
     node.op_as::<WgpuGemm>().filter(|g| {
-        !g.op.transpose_a
-            && !g.op.transpose_c
-            && g.op.quantize_output.is_none()
-            && g.epilogue.is_empty()
-            && !g.f16_accumulation
+        !g.op.transpose_a && !g.op.transpose_c && g.epilogue.is_empty() && !g.f16_accumulation
     })
 }
 
@@ -65,7 +61,7 @@ pub fn fuse_window_into_gemm(
     rule_ensure!(act.is_plain() && window.is_plain());
     rule_ensure!(matches!(act.datum_type, DatumType::F16 | DatumType::F32));
     rule_ensure!(act.datum_type == window.datum_type);
-    rule_ensure!(gemm_op.op.operating_dt.is_none_or(|dt| dt == act.datum_type));
+    rule_ensure!(gemm_op.op.compute_dt.is_none_or(|dt| dt == act.datum_type));
     let rank = act.rank();
     rule_ensure!(rank >= 2 && window.rank() == rank);
     rule_ensure!(

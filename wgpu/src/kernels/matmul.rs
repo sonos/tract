@@ -1796,8 +1796,7 @@ mod tests {
             transpose_a: transposed,
             transpose_b: transposed,
             transpose_c: transposed,
-            quantize_output: None,
-            operating_dt: None,
+            compute_dt: None,
         };
         let (a_shape, b_shape, bias_shape, w2_shape) = if transposed {
             (vec![k, m], vec![n, k], vec![n, 1], vec![n, n])
@@ -1842,8 +1841,7 @@ mod tests {
                 transpose_a: false,
                 transpose_b: tb,
                 transpose_c: false,
-                quantize_output: None,
-                operating_dt: None,
+                compute_dt: None,
             };
             let y = model.wire_node("mm", op, &[a, b])?[0];
             model.select_output_outlets(&[y])?;
@@ -1909,8 +1907,7 @@ mod tests {
                 transpose_a: ta,
                 transpose_b: true,
                 transpose_c: tc,
-                quantize_output: None,
-                operating_dt: None,
+                compute_dt: None,
             };
             let mut y = model.wire_node("mm", op, &[a, b])?[0];
             if bias {
@@ -1940,8 +1937,7 @@ mod tests {
                 transpose_a: true,
                 transpose_b: true,
                 transpose_c: true,
-                quantize_output: None,
-                operating_dt: None,
+                compute_dt: None,
             };
             let out = model.wire_node("mm", op, &[a, b])?[0];
             let bias = model.add_const("bias", Tensor::from_shape(&[n, 1], &fill(2, n))?)?;
@@ -2160,8 +2156,7 @@ mod tests {
                 transpose_a: ta,
                 transpose_b: tb,
                 transpose_c: tc,
-                quantize_output: None,
-                operating_dt: None,
+                compute_dt: None,
             };
             let mut y = model.wire_node("mm", op, &[a, b])?[0];
             if bias {
@@ -2211,8 +2206,7 @@ mod tests {
                 transpose_a: ta,
                 transpose_b: tb,
                 transpose_c: tc,
-                quantize_output: None,
-                operating_dt: None,
+                compute_dt: None,
             };
             let mut y = model.wire_node("mm", op, &[a, b])?[0];
             if bias {
@@ -2252,8 +2246,7 @@ mod tests {
             transpose_a: false,
             transpose_b: false,
             transpose_c: false,
-            quantize_output: None,
-            operating_dt: None,
+            compute_dt: None,
         };
         let y = model.wire_node("mm", op, &[a, b])?[0];
         model.select_output_outlets(&[y])?;
@@ -2295,8 +2288,7 @@ mod tests {
                 transpose_a: ta,
                 transpose_b: tb,
                 transpose_c: tc,
-                quantize_output: None,
-                operating_dt: None,
+                compute_dt: None,
             };
             let mut y = model.wire_node("mm", op, &[a, b])?[0];
             if bias {
@@ -2335,8 +2327,7 @@ mod tests {
                 transpose_a: false,
                 transpose_b: false,
                 transpose_c: false,
-                quantize_output: None,
-                operating_dt: None,
+                compute_dt: None,
             };
             let y = model.wire_node("mm", op, &[a, b])?[0];
             model.select_output_outlets(&[y])?;
@@ -2357,8 +2348,7 @@ mod tests {
                 transpose_a: ta,
                 transpose_b: tb,
                 transpose_c: tc,
-                quantize_output: None,
-                operating_dt: None,
+                compute_dt: None,
             };
             let y = model.wire_node("mm", op, &[a, b])?[0];
             let r = model.add_source("r", f32::fact(o_shape))?;
@@ -2405,8 +2395,7 @@ mod tests {
                 transpose_a: true,
                 transpose_b: false,
                 transpose_c: false,
-                quantize_output: None,
-                operating_dt: None,
+                compute_dt: None,
             };
             let mut y = model.wire_node("mm", op, &[a, b])?[0];
             for (name, ew, seed) in
@@ -2495,8 +2484,7 @@ mod tests {
             transpose_a: false,
             transpose_b: false,
             transpose_c: false,
-            quantize_output: None,
-            operating_dt: None,
+            compute_dt: None,
         };
         let y = model.wire_node("mm", op, &[a, b])?[0];
         model.select_output_outlets(&[y])?;

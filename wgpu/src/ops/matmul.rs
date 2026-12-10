@@ -87,13 +87,13 @@ impl TypedOp for WgpuGemm {
 /// A `Q4_0` or `Q2_0_T` weight on B, K last, block 32, with each operand broadcast over the whole
 /// prefix or not at all. Anything else stays on the CPU.
 fn packed_weight_ok(op: &PrefixMatMul, facts: &[&TypedFact]) -> bool {
-    if facts.len() < 2 || op.quantize_output.is_some() || !op.transpose_b {
+    if facts.len() < 2 || !op.transpose_b {
         return false;
     }
     let (a, b) = (facts[0], facts[1]);
     if a.exotic_fact().is_some()
         || !crate::kernels::matmul::is_supported_dt(a.datum_type)
-        || op.operating_dt.is_some_and(|dt| dt != a.datum_type)
+        || op.compute_dt.is_some_and(|dt| dt != a.datum_type)
         || a.rank() < 2
         || a.rank() > crate::kernels::matmul::MAX_RANK
         || a.rank() != b.rank()
@@ -126,8 +126,7 @@ fn prefix_is_one_stride(a: &TypedFact, b: &TypedFact) -> bool {
 /// scores and output do in an f16 model: the device runs it as an f32 product with its f16
 /// inputs cast to f32, which is exact, rather than leaving it to the CPU.
 fn upcasts_f16_inputs(op: &PrefixMatMul, facts: &[&TypedFact]) -> bool {
-    op.quantize_output.is_none()
-        && op.operating_dt == Some(DatumType::F32)
+    op.compute_dt == Some(DatumType::F32)
         && facts.len() == 2
         && facts.iter().all(|f| {
             matches!(f.datum_type, DatumType::F16 | DatumType::F32) && f.exotic_fact().is_none()
@@ -168,8 +167,7 @@ pub fn translate_gemm(
     let upcast = upcasts_f16_inputs(&op, &input_facts);
     if !upcast && !packed_weight_ok(&op, &input_facts) {
         rule_if!(
-            op.quantize_output.is_none()
-                && op.operating_dt.is_none_or(|dt| dt == input_facts[0].datum_type)
+            op.compute_dt.is_none_or(|dt| dt == input_facts[0].datum_type)
                 && input_facts.iter().all(|f| {
                     crate::kernels::matmul::is_supported_dt(f.datum_type)
                         && f.exotic_fact().is_none()
@@ -235,8 +233,7 @@ mod tests {
                 transpose_a: false,
                 transpose_b: true,
                 transpose_c: false,
-                quantize_output: None,
-                operating_dt: Some(f32::datum_type()),
+                compute_dt: Some(f32::datum_type()),
             };
             let scores = model.wire_node("scores", op, &[q, k])?[0];
             model.select_output_outlets(&[scores])?;

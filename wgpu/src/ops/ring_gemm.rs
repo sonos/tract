@@ -37,8 +37,7 @@ impl WgpuRingGemm {
             transpose_a: false,
             transpose_b: self.transpose_b,
             transpose_c: false,
-            quantize_output: None,
-            operating_dt: None,
+            compute_dt: None,
         }
     }
 

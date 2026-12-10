@@ -2492,8 +2492,7 @@ mod tests {
             transpose_a: false,
             transpose_b: false,
             transpose_c: false,
-            quantize_output: None,
-            operating_dt: None,
+            compute_dt: None,
         };
         let mut model = TypedModel::default();
         let a = model.add_source("a", f32::fact([1, k]))?;
@@ -2615,8 +2614,7 @@ mod tests {
             transpose_a: false,
             transpose_b: false,
             transpose_c: false,
-            quantize_output: None,
-            operating_dt: None,
+            compute_dt: None,
         };
         let mut model = TypedModel::default();
         let a = model.add_source("a", f32::fact([1, 96]))?;
@@ -2803,8 +2801,7 @@ mod tests {
             transpose_a: true,
             transpose_b: true,
             transpose_c: true,
-            quantize_output: None,
-            operating_dt: None,
+            compute_dt: None,
         };
         let mut y = model.wire_node("mm", op, &[a, b])?[0];
         if bias {

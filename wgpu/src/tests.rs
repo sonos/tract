@@ -436,8 +436,7 @@ fn bias_and_activation_become_a_gemm_epilogue() -> TractResult<()> {
             transpose_a: false,
             transpose_b: false,
             transpose_c: false,
-            quantize_output: None,
-            operating_dt: None,
+            compute_dt: None,
         },
         &[a, b],
     )?[0];
@@ -474,8 +473,7 @@ fn tiled_gemm_epilogue_stops_at_three_operands() -> TractResult<()> {
             transpose_a: false,
             transpose_b: false,
             transpose_c: false,
-            quantize_output: None,
-            operating_dt: None,
+            compute_dt: None,
         },
         &[a, b],
     )?[0];
@@ -625,8 +623,7 @@ fn check_gemm_epilogue(
             transpose_a: false,
             transpose_b: false,
             transpose_c: false,
-            quantize_output: None,
-            operating_dt: None,
+            compute_dt: None,
         },
         &[a, b],
     )?[0];
@@ -768,8 +765,7 @@ fn launches_past_one_grid_dimension_match_cpu() -> TractResult<()> {
         transpose_a: false,
         transpose_b: false,
         transpose_c: false,
-        quantize_output: None,
-        operating_dt: None,
+        compute_dt: None,
     };
     let y = model.wire_node("mm", op, &[a, b])?[0];
     model.select_output_outlets(&[y])?;
@@ -991,8 +987,7 @@ fn planned_matmul_of_two_activations_runs_twice() -> TractResult<()> {
         transpose_a: false,
         transpose_b: false,
         transpose_c: false,
-        quantize_output: None,
-        operating_dt: None,
+        compute_dt: None,
     };
     let shape = [64usize, 64];
     let mut model = TypedModel::default();

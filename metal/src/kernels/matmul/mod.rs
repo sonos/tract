@@ -478,8 +478,7 @@ mod tests {
                 transpose_a,
                 transpose_b,
                 transpose_c: false,
-                quantize_output: None,
-                operating_dt: Some(DatumType::F32),
+                compute_dt: Some(DatumType::F32),
             };
 
             // Compare to full precision
@@ -1046,12 +1045,11 @@ mod tests {
                 transpose_a: self.transpose_lhs,
                 transpose_b: self.transpose_rhs,
                 transpose_c: false,
-                quantize_output: None,
                 // Accumulate the golden in each kernel's own accumulation precision. GGML/MLX
                 // accumulate in f32, so a f16 reference accumulator would be noisier than the
                 // kernel it checks and flag spurious mismatches at large k; MFA's GEMM instead
                 // accumulates in the operand dtype.
-                operating_dt: Some(K::accumulator_dt(F::datum_type())),
+                compute_dt: Some(K::accumulator_dt(F::datum_type())),
             };
 
             let lhs_tensor = if self.transpose_lhs {

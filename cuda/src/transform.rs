@@ -566,7 +566,6 @@ impl Translate<TypedFact, Box<dyn TypedOp>, TypedFact, Box<dyn TypedOp>> for Cud
         if let Some(op) = node.op_as::<PrefixMatMul>() {
             let facts: Vec<TypedFact> = input_facts.iter().map(|f| (*f).clone()).collect();
             if !op.transpose_c
-                && op.quantize_output.is_none()
                 && (can_convert_to_cuda_gemm(&facts)
                     || can_convert_to_cuda_gemm(&[facts[1].clone(), facts[0].clone()]))
             {
@@ -782,8 +781,7 @@ mod test {
             transpose_a: false,
             transpose_b: false,
             transpose_c: false,
-            quantize_output: None,
-            operating_dt: Some(DatumType::F32),
+            compute_dt: Some(DatumType::F32),
         };
 
         let matmul_out = model.wire_node("matmul", op, &[source_a, source_b])?;
