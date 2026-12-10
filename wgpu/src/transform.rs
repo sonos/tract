@@ -9,7 +9,9 @@ use tract_core::ops::array::Gather;
 use tract_core::ops::array::Topk;
 use tract_core::ops::cnn::conv::{rewrite_kernel_conv_in_oihw, rewrite_kernel_deconv_in_oihw};
 use tract_core::ops::cnn::{Conv, Deconv, rewrite_conv_1d_to_2d, rewrite_conv_with_n_axis};
-use tract_core::ops::einsum::prefix_matmul::{PrefixMatMul, rewrite_einsum_to_prefix_matmul};
+use tract_core::ops::einsum::prefix_matmul::{
+    PrefixMatMul, PrefixMatMulTarget, rewrite_einsum_to_prefix_matmul,
+};
 use tract_core::ops::konst::Const;
 use tract_core::ops::logic::Iff;
 use tract_core::ops::nn::resize::Resize;
@@ -103,7 +105,7 @@ impl ModelTransform for WgpuTransform {
             .rewrite(&(), model)?;
         // Pointwise convolutions reach the backend as EinSum, so a segmenter is
         // mostly matmuls until this runs.
-        rewrite_einsum_to_prefix_matmul(model, false)?;
+        rewrite_einsum_to_prefix_matmul(model, PrefixMatMulTarget::Device)?;
         Rewriter::default()
             .with_rule_for("rewrite_kernel_conv_in_oihw", rewrite_kernel_conv_in_oihw)
             .with_rule_for("rewrite_kernel_deconv_in_oihw", rewrite_kernel_deconv_in_oihw)

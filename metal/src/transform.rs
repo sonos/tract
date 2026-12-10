@@ -17,7 +17,9 @@ use tract_core::ops::cnn::KernelFormat;
 use tract_core::ops::cnn::conv::rewrite_kernel_conv_in_oihw;
 use tract_core::ops::cnn::conv::rewrite_kernel_deconv_in_oihw;
 use tract_core::ops::cnn::{Conv, Deconv, rewrite_conv_with_n_axis};
-use tract_core::ops::einsum::prefix_matmul::{PrefixMatMul, rewrite_einsum_to_prefix_matmul};
+use tract_core::ops::einsum::prefix_matmul::{
+    PrefixMatMul, PrefixMatMulTarget, rewrite_einsum_to_prefix_matmul,
+};
 use tract_core::ops::konst::Const;
 use tract_core::ops::nn::{GroupNorm, Reduce, rewrite_nearest_upsample_to_broadcast};
 use tract_core::transform::ModelTransform;
@@ -265,7 +267,7 @@ impl MetalTransform {
             )
             .with_rule_for("lower_moe_ffn", crate::kernels::routing::lower_moe_ffn)
             .rewrite(&(), model)?;
-        rewrite_einsum_to_prefix_matmul(model, false)?;
+        rewrite_einsum_to_prefix_matmul(model, PrefixMatMulTarget::Device)?;
         if stop_at_phase == 0 {
             return Ok(());
         }
