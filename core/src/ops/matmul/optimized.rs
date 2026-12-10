@@ -50,7 +50,7 @@ impl MatMulOperand {
             MatMulOperand::Input(i) => unsafe {
                 inputs
                     .get_unchecked(*i)
-                    .try_storage_as::<PackedMatrixStorage>()
+                    .storage_as::<PackedMatrixStorage>()
                     .unwrap_unchecked()
                     .value()
             },
