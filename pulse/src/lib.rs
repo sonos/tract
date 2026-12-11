@@ -253,6 +253,8 @@ mod tests {
                     kernel_format: KernelFormat::OIHW,
                     adjustments: tvec!(0),
                     group: 1,
+                    compute_dt: None,
+                    out_dt: f32::datum_type(),
                 },
                 &[src, kernel, bias],
             )

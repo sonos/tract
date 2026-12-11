@@ -5,15 +5,33 @@ use crate::ops::cnn::PoolSpec;
 use crate::ops::cnn::wire_reshape_bias_for_bin;
 use crate::ops::einsum::EinSum;
 
-#[derive(Clone, Debug, new, Hash, PartialEq, Eq)]
+/// Transposed convolution of `input` by `kernel`, plus `bias`. Float only.
+///
+/// The type fields follow [`EinSum`]'s: `compute_dt` is the accumulation type, `None` leaving
+/// it to [`crate::ops::default_compute_dt`], the input type, the only one implemented, so an
+/// explicit value must match it; `out_dt` is the output type, the input type.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct Deconv {
     pub pool_spec: PoolSpec,
     pub kernel_format: KernelFormat,
     pub adjustments: TVec<usize>,
     pub group: usize,
+    pub compute_dt: Option<DatumType>,
+    pub out_dt: DatumType,
 }
 
 impl Deconv {
+    /// A deconvolution producing `out_dt`, its input type, with the compute type unspecified.
+    pub fn with_default_compute(
+        pool_spec: PoolSpec,
+        kernel_format: KernelFormat,
+        adjustments: TVec<usize>,
+        group: usize,
+        out_dt: DatumType,
+    ) -> Deconv {
+        Deconv { pool_spec, kernel_format, adjustments, group, compute_dt: None, out_dt }
+    }
+
     /// Whether every output pixel receives exactly one kernel tap whatever the input size:
     /// on each spatial axis the kernel extent equals the stride, with no dilation, no
     /// adjustment and no padding. `DeconvSum` then takes the bias unbroadcast.
@@ -231,8 +249,19 @@ impl TypedOp for Deconv {
             self.pool_spec.input_channels.to_dim()
                 == *self.kernel_format.input_channels(&k_fact.shape, self.group)
         );
+        let default_compute_dt = crate::ops::default_compute_dt(inputs.iter().copied(), false)?;
+        ensure!(
+            self.compute_dt.is_none_or(|dt| dt == default_compute_dt),
+            "Deconvolution computes in {default_compute_dt:?}, got compute_dt {:?}",
+            self.compute_dt
+        );
+        ensure!(
+            self.out_dt == x_fact.datum_type,
+            "Deconvolution out_dt must be its input type, got {:?} for {x_fact:?}",
+            self.out_dt
+        );
         let output_shape = super::output_shape(&self.pool_spec, &x_fact.shape, &self.adjustments)?;
-        Ok(tvec!(x_fact.datum_type.fact(&output_shape)))
+        Ok(tvec!(self.out_dt.fact(&output_shape)))
     }
 
     fn axes_mapping(
@@ -290,8 +319,12 @@ impl TypedOp for Deconv {
         node: &TypedNode,
     ) -> TractResult<Option<TypedModelPatch>> {
         if model.outlet_fact(node.inputs[0])?.datum_type == DatumType::BF16 {
-            return crate::ops::cast::wire_bf16_through_f32(model, node, self.clone(), &[])
-                .map(Some);
+            let f32_op = Deconv {
+                compute_dt: Some(f32::datum_type()),
+                out_dt: f32::datum_type(),
+                ..self.clone()
+            };
+            return crate::ops::cast::wire_bf16_through_f32(model, node, f32_op, &[]).map(Some);
         }
         let mut patch = TypedModelPatch::default();
         let inputs = patch.taps(model, &node.inputs)?;
@@ -322,7 +355,13 @@ mod tests {
             3,
             2,
         );
-        let op = Deconv::new(pool_spec, KernelFormat::OIHW, tvec![0, 0], 1);
+        let op = Deconv::with_default_compute(
+            pool_spec,
+            KernelFormat::OIHW,
+            tvec![0, 0],
+            1,
+            f32::datum_type(),
+        );
         let mut model = TypedModel::default();
         let x = model.add_source("x", f32::fact([1, 4, 5, 3]))?;
         let nchw = model.wire_node("to_nchw", AxisOp::Move(3, 1), &[x])?[0];

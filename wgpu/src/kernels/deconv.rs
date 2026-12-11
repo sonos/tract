@@ -335,6 +335,8 @@ mod tests {
                 kernel_format: KernelFormat::OIHW,
                 adjustments: tvec![0, 0],
                 group: 1,
+                compute_dt: None,
+                out_dt: f32::datum_type(),
             };
             let y = model.wire_node("deconv", deconv, &[x, k, bias])?[0];
             let y = model.wire_node("sigmoid", tract_core::ops::nn::sigmoid(), &[y])?[0];

@@ -240,7 +240,7 @@ fn nchw_2x2_s2(n: usize, ci: usize, co: usize, h: usize, w: usize) -> DeconvProb
 }
 
 impl DeconvProblem {
-    fn as_op(&self) -> TractResult<Deconv> {
+    fn as_op(&self, dt: DatumType) -> TractResult<Deconv> {
         let pool_spec = PoolSpec::new(
             self.data_format,
             self.kernel_format.spatial_shape(self.kernel.shape()).into(),
@@ -250,7 +250,13 @@ impl DeconvProblem {
             self.kernel_format.input_channels(self.kernel.shape(), self.group).into_owned(),
             self.kernel_format.output_channels(self.kernel.shape(), self.group).into_owned(),
         );
-        let op = Deconv::new(pool_spec, self.kernel_format, self.adjustments.clone(), self.group);
+        let op = Deconv::with_default_compute(
+            pool_spec,
+            self.kernel_format,
+            self.adjustments.clone(),
+            self.group,
+            dt,
+        );
         Ok(op)
     }
 
@@ -263,7 +269,7 @@ impl DeconvProblem {
         let bias = model.add_const("bias", bias)?;
         let output = model.wire_node(
             "deconv",
-            self.as_op().context("Generating op")?,
+            self.as_op(f32::datum_type()).context("Generating op")?,
             &[src, kernel, bias],
         )?;
         model.select_output_outlets(&output)?;
@@ -418,8 +424,11 @@ impl Test for DeconvProblemF16 {
             .map(|b| b.mapv(f16::from_f32).into_tensor())
             .unwrap_or_else(|| tensor0(f16::from_f32(0.0)));
         let bias = model.add_const("bias", bias)?;
-        let output =
-            model.wire_node("deconv", p.as_op().context("Generating op")?, &[src, kernel, bias])?;
+        let output = model.wire_node(
+            "deconv",
+            p.as_op(f16::datum_type()).context("Generating op")?,
+            &[src, kernel, bias],
+        )?;
         model.select_output_outlets(&output)?;
         model.properties.insert("tract-rt-test.id".to_string(), rctensor0(id.to_string()));
         let input = p.input.mapv(f16::from_f32).into_tvalue();
