@@ -133,7 +133,7 @@ impl GdnRecurrentProblem {
             .zip(self.inputs()?)
             .map(|(name, t)| model.add_source(*name, TypedFact::shape_and_dt_of(&t)))
             .collect::<TractResult<TVec<_>>>()?;
-        let op = GatedDeltaNetRecurrent { sigmoid_beta: self.sigmoid_beta };
+        let op = GatedDeltaNetRecurrent { sigmoid_beta: self.sigmoid_beta, ..Default::default() };
         let outputs = model.wire_node("gdn", op, &wires)?;
         model.select_output_outlets(&outputs)?;
         Ok(model)

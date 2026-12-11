@@ -78,7 +78,7 @@ where
             .zip(self.inputs())
             .map(|(name, t)| model.add_source(*name, TypedFact::shape_and_dt_of(&t)))
             .collect::<TractResult<TVec<_>>>()?;
-        let outputs = model.wire_node("mamba2", Mamba2Recurrent, &wires)?;
+        let outputs = model.wire_node("mamba2", Mamba2Recurrent::default(), &wires)?;
         model.select_output_outlets(&outputs)?;
         Ok(model)
     }

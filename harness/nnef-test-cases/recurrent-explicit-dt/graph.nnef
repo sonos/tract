@@ -1,0 +1,24 @@
+version 1.0;
+
+extension tract_registry tract_transformers;
+extension tract_registry tract_core;
+
+graph recurrent_explicit_dt(x, b, c, log_decay, initial_state, q, k, v, g, beta, s0)
+    -> (output, final_state, gdn_output, gdn_final_state)
+{
+    x = tract_core_external(shape = [1, 3, 4, 8], datum_type = 'f32');
+    b = tract_core_external(shape = [1, 3, 2, 16], datum_type = 'f32');
+    c = tract_core_external(shape = [1, 3, 2, 16], datum_type = 'f32');
+    log_decay = tract_core_external(shape = [1, 3, 4], datum_type = 'f32');
+    initial_state = tract_core_external(shape = [1, 4, 8, 16], datum_type = 'f32');
+    q = tract_core_external(shape = [1, 3, 2, 8], datum_type = 'f32');
+    k = tract_core_external(shape = [1, 3, 2, 8], datum_type = 'f32');
+    v = tract_core_external(shape = [1, 3, 4, 8], datum_type = 'f32');
+    g = tract_core_external(shape = [1, 3, 4], datum_type = 'f32');
+    beta = tract_core_external(shape = [1, 3, 4], datum_type = 'f32');
+    s0 = tract_core_external(shape = [1, 4, 8, 8], datum_type = 'f32');
+    (output, final_state) = tract_transformers_mamba2_recurrent(
+        x, b, c, log_decay, initial_state, compute_dt = "f32", out_dt = "f32");
+    (gdn_output, gdn_final_state) = tract_transformers_gdn_recurrent(
+        q, k, v, g, beta, s0, compute_dt = "f32", out_dt = "f32");
+}

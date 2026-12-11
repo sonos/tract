@@ -1,4 +1,5 @@
 use tract_nnef::internal::*;
+use tract_nnef::ser::datum_type;
 
 use super::cast_f32::{from_f32, to_f32_vec};
 
@@ -11,15 +12,27 @@ pub fn register(registry: &mut Registry) {
             .map(|name| invocation.named_arg_as(builder, name))
             .into_iter()
             .collect::<TractResult<TVec<_>>>()?;
-        builder.wire(Mamba2Recurrent, &inputs)
+        let mut dt_arg = |name: &str| -> TractResult<Option<DatumType>> {
+            invocation.get_named_arg_as::<String>(builder, name)?.map(|dt| dt.parse()).transpose()
+        };
+        let compute_dt = dt_arg("compute_dt")?;
+        let out_dt = dt_arg("out_dt")?;
+        builder.wire(Mamba2Recurrent { compute_dt, out_dt }, &inputs)
     }
     fn serialize(
         ast: &mut IntoAst,
         node: &TypedNode,
-        _op: &Mamba2Recurrent,
+        op: &Mamba2Recurrent,
     ) -> TractResult<Option<Arc<RValue>>> {
         let inputs: Vec<Arc<RValue>> = node.inputs.iter().map(|i| ast.mapping[i].clone()).collect();
-        Ok(Some(invocation("tract_transformers_mamba2_recurrent", &inputs, &[])))
+        let mut attrs = vec![];
+        if let Some(dt) = op.compute_dt {
+            attrs.push(("compute_dt", datum_type(dt)));
+        }
+        if let Some(dt) = op.out_dt {
+            attrs.push(("out_dt", datum_type(dt)));
+        }
+        Ok(Some(invocation("tract_transformers_mamba2_recurrent", &inputs, &attrs)))
     }
     registry.register_dumper(serialize);
     registry.register_primitive(
@@ -30,6 +43,8 @@ pub fn register(registry: &mut Registry) {
             TypeName::Scalar.tensor().named("c"),
             TypeName::Scalar.tensor().named("log_decay"),
             TypeName::Scalar.tensor().named("initial_state"),
+            TypeName::String.named("compute_dt"),
+            TypeName::String.named("out_dt"),
         ],
         &[("output", TypeName::Scalar.tensor()), ("final_state", TypeName::Scalar.tensor())],
         deserialize,
@@ -49,11 +64,16 @@ pub fn register(registry: &mut Registry) {
 /// Layout: x `[b, S, H, P]`, b/c `[b, S, G, N]`, log_decay `[b, S, H]`,
 /// initial_state `[b, H, P, N]`, with `H = R * G` for an integer R resolved
 /// from the shapes: head h reads b/c group `h / R`, matching
-/// `repeat_interleave` on the group axis. Outputs: `[b, S, H, P]` in the x
-/// datum type and the final state in the initial_state datum type. All
-/// compute is f32. Mamba-1 (decay varying along N) is out of scope.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Mamba2Recurrent;
+/// `repeat_interleave` on the group axis. Outputs: `[b, S, H, P]` in `out_dt`,
+/// `None` being the x datum type, and the final state in the initial_state
+/// datum type. `compute_dt` is the type the recurrence runs in: `None` is f32.
+/// Only these types are implemented: a `Some` must match them. Mamba-1 (decay
+/// varying along N) is out of scope.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+pub struct Mamba2Recurrent {
+    pub compute_dt: Option<DatumType>,
+    pub out_dt: Option<DatumType>,
+}
 
 impl Op for Mamba2Recurrent {
     fn name(&self) -> StaticName {
@@ -123,7 +143,8 @@ impl EvalOp for Mamba2Recurrent {
             }
         }
         Ok(tvec![
-            from_f32(output, &x_shape, inputs[0].datum_type())?.into_tvalue(),
+            from_f32(output, &x_shape, self.out_dt.unwrap_or(inputs[0].datum_type()))?
+                .into_tvalue(),
             from_f32(state, &state_shape, inputs[4].datum_type())?.into_tvalue(),
         ])
     }
@@ -142,6 +163,11 @@ impl TypedOp for Mamba2Recurrent {
             inputs[1].datum_type == inputs[0].datum_type
                 && inputs[2].datum_type == inputs[0].datum_type,
             "Mamba2 x, b and c must share a datum type"
+        );
+        ensure!(self.compute_dt.is_none_or(|dt| dt == DatumType::F32), "Mamba2 computes in f32");
+        ensure!(
+            self.out_dt.is_none_or(|dt| dt == inputs[0].datum_type),
+            "Mamba2 out_dt must be the x type"
         );
         ensure!(inputs[0].rank() == 4, "Mamba2 x must be [b, S, H, P]");
         ensure!(inputs[1].rank() == 4, "Mamba2 b must be [b, S, G, N]");
