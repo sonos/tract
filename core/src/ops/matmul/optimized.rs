@@ -436,13 +436,13 @@ impl Op for OptMatMul {
 /// trivial path's output-store descriptors per node id, since those depend on that
 /// node's micro-ops. Thread-local, so nothing here has to be `Send`; a session's
 /// entry goes when the plan calls [`EvalOp::drop_session`] on this thread, and its
-/// kernel buffer is kept to start the thread's next session, whose first op would
-/// otherwise allocate one. An entry of a session ended on another thread goes at
-/// this thread's next eval.
+/// kernel buffer and its emptied `stores` vector are kept to start the thread's
+/// next session, so a caller spawning a state per run does not reallocate them.
+/// An entry of a session ended on another thread goes at this thread's next eval.
 #[derive(Default)]
 struct MmmScratch {
     space: Option<Box<dyn tract_linalg::mmm::ScratchSpace>>,
-    stores: Vec<Option<StoreMemo>>,
+    stores: Vec<Option<Box<StoreMemo>>>,
 }
 
 /// The [`OutputStore`]s of one node, and the output shape and kernel they were
@@ -457,7 +457,7 @@ struct StoreMemo {
 thread_local! {
     static MMM_SCRATCH: std::cell::RefCell<Vec<(SessionId, MmmScratch)>> =
         const { std::cell::RefCell::new(Vec::new()) };
-    static SPARE_SPACE: std::cell::RefCell<Option<Box<dyn tract_linalg::mmm::ScratchSpace>>> =
+    static SPARE_SCRATCH: std::cell::RefCell<Option<MmmScratch>> =
         const { std::cell::RefCell::new(None) };
     static SCRATCH_REAPER: std::cell::RefCell<SessionReaper> =
         const { std::cell::RefCell::new(SessionReaper::new()) };
@@ -473,8 +473,7 @@ impl EvalOp for OptMatMul {
             let ix = match per_session.iter().position(|s| s.0 == ctx.session) {
                 Some(ix) => ix,
                 None => {
-                    let scratch = MmmScratch { space: SPARE_SPACE.take(), stores: vec![] };
-                    per_session.push((ctx.session, scratch));
+                    per_session.push((ctx.session, SPARE_SCRATCH.take().unwrap_or_default()));
                     per_session.len() - 1
                 }
             };
@@ -483,12 +482,13 @@ impl EvalOp for OptMatMul {
     }
 
     fn drop_session(&self, session: SessionId, _node_id: usize) {
-        let space = MMM_SCRATCH.with_borrow_mut(|per_session| {
+        let scratch = MMM_SCRATCH.with_borrow_mut(|per_session| {
             let ix = per_session.iter().position(|s| s.0 == session)?;
             Some(per_session.swap_remove(ix).1)
         });
-        if let Some(space) = space.and_then(|scratch| scratch.space) {
-            SPARE_SPACE.set(Some(space));
+        if let Some(mut scratch) = scratch {
+            scratch.stores.clear();
+            SPARE_SCRATCH.set(Some(scratch));
         }
     }
 }
@@ -533,7 +533,7 @@ impl OptMatMul {
                     .as_ref()
                     .is_some_and(|s| s.c_shape.as_slice() == c.shape() && s.mode == mode)
                 {
-                    *slot = Some(memo());
+                    *slot = Some(Box::new(memo()));
                 }
                 let stores = slot.as_ref().unwrap();
                 let uops: TVec<FusedSpec> = self
