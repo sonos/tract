@@ -77,19 +77,24 @@ them on any conflict.
   Tests set them with `KnobScope`, not by mutating the environment.
 
 ## Numerical precision
-Applies to every backend and kernel. Judge against the model's declared types.
-- No bit-level matching with other frameworks or with IEEE evaluation order:
-  reassociation, FMA, and fused epilogues are fair game.
-- Computing in a higher precision than declared is always allowed, as long as
-  the declared output type is unchanged.
-- Computing in a lower precision (f32 → TF32, bf16 or f16) happens only behind
-  an opt-in knob (e.g. `TRACT_CUDA_ALLOW_TF32`) or an explicit transform
-  (`f32_to_f16`), never by default.
-- A platform's native behaviour for the declared type (e.g. f16 accumulation in
-  arm64 fp16 kernels) is the baseline, not a lowering.
-- Special values stay correct under fast paths: `-inf` masks, `inf` and `NaN`
-  propagate as in a plain evaluation.
-- Integer arithmetic, quantized integer ops included, is exact.
+Speed first, within the precision the model declares; a few rules dodge known
+footguns. Details: [`doc/precision-policy.md`](doc/precision-policy.md), to read
+before changing a kernel's arithmetic or a lowering. f64 is out of scope.
+- Every op has a compute type, declared or inferred: `compute_dt` on linear and
+  attention ops (unspecified: `default_compute_dt` infers it at lowering), at
+  least f32 for reductions, the input type otherwise. Rewrites and lowerings
+  carry it.
+- No hidden value (weights and activations as fed, accumulators, epilogues) goes
+  below it, except behind an opt-in knob (e.g. `TRACT_CUDA_ALLOW_TF32`) or a
+  precision transform (`f32_to_f16`, `float_precision`).
+- Fair game: computing wider, reassociation, FMA, fused epilogues, bounded
+  approximations, flush-to-zero.
+- `-inf` masks and starting values keep their meaning; `IsNaN` / `IsInf` and the
+  CPU reference evaluation stay IEEE. After an emergent inf or NaN, anything goes.
+- Integer arithmetic is exact.
+- Identical results across backends or run to run are not promised.
+- The deviations listed in `doc/precision-policy.md` section 5 are known: fix them
+  where the fix is free, add no new ones.
 
 
 ## Issues and bug reports
