@@ -38,6 +38,9 @@ test('every model is pinned and has a 16-pixel-aligned size', () => {
   assert.equal(model('pp-humanseg-v2').bytes, 3831310);
   assert.equal(model('pp-humanseg-v2').sha256, '6734ac175ca3c3d94bf1dfb7e253573c84a602b8b49d27499d256b73faa476f7');
   assert.equal(modelUrl(model('pp-humanseg-v2')), 'models/pp_humanseg_v2.onnx');
+  assert.equal(modelUrl(model('selfie-multiclass')), 'models/selfie_multiclass.onnx');
+  assert.equal(model('selfie-multiclass').bytes, 16304089);
+  assert.equal(model('selfie-multiclass').sha256, 'cd5b9ad028004bced4dab14b9910236a644842ed01b820e64eac99aa2559ae95');
   assert.equal(model('rvm').name, 'RVM MobileNetV3 fp16');
   assert.equal(model('rvm').bytes, 7503609);
   assert.equal(model('rvm').sha256, '84c01698359a946d2167152f378d27e59eaebc86666190ffd9b5642aba7e4e98');
@@ -51,7 +54,7 @@ test('every model is pinned and has a 16-pixel-aligned size', () => {
 
 test('the uncertain-mask hold is for the single-frame models', () => {
   for (const id of ['rvm', 'rvm-fp32']) assert.equal(holdsUncertainMask(model(id)), false);
-  for (const id of ['mediapipe', 'mediapipe-landscape', 'pp-humanseg-v2', 'modnet', 'lp-xs', 'lp-small', 'lp-medium', 'lp-large', 'lp-xl']) {
+  for (const id of ['mediapipe', 'mediapipe-landscape', 'selfie-multiclass', 'pp-humanseg-v2', 'modnet', 'lp-xs', 'lp-small', 'lp-medium', 'lp-large', 'lp-xl']) {
     assert.equal(holdsUncertainMask(model(id)), true);
   }
 });
@@ -93,13 +96,13 @@ test('the model menu follows the capture aspect', () => {
   assert.equal(frameShape(256, 256), 'square');
   assert.equal(frameShape(180, 320), 'portrait');
   assert.deepEqual(modelsFor(1280, 720).map(entry => entry.id), [
-    'mediapipe-landscape', 'pp-humanseg-v2', 'modnet',
+    'mediapipe-landscape', 'selfie-multiclass', 'pp-humanseg-v2', 'modnet',
     'lp-xs', 'lp-small', 'lp-medium', 'lp-large', 'lp-xl',
     'rvm', 'rvm-fp32',
   ]);
   assert.deepEqual(modelsFor(640, 360).map(entry => entry.id), modelsFor(1920, 1080).map(entry => entry.id));
-  assert.deepEqual(modelsFor(256, 256).map(entry => entry.id), ['mediapipe', 'rvm', 'rvm-fp32']);
-  assert.deepEqual(modelsFor(180, 320).map(entry => entry.id), ['rvm', 'rvm-fp32']);
+  assert.deepEqual(modelsFor(256, 256).map(entry => entry.id), ['mediapipe', 'selfie-multiclass', 'rvm', 'rvm-fp32']);
+  assert.deepEqual(modelsFor(180, 320).map(entry => entry.id), ['selfie-multiclass', 'rvm', 'rvm-fp32']);
   assert.throws(() => frameShape(0, 180), /size/);
 });
 
