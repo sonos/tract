@@ -8,8 +8,10 @@
 //!
 //! A knob declared `scopable` is read while a model is transformed or
 //! prepared, so a [`KnobScope`] entered around those calls tunes it for that
-//! one model. Every other knob is read elsewhere (machine detection, eval) and
-//! only takes a process-wide value.
+//! one model. One declared `scopable(load)` is read earlier, while the model is
+//! loaded or its weights linked, so only a scope around loading reaches it.
+//! Every other knob is read elsewhere (machine detection, eval) and only takes a
+//! process-wide value.
 //!
 //! Knobs are declared with [`declare_knob!`] and register themselves into a
 //! stack-wide inventory (this crate is the lowest in the stack, so `linalg` and
@@ -158,6 +160,22 @@ impl KnobScope {
         Ok(KnobScope(Arc::new(map)))
     }
 
+    /// Like [`new`](Self::new), for a scope entered around preparing a model
+    /// only: also fails on a knob [read at load](KnobInfo::read_at_load), which
+    /// such a scope would not reach.
+    pub fn for_prepare<'a>(
+        values: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> TractResult<Self> {
+        let scope = Self::new(values)?;
+        if let Some(name) = scope.0.keys().find(|name| find(name).is_ok_and(|k| k.read_at_load)) {
+            bail!(
+                "Knob {name} is read when a model is loaded, before it is prepared: set it for the \
+                 process instead"
+            );
+        }
+        Ok(scope)
+    }
+
     /// For tests only: like [`new`](Self::new), but takes any knob. A knob that
     /// is not scopable then follows the scope only where it is read on the
     /// entering thread, at eval included, and is ignored where it is cached for
@@ -275,6 +293,9 @@ pub struct KnobInfo {
     /// Read while a model is transformed or prepared, so a [`KnobScope`] may
     /// set it for one model.
     pub scopable: bool,
+    /// A scopable knob read while a model is loaded or its weights linked,
+    /// before it is prepared.
+    pub read_at_load: bool,
     /// Whether a source string is a valid value.
     pub parses: fn(&str) -> bool,
     /// The default value, rendered.
@@ -327,7 +348,9 @@ pub fn list() -> String {
         let current = shown((k.current)());
         let default = shown((k.default)());
         write!(out, "{} = {}  [{}", k.name, current, k.type_name).unwrap();
-        if k.scopable {
+        if k.read_at_load {
+            write!(out, ", scopable at load").unwrap();
+        } else if k.scopable {
             write!(out, ", scopable").unwrap();
         }
         if current != default {
@@ -348,23 +371,28 @@ pub fn list() -> String {
 ///
 /// Prefix the name with `scopable` for a knob read only while a model is
 /// transformed or prepared, never at eval nor cached for the process: such a
-/// knob honours a [`KnobScope`].
+/// knob honours a [`KnobScope`]. Prefix it with `scopable(load)` for one read
+/// only while a model is loaded or its weights linked.
 ///
 /// ```ignore
 /// declare_knob!(TRACT_MY_FLAG, bool, false, "Enable the thing.");
 /// declare_knob!(scopable TRACT_MY_RULE_OFF, bool, false, "Skip my rewrite rule.");
+/// declare_knob!(scopable(load) TRACT_MY_LOADER_LIMIT, usize, 0, "Bytes the loader reads.");
 /// // ... later ...
 /// if TRACT_MY_FLAG.get() { /* ... */ }
 /// ```
 #[macro_export]
 macro_rules! declare_knob {
+    (scopable(load) $ident:ident, $ty:ty, $default:expr, $doc:literal) => {
+        $crate::declare_knob!(@ $ident, $ty, $default, $doc, true, true);
+    };
     (scopable $ident:ident, $ty:ty, $default:expr, $doc:literal) => {
-        $crate::declare_knob!(@ $ident, $ty, $default, $doc, true);
+        $crate::declare_knob!(@ $ident, $ty, $default, $doc, true, false);
     };
     ($ident:ident, $ty:ty, $default:expr, $doc:literal) => {
-        $crate::declare_knob!(@ $ident, $ty, $default, $doc, false);
+        $crate::declare_knob!(@ $ident, $ty, $default, $doc, false, false);
     };
-    (@ $ident:ident, $ty:ty, $default:expr, $doc:literal, $scopable:literal) => {
+    (@ $ident:ident, $ty:ty, $default:expr, $doc:literal, $scopable:literal, $read_at_load:literal) => {
         #[doc = $doc]
         pub static $ident: $crate::knobs::Knob<$ty> =
             $crate::knobs::Knob::new(stringify!($ident), || $default, $doc);
@@ -375,6 +403,7 @@ macro_rules! declare_knob {
                 doc: $doc,
                 type_name: <$ty as $crate::knobs::KnobValue>::TYPE_NAME,
                 scopable: $scopable,
+                read_at_load: $read_at_load,
                 parses: |s| <$ty as $crate::knobs::KnobValue>::parse_knob(s).is_some(),
                 default: || $crate::knobs::KnobValue::render_knob(&$ident.default_value()),
                 current: || $crate::knobs::KnobValue::render_knob(&$ident.get()),
@@ -393,6 +422,7 @@ mod tests {
     declare_knob!(scopable TRACT_TEST_KNOB_SCOPED, usize, 7, "Test scopable knob.");
     declare_knob!(scopable TRACT_TEST_KNOB_NESTED, usize, 7, "Test scopable knob, outer only.");
     declare_knob!(TRACT_TEST_KNOB_GLOBAL, usize, 7, "Test global knob.");
+    declare_knob!(scopable(load) TRACT_TEST_KNOB_LOAD, usize, 7, "Test knob read at load.");
     declare_knob!(TRACT_TEST_KNOB_FOR_TESTS, usize, 7, "Test global knob, set by a test scope.");
 
     #[test]
@@ -427,6 +457,15 @@ mod tests {
         assert!(KnobScope::new([("TRACT_TEST_KNOB_GLOBAL", "3")]).is_err());
         assert!(KnobScope::new([("TRACT_TEST_KNOB_SCOPED", "three")]).is_err());
         assert!(KnobScope::new([("TRACT_TEST_KNOB_DOES_NOT_EXIST", "3")]).is_err());
+    }
+
+    #[test]
+    fn prepare_scope_refuses_load_knobs() {
+        let scope = KnobScope::new([("TRACT_TEST_KNOB_LOAD", "3")]).unwrap();
+        assert_eq!(scope.enter(|| TRACT_TEST_KNOB_LOAD.get()), 3);
+        assert!(KnobScope::for_prepare([("TRACT_TEST_KNOB_LOAD", "3")]).is_err());
+        assert!(KnobScope::for_prepare([("TRACT_TEST_KNOB_GLOBAL", "3")]).is_err());
+        assert!(KnobScope::for_prepare([("TRACT_TEST_KNOB_SCOPED", "3")]).is_ok());
     }
 
     #[test]

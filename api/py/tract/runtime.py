@@ -72,8 +72,9 @@ class RunOptions:
         Set knob ``name`` to ``value`` while the model is prepared. Returns self for chaining.
 
         Only knobs read at that time are accepted: preparing fails on a name no knob carries, a
-        knob that only takes a process-wide value, or a value that does not parse as the knob's
-        type. Knob names are not part of the stable API.
+        knob that only takes a process-wide value, one read when the model is loaded, or a value
+        that does not parse as the knob's type. Set a knob read at load with
+        :func:`set_global_knob`. Knob names are not part of the stable API.
         """
         self._knobs[name] = _knob_value(value)
         return self

@@ -12,6 +12,7 @@ fn run_options_knobs_are_checked_and_scoped_to_prepare() -> anyhow::Result<()> {
     for (name, value) in [
         ("TRACT_NO_SUCH_KNOB", "1"),
         ("TRACT_KEPT_PACK_BYTES", "0"),
+        ("TRACT_EAGER_WEIGHT_MAX_BYTES", "0"),
         ("TRACT_DISABLE_DIRECT_SPATIAL", "maybe"),
     ] {
         assert!(
