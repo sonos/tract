@@ -38,6 +38,12 @@ For normal usage we recommend adopting the **`tract` facade crate** (the public 
 - Constant folding also folds a consumer that shrinks a large constant shared with other consumers, such as a device slice of a weight, instead of computing it at every run.
 - Fixes: `cast_to_dt` returns an error on a weight it cannot read instead of panicking; a lazy scalar weight keeps its stored shape through axis changes; the CLI links named weights before decluttering.
 
+### API
+
+- **Knobs in the public API.** `RunOptions::knob` sets a knob for one model, while it is prepared and when it is autobatched; `set_global_knob` sets one for the process. Both work in Rust, C (`tract_set_global_knob`) and Python, so hosts without an environment, such as the browser, can tune tract. A model's knobs beat the environment, which beats a deployment config (`TRACT_CONFIG`), which beats `set_global_knob`; knob scopes nest. Knob names are not covered by semver.
+- Every knob declares when it is read (`global`, `load` or `prepare`), and `RunOptions` refuses the knobs it cannot reach. `list-knobs` shows each knob's reach and where its current value comes from.
+- Fix: `TRACT_DISABLE_WGPU_CONV_VEC4` and `TRACT_WGPU_FRAME_BUDGET_MB` now hold per model; `TRACT_DISABLE_WGPU_SUBGROUPS` and `TRACT_DISABLE_WGPU_PARALLEL_COMPILE` are process-wide.
+
 ### Examples and web demos
 
 - The README points to [demo.tract.rs](https://demo.tract.rs), the browser demos built from the examples.
