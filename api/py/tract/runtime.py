@@ -17,6 +17,22 @@ def runtime_for_name(name: str):
     check(lib.tract_runtime_for_name(str(name).encode("utf-8"), byref(runtime)))
     return Runtime(runtime)
 
+def _knob_value(value: Union[str, int, float, bool]) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+def set_global_knob(name: str, value: Union[str, int, float, bool]) -> None:
+    """
+    Set knob ``name`` to ``value`` for the whole process.
+
+    The environment variable of the same name still wins over it. Set it before preparing any
+    model: some knobs are read once. A name no knob carries, a value that does not parse as the
+    knob's type, or a second value for a knob already set raises. For a knob that tunes one
+    model, prefer :meth:`RunOptions.knob`. Knob names are not part of the stable API.
+    """
+    check(lib.tract_set_global_knob(str(name).encode("utf-8"), _knob_value(value).encode("utf-8")))
+
 class RunOptions:
     """
     Options for :meth:`Runtime.prepare`.
@@ -59,9 +75,7 @@ class RunOptions:
         knob that only takes a process-wide value, or a value that does not parse as the knob's
         type. Knob names are not part of the stable API.
         """
-        if isinstance(value, bool):
-            value = "true" if value else "false"
-        self._knobs[name] = str(value)
+        self._knobs[name] = _knob_value(value)
         return self
 
     def to_json(self) -> str:

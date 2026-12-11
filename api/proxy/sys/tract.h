@@ -413,6 +413,12 @@ enum TRACT_RESULT tract_model_parse_fact(struct TractModel *model,
 enum TRACT_RESULT tract_model_destroy(struct TractModel **model);
 
 /**
+ * Set knob `name` to `value` for the whole process, below the environment
+ * variable of the same name. See `set_global_knob` in the Rust API.
+ */
+enum TRACT_RESULT tract_set_global_knob(const char *name, const char *value);
+
+/**
  * Creates an instance of a tract Runtime that can be used to run model on a specific
  * hardware / software stack (like a GPU).
  *

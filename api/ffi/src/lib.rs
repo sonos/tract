@@ -806,6 +806,21 @@ pub unsafe extern "C" fn tract_model_destroy(model: *mut *mut TractModel) -> TRA
     release!(model)
 }
 
+/// Set knob `name` to `value` for the whole process, below the environment
+/// variable of the same name. See `set_global_knob` in the Rust API.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tract_set_global_knob(
+    name: *const c_char,
+    value: *const c_char,
+) -> TRACT_RESULT {
+    wrap(|| unsafe {
+        check_not_null!(name, value);
+        let name = CStr::from_ptr(name).to_str()?;
+        let value = CStr::from_ptr(value).to_str()?;
+        tract::set_global_knob(name, value)
+    })
+}
+
 // RUNTIME MODEL
 pub struct TractRuntime(tract::Runtime);
 

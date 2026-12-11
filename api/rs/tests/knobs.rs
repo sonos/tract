@@ -27,3 +27,14 @@ fn run_options_knobs_are_checked_and_scoped_to_prepare() -> anyhow::Result<()> {
     assert_eq!(runnable.run([input])?[0], Tensor::from_slice(&[3], &[0.75f32; 3])?);
     Ok(())
 }
+
+#[test]
+fn global_knobs_are_checked_and_set_once() -> anyhow::Result<()> {
+    let default = (64usize << 20).to_string();
+    tract::set_global_knob("TRACT_KEPT_PACK_BYTES", &default)?;
+    tract::set_global_knob("TRACT_KEPT_PACK_BYTES", &default)?;
+    assert!(tract::set_global_knob("TRACT_KEPT_PACK_BYTES", "1").is_err());
+    assert!(tract::set_global_knob("TRACT_KEPT_PACK_BYTES", "many").is_err());
+    assert!(tract::set_global_knob("TRACT_NO_SUCH_KNOB", "1").is_err());
+    Ok(())
+}
