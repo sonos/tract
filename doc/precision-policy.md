@@ -60,10 +60,15 @@ correct. They break down in four places.
 > `tract.tolerate.<family>.<role> = <formats>`. It is set as a model property, per
 > model in a deploy config, or with the knob `TRACT_TOLERATE_<FAMILY>_<ROLE>`. Every
 > kernel declares its signature in this vocabulary. A kernel that goes below the
-> compute type is selected only when tolerated; otherwise the op is
-> unsupported on that backend and placed like any other unsupported op. Explicit
-> transforms (`f32_to_f16`, `float_precision`) change the declared types and are not
-> tolerances.
+> compute type is selected only when tolerated; otherwise the op is unsupported on
+> that backend and placed like any other unsupported op.
+>
+> **Precision transforms.** `f32_to_f16` and `float_precision` rewrite the model's
+> declared types: tensors, and declared compute and output types. They make a new
+> model with its own floor rather than going below the old one, so they need no
+> tolerance. An unspecified compute type stays unspecified and is inferred again from
+> the new types: a transformed f16 matmul still accumulates in at least f32, unless it
+> declares `compute_dt = f16` or is granted `mm.acc=f16`.
 >
 > **Fair game.**
 > - Reassociation, FMA, fused epilogues. No bit-level matching with other frameworks
@@ -352,7 +357,7 @@ Compliant under the proposal, no change:
 - fused-residual x+r in the input type;
 - arm64fp16 f16 matmul accumulation at an explicit f16 compute type;
 - FlashSdpa computing in f32;
-- `f32_to_f16` narrowing accumulators (explicit transform).
+- `f32_to_f16` narrowing declared types (precision transform).
 
 ## 6. Migration
 
