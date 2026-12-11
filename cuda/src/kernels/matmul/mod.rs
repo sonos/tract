@@ -45,7 +45,7 @@ fn squeeze_batch_axes(s: &[usize]) -> TractResult<TVec<usize>> {
     Ok(tvec![s[..rank - 2].iter().product(), s[rank - 2], s[rank - 1],])
 }
 
-fn mmq_get_nbytes_shared_q40(mmq_weights: usize, mmq_act: usize) -> usize {
+fn mmq_get_nbytes_shared(mmq_weights: usize, mmq_act: usize) -> usize {
     let nb_ids = mmq_weights * size_of::<i32>();
     let mmq_tile_w_l = MMQ_MMA_TILE_X_K_Q8_0;
     let nbs_w = mmq_act * mmq_tile_w_l * size_of::<i32>();
@@ -439,7 +439,7 @@ fn find_best_mmq_w(smbpo: usize, m: usize) -> usize {
     while mmq_w <= MMQ_X_MAX && ntiles_w_best > 1 {
         mmq_w += 8;
         let granularity = if mmq_w >= 48 { 16 } else { 8 };
-        if (mmq_w % granularity != 0 || mmq_get_nbytes_shared_q40(mmq_w, MMQ_X_MAX) > smbpo) {
+        if (mmq_w % granularity != 0 || mmq_get_nbytes_shared(mmq_w, MMQ_X_MAX) > smbpo) {
             continue;
         }
         let ntiles_w = m.div_ceil(mmq_w);
@@ -562,7 +562,7 @@ fn dispatch_ggml_matmul_q(
     let batch_ratio = params.act_batch / params.w_batch;
 
     let mmq_w_best = find_best_mmq_w(props.sharedMemPerBlockOptin, params.m);
-    let nbytes_shared = mmq_get_nbytes_shared_q40(mmq_w_best, MMQ_X_MAX);
+    let nbytes_shared = mmq_get_nbytes_shared(mmq_w_best, MMQ_X_MAX);
 
     let ntx = params.m.div_ceil(mmq_w_best);
     let nty = params.n.div_ceil(MMQ_X_MAX);
