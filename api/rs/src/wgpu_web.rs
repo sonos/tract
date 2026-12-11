@@ -1,6 +1,7 @@
 use anyhow::Context;
 use anyhow::Result;
 use anyhow::ensure;
+use std::sync::Mutex;
 use wasm_bindgen::JsValue;
 
 use crate::Tensor;
@@ -9,6 +10,34 @@ use crate::Tensor;
 /// Call `tract::wgpu::init` before requesting it.
 pub fn wgpu_device() -> Result<JsValue> {
     tract_wgpu::webgpu_device().context("No browser WebGPU device; initialize WGPU first")
+}
+
+/// Process-wide hooks for WebGPU device loss.
+fn device_lost_hooks() -> &'static Mutex<Vec<js_sys::Function>> {
+    static HOOKS: Mutex<Vec<js_sys::Function>> = Mutex::new(Vec::new());
+    &HOOKS
+}
+
+/// Register a JS callback `(reason: string, message: string) => void` for device loss.
+/// `reason` is the debug form of wgpu's `DeviceLostReason` (`Unknown` or `Destroyed`).
+/// Dropping a device during [`crate::wgpu::rebind`] reports `Destroyed`.
+pub fn on_wgpu_device_lost(cb: js_sys::Function) {
+    device_lost_hooks().lock().unwrap().push(cb);
+}
+
+pub(crate) fn install_device_lost_callback(device: &wgpu::Device) {
+    device.set_device_lost_callback(move |reason, message| {
+        let reason = format!("{reason:?}");
+        let hooks = device_lost_hooks().lock().unwrap().clone();
+        for cb in hooks {
+            let _ =
+                cb.call2(&JsValue::NULL, &JsValue::from_str(&reason), &JsValue::from_str(&message));
+        }
+    });
+}
+
+pub(crate) fn hook_current_device() {
+    install_device_lost_callback(tract_wgpu::wgpu_context().device());
 }
 
 impl Tensor {
@@ -83,6 +112,15 @@ impl WgpuMask {
         ensure!(u64::from(width) * u64::from(height) <= u64::from(u32::MAX), "Mask is too large");
         let (texture, handle) = tract_wgpu::mask_texture(width, height)?;
         Ok(Self { texture, handle, width, height })
+    }
+
+    /// Rebuild the mask texture after a device rebind (same size).
+    /// The JavaScript handle changes; call [`Self::texture`] again.
+    pub fn reallocate(&mut self) -> Result<()> {
+        let (texture, handle) = tract_wgpu::mask_texture(self.width, self.height)?;
+        self.texture = texture;
+        self.handle = handle;
+        Ok(())
     }
 
     /// The JavaScript GPUTexture, for sampling on the shared GPUDevice.

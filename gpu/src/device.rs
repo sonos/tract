@@ -136,6 +136,14 @@ pub fn set_context(curr_context: Box<dyn DeviceContext>) -> TractResult<()> {
     }
 }
 
+/// Replace the process GPU context after a device loss. Existing tensors and
+/// pipelines bound to the old device are invalid; callers must rebuild them.
+pub fn replace_context(curr_context: Box<dyn DeviceContext>) -> TractResult<()> {
+    let mut context = DEVICE_CONTEXT.lock().unwrap();
+    *context = Some(curr_context);
+    Ok(())
+}
+
 pub fn get_context() -> TractResult<Box<dyn DeviceContext>> {
     let guard = DEVICE_CONTEXT.lock().map_err(|_| anyhow!("Cannot read GPU Context"))?;
     guard.as_ref().cloned().ok_or_else(|| anyhow!("GPU Context not initialized"))
