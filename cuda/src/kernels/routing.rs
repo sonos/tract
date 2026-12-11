@@ -152,10 +152,24 @@ crate::register_cuda_op!(ClampedSwiGlu, |source, node, op| {
 const ROUTED_WARPS: u32 = 4;
 const ROUTED_ROWS: usize = 4;
 
-/// The expert weights the routed kernels read: any [`GpuWeightFormat`], `[E, N, K]`. Each format
-/// has its kernels in `routing.cu`, named by [`GpuWeightFormat::name`].
+/// The expert weights the routed kernels read: `[E, N, K]` in a format [`has_routed_kernels`].
 fn supports(weights: &TypedFact) -> bool {
-    weights.rank() == 3 && GpuWeightFormat::of_fact(weights).is_some()
+    weights.rank() == 3 && GpuWeightFormat::of_fact(weights).is_some_and(has_routed_kernels)
+}
+
+/// Whether `routing.cu` has kernels for `format`, named by [`GpuWeightFormat::name`].
+fn has_routed_kernels(format: GpuWeightFormat) -> bool {
+    match format {
+        GpuWeightFormat::Q40
+        | GpuWeightFormat::Q20T
+        | GpuWeightFormat::F16
+        | GpuWeightFormat::BF16
+        | GpuWeightFormat::F32 => true,
+        GpuWeightFormat::Q80
+        | GpuWeightFormat::Q4K
+        | GpuWeightFormat::Q5K
+        | GpuWeightFormat::Q6K => false,
+    }
 }
 
 /// The format of these weights.
