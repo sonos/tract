@@ -3,7 +3,7 @@ use tract_nnef::prelude::tract_itertools::Itertools;
 use tract_nnef::tract_ndarray::{Array2, Array4, ArrayView2, ArrayView4, ArrayViewMut2, Ix4, s};
 
 tract_core::declare_knob!(
-    TRACT_FLASH_SDPA_ST,
+    global TRACT_FLASH_SDPA_ST,
     bool,
     false,
     "Force single-threaded flash SDPA (disable per-head rayon parallelism)."

@@ -36,14 +36,14 @@ use metrics::{Counter, Gauge, Histogram, Label, Unit};
 use crate::internal::*;
 
 crate::declare_knob!(
-    scopable TRACT_POOL_WORKERS,
+    prepare TRACT_POOL_WORKERS,
     Option<usize>,
     None,
     "States a deployment config's model is served through, one thread each; unset, it is not pooled."
 );
 
 crate::declare_knob!(
-    scopable TRACT_POOL_QUEUE,
+    prepare TRACT_POOL_QUEUE,
     usize,
     64,
     "Most calls a pooled model holds waiting for a worker; one more fails as overloaded."

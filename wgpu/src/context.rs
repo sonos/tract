@@ -185,7 +185,7 @@ struct WgpuContextInner {
 }
 
 tract_core::declare_knob!(
-    scopable TRACT_WGPU_FRAME_BUDGET_MB,
+    prepare TRACT_WGPU_FRAME_BUDGET_MB,
     usize,
     256,
     "Megabytes of buffers a frame may allocate before what it recorded so far is submitted, so \

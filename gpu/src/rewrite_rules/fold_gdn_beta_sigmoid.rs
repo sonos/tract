@@ -5,7 +5,7 @@ use tract_core::ops::nn::Sigmoid;
 use tract_transformers::ops::gdn_recurrent::GatedDeltaNetRecurrent;
 
 tract_core::declare_knob!(
-    scopable TRACT_GPU_DISABLE_GDN_BETA_SIGMOID,
+    prepare TRACT_GPU_DISABLE_GDN_BETA_SIGMOID,
     bool,
     false,
     "Disable folding a singleton Sigmoid feeding GatedDeltaNetRecurrent's \

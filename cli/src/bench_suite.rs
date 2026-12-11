@@ -194,7 +194,7 @@ struct RunResult {
 }
 
 tract_core::declare_knob!(
-    TRACT_BENCH_BASE_URL,
+    global TRACT_BENCH_BASE_URL,
     Option<String>,
     None,
     "Override the manifest's model base URL (e.g. a private mirror), resolved out of band."
@@ -1363,7 +1363,7 @@ fn download(base_url: &str, name: &str, dest: &Path) -> TractResult<()> {
 }
 
 tract_core::declare_knob!(
-    TRACT_BENCH_GPU_CLOCK,
+    global TRACT_BENCH_GPU_CLOCK,
     Option<String>,
     None,
     "GPU graphics clock (MHz) to lock before benching; unset locks the top supported clock."
@@ -1422,7 +1422,7 @@ impl Drop for GpuClock {
 }
 
 tract_core::declare_knob!(
-    TRACT_BENCH_CPU_GOVERNOR,
+    global TRACT_BENCH_CPU_GOVERNOR,
     Option<String>,
     None,
     "CPU scaling governor to pin on every CPU before benching (e.g. `performance`); unset leaves the host untouched."

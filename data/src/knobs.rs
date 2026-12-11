@@ -6,12 +6,12 @@
 //! then the process environment, then the global values a deployment config
 //! installed ([`set_config_global`]), then a compiled-in default.
 //!
-//! A knob declared `scopable` is read while a model is transformed or
-//! prepared, so a [`KnobScope`] entered around those calls tunes it for that
-//! one model. One declared `scopable(load)` is read earlier, while the model is
-//! loaded or its weights linked, so only a scope around loading reaches it.
-//! Every other knob is read elsewhere (machine detection, eval) and only takes a
-//! process-wide value.
+//! Each knob declares its [reach](KnobReach): when it is read, and so what can
+//! set it. A `prepare` knob is read while a model is transformed or prepared,
+//! so a [`KnobScope`] entered around those calls tunes it for that one model. A
+//! `load` knob is read earlier, while the model is loaded or its weights
+//! linked, so only a scope around loading reaches it. A `global` knob is read
+//! elsewhere (machine detection, eval) and only takes a process-wide value.
 //!
 //! Knobs are declared with [`declare_knob!`] and register themselves into a
 //! stack-wide inventory (this crate is the lowest in the stack, so `linalg` and
@@ -138,19 +138,19 @@ fn checked(name: &str, value: &str) -> TractResult<&'static KnobInfo> {
 }
 
 /// Knob values tuned for one model: entered around the calls that transform
-/// and prepare it, they reach every [`scopable`](KnobInfo::scopable) knob read
-/// on this thread meanwhile.
+/// and prepare it, they reach every `load` or `prepare` knob read on this
+/// thread meanwhile.
 #[derive(Clone, Debug, Default)]
 pub struct KnobScope(Arc<HashMap<&'static str, String>>);
 
 impl KnobScope {
-    /// Fails on a name no knob carries, a knob that is not scopable, or a value
-    /// that does not parse as the knob's type.
+    /// Fails on a name no knob carries, a `global` knob, or a value that does
+    /// not parse as the knob's type.
     pub fn new<'a>(values: impl IntoIterator<Item = (&'a str, &'a str)>) -> TractResult<Self> {
         let mut map = HashMap::new();
         for (name, value) in values {
             let info = checked(name, value)?;
-            if !info.scopable {
+            if info.reach == KnobReach::Global {
                 bail!(
                     "Knob {name} is not read while a model is prepared: it only takes a global value"
                 );
@@ -161,13 +161,14 @@ impl KnobScope {
     }
 
     /// Like [`new`](Self::new), for a scope entered around preparing a model
-    /// only: also fails on a knob [read at load](KnobInfo::read_at_load), which
-    /// such a scope would not reach.
+    /// only: also fails on a `load` knob, which such a scope would not reach.
     pub fn for_prepare<'a>(
         values: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> TractResult<Self> {
         let scope = Self::new(values)?;
-        if let Some(name) = scope.0.keys().find(|name| find(name).is_ok_and(|k| k.read_at_load)) {
+        if let Some(name) =
+            scope.0.keys().find(|name| find(name).is_ok_and(|k| k.reach == KnobReach::Load))
+        {
             bail!(
                 "Knob {name} is read when a model is loaded, before it is prepared: set it for the \
                  process instead"
@@ -176,8 +177,8 @@ impl KnobScope {
         Ok(scope)
     }
 
-    /// For tests only: like [`new`](Self::new), but takes any knob. A knob that
-    /// is not scopable then follows the scope only where it is read on the
+    /// For tests only: like [`new`](Self::new), but takes any knob. A `global`
+    /// knob then follows the scope only where it is read on the
     /// entering thread, at eval included, and is ignored where it is cached for
     /// the process or read on another thread.
     pub fn for_tests<'a>(
@@ -284,18 +285,27 @@ impl<T: KnobValue> Knob<T> {
     }
 }
 
+/// When a knob is read, and so what can set it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KnobReach {
+    /// Read at eval, at machine detection or cached for the process: it only
+    /// takes a process-wide value.
+    Global,
+    /// Read while a model is loaded or its weights linked: a [`KnobScope`]
+    /// around loading sets it for that model.
+    Load,
+    /// Read while a model is transformed or prepared: a [`KnobScope`] around
+    /// those calls sets it for that model.
+    Prepare,
+}
+
 /// Type-erased description of a declared knob, collected stack-wide for listing
 /// and documentation.
 pub struct KnobInfo {
     pub name: &'static str,
     pub doc: &'static str,
     pub type_name: &'static str,
-    /// Read while a model is transformed or prepared, so a [`KnobScope`] may
-    /// set it for one model.
-    pub scopable: bool,
-    /// A scopable knob read while a model is loaded or its weights linked,
-    /// before it is prepared.
-    pub read_at_load: bool,
+    pub reach: KnobReach,
     /// Whether a source string is a valid value.
     pub parses: fn(&str) -> bool,
     /// The default value, rendered.
@@ -348,10 +358,10 @@ pub fn list() -> String {
         let current = shown((k.current)());
         let default = shown((k.default)());
         write!(out, "{} = {}  [{}", k.name, current, k.type_name).unwrap();
-        if k.read_at_load {
-            write!(out, ", scopable at load").unwrap();
-        } else if k.scopable {
-            write!(out, ", scopable").unwrap();
+        match k.reach {
+            KnobReach::Global => (),
+            KnobReach::Load => write!(out, ", load").unwrap(),
+            KnobReach::Prepare => write!(out, ", prepare").unwrap(),
         }
         if current != default {
             write!(out, ", default {default}").unwrap();
@@ -369,30 +379,31 @@ pub fn list() -> String {
 /// the env-var name is derived from the identifier — there is no separate
 /// string to drift.
 ///
-/// Prefix the name with `scopable` for a knob read only while a model is
-/// transformed or prepared, never at eval nor cached for the process: such a
-/// knob honours a [`KnobScope`]. Prefix it with `scopable(load)` for one read
-/// only while a model is loaded or its weights linked.
+/// Prefix the name with its [reach](KnobReach): `prepare` for a knob read only
+/// while a model is transformed or prepared, never at eval nor cached for the
+/// process; `load` for one read only while a model is loaded or its weights
+/// linked; `global` for any other. A `prepare` or `load` knob honours a
+/// [`KnobScope`].
 ///
 /// ```ignore
-/// declare_knob!(TRACT_MY_FLAG, bool, false, "Enable the thing.");
-/// declare_knob!(scopable TRACT_MY_RULE_OFF, bool, false, "Skip my rewrite rule.");
-/// declare_knob!(scopable(load) TRACT_MY_LOADER_LIMIT, usize, 0, "Bytes the loader reads.");
+/// declare_knob!(global TRACT_MY_FLAG, bool, false, "Enable the thing.");
+/// declare_knob!(prepare TRACT_MY_RULE_OFF, bool, false, "Skip my rewrite rule.");
+/// declare_knob!(load TRACT_MY_LOADER_LIMIT, usize, 0, "Bytes the loader reads.");
 /// // ... later ...
 /// if TRACT_MY_FLAG.get() { /* ... */ }
 /// ```
 #[macro_export]
 macro_rules! declare_knob {
-    (scopable(load) $ident:ident, $ty:ty, $default:expr, $doc:literal) => {
-        $crate::declare_knob!(@ $ident, $ty, $default, $doc, true, true);
+    (global $ident:ident, $ty:ty, $default:expr, $doc:literal) => {
+        $crate::declare_knob!(@ $ident, $ty, $default, $doc, Global);
     };
-    (scopable $ident:ident, $ty:ty, $default:expr, $doc:literal) => {
-        $crate::declare_knob!(@ $ident, $ty, $default, $doc, true, false);
+    (load $ident:ident, $ty:ty, $default:expr, $doc:literal) => {
+        $crate::declare_knob!(@ $ident, $ty, $default, $doc, Load);
     };
-    ($ident:ident, $ty:ty, $default:expr, $doc:literal) => {
-        $crate::declare_knob!(@ $ident, $ty, $default, $doc, false, false);
+    (prepare $ident:ident, $ty:ty, $default:expr, $doc:literal) => {
+        $crate::declare_knob!(@ $ident, $ty, $default, $doc, Prepare);
     };
-    (@ $ident:ident, $ty:ty, $default:expr, $doc:literal, $scopable:literal, $read_at_load:literal) => {
+    (@ $ident:ident, $ty:ty, $default:expr, $doc:literal, $reach:ident) => {
         #[doc = $doc]
         pub static $ident: $crate::knobs::Knob<$ty> =
             $crate::knobs::Knob::new(stringify!($ident), || $default, $doc);
@@ -402,8 +413,7 @@ macro_rules! declare_knob {
                 name: stringify!($ident),
                 doc: $doc,
                 type_name: <$ty as $crate::knobs::KnobValue>::TYPE_NAME,
-                scopable: $scopable,
-                read_at_load: $read_at_load,
+                reach: $crate::knobs::KnobReach::$reach,
                 parses: |s| <$ty as $crate::knobs::KnobValue>::parse_knob(s).is_some(),
                 default: || $crate::knobs::KnobValue::render_knob(&$ident.default_value()),
                 current: || $crate::knobs::KnobValue::render_knob(&$ident.get()),
@@ -416,14 +426,14 @@ macro_rules! declare_knob {
 mod tests {
     use super::*;
 
-    declare_knob!(TRACT_TEST_KNOB_BOOL, bool, false, "Test bool knob.");
-    declare_knob!(TRACT_TEST_KNOB_INT, usize, 7, "Test int knob.");
-    declare_knob!(TRACT_TEST_KNOB_SET_INT, usize, 7, "Test int knob for set-by-name.");
-    declare_knob!(scopable TRACT_TEST_KNOB_SCOPED, usize, 7, "Test scopable knob.");
-    declare_knob!(scopable TRACT_TEST_KNOB_NESTED, usize, 7, "Test scopable knob, outer only.");
-    declare_knob!(TRACT_TEST_KNOB_GLOBAL, usize, 7, "Test global knob.");
-    declare_knob!(scopable(load) TRACT_TEST_KNOB_LOAD, usize, 7, "Test knob read at load.");
-    declare_knob!(TRACT_TEST_KNOB_FOR_TESTS, usize, 7, "Test global knob, set by a test scope.");
+    declare_knob!(global TRACT_TEST_KNOB_BOOL, bool, false, "Test bool knob.");
+    declare_knob!(global TRACT_TEST_KNOB_INT, usize, 7, "Test int knob.");
+    declare_knob!(global TRACT_TEST_KNOB_SET_INT, usize, 7, "Test int knob for set-by-name.");
+    declare_knob!(prepare TRACT_TEST_KNOB_SCOPED, usize, 7, "Test prepare knob.");
+    declare_knob!(prepare TRACT_TEST_KNOB_NESTED, usize, 7, "Test prepare knob, outer only.");
+    declare_knob!(global TRACT_TEST_KNOB_GLOBAL, usize, 7, "Test global knob.");
+    declare_knob!(load TRACT_TEST_KNOB_LOAD, usize, 7, "Test knob read at load.");
+    declare_knob!(global TRACT_TEST_KNOB_FOR_TESTS, usize, 7, "Test global knob, set by a test scope.");
 
     #[test]
     fn scope_applies_inside_enter_only() {

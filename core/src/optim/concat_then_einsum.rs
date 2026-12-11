@@ -7,7 +7,7 @@ use crate::optim::OptimizerSession;
 use tract_itertools::Itertools;
 
 crate::declare_knob!(
-    TRACT_CONCAT_EINSUM_MIN_SLICE,
+    global TRACT_CONCAT_EINSUM_MIN_SLICE,
     usize,
     64,
     "Narrowest concatenated slice, along the summed axis, for which ConcatThenEinsum splits an einsum with a large output into one partial einsum per slice."

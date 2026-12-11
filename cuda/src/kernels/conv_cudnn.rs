@@ -14,7 +14,7 @@ use tract_core::tract_data::itertools::Itertools;
 use tract_gpu::tensor::DeviceTensor;
 
 tract_core::declare_knob!(
-    TRACT_CUDA_ALLOW_TF32,
+    global TRACT_CUDA_ALLOW_TF32,
     bool,
     false,
     "Let cuDNN run f32 convolutions on TF32 tensor cores (10-bit mantissa inputs). \

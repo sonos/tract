@@ -241,21 +241,21 @@ impl LaneTable {
 }
 
 crate::declare_knob!(
-    scopable TRACT_MAX_SEATS,
+    prepare TRACT_MAX_SEATS,
     usize,
     256,
     "Most streams a laned runtime serves in one turn, clamped to the state's lanes."
 );
 
 crate::declare_knob!(
-    scopable TRACT_AUTOBATCH_LANES,
+    prepare TRACT_AUTOBATCH_LANES,
     Option<usize>,
     None,
     "Sessions a deployment config's subnet is autobatched for; unset, it is not autobatched."
 );
 
 crate::declare_knob!(
-    scopable TRACT_TURN_LINGER_US,
+    prepare TRACT_TURN_LINGER_US,
     usize,
     0,
     "How long a laned runtime waits for more streams once one is ready to run."

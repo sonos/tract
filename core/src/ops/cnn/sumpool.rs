@@ -6,7 +6,7 @@ use crate::ops::cnn::pools::{ConcretePoolGeometry, PoolGeometry, PoolSpec};
 use crate::ops::cnn::{PaddingSpec, Patch};
 
 crate::declare_knob!(
-    TRACT_AVGPOOL_SEPARABLE,
+    global TRACT_AVGPOOL_SEPARABLE,
     bool,
     false,
     "Use the separable average-pool kernel for stride-1 NCHW/NHWC pools. Not bit-identical: \

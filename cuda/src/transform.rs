@@ -21,13 +21,13 @@ use tract_core::ops::einsum::prefix_matmul::{
 use tract_core::ops::konst::Const;
 
 tract_core::declare_knob!(
-    scopable TRACT_CUDA_FORCE_CPU,
+    prepare TRACT_CUDA_FORCE_CPU,
     String,
     String::new(),
     "Comma-separated node-name substrings forced onto the CPU instead of CUDA."
 );
 tract_core::declare_knob!(
-    scopable TRACT_CUDA_TRANSLATE_DEBUG,
+    prepare TRACT_CUDA_TRANSLATE_DEBUG,
     bool,
     false,
     "Log nodes that fail output-fact validation during CUDA translation."

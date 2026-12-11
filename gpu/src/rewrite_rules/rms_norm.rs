@@ -12,14 +12,14 @@ use crate::ops::rms_norm::GpuRmsNorm;
 use crate::rule_ensure;
 
 tract_core::declare_knob!(
-    scopable TRACT_GPU_DISABLE_RMS_NORM_SPLIT_SCALE,
+    prepare TRACT_GPU_DISABLE_RMS_NORM_SPLIT_SCALE,
     bool,
     false,
     "GPU: do not fuse an RmsNorm whose scale multiply was split across slices into one ScaledRmsNorm."
 );
 
 tract_core::declare_knob!(
-    scopable TRACT_GPU_DISABLE_RMS_NORM_RESIDUAL,
+    prepare TRACT_GPU_DISABLE_RMS_NORM_RESIDUAL,
     bool,
     false,
     "GPU: do not fold the residual Add before RmsNorm into the kernel."
