@@ -1,14 +1,11 @@
-//! CPU vs CUDA latency for GatedDeltaNetRecurrent.
-//!
-//! The CUDA kernel (unlike Metal) requires batch=1, width=128, ungrouped
-//! heads (q/k/v share the same head count -- no GQA), and an f32 state; it
-//! also has no chunked-prefill path, just a per-step host-side loop. Same
-//! synthetic-data pattern as the Metal bench (metal/benches/gdn_recurrent.rs).
+//! CPU vs CUDA latency for GatedDeltaNetRecurrent, f16 inputs with f32 decay
+//! and state. Same synthetic-data pattern as the Metal bench
+//! (metal/benches/gdn_recurrent.rs).
 
 use criterion::measurement::WallTime;
 use criterion::*;
 use tract_core::internal::*;
-use tract_cuda::kernels::gdn_recurrent::CudaGdnRecurrent;
+use tract_cuda::kernels::gdn_recurrent::dispatch_gdn_recurrent;
 use tract_cuda::with_cuda_stream;
 use tract_gpu::tensor::{DeviceTensor, IntoDevice};
 use tract_transformers::ops::gdn_recurrent::GatedDeltaNetRecurrent;
@@ -23,8 +20,6 @@ struct Inputs {
 }
 
 fn make_inputs(b: usize, s_len: usize, heads: usize, width: usize) -> Inputs {
-    // Ungrouped: k_heads == heads (ungrouped is the only mode the CUDA
-    // kernel supports).
     let n_qkv = b * s_len * heads * width;
     let n_gate = b * s_len * heads;
     let n_state = b * heads * width * width;
@@ -94,11 +89,10 @@ fn cuda_gdn(crit: &mut BenchmarkGroup<WallTime>, label: &str, inputs: &Inputs) {
         let output = DeviceTensor::uninitialized_dt(DatumType::F16, q.shape())?;
         let final_state = DeviceTensor::uninitialized_dt(DatumType::F32, state.shape())?;
 
-        // dispatch_eval enqueues asynchronously; sync inside the timed
-        // region for a fair per-call LATENCY number, not just launch
-        // overhead.
+        // The launch is asynchronous: sync inside the timed region to measure
+        // latency, not launch overhead.
         let run = |stream: &_| -> TractResult<()> {
-            CudaGdnRecurrent.dispatch_eval(
+            dispatch_gdn_recurrent(
                 stream,
                 &q,
                 &k,
@@ -108,6 +102,7 @@ fn cuda_gdn(crit: &mut BenchmarkGroup<WallTime>, label: &str, inputs: &Inputs) {
                 &state,
                 &output,
                 &final_state,
+                false,
             )?;
             Ok(stream.synchronize()?)
         };
@@ -121,9 +116,7 @@ fn cuda_gdn(crit: &mut BenchmarkGroup<WallTime>, label: &str, inputs: &Inputs) {
     .unwrap();
 }
 
-/// Decode: one step, 32 heads, head width 128 (ungrouped -- matches the
-/// Metal bench's total head count of 32, but CUDA cannot do GQA so there's
-/// no separate k_heads/groups split here).
+/// Decode: one step, 32 ungrouped heads, head width 128.
 fn decode_step(c: &mut Criterion) {
     let mut g = c.benchmark_group("gdn_decode_step_b1_s1_h32_w128");
     let inputs = make_inputs(1, 1, 32, 128);
@@ -132,9 +125,7 @@ fn decode_step(c: &mut Criterion) {
     g.finish();
 }
 
-/// Prefill: 512 tokens at the same geometry. The CUDA kernel has no chunked
-/// path (see cuda/src/kernels/gdn_recurrent.rs): dispatch_eval loops one
-/// kernel launch per token host-side.
+/// Prefill: 512 tokens at the same geometry.
 fn prefill_512(c: &mut Criterion) {
     let mut g = c.benchmark_group("gdn_prefill_s512_h32_w128");
     let inputs = make_inputs(1, 512, 32, 128);
