@@ -20,51 +20,77 @@ struct VsOut { @builtin(position) position: vec4f, @location(0) uv: vec2f };
 
 // Separable gaussian on the reduced frame. Low is radius 10 (sigma 5) after a
 // 4× shrink, about 20 camera pixels. High is radius 12 (sigma 6) after an 8× shrink.
+// Separable gaussian on the reduced frame. The source carries premultiplied
+// background colour in rgb and the background weight in alpha. The vertical
+// pass divides colour by weight, so only background pixels are averaged.
 function separableBlur(radius, sigma) {
   const denom = 2 * sigma * sigma;
   return FULLSCREEN + `
-struct Blur { step: vec2f, pad: vec2f };
+struct Blur { step: vec2f, divide: f32, pad: f32 };
 @group(0) @binding(0) var linearSampler: sampler;
 @group(0) @binding(1) var source: texture_2d<f32>;
 @group(0) @binding(2) var<uniform> blur: Blur;
 @fragment fn fs(in: VsOut) -> @location(0) vec4f {
-  var sum = vec3f(0.0);
-  var total = 0.0;
+  var num = vec3f(0.0);
+  var den = 0.0;
+  var kern = 0.0;
   for (var i = -${radius}; i <= ${radius}; i++) {
     let w = exp(-f32(i * i) / ${denom});
-    sum += w * textureSampleLevel(source, linearSampler, in.uv + f32(i) * blur.step, 0.0).rgb;
-    total += w;
+    let s = textureSampleLevel(source, linearSampler, in.uv + f32(i) * blur.step, 0.0);
+    num += w * s.rgb;
+    den += w * s.a;
+    kern += w;
   }
-  return vec4f(sum / max(total, 1e-6), 1.0);
+  let scale = max(kern, 1e-6);
+  let colour = num / scale;
+  let weight = den / scale;
+  if (blur.divide > 0.0) {
+    if (weight <= 1e-4) { return vec4f(0.0, 0.0, 0.0, 1.0); }
+    return vec4f(colour / weight, 1.0);
+  }
+  return vec4f(colour, weight);
 }`;
 }
 const BLUR_LOW = separableBlur(10, 5);
 const BLUR_HIGH = separableBlur(12, 6);
 
-// Average the camera frame into the smaller blur target. The window is the
-// source pixels covered by one output pixel. The loop allows nine so a size
-// that does not divide evenly still covers the whole frame.
+// Average the camera frame into the smaller blur target. Each source pixel is
+// scaled by how much of it is background, and that weight is stored in alpha.
+// The window is the source pixels covered by one output pixel. The loop allows
+// nine so a size that does not divide evenly still covers the whole frame.
 const DOWNSAMPLE = FULLSCREEN + `
-struct Down { window: vec2f, pad: vec2f };
+struct Down { window: vec2f, motion: f32, pad: f32 };
 @group(0) @binding(0) var linearSampler: sampler;
 @group(0) @binding(1) var source: texture_2d<f32>;
 @group(0) @binding(2) var<uniform> down: Down;
+@group(0) @binding(3) var maskTex: texture_2d<f32>;
+@group(0) @binding(4) var flowTex: texture_2d<f32>;
+fn shift(uv: vec2f) -> vec2f {
+  if (down.motion == 0.0) { return vec2f(0.0); }
+  let flow = textureSampleLevel(flowTex, linearSampler, uv, 0.0);
+  return select(vec2f(0.0), flow.xy / vec2f(textureDimensions(flowTex)), flow.z >= 0.35);
+}
 @fragment fn fs(in: VsOut) -> @location(0) vec4f {
   let srcSize = vec2f(textureDimensions(source));
   let centre = in.uv * srcSize;
   let start = centre - down.window * 0.5;
   var sum = vec3f(0.0);
-  var total = 0.0;
+  var weight = 0.0;
+  var count = 0.0;
   for (var y = 0; y < 9; y++) {
     if (f32(y) + 0.5 >= down.window.y) { continue; }
     for (var x = 0; x < 9; x++) {
       if (f32(x) + 0.5 >= down.window.x) { continue; }
       let p = (start + vec2f(f32(x), f32(y)) + 0.5) / srcSize;
-      sum += textureSampleLevel(source, linearSampler, p, 0.0).rgb;
-      total += 1.0;
+      let coverage = textureSampleLevel(maskTex, linearSampler, p + shift(p), 0.0).r;
+      let w = 1.0 - coverage;
+      sum += textureSampleLevel(source, linearSampler, p, 0.0).rgb * w;
+      weight += w;
+      count += 1.0;
     }
   }
-  return vec4f(sum / max(total, 1e-6), 1.0);
+  let n = max(count, 1e-6);
+  return vec4f(sum / n, weight / n);
 }`;
 
 // The mask arrives at model resolution. Refinement resamples it on a 5x5
@@ -419,9 +445,9 @@ export class Compositor {
     const scale = this.blurLevel === 'low' ? LOW_SCALE : HIGH_SCALE;
     this.activeBlur = this.blurLevel === 'low' ? this.blurLow : this.blurHigh;
     const [width, height] = this.ensureReduced(scale);
-    const write = (buffer, step) => this.device.queue.writeBuffer(buffer, 0, new Float32Array([step[0], step[1], 0, 0]));
-    write(this.reducedStep, [1 / width, 0]);
-    write(this.reducedDown, [0, 1 / height]);
+    const write = (buffer, step, divide) => this.device.queue.writeBuffer(buffer, 0, new Float32Array([step[0], step[1], divide, 0]));
+    write(this.reducedStep, [1 / width, 0], 0);
+    write(this.reducedDown, [0, 1 / height], 1);
   }
 
   // Both levels blur a shrunk frame. The two textures trade places: the shrink
@@ -486,14 +512,19 @@ export class Compositor {
     return value;
   }
 
-  downFrom(source) {
+  downFrom(source, mask, flow) {
     let cache = this.downCache.get(source);
     if (!cache) {
       cache = new Map();
       this.downCache.set(source, cache);
     }
-    return this.cached(cache, 'down', () => this.device.createBindGroup({layout: this.downsample.getBindGroupLayout(0), entries: [
-      {binding: 0, resource: this.sampler}, {binding: 1, resource: source.createView()}, {binding: 2, resource: {buffer: this.downWindow}}]}));
+    const key = this.textureId(mask) + ':' + this.textureId(flow);
+    return this.cached(cache, key, () => this.device.createBindGroup({layout: this.downsample.getBindGroupLayout(0), entries: [
+      {binding: 0, resource: this.sampler},
+      {binding: 1, resource: source.createView()},
+      {binding: 2, resource: {buffer: this.downWindow}},
+      {binding: 3, resource: mask.createView()},
+      {binding: 4, resource: flow.createView()}]}));
   }
 
   reducedFrom(texture, axis) {
@@ -573,7 +604,8 @@ export class Compositor {
     let blurTexture = this.noFlow;
     if(this.mode==='blur'&&view!=='mask') {
       const [shrunk, horizontal] = this.reduced;
-      pass(viewOf(shrunk), this.downsample, this.downFrom(source));
+      this.device.queue.writeBuffer(this.downWindow, 0, new Float32Array([this.width / shrunk.width, this.height / shrunk.height, warped ? 1 : 0, 0]));
+      pass(viewOf(shrunk), this.downsample, this.downFrom(source, maskSource, flow));
       pass(viewOf(horizontal), this.activeBlur, this.reducedFrom(shrunk, 'h'));
       pass(viewOf(shrunk), this.activeBlur, this.reducedFrom(horizontal, 'v'));
       blurTexture = shrunk;
