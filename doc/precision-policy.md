@@ -53,6 +53,9 @@ correct. They break down in four places.
 >   least f32;
 > - other ops: inferred, their input type.
 >
+> The f32 defaults dodge the most common footgun: in half precision, running sums
+> overflow (f16) or stop absorbing terms (bf16).
+>
 > Rewrites keep a declared compute type and leave an unspecified one unspecified; a
 > lowered op carries the resolved type.
 >
@@ -80,11 +83,8 @@ correct. They break down in four places.
 >   Apart from `IsNaN` and `IsInf`, what a kernel produces after an emergent inf or
 >   NaN (overflow, 0/0) is unspecified.
 >
-> **Footguns.** The first is a floor, which only a tolerance or an explicit
-> `compute_dt` lowers; the rest always hold.
-> - Accumulators default to at least f32: always in reductions, and in linear and
->   attention ops whose `compute_dt` is unspecified, for f16 and bf16 inputs. In half
->   precision, running sums overflow (f16) or stop absorbing terms (bf16).
+> **Footguns.** Besides the f32 defaults above, these always hold, whatever the
+> tolerances.
 > - `-inf` used as an additive mask or a reduction starting value keeps its meaning:
 >   masked positions contribute nothing. A finite sentinel is fine if adding masks
 >   together stays finite (half the type's lowest value, not the lowest value
