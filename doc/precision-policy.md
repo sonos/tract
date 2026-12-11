@@ -71,13 +71,9 @@ correct. They break down in four places.
 > declares `compute_dt = f16` or is granted `mm.acc=f16`.
 >
 > **Fair game.**
+> - Computing wider than the floor, the declared output type unchanged.
 > - Reassociation, FMA, fused epilogues. No bit-level matching with other frameworks
 >   or with IEEE evaluation order.
-> - Computing wider than the compute type, the declared output type
->   unchanged.
-> - Accumulating at the compute type, whatever it is: a declared f16 or bf16
->   `compute_dt` allows f16 or bf16 accumulation.
-> - Rounding dequantised weights to the compute type.
 > - Approximations of transcendental functions and division whose error is bounded
 >   and well below the resolution of the declared type.
 > - Assuming values are normal: finite, with subnormals allowed to flush to zero.
@@ -168,9 +164,9 @@ Without a single reference type per op, verdicts on mixed ops are arbitrary:
 - f32 activations × Q4_0 weights, kernel unpacks to f16 tiles: compute type f32,
   so this is a deviation.
 - f16 activations × Q4_0 weights, same kernel, explicit `compute_dt = f16`: compliant.
-  Q4_0 values need up to 14 significant bits, so the tiles round; rounding to the
-  compute type is fair game. With the compute type unspecified, it resolves
-  to f32 and the f16 tiles are a deviation.
+  Q4_0 values need up to 14 significant bits, so the tiles round, but to the compute
+  type: that is the floor, not below it. With the compute type unspecified, it
+  resolves to f32 and the f16 tiles are a deviation.
 - An f16 MoE model: unspecified, its compute type resolves to f32, and tract's cast of
   x to f32 is right. With an explicit `compute_dt = f16`, the cast is a needless
   widening and f16 routed kernels are compliant (F6).
