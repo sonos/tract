@@ -276,16 +276,8 @@ impl<K: MatMatMulKer> MatMatMul for K {
             if n == 1 && self.nr() == 1 {
                 run_with_scratch_space_vec(self, m, scratch, non_linear)
             } else {
-                let (mut prefer_col, mut prefer_row) = (0, 0);
-                for uop in non_linear.iter() {
-                    if let Some(col) = uop.prefer_col_outer() {
-                        prefer_col = col as usize;
-                        prefer_row = (!col) as usize;
-                    }
-                }
-                // k drives the cache-block size; read it from the first
-                // AddMatMul's packed input (0 if none → max block).
-                let k = matmul_k(non_linear);
+                // k drives the cache-block size (0 if no product → max block).
+                let k = scratch.matmul_k;
                 #[cfg(target_arch = "riscv64")]
                 crate::riscv64::refresh_tlb_before_matmul(m * n * k);
                 run_with_scratch_space_2d(
@@ -293,34 +285,13 @@ impl<K: MatMatMulKer> MatMatMul for K {
                     m,
                     n,
                     k,
-                    prefer_col > prefer_row,
+                    scratch.prefer_col_outer,
                     scratch,
                     non_linear,
                 )
             }
         }
     }
-}
-
-/// Whether an `AddMatMul` A operand is a [`PanelExtractInput`]. The tile walk
-/// keeps only the last extracted A panel, so such a product walks row-outer and
-/// unblocked: each A panel is extracted once per rectangle, at the cost of
-/// re-streaming B per A panel.
-fn extracts_a(non_linear: &[FusedSpec]) -> bool {
-    non_linear.iter().any(|f| {
-        matches!(f, FusedSpec::AddMatMul { a, .. } if a.downcast_ref::<PanelExtractInput>().is_some())
-    })
-}
-
-/// `k` of the first `AddMatMul` in `non_linear`, or 0 if there is none.
-fn matmul_k(non_linear: &[FusedSpec]) -> usize {
-    non_linear
-        .iter()
-        .find_map(|f| match f {
-            FusedSpec::AddMatMul { a, .. } => Some(a.k()),
-            _ => None,
-        })
-        .unwrap_or(0)
 }
 
 unsafe fn run_with_scratch_space_vec<K: MatMatMulKer>(
@@ -331,7 +302,7 @@ unsafe fn run_with_scratch_space_vec<K: MatMatMulKer>(
 ) -> TractResult<()> {
     unsafe {
         #[cfg(feature = "multithread-mm")]
-        let k = matmul_k(non_linear);
+        let k = scratch.matmul_k;
         match crate::multithread::current_tract_executor() {
             Executor::SingleThread => scratch.run_in_tls_scope(|scratch, tls| {
                 for ia in 0..m.divceil(ker.mr()) {
@@ -634,7 +605,7 @@ unsafe fn run_blocked<K: MatMatMulKer>(
         let elem = K::Acc::datum_type().size_of();
         let (mr, nr) = (ker.mr(), ker.nr());
         let (m_panels, n_panels) = (m.len(), n.len());
-        let (blk, blk_outer, col_outer) = if extracts_a(non_linear) {
+        let (blk, blk_outer, col_outer) = if scratch.extracts_a {
             (usize::MAX, usize::MAX, false)
         } else {
             let l2_share = llc_share.min(crate::cache::cache_info().l2_sharers_or_one());
