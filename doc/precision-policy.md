@@ -13,10 +13,10 @@ native behaviour for the declared type is the baseline; special values stay
 correct. They break down in four places.
 
 - **"Declared" is ambiguous for linear ops.** A matmul with f16 activations and
-  Q4_0 weights has an activation type, a weight format, an output type, and
-  sometimes an `operating_dt`. A kernel also makes choices the model never
-  states: the type weights are unpacked to, whether activations are re-quantised,
-  the accumulator, and the epilogue. Whether a Metal kernel that unpacks Q4_0 into
+  Q4_0 weights has an activation type, a weight format, an output type, and a
+  compute type the source usually leaves unspecified. A kernel also makes choices
+  the model never states: the type weights are unpacked to, whether activations are
+  re-quantised, the accumulator, and the epilogue. Whether a Metal kernel that unpacks Q4_0 into
   f16 tiles is "lowering" depends on which declared type you compare against.
 - **Opt-ins are process-global.** `TRACT_CUDA_ALLOW_TF32` and `TRACT_AMX_BF16` apply
   to every model in the process and are read at eval or kernel-dispatch time. Two
@@ -41,14 +41,16 @@ correct. They break down in four places.
 > **The floor.**
 >
 > **Declared compute type.** Every op has one:
-> - its `operating_dt` (EinSum and every matmul-family op, MoE and recurrent ops
->   included);
-> - its `acc_datum_type` (Sdpa);
-> - at least f32 for reductions (sums, means, norm statistics, softmax
->   denominators);
-> - its input type otherwise, Conv and Deconv included.
+> - linear and attention ops (EinSum, PrefixMatMul, Conv, Deconv, Sdpa, MoeFfn, the
+>   recurrent ops) carry `compute_dt` and `out_dt`. An explicit `compute_dt` is the
+>   floor, as stated. An unspecified one (`None`: the source did not say) is resolved
+>   by tract's default policy, `default_compute_dt`, when the op is lowered for
+>   execution;
+> - reductions (sums, means, norm statistics, softmax denominators): at least f32;
+> - other ops: their input type.
 >
-> It is set on the declared model and carried through every rewrite and lowering.
+> It is carried through every rewrite and lowering; a lowered op carries the resolved
+> type.
 >
 > **Hidden values.** Every hidden value of an op stays at or above its declared
 > compute type: weights and activations as fed to the arithmetic, accumulators,
@@ -68,8 +70,8 @@ correct. They break down in four places.
 >   or with IEEE evaluation order.
 > - Computing wider than the declared compute type, the declared output type
 >   unchanged.
-> - f16 accumulation in matmul-family kernels whose declared compute type is f16.
->   This does not extend to bf16 (below).
+> - Accumulating at the declared compute type, whatever it is: an explicit f16 or bf16
+>   `compute_dt` allows f16 or bf16 accumulation.
 > - Rounding dequantised weights to the declared compute type.
 > - Approximations of transcendental functions and division whose error is bounded
 >   and well below the resolution of the declared type.
@@ -77,10 +79,10 @@ correct. They break down in four places.
 >   What a kernel produces after an emergent inf or NaN (overflow, 0/0) is
 >   unspecified.
 >
-> **Footguns.** The first is a floor, which only a tolerance lowers; the rest always
-> hold.
-> - Accumulators are at least f32 in reductions, whatever the input type, and in
->   every op whose declared compute type is bf16, matmul family included. In half
+> **Footguns.** The first is a floor, which only a tolerance or an explicit
+> `compute_dt` lowers; the rest always hold.
+> - Accumulators default to at least f32: always in reductions, and in linear and
+>   attention ops whose `compute_dt` is unspecified, for f16 and bf16 inputs. In half
 >   precision, running sums overflow (f16) or stop absorbing terms (bf16).
 > - `-inf` used as an additive mask or a reduction starting value keeps its meaning:
 >   masked positions contribute nothing. A finite sentinel is fine if adding masks
@@ -116,14 +118,15 @@ lowering author must not miss, and points here for the rest:
 > Speed first, within the precision the model declares; a few rules dodge known
 > footguns. Details: [`doc/precision-policy.md`](doc/precision-policy.md), to read
 > before changing a kernel's arithmetic or a lowering. f64 is out of scope.
-> - Every op has a declared compute type: `operating_dt` for matmul-family ops,
->   `acc_datum_type` for Sdpa, at least f32 for reductions, the input type
->   otherwise. Rewrites and lowerings carry it.
+> - Every op has a declared compute type: `compute_dt` on linear and attention ops
+>   (unspecified: `default_compute_dt` decides at lowering, at least f32 for f16 and
+>   bf16), at least f32 for reductions, the input type otherwise. Rewrites and
+>   lowerings carry it.
 > - No hidden value (weights and activations as fed, accumulators, epilogues) goes
 >   below it unless a tolerance (`tract.tolerate.<family>.<role>`) allows it; an
->   untolerated kernel is not selected. bf16 always accumulates in f32.
-> - Fair game: computing wider, reassociation, FMA, fused epilogues, f16
->   accumulation for an f16 compute type, bounded approximations, flush-to-zero.
+>   untolerated kernel is not selected.
+> - Fair game: computing wider, reassociation, FMA, fused epilogues, bounded
+>   approximations, flush-to-zero.
 > - `-inf` masks and starting values keep their meaning; `IsNaN` / `IsInf` and the
 >   CPU reference evaluation stay IEEE. After an emergent inf or NaN, anything goes.
 > - Integer arithmetic is exact.
@@ -136,29 +139,36 @@ lowering author must not miss, and points here for the rest:
 
 ### 3.1 Declared compute type
 
-This is mostly what tract already has, made consistent:
-
-| op | declared compute type | today |
+| op | declared compute type | state on main |
 |---|---|---|
-| EinSum | `operating_dt` | mandatory field |
-| Sdpa | `acc_datum_type` | field |
-| reductions, norm statistics, softmax denominators | at least f32 for f16/bf16 inputs | new rule (3.4) |
+| EinSum, PrefixMatMul, Conv, Deconv, Sdpa, MoeFfn, GatedDeltaNetRecurrent, Mamba2Recurrent | `compute_dt: Option`, plus `out_dt` | in place (#3761 to #3828); explicit values must still equal the default |
+| RoutedLinear, RoutedMatMul, OptMoeFfn | none: internal lowered forms, f32 in their kernels | the field comes with their kernels |
+| PrefixMatMul lowered for a device | resolved `compute_dt` | in place (#3810) |
+| other GPU device ops (conv, deconv, GDN, Mamba2, MoE) | none read | translators must honour a non-default `compute_dt` or refuse (I4) |
+| reductions, norm statistics, softmax denominators | at least f32 | new rule (3.4) |
 | element-wise | input type | implicit |
-| Conv, Deconv | input type (quantised: exact integer accumulation) | implicit |
-| MoeFfn, RoutedLinear, RoutedMatMul, GatedDeltaNetRecurrent, Mamba2Recurrent | `operating_dt` | **missing** |
-| PrefixMatMul | `operating_dt` | `Option`, `None` after the strict (NNEF) lowering |
-| GPU GEMM ops | carried from the source op | **dropped** by the translators |
+
+**Unspecified compute type.** `None` means the source did not say: ONNX
+MatMul/Gemm/Einsum/RNNs, tflite, NNEF standard `matmul` / `conv`. It survives NNEF
+dump and load, and is resolved only when the op is lowered for execution, by one
+function, `default_compute_dt` (`core/src/ops/mod.rs`). Today it returns the first
+plain input's type (`i32` when quantised). Under the policy it returns at least f32 for
+f16 and bf16 inputs (L6, section 5). Sources that know their reference runtime computes
+in f32 (ONNX Attention, `MatMulNBits`) state it. `out_dt` never follows the default: an
+unspecified output type is the input type, so the default can change without changing
+graph types.
 
 Without a single reference type per op, verdicts on mixed ops are arbitrary:
 
 - f32 activations × Q4_0 weights, kernel unpacks to f16 tiles: compute type f32,
   so this is a deviation.
-- f16 activations × Q4_0 weights, same kernel: compute type f16, so it is compliant.
+- f16 activations × Q4_0 weights, same kernel, explicit `compute_dt = f16`: compliant.
   Q4_0 values need up to 14 significant bits, so the tiles round; rounding to the
-  declared compute type is fair game.
-- An f16 MoE model where tract's own decomposition casts x to f32: the compute type
-  is inherited from MoeFfn (f16), so f16 tiles stay compliant. Today the cast
-  silently turns them into a deviation.
+  declared compute type is fair game. With the compute type unspecified, it resolves
+  to f32 and the f16 tiles are a deviation.
+- An f16 MoE model: unspecified, its compute type resolves to f32, and tract's cast of
+  x to f32 is right. With an explicit `compute_dt = f16`, the cast is a needless
+  widening and f16 routed kernels are compliant (F6).
 
 ### 3.2 Hidden values and the role vocabulary
 
@@ -220,9 +230,9 @@ type, optionally restricted to some nodes.
   (sugar over `set_property` that validates); deploy `[model.knobs]`; CLI
   `--tolerate`.
 
-### 3.4 Reductions accumulate in at least f32
+### 3.4 Accumulators default to at least f32
 
-Matmul-style "f16 accumulation is native for f16" does not carry over to reductions:
+Reductions have no compute type of their own to declare, so the floor is fixed:
 
 - **Range.** An f16 sum of squares overflows when rms > √(65504/n): 4.0 at n=4096,
   2.8 at n=8192. LLM residual streams routinely exceed that.
@@ -232,20 +242,23 @@ Matmul-style "f16 accumulation is native for f16" does not carry over to reducti
   8.5e-2 and 7.5e-1 on the same data, and returns 2048 instead of 4096 when summing
   4096 ones.
 - **Cost.** Reductions are bandwidth-bound, so f32 accumulation is essentially free.
-  Matmul f16 accumulation, by contrast, pays (1.5–2×).
+  Matmul f16 accumulation, by contrast, pays (1.5–2×), hence the opt-in below.
 - **Prior art.** torch accumulates half reductions in float (`acc_type`). TensorRT
   normalisation accumulates in f32 regardless of builder flags. ONNX LogCumSumExp
   requires at least f32.
 
-The matmul exemption itself is f16-only. f16 accumulation is a native hardware mode
-(arm64 `FMLA` on halves, NVIDIA HMMA with an f16 accumulator). No bf16 hardware
-accumulates in bf16: NVIDIA bf16 MMA, x86 `VDPBF16PS` and AMX `TDPBF16PS`, Arm
-`BFDOT` / `BFMMLA` and TPU MXUs all widen into f32. cuBLAS has no bf16 compute
-type, and oneDNN, XLA, MLX and ggml (`ggml_vec_dot_bf16`) accumulate bf16 dots in
-f32. With 8 mantissa bits, a bf16 running sum stops absorbing terms once it is about
-256 times larger than them: 4096 ones sum to 256. So bf16 accumulates in f32
-everywhere, matmuls included, which also keeps the rule simple. [`bf16.md`](bf16.md)
-states the same rule from the bf16 side.
+Linear and attention ops do declare one, `compute_dt`, and it is honoured as stated,
+f16 and bf16 alike. The footgun is the *default*: an unspecified compute type on f16 or
+bf16 inputs resolves to at least f32, because that is what the model was almost
+certainly validated with. torch computes f16 and bf16 matmuls with f32 accumulation
+(cuBLAS `CUBLAS_COMPUTE_32F`). No hardware accumulates bf16 in bf16: NVIDIA bf16 MMA,
+x86 `VDPBF16PS` and AMX `TDPBF16PS`, Arm `BFDOT` / `BFMMLA` and TPU MXUs all widen into
+f32, and oneDNN, XLA, MLX and ggml (`ggml_vec_dot_bf16`) accumulate bf16 dots in f32.
+With 8 mantissa bits, a bf16 running sum stops absorbing terms once it is about 256
+times larger than them: 4096 ones sum to 256. f16 accumulation, on the other hand, is a
+native fast mode (arm64 `FMLA` on halves, NVIDIA HMMA with an f16 accumulator): a model
+that wants it says `compute_dt = f16`, or its deployer grants `mm.acc=f16`.
+[`bf16.md`](bf16.md) describes the bf16 side.
 
 Compound ops split into roles. Statistics are `red.acc` (floor f32). Per-element
 steps (exp, normalise, affine) are element-wise (floor = input type). So the
@@ -286,9 +299,10 @@ switches to `precise::`.
 | I1 | Tolerance infrastructure: `declare_tolerance!` (scopable knob + property), resolution (3.3), node scope, `tolerate` transform, CLI `--tolerate`, `--list-tolerances`. |
 | I2 | Kernel signatures. CPU MMM kernels already expose an internal type and packings; GPU kernels need annotating. A CI test checks signatures against the declared compute type. The audit gets a `relaxed` field. |
 | I3 | The `legacy-0.23` profile (section 6): `legacy("0.23")` markers, a profile knob/property, and a checked-in list of marked kernels that may only shrink. |
-| I4 | Compute-type plumbing: `operating_dt` on the MoE and recurrent ops; `PrefixMatMul.operating_dt` made mandatory; GPU translators carry it. |
+| I4 | Compute-type plumbing. In place: `compute_dt: Option` / `out_dt` on EinSum, PrefixMatMul, Conv, Deconv, Sdpa, MoeFfn and the recurrent ops, `default_compute_dt` in core, `None` kept across NNEF dump and load, device PrefixMatMul resolved. Left: core ops accept a non-default `compute_dt` (they refuse one today); GPU translators honour it or refuse translation, leaving the op on the CPU; RoutedLinear, RoutedMatMul and OptMoeFfn get the field with their kernels. PrefixMatMul's compute type is mandatory once lowered for a device; `None` stays legal in its serialisation role (standard NNEF `matmul`, tflite `BATCH_MATMUL`). |
 | I5 | Test tolerances tied to the declared compute type (and to active tolerances) in `Approximation`, ULP-based where possible. |
 | I6 | `TRACT_REPRODUCIBLE` (bool, off, read at prepare time). A no-op until a backend gains a timed kernel choice or an order-free reduction; each such path comes with its reproducible fallback. |
+| I7 | `TRACT_DISABLE_PROMOTION` (bool, off). Where a platform lacks the resolved compute type and computes wider (f16 on x86, through f32), emulate the narrow type instead, so a host reproduces what a native target (armv8.2 f16) computes. Implementation only: never changes resolved types. |
 
 ## 5. Inventory of current deviations
 
@@ -302,20 +316,21 @@ Classes:
 |---|---|---|---|---|
 | B1 | MeanOfSquares squares and sums in half (overflows) | CUDA `nn.cu`, `MeanOfSquaresOp` (MeanOp next to it uses float) | BUG | `acc_t = float` |
 | B2 | f16 sums on non-last axes are sequential half | CPU `core/src/ops/nn/reduce.rs` | BUG | f32 accumulation |
-| B3 | NNEF export fails for a matmul-shaped EinSum with acc ≠ input type | strict lowering in `prefix_matmul.rs` | BUG | fall back to `tract_core_einsum` |
+| B3 | NNEF export fails for a matmul-shaped EinSum with acc ≠ input type | strict lowering in `prefix_matmul.rs` | BUG | done: falls back to `tract_core_einsum` (`a3a10320d`) |
 | B4 | `-INFINITY` masks and starting values under fast-math compilation | Metal, 4 `.metal` files | BUG | finite sentinels, mask addition safe |
 | B5 | `PrefixMatMul::eval` accumulates bf16 in bf16 (ndarray `dot` in the operating type); it is what runs a matmul a GPU backend leaves on the CPU | CPU `core/src/ops/einsum/prefix_matmul.rs` | BUG | done: evaluated through f32, rounded once (`aaec92953`) |
 | F1 | Sum / Prod accumulate in half | CUDA `nn.cu` `AddOp` / `MulOp` | FIX | f32 acc |
 | F2 | Sum / Prod accumulate in half | Metal `nn_ops.metal` | FIX | f32 acc |
 | F3 | non-contiguous softmax sums in half | CPU `softmax` generic path | FIX | f32 sum |
 | F4 | `arm64fp16_sum_f16_32n` accumulates in half | CPU arm64fp16 | FIX (measure) | widen to f32; LEGACY if not free on ARM |
-| F5 | f16 matvec accumulates `half2` partials, ignoring an f32 `operating_dt` | CUDA `mm_mv.cu` | FIX (measure) | f32 partials |
-| F6 | MoeFfn casts x to f32, raising the compute type of routed kernels | `MoeFfn::routed_linear_patch` | FIX | needs I4 |
+| F5 | f16 matvec accumulates `half2` partials, ignoring an f32 `compute_dt` | CUDA `mm_mv.cu` | FIX (measure) | f32 partials |
+| F6 | MoeFfn casts x to f32 whatever its compute type | `MoeFfn::routed_linear_patch` | FIX | right for an unspecified f16/bf16 MoE once L6 lands; honour an explicit `compute_dt = f16` with f16 routed kernels (I4) |
 | L1 | dense ggml f32 / Q4_0 GEMM uses f16 tiles at f32 compute | Metal `ggml_mm_mv.metal` | LEGACY | f32-tile instantiation |
 | L2 | routed prefill puts Q4_0 in f16 tiles at f32 compute | Metal routed grouped GEMM | LEGACY | f32 tiles; re-enable the cases skipped in the routed suite |
-| L3 | f32 weights cast to f16 when activations are f16 | CUDA `convert_matmul_to_cuda` | LEGACY | follow `operating_dt`: cast activations up when it is f32 |
+| L3 | f32 weights cast to f16 when activations are f16 | CUDA `convert_matmul_to_cuda` | LEGACY | follow `compute_dt`: cast activations up when it is f32 |
 | L4 | GGML dense quantises activations to Q8_1 | CUDA dense GGML path | LEGACY | dequant + f16/f32 GEMM/GEMV; q4 models carry `mm.act=q8_1` (decided, section 9) |
 | L5 | flash attention casts Q, K, V and the mask to f16, f32 models included | CUDA `convert_sdpa_to_cuda_flash_attn` | LEGACY | f32 flash path or decomposed SDPA; f32 models opt in with `attn.*.act=f16` |
+| L6 | an unspecified compute type on f16/bf16 inputs resolves to the input type, so f16 models accumulate in f16 (arm64fp16 matmul kernels) | `default_compute_dt` | LEGACY | at least f32 for f16/bf16 under `strict`; f16 exporters write `compute_dt = f16` when they mean it, deployers grant `mm.acc=f16`. Needs before/after numbers on ARM (Pi 5, R6S, M-series) and an audit of what the GPU f16/bf16 kernels accumulate in |
 | P1 | `TRACT_CUDA_ALLOW_TF32` (global, read at eval) | CUDA cuDNN conv | PORT | `mm.{w,act}=tf32`, decided at lowering as a per-op math type (cuDNN descriptor, cuBLASLt compute type, not per-handle math mode) |
 | P2 | `TRACT_AMX_BF16` (global, read in linalg) | x86 AMX | PORT | `mm.{w,act}=bf16`, passed through the kernel-selection query |
 | P3 | `TRACT_WGPU_ALLOW_F16_ACCUMULATION` (PR #3316: scopable, read when the op is lowered, stored on the op, kept through epilogue fusion) | wgpu f16 conv / matmul kernels | PORT | `mm.{acc,epi}=f16`. Not a deviation: the default stays f32, above the floor; the knob asks for the floor (3.3). |
@@ -335,7 +350,7 @@ Compliant under the proposal, no change:
 - softmax exp stored as half before rescaling;
 - RmsNorm r16 rounding before gamma;
 - fused-residual x+r in the input type;
-- arm64fp16 f16 matmul accumulation;
+- arm64fp16 f16 matmul accumulation at an explicit f16 compute type;
 - FlashSdpa computing in f32;
 - `f32_to_f16` narrowing accumulators (explicit transform).
 
@@ -357,8 +372,10 @@ It admits exactly the marked kernels, and the CI-checked list may only shrink.
   - The Metal approximation check.
 - **P1, 0.23.13 onwards: consistency.**
   - F1–F6 and P1–P3, one PR each, with before/after numbers.
-  - I4 lands before F6.
+  - The rest of I4 lands before F6.
   - Strict paths for L1–L5; each drops its marker.
+  - `default_compute_dt` follows the profile (L6): today's rule under `legacy-0.23`,
+    at least f32 for f16/bf16 under `strict`. ARM and GPU numbers for both.
   - `strict` is one knob away (`TRACT_TOLERATE_PROFILE=strict`); benches run it
     alongside legacy (per-bench `knobs`).
 - **P2, 0.24.0, announced in the 0.23.x release notes.**
@@ -423,6 +440,10 @@ Decided:
   family/role keys.
 - **f64 is out of scope.** It stays supported where it is; the policy covers f32, f16,
   bf16 and the quantised formats.
+- **Linear and attention ops accumulate in their declared compute type**, f16 and bf16
+  alike: no matmul exemption, no bf16 special case. An unspecified compute type
+  defaults to at least f32 for f16/bf16 inputs (L6). Exporters (torch-to-nnef) write
+  `compute_dt` only when they mean it; omitting it gives torch semantics.
 - **Reproducibility is opt-in** (`TRACT_REPRODUCIBLE`), not a goal: it serves
   validation, while production use is often random anyway (sampling temperature). It
   leaves the door open to the speed-ups that break it: kernel choice by timing at run
