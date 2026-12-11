@@ -75,9 +75,10 @@ The mask controls sit under the view picker. “Smooth mask edges” is on by de
 it softens the mask and pulls the edge onto the camera image whether or not the mask moves.
 “Hold uncertain mask” is on by default for the single-frame models, and hidden for RVM. Once per new
 mask, at the mask's resolution, each new score is mixed toward the previous blended score by how
-close it sits to one half. A sure 0 or 1 replaces that history. A score near one half keeps most of
-it. The picture then shows background at or below 0.1 and solid person at or above 0.7. The next
-mask blends against the mix, before that picture step. “Smooth mask edges” is the separate step
+close it sits to one half. A sure 0 or 1 replaces that history. A score of one half keeps 70%
+of it. The picture then runs the mix through a smooth step, background below 0.225 and solid person
+above 0.685, so a score crossing a threshold does not pop. The next mask blends against the mix,
+before that picture step. “Smooth mask edges” is the separate step
 that feathers the outline onto the camera picture. It does not remember the previous frame. The first mask passes through. Turning the hold off
 forgets the previous mask. RVM already carries a recurrent state, so the blend is not applied to it.
 “Move the mask with the camera” is off unless the visitor turns it on. While it is off, the
