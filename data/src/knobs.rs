@@ -4,7 +4,9 @@
 //! heuristic threshold. Its value is resolved, in priority order, from an
 //! explicit programmatic override, then the calling thread's [`KnobScope`],
 //! then the process environment, then the global values a deployment config
-//! installed ([`set_config_global`]), then a compiled-in default.
+//! installed ([`set_config_global`]), then those the application installed
+//! ([`set_app_global`]), then a compiled-in default: the most specific setting
+//! wins, and at equal reach the deployer's wins over the application's.
 //!
 //! Each knob declares its [reach](KnobReach): when it is read, and so what can
 //! set it. A `prepare` knob is read while a model is transformed or prepared,
@@ -105,6 +107,8 @@ static OVERRIDES: RwLock<Option<HashMap<&'static str, String>>> = RwLock::new(No
 
 static CONFIG_GLOBALS: RwLock<Option<HashMap<&'static str, String>>> = RwLock::new(None);
 
+static APP_GLOBALS: RwLock<Option<HashMap<&'static str, String>>> = RwLock::new(None);
+
 thread_local! {
     static SCOPE: RefCell<Option<KnobScope>> = const { RefCell::new(None) };
 }
@@ -118,8 +122,11 @@ fn scoped_value<T: KnobValue>(name: &str) -> Option<T> {
     SCOPE.with_borrow(|s| s.as_ref().and_then(|s| s.0.get(name)).and_then(|v| T::parse_knob(v)))
 }
 
-fn config_global_value<T: KnobValue>(name: &str) -> Option<T> {
-    CONFIG_GLOBALS.read().as_ref().and_then(|m| m.get(name)).and_then(|v| T::parse_knob(v))
+fn global_value<T: KnobValue>(
+    globals: &RwLock<Option<HashMap<&'static str, String>>>,
+    name: &str,
+) -> Option<T> {
+    globals.read().as_ref().and_then(|m| m.get(name)).and_then(|v| T::parse_knob(v))
 }
 
 fn find(name: &str) -> TractResult<&'static KnobInfo> {
@@ -220,16 +227,58 @@ impl KnobScope {
 /// config. Setting a knob again to a different value fails: two configs in one
 /// process must agree on what they both set globally.
 pub fn set_config_global(name: &str, value: &str) -> TractResult<()> {
+    install_global(&CONFIG_GLOBALS, name, value, "another config")
+}
+
+/// Install a process-wide value for the application, below a deployment
+/// config's ([`set_config_global`]) and the environment, so a deployer can
+/// still retune what the application chose. Setting a knob again to a
+/// different value fails.
+pub fn set_app_global(name: &str, value: &str) -> TractResult<()> {
+    install_global(&APP_GLOBALS, name, value, "the application")
+}
+
+fn install_global(
+    globals: &RwLock<Option<HashMap<&'static str, String>>>,
+    name: &str,
+    value: &str,
+    owner: &str,
+) -> TractResult<()> {
     let info = checked(name, value)?;
-    let mut globals = CONFIG_GLOBALS.write();
+    let mut globals = globals.write();
     let globals = globals.get_or_insert_with(HashMap::new);
     if let Some(previous) = globals.get(info.name)
         && previous != value
     {
-        bail!("Knob {name} already set to {previous:?} by another config, refusing {value:?}");
+        bail!("Knob {name} already set to {previous:?} by {owner}, refusing {value:?}");
     }
     globals.insert(info.name, value.to_string());
     Ok(())
+}
+
+/// Where a knob's current value comes from, in priority order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KnobSource {
+    Override,
+    Scope,
+    Env,
+    Config,
+    App,
+    Default,
+}
+
+impl std::fmt::Display for KnobSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = match self {
+            KnobSource::Override => "override",
+            KnobSource::Scope => "scope",
+            KnobSource::Env => "env",
+            KnobSource::Config => "config",
+            KnobSource::App => "app",
+            KnobSource::Default => "default",
+        };
+        f.write_str(name)
+    }
 }
 
 /// A declared knob. Construct via [`declare_knob!`] rather than directly so it
@@ -251,23 +300,36 @@ impl<T: KnobValue> Knob<T> {
     }
 
     /// Resolve the current value: programmatic override, then the thread's
-    /// [`KnobScope`], then environment, then config globals, then default.
+    /// [`KnobScope`], then environment, then config globals, then application
+    /// globals, then default.
     pub fn get(&self) -> T {
+        self.resolve().0
+    }
+
+    /// Where [`get`](Self::get) takes the current value from.
+    pub fn source(&self) -> KnobSource {
+        self.resolve().1
+    }
+
+    fn resolve(&self) -> (T, KnobSource) {
         if let Some(v) = with_override(self.name, |o| o.and_then(|s| T::parse_knob(s))) {
-            return v;
+            return (v, KnobSource::Override);
         }
         if let Some(v) = scoped_value(self.name) {
-            return v;
+            return (v, KnobSource::Scope);
         }
         if let Ok(s) = std::env::var(self.name)
             && let Some(v) = T::parse_knob(&s)
         {
-            return v;
+            return (v, KnobSource::Env);
         }
-        if let Some(v) = config_global_value(self.name) {
-            return v;
+        if let Some(v) = global_value(&CONFIG_GLOBALS, self.name) {
+            return (v, KnobSource::Config);
         }
-        self.default_value()
+        if let Some(v) = global_value(&APP_GLOBALS, self.name) {
+            return (v, KnobSource::App);
+        }
+        (self.default_value(), KnobSource::Default)
     }
 
     /// Set a programmatic override (highest priority), effective for subsequent
@@ -312,6 +374,8 @@ pub struct KnobInfo {
     pub default: fn() -> String,
     /// The currently-resolved value, rendered.
     pub current: fn() -> String,
+    /// Where the currently-resolved value comes from.
+    pub source: fn() -> KnobSource,
 }
 
 inventory::collect!(KnobInfo);
@@ -366,6 +430,10 @@ pub fn list() -> String {
         if current != default {
             write!(out, ", default {default}").unwrap();
         }
+        let source = (k.source)();
+        if source != KnobSource::Default {
+            write!(out, ", from {source}").unwrap();
+        }
         writeln!(out, "]\n    {}\n", k.doc).unwrap();
     }
     out
@@ -417,6 +485,7 @@ macro_rules! declare_knob {
                 parses: |s| <$ty as $crate::knobs::KnobValue>::parse_knob(s).is_some(),
                 default: || $crate::knobs::KnobValue::render_knob(&$ident.default_value()),
                 current: || $crate::knobs::KnobValue::render_knob(&$ident.get()),
+                source: || $ident.source(),
             }
         }
     };
@@ -433,6 +502,8 @@ mod tests {
     declare_knob!(prepare TRACT_TEST_KNOB_NESTED, usize, 7, "Test prepare knob, outer only.");
     declare_knob!(global TRACT_TEST_KNOB_GLOBAL, usize, 7, "Test global knob.");
     declare_knob!(load TRACT_TEST_KNOB_LOAD, usize, 7, "Test knob read at load.");
+    declare_knob!(global TRACT_TEST_KNOB_APP_FIRST, usize, 7, "Test global knob, app then config.");
+    declare_knob!(global TRACT_TEST_KNOB_CONFIG_FIRST, usize, 7, "Test global knob, config then app.");
     declare_knob!(global TRACT_TEST_KNOB_FOR_TESTS, usize, 7, "Test global knob, set by a test scope.");
 
     #[test]
@@ -496,6 +567,21 @@ mod tests {
         TRACT_TEST_KNOB_GLOBAL.set(9);
         assert_eq!(TRACT_TEST_KNOB_GLOBAL.get(), 9);
         TRACT_TEST_KNOB_GLOBAL.clear();
+    }
+
+    #[test]
+    fn config_wins_over_app_in_either_order() {
+        let resolved = |k: &Knob<usize>| (k.get(), k.source());
+        assert_eq!(resolved(&TRACT_TEST_KNOB_APP_FIRST), (7, KnobSource::Default));
+        set_app_global("TRACT_TEST_KNOB_APP_FIRST", "1").unwrap();
+        assert_eq!(resolved(&TRACT_TEST_KNOB_APP_FIRST), (1, KnobSource::App));
+        set_config_global("TRACT_TEST_KNOB_APP_FIRST", "2").unwrap();
+        assert_eq!(resolved(&TRACT_TEST_KNOB_APP_FIRST), (2, KnobSource::Config));
+
+        set_config_global("TRACT_TEST_KNOB_CONFIG_FIRST", "2").unwrap();
+        set_app_global("TRACT_TEST_KNOB_CONFIG_FIRST", "1").unwrap();
+        assert_eq!(resolved(&TRACT_TEST_KNOB_CONFIG_FIRST), (2, KnobSource::Config));
+        assert!(set_app_global("TRACT_TEST_KNOB_CONFIG_FIRST", "3").is_err());
     }
 
     #[test]

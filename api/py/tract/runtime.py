@@ -26,7 +26,8 @@ def set_global_knob(name: str, value: Union[str, int, float, bool]) -> None:
     """
     Set knob ``name`` to ``value`` for the whole process.
 
-    The environment variable of the same name still wins over it. Set it before preparing any
+    The environment variable of the same name and a deployment config (``TRACT_CONFIG``) still
+    win over it, so a deployer can retune what the application chose. Set it before preparing any
     model: some knobs are read once. A name no knob carries, a value that does not parse as the
     knob's type, or a second value for a knob already set raises. For a knob that tunes one
     model, prefer :meth:`RunOptions.knob`. Knob names are not part of the stable API.

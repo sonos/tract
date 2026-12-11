@@ -923,8 +923,12 @@ fn handle(matches: clap::ArgMatches, probe: Option<&Probe>) -> TractResult<()> {
             for k in tract_core::knobs::all() {
                 let current = shown((k.current)());
                 let default = shown((k.default)());
+                let from = match (k.source)() {
+                    tract_core::knobs::KnobSource::Default => String::new(),
+                    source => format!(", from {source}"),
+                };
                 let suffix =
-                    if current != default { format!(", default {default}") } else { String::new() };
+                    if current != default { format!(", default {default}{from}") } else { from };
                 let reach = match k.reach {
                     tract_core::knobs::KnobReach::Global => "",
                     tract_core::knobs::KnobReach::Load => ", load",
