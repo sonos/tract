@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[allow(unused_imports)]
 use std::sync::{Arc, Mutex};
 
@@ -58,6 +58,8 @@ impl Executor {
 }
 
 static DEFAULT_EXECUTOR: Mutex<Executor> = Mutex::new(Executor::SingleThread);
+// Mirrors `DEFAULT_EXECUTOR` being `SingleThread`, so the common case reads no lock.
+static DEFAULT_IS_SINGLE_THREAD: AtomicBool = AtomicBool::new(true);
 
 thread_local! {
     static TLS_EXECUTOR_OVERRIDE: RefCell<Option<Executor>> = Default::default();
@@ -82,13 +84,17 @@ pub fn current_executor_threads() -> usize {
 pub fn current_tract_executor() -> Executor {
     if let Some(over_ride) = TLS_EXECUTOR_OVERRIDE.with_borrow(|tls| tls.clone()) {
         over_ride
+    } else if DEFAULT_IS_SINGLE_THREAD.load(Ordering::Acquire) {
+        Executor::SingleThread
     } else {
         DEFAULT_EXECUTOR.lock().unwrap().clone()
     }
 }
 
 pub fn set_default_executor(executor: Executor) {
-    *DEFAULT_EXECUTOR.lock().unwrap() = executor;
+    let mut default = DEFAULT_EXECUTOR.lock().unwrap();
+    DEFAULT_IS_SINGLE_THREAD.store(matches!(executor, Executor::SingleThread), Ordering::Release);
+    *default = executor;
 }
 
 pub fn multithread_tract_scope<R, F: FnOnce() -> R>(pool: Executor, f: F) -> R {
