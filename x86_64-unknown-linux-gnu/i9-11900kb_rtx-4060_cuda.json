@@ -178,7 +178,8 @@ null,
 "f9d53f49cbf66f771ee92c6a8b84b906d0fd9a55",
 "cb5b15afaf3a2058cb6adc2d26e80d3bf856cafb",
 "9e9d91d4fb8aba61f1ee7fa9bc5df034ccec0ab9",
-"7642187550e0f0281bfa060be2dfa56d54d7fefb"
+"7642187550e0f0281bfa060be2dfa56d54d7fefb",
+"8d5ae3770041683e44c01ef816173403680898f3"
 ],
 "metrics": {
 "bundle.bench_runtime": [
@@ -359,7 +360,8 @@ null,
 1132,
 1139,
 1158,
-1133
+1133,
+1138
 ],
 "llm.llama_3_1_8B_instruct_q40ef16_541.active_at_before_optimize.cuda": [
 4520000000,
@@ -432,6 +434,7 @@ null,
 4521000000,
 4521000000,
 4521000000,
+4520000000,
 4520000000,
 4520000000,
 4520000000,
@@ -719,6 +722,7 @@ null,
 4913000,
 4913000,
 4913000,
+4914000,
 4914000
 ],
 "llm.llama_3_1_8B_instruct_q40ef16_541.pp512.cuda": [
@@ -898,6 +902,7 @@ null,
 2653,
 2656,
 2657,
+2656,
 2656,
 2656
 ],
@@ -1079,7 +1084,8 @@ null,
 4557000000,
 4562000000,
 4553000000,
-4565000000
+4565000000,
+4561000000
 ],
 "llm.llama_3_1_8B_instruct_q40ef16_541.rsz_at_model_ready.cuda": [
 675100000,
@@ -1259,7 +1265,8 @@ null,
 545700000,
 538900000,
 530600000,
-538900000
+538900000,
+548700000
 ],
 "llm.llama_3_1_8B_instruct_q40ef16_541.tg128.cuda": [
 48.2,
@@ -1435,6 +1442,7 @@ null,
 53.53,
 53.53,
 53.64,
+54.07,
 54.07,
 54.07,
 54.07,
@@ -1619,7 +1627,8 @@ null,
 2.796,
 2.785,
 2.942,
-2.651
+2.651,
+2.732
 ],
 "llm.llama_3_1_8B_instruct_q40ef16_541.time_to_model_ready.cuda": [
 3.286,
@@ -1799,7 +1808,8 @@ null,
 4.149,
 4.171,
 4.344,
-4.003
+4.003,
+4.07
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.active_at_before_optimize.cuda": [
 696900000,
@@ -1873,6 +1883,7 @@ null,
 696900000,
 696900000,
 696900000,
+696800000,
 696800000,
 696800000,
 696800000,
@@ -2159,6 +2170,7 @@ null,
 2640000,
 2640000,
 2640000,
+2640000,
 2640000
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.pp512.cuda": [
@@ -2339,7 +2351,8 @@ null,
 16290,
 16300,
 16290,
-16290
+16290,
+16280
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.rsz_at_before_optimize.cuda": [
 731700000,
@@ -2519,7 +2532,8 @@ null,
 746400000,
 749600000,
 745400000,
-748600000
+748600000,
+744600000
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.rsz_at_model_ready.cuda": [
 519300000,
@@ -2699,7 +2713,8 @@ null,
 548800000,
 540500000,
 538500000,
-540100000
+540100000,
+550000000
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.tg128.cuda": [
 247.9,
@@ -2878,6 +2893,7 @@ null,
 273.1,
 273.2,
 273.1,
+273.2,
 273.2,
 273.2
 ],
@@ -3059,7 +3075,8 @@ null,
 0.663,
 0.669,
 0.665,
-0.67
+0.67,
+0.665
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.time_to_model_ready.cuda": [
 1.068,
@@ -3239,7 +3256,8 @@ null,
 1.12,
 1.127,
 1.126,
-1.134
+1.134,
+1.128
 ],
 "llm.llama_3_2_1B_q40ef32_516.active_at_before_optimize.cuda": [
 697200000,
@@ -3312,6 +3330,7 @@ null,
 697200000,
 697200000,
 697300000,
+697200000,
 697200000,
 697200000,
 697200000,
@@ -3599,6 +3618,7 @@ null,
 2759000,
 2759000,
 2759000,
+2759000,
 2759000
 ],
 "llm.llama_3_2_1B_q40ef32_516.pp512.cuda": [
@@ -3779,6 +3799,7 @@ null,
 12780,
 12790,
 12770,
+12780,
 12780
 ],
 "llm.llama_3_2_1B_q40ef32_516.rsz_at_before_optimize.cuda": [
@@ -3959,7 +3980,8 @@ null,
 749100000,
 745900000,
 748700000,
-746400000
+746400000,
+748800000
 ],
 "llm.llama_3_2_1B_q40ef32_516.rsz_at_model_ready.cuda": [
 521100000,
@@ -4139,7 +4161,8 @@ null,
 549300000,
 539400000,
 538800000,
-541000000
+541000000,
+552200000
 ],
 "llm.llama_3_2_1B_q40ef32_516.tg128.cuda": [
 254.1,
@@ -4318,6 +4341,7 @@ null,
 278.7,
 278.9,
 279.1,
+279,
 279,
 279
 ],
@@ -4499,7 +4523,8 @@ null,
 0.764,
 0.764,
 0.771,
-0.771
+0.771,
+0.763
 ],
 "llm.llama_3_2_1B_q40ef32_516.time_to_model_ready.cuda": [
 1.134,
@@ -4679,7 +4704,8 @@ null,
 1.35,
 1.35,
 1.358,
-1.367
+1.367,
+1.352
 ],
 "llm.llama_3_2_3B_instruct_q40ef16_541.active_at_before_optimize.cuda": [
 1810000000,
@@ -4731,6 +4757,7 @@ null,
 1810000000,
 1810000000,
 null,
+1810000000,
 1810000000,
 1810000000,
 1810000000,
@@ -5039,6 +5066,7 @@ null,
 4371000,
 4371000,
 4371000,
+4372000,
 4372000
 ],
 "llm.llama_3_2_3B_instruct_q40ef16_541.pp512.cuda": [
@@ -5219,6 +5247,7 @@ null,
 6224,
 6224,
 6225,
+6222,
 6222
 ],
 "llm.llama_3_2_3B_instruct_q40ef16_541.rsz_at_before_optimize.cuda": [
@@ -5399,7 +5428,8 @@ null,
 1868000000,
 1860000000,
 1865000000,
-1866000000
+1866000000,
+1861000000
 ],
 "llm.llama_3_2_3B_instruct_q40ef16_541.rsz_at_model_ready.cuda": [
 597800000,
@@ -5579,7 +5609,8 @@ null,
 550800000,
 535500000,
 537300000,
-537300000
+537300000,
+548200000
 ],
 "llm.llama_3_2_3B_instruct_q40ef16_541.tg128.cuda": [
 107.1,
@@ -5755,6 +5786,7 @@ null,
 113.6,
 113.6,
 113.8,
+114.9,
 114.9,
 114.9,
 114.9,
@@ -5939,7 +5971,8 @@ null,
 1.358,
 1.475,
 1.429,
-1.402
+1.402,
+1.415
 ],
 "llm.llama_3_2_3B_instruct_q40ef16_541.time_to_model_ready.cuda": [
 1.96,
@@ -6119,7 +6152,8 @@ null,
 2.125,
 2.266,
 2.203,
-2.177
+2.177,
+2.193
 ],
 "llm.llama_3_2_3B_q40ef32_516.active_at_before_optimize.cuda": [
 1811000000,
@@ -6171,6 +6205,7 @@ null,
 1811000000,
 1811000000,
 null,
+1811000000,
 1811000000,
 1811000000,
 1811000000,
@@ -6479,6 +6514,7 @@ null,
 4494000,
 4494000,
 4494000,
+4494000,
 4494000
 ],
 "llm.llama_3_2_3B_q40ef32_516.pp512.cuda": [
@@ -6659,7 +6695,8 @@ null,
 5512,
 5513,
 5514,
-5512
+5512,
+5510
 ],
 "llm.llama_3_2_3B_q40ef32_516.rsz_at_before_optimize.cuda": [
 1854000000,
@@ -6839,7 +6876,8 @@ null,
 1870000000,
 1860000000,
 1861000000,
-1865000000
+1865000000,
+1866000000
 ],
 "llm.llama_3_2_3B_q40ef32_516.rsz_at_model_ready.cuda": [
 601900000,
@@ -7019,7 +7057,8 @@ null,
 554000000,
 536800000,
 535900000,
-537500000
+537500000,
+547500000
 ],
 "llm.llama_3_2_3B_q40ef32_516.tg128.cuda": [
 109.2,
@@ -7195,6 +7234,7 @@ null,
 114.7,
 114.7,
 114.6,
+115.7,
 115.7,
 115.7,
 115.7,
@@ -7379,7 +7419,8 @@ null,
 1.552,
 1.706,
 1.651,
-1.638
+1.638,
+1.661
 ],
 "llm.llama_3_2_3B_q40ef32_516.time_to_model_ready.cuda": [
 2.167,
@@ -7559,7 +7600,8 @@ null,
 2.524,
 2.718,
 2.653,
-2.632
+2.632,
+2.662
 ],
 "llm.openelm_270M_q40ef16_516.active_at_before_optimize.cuda": [
 161200000,
@@ -7608,6 +7650,7 @@ null,
 161300000,
 null,
 161300000,
+null,
 null,
 null,
 null,
@@ -7919,6 +7962,7 @@ null,
 null,
 null,
 null,
+null,
 null
 ],
 "llm.openelm_270M_q40ef16_516.pp512.cuda": [
@@ -7968,6 +8012,7 @@ null,
 25940,
 null,
 25900,
+null,
 null,
 null,
 null,
@@ -8279,6 +8324,7 @@ null,
 null,
 null,
 null,
+null,
 null
 ],
 "llm.openelm_270M_q40ef16_516.rsz_at_model_ready.cuda": [
@@ -8328,6 +8374,7 @@ null,
 434600000,
 null,
 434100000,
+null,
 null,
 null,
 null,
@@ -8639,6 +8686,7 @@ null,
 null,
 null,
 null,
+null,
 null
 ],
 "llm.openelm_270M_q40ef16_516.time_to_before_optimize.cuda": [
@@ -8688,6 +8736,7 @@ null,
 0.759,
 null,
 0.737,
+null,
 null,
 null,
 null,
@@ -8999,6 +9048,7 @@ null,
 null,
 null,
 null,
+null,
 null
 ],
 "llm.openelm_270M_q40ef16_541.active_at_before_optimize.cuda": [
@@ -9072,6 +9122,7 @@ null,
 160900000,
 161000000,
 161000000,
+160900000,
 160900000,
 160900000,
 160900000,
@@ -9359,6 +9410,7 @@ null,
 3016000,
 3016000,
 3016000,
+3016000,
 3016000
 ],
 "llm.openelm_270M_q40ef16_541.pp512.cuda": [
@@ -9539,7 +9591,8 @@ null,
 47470,
 47470,
 47460,
-47480
+47480,
+47440
 ],
 "llm.openelm_270M_q40ef16_541.rsz_at_before_optimize.cuda": [
 207300000,
@@ -9719,6 +9772,7 @@ null,
 196800000,
 196600000,
 197100000,
+198100000,
 198100000
 ],
 "llm.openelm_270M_q40ef16_541.rsz_at_model_ready.cuda": [
@@ -9899,7 +9953,8 @@ null,
 549600000,
 538800000,
 538700000,
-540500000
+540500000,
+552600000
 ],
 "llm.openelm_270M_q40ef16_541.tg128.cuda": [
 439.1,
@@ -10079,7 +10134,8 @@ null,
 567.6,
 569.6,
 567.3,
-568.3
+568.3,
+568.5
 ],
 "llm.openelm_270M_q40ef16_541.time_to_before_optimize.cuda": [
 0.612,
@@ -10259,7 +10315,8 @@ null,
 0.594,
 0.596,
 0.591,
-0.588
+0.588,
+0.589
 ],
 "llm.openelm_270M_q40ef16_541.time_to_model_ready.cuda": [
 0.947,
@@ -10439,7 +10496,8 @@ null,
 1.058,
 1.06,
 1.056,
-1.05
+1.05,
+1.052
 ],
 "llm.qwen3_1_7B_q40ef16_541.active_at_before_optimize.cuda": [
 971200000,
@@ -10512,6 +10570,7 @@ null,
 971200000,
 971300000,
 971300000,
+971200000,
 971200000,
 971200000,
 971200000,
@@ -10799,6 +10858,7 @@ null,
 4949000,
 4949000,
 4949000,
+4949000,
 4949000
 ],
 "llm.qwen3_1_7B_q40ef16_541.pp512.cuda": [
@@ -10977,6 +11037,7 @@ null,
 10680,
 10880,
 10880,
+10890,
 10890,
 10890,
 10890
@@ -11159,7 +11220,8 @@ null,
 1015000000,
 1015000000,
 1015000000,
-1015000000
+1015000000,
+1014000000
 ],
 "llm.qwen3_1_7B_q40ef16_541.rsz_at_model_ready.cuda": [
 557600000,
@@ -11339,7 +11401,8 @@ null,
 553600000,
 543100000,
 543500000,
-543200000
+543200000,
+552700000
 ],
 "llm.qwen3_1_7B_q40ef16_541.tg128.cuda": [
 161.1,
@@ -11519,7 +11582,8 @@ null,
 179.5,
 179.5,
 179.4,
-179.5
+179.5,
+179.4
 ],
 "llm.qwen3_1_7B_q40ef16_541.time_to_before_optimize.cuda": [
 1.206,
@@ -11699,7 +11763,8 @@ null,
 1.251,
 1.283,
 1.261,
-1.263
+1.263,
+1.266
 ],
 "llm.qwen3_1_7B_q40ef16_541.time_to_model_ready.cuda": [
 1.701,
@@ -11879,7 +11944,8 @@ null,
 1.879,
 1.908,
 1.878,
-1.889
+1.889,
+1.895
 ],
 "net.birefnet_general_lite_1024px.active_at_before_optimize.cuda": [
 null,
@@ -12019,6 +12085,7 @@ null,
 239500000,
 239500000,
 239500000,
+236500000,
 236500000,
 236500000,
 236500000,
@@ -12239,6 +12306,7 @@ null,
 18900000,
 18900000,
 18900000,
+18900000,
 18900000
 ],
 "net.birefnet_general_lite_1024px.evaltime.cuda": [
@@ -12419,7 +12487,8 @@ null,
 0.5016,
 0.5013,
 0.5011,
-0.5017
+0.5017,
+0.5018
 ],
 "net.birefnet_general_lite_1024px.rsz_at_before_optimize.cuda": [
 null,
@@ -12599,7 +12668,8 @@ null,
 287700000,
 287400000,
 286000000,
-288400000
+288400000,
+288800000
 ],
 "net.birefnet_general_lite_1024px.rsz_at_model_ready.cuda": [
 null,
@@ -12779,7 +12849,8 @@ null,
 574400000,
 562000000,
 562200000,
-563500000
+563500000,
+574800000
 ],
 "net.birefnet_general_lite_1024px.time_to_before_optimize.cuda": [
 null,
@@ -12959,7 +13030,8 @@ null,
 6.104,
 6.074,
 6.126,
-6.117
+6.117,
+6.126
 ],
 "net.birefnet_general_lite_1024px.time_to_model_ready.cuda": [
 null,
@@ -13139,7 +13211,8 @@ null,
 8.568,
 8.516,
 8.591,
-8.588
+8.588,
+8.586
 ],
 "net.mobilenet_v2_1.active_at_before_optimize.pass_cuda": [
 null,
@@ -13311,6 +13384,7 @@ null,
 null,
 null,
 null,
+25190000,
 25190000,
 25190000,
 25190000,
@@ -13499,6 +13573,7 @@ null,
 1653000,
 1653000,
 1653000,
+1653000,
 1653000
 ],
 "net.mobilenet_v2_1.evaltime.pass_cuda": [
@@ -13679,7 +13754,8 @@ null,
 0.001982,
 0.001984,
 0.001986,
-0.001983
+0.001983,
+0.001982
 ],
 "net.mobilenet_v2_1.rsz_at_before_optimize.pass_cuda": [
 null,
@@ -13859,7 +13935,8 @@ null,
 55890000,
 56370000,
 56160000,
-55930000
+55930000,
+55870000
 ],
 "net.mobilenet_v2_1.rsz_at_model_ready.pass_cuda": [
 null,
@@ -14039,7 +14116,8 @@ null,
 542400000,
 532400000,
 531400000,
-531600000
+531600000,
+543200000
 ],
 "net.mobilenet_v2_1.time_to_before_optimize.pass_cuda": [
 null,
@@ -14219,7 +14297,8 @@ null,
 0.077,
 0.078,
 0.078,
-0.078
+0.078,
+0.076
 ],
 "net.mobilenet_v2_1.time_to_model_ready.pass_cuda": [
 null,
@@ -14399,7 +14478,8 @@ null,
 0.339,
 0.36,
 0.339,
-0.354
+0.354,
+0.334
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.active_at_before_optimize.cuda": [
 null,
@@ -14487,6 +14567,7 @@ null,
 60000000,
 60000000,
 60000000,
+59990000,
 59990000,
 59990000,
 59990000,
@@ -14759,6 +14840,7 @@ null,
 514300,
 514300,
 514300,
+514800,
 514800
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.evaltime.cuda": [
@@ -14939,7 +15021,8 @@ null,
 0.000187,
 0.000187,
 0.0001866,
-0.0001869
+0.0001869,
+0.0001868
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.rsz_at_before_optimize.cuda": [
 null,
@@ -15119,7 +15202,8 @@ null,
 89830000,
 89890000,
 89530000,
-89870000
+89870000,
+89650000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.rsz_at_model_ready.cuda": [
 null,
@@ -15299,7 +15383,8 @@ null,
 540800000,
 528200000,
 528200000,
-528500000
+528500000,
+539900000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.time_to_before_optimize.cuda": [
 null,
@@ -15479,7 +15564,8 @@ null,
 0.045,
 0.045,
 0.045,
-0.044
+0.044,
+0.045
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.time_to_model_ready.cuda": [
 null,
@@ -15659,7 +15745,8 @@ null,
 0.298,
 0.305,
 0.297,
-0.299
+0.299,
+0.304
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.active_at_before_optimize.cuda": [
 null,
@@ -15782,6 +15869,7 @@ null,
 2362000000,
 2362000000,
 2362000000,
+2365000000,
 2365000000,
 2365000000,
 2365000000,
@@ -16019,6 +16107,7 @@ null,
 7219000,
 7219000,
 7221000,
+7222000,
 7222000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.evaltime.cuda": [
@@ -16191,6 +16280,7 @@ null,
 0.01474,
 0.01478,
 0.01478,
+0.01473,
 0.01473,
 0.01473,
 0.01473,
@@ -16379,6 +16469,7 @@ null,
 2413000000,
 2408000000,
 2406000000,
+2408000000,
 2408000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.rsz_at_model_ready.cuda": [
@@ -16559,7 +16650,8 @@ null,
 563800000,
 546900000,
 544600000,
-545300000
+545300000,
+557200000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.time_to_before_optimize.cuda": [
 null,
@@ -16739,7 +16831,8 @@ null,
 5.885,
 6.459,
 6.745,
-6.427
+6.427,
+6.451
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.time_to_model_ready.cuda": [
 null,
@@ -16919,7 +17012,8 @@ null,
 6.973,
 7.73,
 8.13,
-7.678
+7.678,
+7.664
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.active_at_before_optimize.cuda": [
 null,
@@ -17060,6 +17154,7 @@ null,
 2365000000,
 2365000000,
 2365000000,
+2366000000,
 2366000000,
 2366000000,
 2366000000,
@@ -17279,6 +17374,7 @@ null,
 8788000,
 8789000,
 8790000,
+8791000,
 8791000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.evaltime.cuda": [
@@ -17454,6 +17550,7 @@ null,
 0.01337,
 0.01337,
 0.01337,
+0.01339,
 0.01339,
 0.01339,
 0.01339,
@@ -17639,7 +17736,8 @@ null,
 2415000000,
 2408000000,
 2409000000,
-2409000000
+2409000000,
+2410000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.rsz_at_model_ready.cuda": [
 null,
@@ -17819,7 +17917,8 @@ null,
 567100000,
 549100000,
 549000000,
-549500000
+549500000,
+562000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.time_to_before_optimize.cuda": [
 null,
@@ -17999,7 +18098,8 @@ null,
 8.262,
 8.923,
 8.834,
-8.869
+8.869,
+8.888
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.time_to_model_ready.cuda": [
 null,
@@ -18179,7 +18279,8 @@ null,
 9.449,
 10.26,
 10.15,
-10.16
+10.16,
+10.22
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_joint_pass.active_at_before_optimize.cuda": [
 null,
@@ -18267,6 +18368,7 @@ null,
 37940000,
 37940000,
 37940000,
+37920000,
 37920000,
 37920000,
 37920000,
@@ -18539,6 +18641,7 @@ null,
 341600,
 341600,
 341600,
+342100,
 342100
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_joint_pass.evaltime.cuda": [
@@ -18717,6 +18820,7 @@ null,
 0.0001756,
 0.0001756,
 0.0001754,
+0.0001755,
 0.0001755,
 0.0001755,
 0.0001755
@@ -18899,7 +19003,8 @@ null,
 67750000,
 68290000,
 65790000,
-66130000
+66130000,
+66150000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_joint_pass.rsz_at_model_ready.cuda": [
 null,
@@ -19079,7 +19184,8 @@ null,
 539000000,
 530400000,
 528700000,
-528800000
+528800000,
+540800000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_joint_pass.time_to_before_optimize.cuda": [
 null,
@@ -19256,6 +19362,7 @@ null,
 0.042,
 0.042,
 0.041,
+0.042,
 0.042,
 0.042,
 0.042,
@@ -19439,7 +19546,8 @@ null,
 0.311,
 0.308,
 0.305,
-0.307
+0.307,
+0.303
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.active_at_before_optimize.cuda": [
 null,
@@ -19614,6 +19722,7 @@ null,
 522500,
 522500,
 522500,
+523000,
 523000,
 523000,
 523000,
@@ -19799,6 +19908,7 @@ null,
 395400,
 395400,
 395400,
+395900,
 395900
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.evaltime.cuda": [
@@ -19979,7 +20089,8 @@ null,
 0.0001515,
 0.0001517,
 0.0001515,
-0.0001517
+0.0001517,
+0.0001516
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.rsz_at_before_optimize.cuda": [
 null,
@@ -20159,7 +20270,8 @@ null,
 29560000,
 30130000,
 29700000,
-30110000
+30110000,
+29720000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.rsz_at_model_ready.cuda": [
 null,
@@ -20339,7 +20451,8 @@ null,
 538600000,
 528200000,
 527800000,
-528400000
+528400000,
+539500000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.time_to_before_optimize.cuda": [
 null,
@@ -20514,6 +20627,7 @@ null,
 0.012,
 0.012,
 0.012,
+0.014,
 0.014,
 0.014,
 0.014,
@@ -20699,7 +20813,8 @@ null,
 0.258,
 0.253,
 0.257,
-0.258
+0.258,
+0.254
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.active_at_before_optimize.cuda": [
 null,
@@ -20874,6 +20989,7 @@ null,
 251900,
 251900,
 251900,
+252400,
 252400,
 252400,
 252400,
@@ -21059,7 +21175,8 @@ null,
 353900,
 353900,
 353900,
-354300
+354300,
+354400
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.evaltime.cuda": [
 null,
@@ -21239,7 +21356,8 @@ null,
 0.00008472,
 0.00008451,
 0.0000843,
-0.00008417
+0.00008417,
+0.00008413
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.rsz_at_before_optimize.cuda": [
 null,
@@ -21419,7 +21537,8 @@ null,
 31900000,
 32590000,
 32530000,
-32870000
+32870000,
+33030000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.rsz_at_model_ready.cuda": [
 null,
@@ -21599,7 +21718,8 @@ null,
 540100000,
 530100000,
 530000000,
-530400000
+530400000,
+542100000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.time_to_before_optimize.cuda": [
 null,
@@ -21779,7 +21899,8 @@ null,
 0.031,
 0.031,
 0.031,
-0.031
+0.031,
+0.03
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.time_to_model_ready.cuda": [
 null,
@@ -21959,7 +22080,8 @@ null,
 0.279,
 0.269,
 0.269,
-0.27
+0.27,
+0.272
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.active_at_before_optimize.cuda": [
 47470000,
@@ -22134,6 +22256,7 @@ null,
 47450000,
 47450000,
 47450000,
+47460000,
 47460000,
 47460000,
 47460000,
@@ -22319,6 +22442,7 @@ null,
 511800,
 511800,
 511800,
+512300,
 512300
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.evaltime.cuda": [
@@ -22499,7 +22623,8 @@ null,
 0.0001843,
 0.0001843,
 0.0001843,
-0.0001847
+0.0001847,
+0.0001842
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.rsz_at_before_optimize.cuda": [
 69640000,
@@ -22679,7 +22804,8 @@ null,
 80150000,
 78680000,
 79600000,
-80460000
+80460000,
+78080000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.rsz_at_model_ready.cuda": [
 389900000,
@@ -22859,7 +22985,8 @@ null,
 538600000,
 528100000,
 527700000,
-528500000
+528500000,
+539900000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.time_to_before_optimize.cuda": [
 0.045,
@@ -23039,7 +23166,8 @@ null,
 0.041,
 0.04,
 0.04,
-0.039
+0.039,
+0.041
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.time_to_model_ready.cuda": [
 0.263,
@@ -23219,7 +23347,8 @@ null,
 0.293,
 0.291,
 0.293,
-0.291
+0.291,
+0.297
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.active_at_before_optimize.cuda": [
 2441000000,
@@ -23352,6 +23481,7 @@ null,
 2343000000,
 2343000000,
 2343000000,
+2342000000,
 2342000000,
 2342000000,
 2342000000,
@@ -23579,7 +23709,8 @@ null,
 7229000,
 7230000,
 7231000,
-7232000
+7232000,
+7233000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.evaltime.cuda": [
 0.01905,
@@ -23754,6 +23885,7 @@ null,
 0.01382,
 0.01382,
 0.01381,
+0.01382,
 0.01382,
 0.01382,
 0.01382,
@@ -23939,7 +24071,8 @@ null,
 2388000000,
 2387000000,
 2387000000,
-2385000000
+2385000000,
+2386000000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.rsz_at_model_ready.cuda": [
 4785000000,
@@ -24119,7 +24252,8 @@ null,
 560700000,
 546300000,
 545900000,
-546600000
+546600000,
+557500000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.time_to_before_optimize.cuda": [
 8.025,
@@ -24299,7 +24433,8 @@ null,
 9.38,
 10.02,
 10.35,
-9.871
+9.871,
+9.952
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.time_to_model_ready.cuda": [
 8.98,
@@ -24479,7 +24614,8 @@ null,
 10.48,
 11.3,
 11.74,
-11.12
+11.12,
+11.23
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.active_at_before_optimize.cuda": [
 25400000,
@@ -24567,6 +24703,7 @@ null,
 25400000,
 25400000,
 25400000,
+25380000,
 25380000,
 25380000,
 25380000,
@@ -24839,7 +24976,8 @@ null,
 340600,
 340600,
 340600,
-341000
+341000,
+341100
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.evaltime.cuda": [
 0.00009412,
@@ -25019,7 +25157,8 @@ null,
 0.00006456,
 0.00006432,
 0.0000646,
-0.00006458
+0.00006458,
+0.00006433
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.rsz_at_before_optimize.cuda": [
 68400000,
@@ -25199,7 +25338,8 @@ null,
 56770000,
 55440000,
 54810000,
-55540000
+55540000,
+55010000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.rsz_at_model_ready.cuda": [
 367800000,
@@ -25379,7 +25519,8 @@ null,
 541100000,
 528900000,
 528400000,
-528700000
+528700000,
+540300000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.time_to_before_optimize.cuda": [
 0.032,
@@ -25559,7 +25700,8 @@ null,
 0.031,
 0.031,
 0.031,
-0.032
+0.032,
+0.031
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.time_to_model_ready.cuda": [
 0.245,
@@ -25739,7 +25881,8 @@ null,
 0.292,
 0.288,
 0.295,
-0.29
+0.29,
+0.287
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.active_at_before_optimize.cuda": [
 597600,
@@ -25914,6 +26057,7 @@ null,
 584300,
 584300,
 584300,
+584800,
 584800,
 584800,
 584800,
@@ -26099,6 +26243,7 @@ null,
 503100,
 503100,
 503100,
+503600,
 503600
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.evaltime.cuda": [
@@ -26279,7 +26424,8 @@ null,
 0.0002001,
 0.0002005,
 0.0002,
-0.0002001
+0.0002001,
+0.0001997
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.rsz_at_before_optimize.cuda": [
 24150000,
@@ -26459,7 +26605,8 @@ null,
 29540000,
 30200000,
 29960000,
-30660000
+30660000,
+30200000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.rsz_at_model_ready.cuda": [
 356900000,
@@ -26639,7 +26786,8 @@ null,
 538400000,
 528100000,
 528000000,
-528700000
+528700000,
+539900000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.time_to_before_optimize.cuda": [
 0.018,
@@ -26814,6 +26962,7 @@ null,
 0.015,
 0.015,
 0.015,
+0.017,
 0.017,
 0.017,
 0.017,
@@ -26999,7 +27148,8 @@ null,
 0.268,
 0.258,
 0.255,
-0.26
+0.26,
+0.258
 ],
 "net.ppocrv6_tiny_det.active_at_before_optimize.640px_cuda": [
 null,
@@ -27174,6 +27324,7 @@ null,
 2796000,
 2796000,
 2796000,
+2797000,
 2797000,
 2797000,
 2797000,
@@ -27359,6 +27510,7 @@ null,
 2516000,
 2516000,
 2516000,
+2517000,
 2517000
 ],
 "net.ppocrv6_tiny_det.evaltime.640px_cuda": [
@@ -27539,7 +27691,8 @@ null,
 0.006295,
 0.006295,
 0.006294,
-0.006296
+0.006296,
+0.006281
 ],
 "net.ppocrv6_tiny_det.rsz_at_before_optimize.640px_cuda": [
 null,
@@ -27719,7 +27872,8 @@ null,
 32430000,
 31780000,
 31810000,
-33100000
+33100000,
+32600000
 ],
 "net.ppocrv6_tiny_det.rsz_at_model_ready.640px_cuda": [
 null,
@@ -27899,7 +28053,8 @@ null,
 542800000,
 530000000,
 530900000,
-533200000
+533200000,
+544900000
 ],
 "net.ppocrv6_tiny_det.time_to_before_optimize.640px_cuda": [
 null,
@@ -28078,6 +28233,7 @@ null,
 0.068,
 0.067,
 0.067,
+0.066,
 0.066,
 0.066
 ],
@@ -28259,7 +28415,8 @@ null,
 0.34,
 0.334,
 0.331,
-0.33
+0.33,
+0.333
 ],
 "net.ppocrv6_tiny_rec.active_at_before_optimize.320px_cuda": [
 null,
@@ -28431,6 +28588,7 @@ null,
 null,
 null,
 null,
+4936000,
 4936000,
 4936000,
 4936000,
@@ -28619,6 +28777,7 @@ null,
 1179000,
 1179000,
 1179000,
+1180000,
 1180000
 ],
 "net.ppocrv6_tiny_rec.evaltime.320px_cuda": [
@@ -28799,7 +28958,8 @@ null,
 0.0005529,
 0.0005529,
 0.0005529,
-0.0005513
+0.0005513,
+0.0005541
 ],
 "net.ppocrv6_tiny_rec.rsz_at_before_optimize.320px_cuda": [
 null,
@@ -28979,7 +29139,8 @@ null,
 38870000,
 36460000,
 36370000,
-37310000
+37310000,
+37230000
 ],
 "net.ppocrv6_tiny_rec.rsz_at_model_ready.320px_cuda": [
 null,
@@ -29159,7 +29320,8 @@ null,
 543100000,
 531800000,
 531800000,
-533400000
+533400000,
+543500000
 ],
 "net.ppocrv6_tiny_rec.time_to_before_optimize.320px_cuda": [
 null,
@@ -29339,7 +29501,8 @@ null,
 0.026,
 0.027,
 0.027,
-0.027
+0.027,
+0.026
 ],
 "net.ppocrv6_tiny_rec.time_to_model_ready.320px_cuda": [
 null,
@@ -29519,7 +29682,8 @@ null,
 0.278,
 0.275,
 0.275,
-0.279
+0.279,
+0.277
 ],
 "net.sd15_dummy_f16_unet_step_b2.active_at_before_optimize.cuda": [
 null,
@@ -29693,6 +29857,7 @@ null,
 1722000000,
 1722000000,
 1722000000,
+1723000000,
 1723000000,
 1723000000,
 1723000000,
@@ -29879,6 +30044,7 @@ null,
 6856000,
 6856000,
 6856000,
+6856000,
 6856000
 ],
 "net.sd15_dummy_f16_unet_step_b2.evaltime.cuda": [
@@ -30059,6 +30225,7 @@ null,
 0.07624,
 0.07624,
 0.07626,
+0.07628,
 0.07628
 ],
 "net.sd15_dummy_f16_unet_step_b2.rsz_at_before_optimize.cuda": [
@@ -30239,7 +30406,8 @@ null,
 1862000000,
 1855000000,
 1830000000,
-1855000000
+1855000000,
+1859000000
 ],
 "net.sd15_dummy_f16_unet_step_b2.rsz_at_model_ready.cuda": [
 null,
@@ -30419,7 +30587,8 @@ null,
 555800000,
 543500000,
 540900000,
-543800000
+543800000,
+555300000
 ],
 "net.sd15_dummy_f16_unet_step_b2.time_to_before_optimize.cuda": [
 null,
@@ -30599,7 +30768,8 @@ null,
 10.59,
 10.64,
 10.85,
-10.52
+10.52,
+10.59
 ],
 "net.sd15_dummy_f16_unet_step_b2.time_to_model_ready.cuda": [
 null,
@@ -30779,7 +30949,8 @@ null,
 11.88,
 11.98,
 12.34,
-11.85
+11.85,
+11.91
 ],
 "net.sd15_dummy_f16_vae_decoder_512px.active_at_before_optimize.cuda": [
 null,
@@ -30912,6 +31083,7 @@ null,
 null,
 99640000,
 99640000,
+99410000,
 99410000,
 99410000,
 99410000,
@@ -31139,6 +31311,7 @@ null,
 1101000,
 1101000,
 1101000,
+1101000,
 1101000
 ],
 "net.sd15_dummy_f16_vae_decoder_512px.evaltime.cuda": [
@@ -31314,6 +31487,7 @@ null,
 0.1224,
 0.1225,
 0.1225,
+0.1224,
 0.1224,
 0.1224,
 0.1224,
@@ -31499,7 +31673,8 @@ null,
 132100000,
 132900000,
 136300000,
-132500000
+132500000,
+132100000
 ],
 "net.sd15_dummy_f16_vae_decoder_512px.rsz_at_model_ready.cuda": [
 null,
@@ -31679,7 +31854,8 @@ null,
 540600000,
 530800000,
 533600000,
-531000000
+531000000,
+544200000
 ],
 "net.sd15_dummy_f16_vae_decoder_512px.time_to_before_optimize.cuda": [
 null,
@@ -31859,7 +32035,8 @@ null,
 0.606,
 0.61,
 0.606,
-0.603
+0.603,
+0.601
 ],
 "net.sd15_dummy_f16_vae_decoder_512px.time_to_model_ready.cuda": [
 null,
@@ -32039,7 +32216,8 @@ null,
 0.907,
 0.914,
 0.907,
-0.905
+0.905,
+0.897
 ],
 "net.sd15_dummy_f32_unet_step_b2.active_at_before_optimize.cuda": [
 null,
@@ -32213,6 +32391,7 @@ null,
 3441000000,
 3441000000,
 3441000000,
+3442000000,
 3442000000,
 3442000000,
 3442000000,
@@ -32399,6 +32578,7 @@ null,
 8433000,
 8433000,
 8433000,
+8434000,
 8434000
 ],
 "net.sd15_dummy_f32_unet_step_b2.evaltime.cuda": [
@@ -32579,7 +32759,8 @@ null,
 0.1936,
 0.1936,
 0.1936,
-0.1936
+0.1936,
+0.1938
 ],
 "net.sd15_dummy_f32_unet_step_b2.rsz_at_before_optimize.cuda": [
 null,
@@ -32759,7 +32940,8 @@ null,
 3524000000,
 3520000000,
 3499000000,
-3537000000
+3537000000,
+3527000000
 ],
 "net.sd15_dummy_f32_unet_step_b2.rsz_at_model_ready.cuda": [
 null,
@@ -32939,7 +33121,8 @@ null,
 557100000,
 544400000,
 541800000,
-545100000
+545100000,
+557300000
 ],
 "net.sd15_dummy_f32_unet_step_b2.time_to_before_optimize.cuda": [
 null,
@@ -33119,7 +33302,8 @@ null,
 10.13,
 10.15,
 10.28,
-10.09
+10.09,
+10.1
 ],
 "net.sd15_dummy_f32_unet_step_b2.time_to_model_ready.cuda": [
 null,
@@ -33299,7 +33483,8 @@ null,
 11.3,
 11.32,
 11.49,
-11.26
+11.26,
+11.28
 ],
 "net.sd15_dummy_f32_vae_decoder_512px.active_at_before_optimize.cuda": [
 null,
@@ -33432,6 +33617,7 @@ null,
 null,
 198600000,
 198600000,
+198300000,
 198300000,
 198300000,
 198300000,
@@ -33659,6 +33845,7 @@ null,
 1284000,
 1284000,
 1284000,
+1285000,
 1285000
 ],
 "net.sd15_dummy_f32_vae_decoder_512px.evaltime.cuda": [
@@ -33839,7 +34026,8 @@ null,
 0.2513,
 0.2513,
 0.2513,
-0.2513
+0.2513,
+0.2514
 ],
 "net.sd15_dummy_f32_vae_decoder_512px.rsz_at_before_optimize.cuda": [
 null,
@@ -34019,7 +34207,8 @@ null,
 231700000,
 232200000,
 232500000,
-231700000
+231700000,
+231800000
 ],
 "net.sd15_dummy_f32_vae_decoder_512px.rsz_at_model_ready.cuda": [
 null,
@@ -34199,7 +34388,8 @@ null,
 542900000,
 532000000,
 531200000,
-530700000
+530700000,
+544000000
 ],
 "net.sd15_dummy_f32_vae_decoder_512px.time_to_before_optimize.cuda": [
 null,
@@ -34379,7 +34569,8 @@ null,
 0.57,
 0.575,
 0.573,
-0.572
+0.572,
+0.569
 ],
 "net.sd15_dummy_f32_vae_decoder_512px.time_to_model_ready.cuda": [
 null,
@@ -34559,7 +34750,8 @@ null,
 0.856,
 0.858,
 0.861,
-0.857
+0.857,
+0.855
 ]
 }
 }
