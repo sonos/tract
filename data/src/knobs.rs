@@ -158,6 +158,20 @@ impl KnobScope {
         Ok(KnobScope(Arc::new(map)))
     }
 
+    /// For tests only: like [`new`](Self::new), but takes any knob. A knob that
+    /// is not scopable then follows the scope only where it is read on the
+    /// entering thread, at eval included, and is ignored where it is cached for
+    /// the process or read on another thread.
+    pub fn for_tests<'a>(
+        values: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> TractResult<Self> {
+        let mut map = HashMap::new();
+        for (name, value) in values {
+            map.insert(checked(name, value)?.name, value.to_string());
+        }
+        Ok(KnobScope(Arc::new(map)))
+    }
+
     /// Run `f` with this scope active on the calling thread, nested in the
     /// scope already active there: a knob this scope sets takes its value, any
     /// other keeps the outer scope's. The outer scope is restored afterwards.
@@ -379,6 +393,7 @@ mod tests {
     declare_knob!(scopable TRACT_TEST_KNOB_SCOPED, usize, 7, "Test scopable knob.");
     declare_knob!(scopable TRACT_TEST_KNOB_NESTED, usize, 7, "Test scopable knob, outer only.");
     declare_knob!(TRACT_TEST_KNOB_GLOBAL, usize, 7, "Test global knob.");
+    declare_knob!(TRACT_TEST_KNOB_FOR_TESTS, usize, 7, "Test global knob, set by a test scope.");
 
     #[test]
     fn scope_applies_inside_enter_only() {
@@ -412,6 +427,15 @@ mod tests {
         assert!(KnobScope::new([("TRACT_TEST_KNOB_GLOBAL", "3")]).is_err());
         assert!(KnobScope::new([("TRACT_TEST_KNOB_SCOPED", "three")]).is_err());
         assert!(KnobScope::new([("TRACT_TEST_KNOB_DOES_NOT_EXIST", "3")]).is_err());
+    }
+
+    #[test]
+    fn test_scope_takes_global_knobs_on_its_thread() {
+        let scope = KnobScope::for_tests([("TRACT_TEST_KNOB_FOR_TESTS", "3")]).unwrap();
+        assert_eq!(scope.enter(|| TRACT_TEST_KNOB_FOR_TESTS.get()), 3);
+        assert_eq!(TRACT_TEST_KNOB_FOR_TESTS.get(), 7);
+        assert!(KnobScope::for_tests([("TRACT_TEST_KNOB_FOR_TESTS", "three")]).is_err());
+        assert!(KnobScope::for_tests([("TRACT_TEST_KNOB_DOES_NOT_EXIST", "3")]).is_err());
     }
 
     #[test]

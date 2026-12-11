@@ -149,11 +149,9 @@ impl Runtime for WgpuRuntime {
 
         let options = RunOptions { skip_order_opt_ram: true, ..options.clone() };
         let mut runnable = TypedSimplePlan::build(model, &options)?;
-        if let Some(handler) =
-            memory::WgpuTurnHandler::for_plan(&runnable, options.memory_sizing_hints.as_ref())?
-        {
-            runnable = runnable.with_turn_handler(handler);
-        }
+        let handler =
+            memory::WgpuTurnHandler::for_plan(&runnable, options.memory_sizing_hints.as_ref())?;
+        runnable = runnable.with_turn_handler(handler);
 
         Ok(Box::new(Arc::new(runnable)))
     }

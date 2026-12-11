@@ -500,6 +500,7 @@ mod tests {
             None,
             None,
             None,
+            true,
         )?;
         let labels = crate::take_dispatch_labels();
         ensure!(labels.contains(&"conv_coop_pad"), "the kernel did not run: {labels:?}");

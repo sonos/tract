@@ -42,7 +42,7 @@ pub mod tiled_gemm;
 pub mod topk;
 
 tract_core::declare_knob!(
-    scopable TRACT_DISABLE_WGPU_SUBGROUPS,
+    TRACT_DISABLE_WGPU_SUBGROUPS,
     bool,
     false,
     "Skip subgroup GEMV and subgroup-matrix GEMM. Off by default: those paths run when the \
@@ -107,7 +107,7 @@ tract_core::declare_knob!(
     bool,
     false,
     "Keep the scalar tiled convolution for 1x1 layers whose reduction is contiguous. \
-     Read at dispatch."
+     Read when a convolution is translated to wgpu."
 );
 
 tract_core::declare_knob!(

@@ -2257,7 +2257,7 @@ mod tests {
                 && caps.matrix
                 && matrix_operand_tile(caps, ShaderDtype::F16, false).is_some()
         };
-        tract_data::knobs::KnobScope::new([("TRACT_DISABLE_WGPU_SUBGROUPS", "false")])
+        tract_data::knobs::KnobScope::for_tests([("TRACT_DISABLE_WGPU_SUBGROUPS", "false")])
             .unwrap()
             .enter(|| {
                 assert!(!dispatches(&bare));
@@ -2268,7 +2268,7 @@ mod tests {
                 #[cfg(target_arch = "wasm32")]
                 assert!(!dispatches(&advertised));
             });
-        tract_data::knobs::KnobScope::new([("TRACT_DISABLE_WGPU_SUBGROUPS", "true")])
+        tract_data::knobs::KnobScope::for_tests([("TRACT_DISABLE_WGPU_SUBGROUPS", "true")])
             .unwrap()
             .enter(|| {
                 assert!(!dispatches(&advertised));
@@ -2433,8 +2433,8 @@ mod tests {
     /// can already see subgroup caps; otherwise the plan is checked directly.
     #[test]
     fn biased_gemv_matches_cpu_when_caps_are_visible() -> TractResult<()> {
-        tract_data::knobs::KnobScope::new([("TRACT_DISABLE_WGPU_SUBGROUPS", "false")])?.enter(
-            || {
+        tract_data::knobs::KnobScope::for_tests([("TRACT_DISABLE_WGPU_SUBGROUPS", "false")])?
+            .enter(|| {
                 let on = caps(32, 32);
                 let bias = [ChainStep::Binary { op: "add".into(), rhs: 1, swapped: false }];
                 assert!(gemv_plan(&on, 1024, 1024, 1, &bias).is_some());
@@ -2455,8 +2455,7 @@ mod tests {
                 let plain = gemv_shader(ShaderDtype::F32, 0, 32, 8, false, false, false);
                 assert!(!plain.contains("sum + bias"));
                 assert!(!plain.contains("extra0"));
-            },
-        );
+            });
         if subgroup_gemv_caps_visible() {
             biased_gemv_matches_cpu()?;
         }

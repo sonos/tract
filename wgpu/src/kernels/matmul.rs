@@ -2072,7 +2072,8 @@ mod tests {
             Tensor::from_shape(shape, &values)?.into_device()
         };
         // The knob would let the cooperative GEMM serve these shapes first.
-        let off = tract_data::knobs::KnobScope::new([("TRACT_DISABLE_WGPU_SUBGROUPS", "true")])?;
+        let off =
+            tract_data::knobs::KnobScope::for_tests([("TRACT_DISABLE_WGPU_SUBGROUPS", "true")])?;
         let check = |k: usize, n: usize| -> TractResult<()> {
             let a = make(&[k, m], 1)?;
             let b = make(&[n, k], 2)?;

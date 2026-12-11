@@ -55,6 +55,7 @@ pub fn wire_wgpu_conv(
             packed_weights,
             packed_tile,
             pixel_packed,
+            vec4_loads: !crate::kernels::TRACT_DISABLE_WGPU_CONV_VEC4.get(),
         },
         &inputs[0..2],
     )?[0];
@@ -204,6 +205,9 @@ pub struct WgpuConv {
     pub(crate) packed_tile: Option<DirectTile>,
     /// `[co, 9, ci]` weights for the channels-last vec4 pixel kernel.
     pub(crate) pixel_packed: Option<Const>,
+    /// A 1x1 convolution whose reduction is contiguous may stage it through
+    /// `vec4` loads.
+    pub vec4_loads: bool,
 }
 
 impl Op for WgpuConv {
@@ -254,6 +258,7 @@ impl EvalOp for WgpuConv {
                 packed,
                 self.packed_tile,
                 pixel_packed,
+                self.vec4_loads,
             )?;
         }
         Ok(tvec!(output.into_tensor().into_tvalue()))
