@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Download the webcam MODNet, PP-HumanSegV2 and Longpipe ONNX files and write the RVM fp16 file the page runs.
+"""Download the webcam MODNet, PP-HumanSegV2 and Longpipe ONNX files and write the RVM fp16 and
+MediaPipe multiclass files the page runs.
 
 The fp16 file is the official v1.0.0 graph with two Casts: the camera input is
 float32 and the matte output is float32. Recurrent state stays float16.
@@ -11,6 +12,8 @@ import sys
 import urllib.request
 
 from onnx import TensorProto, helper, load, save
+
+import selfie_multiclass
 
 WEBCAM_URL = "https://github.com/yakhyo/modnet/releases/download/weights/modnet_webcam.onnx"
 WEBCAM_SHA = "de03cc16f3c91f25b7c2f0b42ea1a8d34f40a752234f3887572655e744e55306"
@@ -25,6 +28,12 @@ RVM_URL = (
 )
 OFFICIAL_SHA = "6a0d5ce6cc17702613be548559879b4521ed424cfe14ddc48d1acaa44d616f64"
 RVM_SHA = "84c01698359a946d2167152f378d27e59eaebc86666190ffd9b5642aba7e4e98"
+MULTICLASS_URL = (
+    "https://storage.googleapis.com/mediapipe-models/image_segmenter/"
+    "selfie_multiclass_256x256/float32/1/selfie_multiclass_256x256.tflite"
+)
+MULTICLASS_TFLITE_SHA = "c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0"
+MULTICLASS_SHA = "cd5b9ad028004bced4dab14b9910236a644842ed01b820e64eac99aa2559ae95"
 # Landscape mattes. The page keeps an f32 camera and mask and runs the body in f16.
 LONGPIPE = (
     ("xs", "lp_xs.onnx", "75749759daa4d7e839e8aa189ce6a4e95edc72253b1f5028e833455ebae2f792"),
@@ -87,6 +96,12 @@ def cast_rvm(source, destination):
         raise SystemExit(f"RVM fp16 sha256 does not match {RVM_SHA}")
 
 
+def convert_multiclass(source, destination):
+    selfie_multiclass.convert(source, destination)
+    if sha256(destination) != MULTICLASS_SHA:
+        raise SystemExit(f"{destination.name} sha256 does not match {MULTICLASS_SHA}")
+
+
 def main():
     if len(sys.argv) != 2:
         raise SystemExit(f"usage: {sys.argv[0]} dist/models")
@@ -98,6 +113,14 @@ def main():
     for tier, name, digest in LONGPIPE:
         url = f"https://huggingface.co/Longpipe/longpipe/resolve/main/onnx/{tier}/matting_landscape.onnx"
         ensure(url, out / name, digest)
+    multiclass = out / "selfie_multiclass.onnx"
+    if not (multiclass.is_file() and sha256(multiclass) == MULTICLASS_SHA):
+        tflite = out / "selfie_multiclass.tflite"
+        try:
+            ensure(MULTICLASS_URL, tflite, MULTICLASS_TFLITE_SHA)
+            convert_multiclass(tflite, multiclass)
+        finally:
+            tflite.unlink(missing_ok=True)
     official = out / "rvm_mobilenetv3_fp16.official.onnx"
     page = out / "rvm_mobilenetv3_fp16.onnx"
     if not (page.is_file() and sha256(page) == RVM_SHA):

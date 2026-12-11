@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds the deployable site into dist/: the wasm, the page and build.json. MediaPipe and the
 # fp32 RVM come from Hugging Face. prepare-models.py fetches the webcam MODNet, the
-# PP-HumanSegV2 slice and the five Longpipe landscape mattes, and writes the fp16 RVM.
+# PP-HumanSegV2 slice and the five Longpipe landscape mattes, and writes the fp16 RVM and the
+# MediaPipe multiclass mask.
 #
 # Needs the wasm32-unknown-unknown target and a wasm-bindgen CLI of the version Cargo.lock pins.
 
@@ -32,7 +33,7 @@ then
     $venv/bin/pip install -q onnx==1.23.2
     PYTHON=$venv/bin/python
 fi
-$PYTHON prepare-models.py dist/models
+$PYTHON -B prepare-models.py dist/models
 rm -f dist/*.test.mjs
 wasm-bindgen --target web --out-dir dist/pkg ${CARGO_TARGET_DIR:-$ROOT/target}/wasm32-unknown-unknown/release/pixel_lab_web.wasm
 

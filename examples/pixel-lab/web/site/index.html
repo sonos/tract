@@ -182,6 +182,7 @@
     The camera frames stay on the GPU. MediaPipe and the fp32 RVM come over the network and stay in the browser's cache. The other weights ship with the page.
     MediaPipe Selfie Segmentation, <a href="https://huggingface.co/onnx-community/mediapipe_selfie_segmentation">square</a>
     or <a href="https://huggingface.co/onnx-community/mediapipe_selfie_segmentation_landscape">landscape</a> (0.5 MB), comes from Hugging Face at a pinned revision, under the Apache 2.0 license.
+    <a href="https://ai.google.dev/edge/mediapipe/solutions/vision/image_segmenter#multiclass-model">MediaPipe multiclass</a> (16 MB, Apache 2.0) splits the frame into six classes, and the mask is everything but the background. It is converted from Google's TFLite file while the site is built.
     <a href="https://github.com/PaddlePaddle/PaddleSeg">PP-HumanSegV2</a> (3.7 MB, Apache 2.0) is the 256 × 144 person channel, downloaded while the site is built because that sliced file is not published upstream.
     <a href="https://github.com/yakhyo/modnet/releases/download/weights/modnet_webcam.onnx">MODNet</a> (26 MB, Apache 2.0) is the webcam matte at 512 × 288, downloaded while the site is built.
     <a href="https://huggingface.co/Longpipe/longpipe">Longpipe</a> landscape mattes (MIT) are xs 384 × 240, small 384 × 224, medium 512 × 320, large 640 × 400, and xl 1280 × 768. The camera and the mask stay float32 and the body runs in float16.
