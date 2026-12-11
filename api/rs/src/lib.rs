@@ -1,7 +1,7 @@
 #[cfg(all(feature = "wgpu", target_arch = "wasm32"))]
 mod wgpu_web;
 #[cfg(all(feature = "wgpu", target_arch = "wasm32"))]
-pub use wgpu_web::{WgpuMask, wgpu_device};
+pub use wgpu_web::{WgpuMask, on_wgpu_device_lost, wgpu_device};
 
 #[cfg(all(target_vendor = "apple", feature = "metal"))]
 extern crate tract_metal;
@@ -784,6 +784,18 @@ pub mod wgpu {
     /// on first use, and this only reports early a host with no usable adapter.
     pub async fn init() -> Result<()> {
         tract_wgpu::wgpu_context_async().await?;
+        #[cfg(target_arch = "wasm32")]
+        crate::wgpu_web::hook_current_device();
+        Ok(())
+    }
+
+    /// Drop the lost device, request a new one, and reinstall the device-lost hook.
+    /// Existing GPU tensors, pipelines and mask textures are invalid;
+    /// callers must rebuild runnables and reallocate masks.
+    pub async fn rebind() -> Result<()> {
+        tract_wgpu::wgpu_context_rebind().await?;
+        #[cfg(target_arch = "wasm32")]
+        crate::wgpu_web::hook_current_device();
         Ok(())
     }
 }
