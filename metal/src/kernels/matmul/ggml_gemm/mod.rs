@@ -497,6 +497,10 @@ const METAL_ROUTED_TUNING: RoutedTuning = RoutedTuning {
             GpuWeightFormat::Q40 => 3,
             GpuWeightFormat::Q20T => 2,
             GpuWeightFormat::F16 | GpuWeightFormat::BF16 | GpuWeightFormat::F32 => 1,
+            GpuWeightFormat::Q80
+            | GpuWeightFormat::Q4K
+            | GpuWeightFormat::Q5K
+            | GpuWeightFormat::Q6K => unreachable!("no Metal routed kernels for {format:?}"),
         })
     },
     tiled_chunk: 32,
@@ -528,8 +532,17 @@ fn float_tiles(format: GpuWeightFormat) -> bool {
 }
 
 fn routed_weights_of(format: GpuWeightFormat, k: usize) -> Option<RoutedWeights> {
-    if format == GpuWeightFormat::BF16 && !crate::metal_supports_bf16() {
-        return None;
+    match format {
+        GpuWeightFormat::Q40
+        | GpuWeightFormat::Q20T
+        | GpuWeightFormat::F16
+        | GpuWeightFormat::F32 => {}
+        GpuWeightFormat::BF16 if crate::metal_supports_bf16() => {}
+        GpuWeightFormat::BF16 => return None,
+        GpuWeightFormat::Q80
+        | GpuWeightFormat::Q4K
+        | GpuWeightFormat::Q5K
+        | GpuWeightFormat::Q6K => return None,
     }
     let row_bytes = match format.block_quant() {
         Some(bq) => k / bq.block_len() * bq.block_bytes(),
