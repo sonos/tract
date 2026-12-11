@@ -175,7 +175,7 @@ load_tiles_q4_K(const char *__restrict__ x, int *__restrict__ x_tile,
     if (need_check) {
       i = min(i, i_max);
     }
-    const block_q4_K *bxi = (const block_q4_K *)x + kbx0 + i * stride;
+    const block_q4_k *bxi = (const block_q4_k *)x + kbx0 + i * stride;
     const int qs0 = get_int_b4(bxi->qs, txi);
 
     x_qs[i * MMQ_MMA_TILE_X_K_Q8_0 + 16 * (txi / 8) + txi % 8 + 0] =
@@ -193,7 +193,7 @@ load_tiles_q4_K(const char *__restrict__ x, int *__restrict__ x_tile,
     if (need_check) {
       i = min(i, i_max);
     }
-    const block_q4_K *bxi = (const block_q4_K *)x + kbx0 + i * stride;
+    const block_q4_k *bxi = (const block_q4_k *)x + kbx0 + i * stride;
 
     const int ksc = threadIdx.x % 2;
     const int sc32 = unpack_scales_q45_K((const int *)bxi->scales, ksc + 0);
@@ -419,7 +419,7 @@ struct mmq_type_traits<block_q2_0_t, mmq_x, mmq_y, nwarps, need_check> {
 };
 
 template <int mmq_x, int mmq_y, int nwarps, bool need_check>
-struct mmq_type_traits<block_q4_K, mmq_x, mmq_y, nwarps, need_check> {
+struct mmq_type_traits<block_q4_k, mmq_x, mmq_y, nwarps, need_check> {
   static constexpr int qk = QK_K;
   static constexpr load_tiles_mmq_t load_tiles =
       load_tiles_q4_K<mmq_y, nwarps, need_check>;
@@ -735,7 +735,7 @@ mul_mat_q_stream_k_fixup(float *__restrict__ dst,
   }
 }
 
-#define INSTANTIATE_MMQ_KERNEL(name, block_t, mmq_x, nwarps, need_check)       \
+#define INSTANTIATE_MMQ_KERNEL(name, mmq_x, nwarps, need_check)                \
   extern "C" {                                                                 \
   __launch_bounds__(WARP_SIZE *nwarps, 1) __global__ void mul_mat_##name##_    \
       ##mmq_x##_##nwarps##_                                                    \
@@ -746,7 +746,7 @@ mul_mat_q_stream_k_fixup(float *__restrict__ dst,
                    const int32_t stride_col_dst, const int32_t channel_ratio,          \
                    const int32_t nchannels_y, const int32_t stride_channel_x,          \
                    const int32_t stride_channel_y, const int32_t stride_channel_dst) { \
-    mul_mat_q<block_t, mmq_x, nwarps, need_check>(                             \
+    mul_mat_q<block_##name, mmq_x, nwarps, need_check>(                             \
         x, y, dst, tmp_fixup, ncols_x, nrows_x, ncols_dst, stride_row_x,       \
         ncols_y, stride_col_dst, channel_ratio, nchannels_y, stride_channel_x, \
         stride_channel_y, stride_channel_dst);                                 \
@@ -758,37 +758,24 @@ mul_mat_q_stream_k_fixup(float *__restrict__ dst,
           const int32_t ncols_x, const int32_t nrows_x, const int32_t ncols_dst,           \
           const int32_t stride_col_dst, const int32_t nchannels_y,                     \
           const int32_t stride_channel_dst) {                                      \
-    mul_mat_q_stream_k_fixup<block_t, mmq_x, nwarps, need_check>(                       \
+    mul_mat_q_stream_k_fixup<block_##name, mmq_x, nwarps, need_check>(                       \
         dst, tmp_last_tile, ncols_x, nrows_x, ncols_dst, stride_col_dst,       \
         nchannels_y, stride_channel_dst);                                      \
   }                                                                            \
   }
 
-#define INSTANTIATE_MMQ_KERNEL_FOR_T(name, block_t, n_warps, needs_check)      \
-  INSTANTIATE_MMQ_KERNEL(name, block_t, 8, n_warps, needs_check)\
-  INSTANTIATE_MMQ_KERNEL(name, block_t, 16, n_warps, needs_check)\
-  INSTANTIATE_MMQ_KERNEL(name, block_t, 24, n_warps, needs_check)\
-  INSTANTIATE_MMQ_KERNEL(name, block_t, 32, n_warps, needs_check)\
-  INSTANTIATE_MMQ_KERNEL(name, block_t, 40, n_warps, needs_check)\
-  INSTANTIATE_MMQ_KERNEL(name, block_t, 48, n_warps, needs_check)\
-  INSTANTIATE_MMQ_KERNEL(name, block_t, 64, n_warps, needs_check)\
-  INSTANTIATE_MMQ_KERNEL(name, block_t, 80, n_warps, needs_check)\
-  INSTANTIATE_MMQ_KERNEL(name, block_t, 96, n_warps, needs_check)\
-  INSTANTIATE_MMQ_KERNEL(name, block_t, 112, n_warps, needs_check)\
-  INSTANTIATE_MMQ_KERNEL(name, block_t, 128, n_warps, needs_check)
-
-// GGML_Q_TERNARY and GGML_Q4_K select the Q2_0_T and Q4_K kernels, each a
-// separate library compiled on first use.
-#if defined(GGML_Q_TERNARY)
-INSTANTIATE_MMQ_KERNEL_FOR_T(q20t, block_q2_0_t, N_WARPS, true)
-INSTANTIATE_MMQ_KERNEL_FOR_T(q20t, block_q2_0_t, N_WARPS, false)
-#elif defined(GGML_Q4_K)
-INSTANTIATE_MMQ_KERNEL_FOR_T(q4k, block_q4_K, N_WARPS, true)
-INSTANTIATE_MMQ_KERNEL_FOR_T(q4k, block_q4_K, N_WARPS, false)
-#else
-INSTANTIATE_MMQ_KERNEL_FOR_T(q40, block_q4_0, N_WARPS, true)
-INSTANTIATE_MMQ_KERNEL_FOR_T(q40, block_q4_0, N_WARPS, false)
-#endif
+#define INSTANTIATE_MMQ_KERNEL_FOR_T(name, n_warps, needs_check)               \
+  INSTANTIATE_MMQ_KERNEL(name, 8, n_warps, needs_check) \
+  INSTANTIATE_MMQ_KERNEL(name, 16, n_warps, needs_check) \
+  INSTANTIATE_MMQ_KERNEL(name, 24, n_warps, needs_check) \
+  INSTANTIATE_MMQ_KERNEL(name, 32, n_warps, needs_check) \
+  INSTANTIATE_MMQ_KERNEL(name, 40, n_warps, needs_check) \
+  INSTANTIATE_MMQ_KERNEL(name, 48, n_warps, needs_check) \
+  INSTANTIATE_MMQ_KERNEL(name, 64, n_warps, needs_check) \
+  INSTANTIATE_MMQ_KERNEL(name, 80, n_warps, needs_check) \
+  INSTANTIATE_MMQ_KERNEL(name, 96, n_warps, needs_check) \
+  INSTANTIATE_MMQ_KERNEL(name, 112, n_warps, needs_check) \
+  INSTANTIATE_MMQ_KERNEL(name, 128, n_warps, needs_check)
 
 static constexpr __host__ __device__ int calc_nwarps(int ncols_dst) {
   switch (ncols_dst) {
@@ -876,7 +863,7 @@ vec_dot_q4_K_q8_1(const void *__restrict__ vbq,
                   const block_q8_1 *__restrict__ bq8_1, const int &kbx,
                   const int &iqs) {
 
-  const block_q4_K *bq4_K = (const block_q4_K *)vbq + kbx;
+  const block_q4_k *bq4_K = (const block_q4_k *)vbq + kbx;
 
   const int bq8_offset = QR4_K * ((iqs / 2) / (QI8_1 / 2));
   const int *q4 =
@@ -944,7 +931,7 @@ template <> struct mmvq_type_traits<block_q2_0_t> {
   static constexpr vec_dot_mmvq_t vec_dot = vec_dot_q2_0_t_q8_1;
 };
 
-template <> struct mmvq_type_traits<block_q4_K> {
+template <> struct mmvq_type_traits<block_q4_k> {
   static constexpr int qk = QK_K;
   static constexpr int qi = QI4_K;
   static constexpr int vdr = VDR_Q4_K_Q8_1_MMVQ;
@@ -1042,7 +1029,7 @@ mul_mat_vec_q(const void *__restrict__ vx, const void *__restrict__ vy,
   }
 }
 
-#define INSTANTIATE_MMQV_KERNEL(name, block_t, ncols_dst)                      \
+#define INSTANTIATE_MMQV_KERNEL(name, ncols_dst)                               \
   extern "C" {                                                                 \
   __launch_bounds__(calc_nwarps(ncols_dst) * WARP_SIZE, 1) __global__          \
       void mul_vec_##name##_m_                                                 \
@@ -1052,38 +1039,23 @@ mul_mat_vec_q(const void *__restrict__ vx, const void *__restrict__ vy,
                   const int32_t stride_col_y, const int32_t stride_col_dst,            \
                   const int32_t channel_ratio, const int32_t stride_channel_x,         \
                   const int32_t stride_channel_y, const int32_t stride_channel_dst) {  \
-    mul_mat_vec_q<block_t, ncols_dst>(vx, vy, dst, ncols_x, nchannels_y, stride_row_x,  \
+    mul_mat_vec_q<block_##name, ncols_dst>(vx, vy, dst, ncols_x, nchannels_y, stride_row_x,  \
                              stride_col_y, stride_col_dst, channel_ratio,      \
                              stride_channel_x, stride_channel_y,               \
                              stride_channel_dst);                              \
   }                                                                            \
   }
 
-#if defined(GGML_Q_TERNARY)
-INSTANTIATE_MMQV_KERNEL(q20t, block_q2_0_t, 1)
-INSTANTIATE_MMQV_KERNEL(q20t, block_q2_0_t, 2)
-INSTANTIATE_MMQV_KERNEL(q20t, block_q2_0_t, 3)
-INSTANTIATE_MMQV_KERNEL(q20t, block_q2_0_t, 4)
-INSTANTIATE_MMQV_KERNEL(q20t, block_q2_0_t, 5)
-INSTANTIATE_MMQV_KERNEL(q20t, block_q2_0_t, 6)
-INSTANTIATE_MMQV_KERNEL(q20t, block_q2_0_t, 7)
-INSTANTIATE_MMQV_KERNEL(q20t, block_q2_0_t, 8)
-#elif defined(GGML_Q4_K)
-INSTANTIATE_MMQV_KERNEL(q4k, block_q4_K, 1)
-INSTANTIATE_MMQV_KERNEL(q4k, block_q4_K, 2)
-INSTANTIATE_MMQV_KERNEL(q4k, block_q4_K, 3)
-INSTANTIATE_MMQV_KERNEL(q4k, block_q4_K, 4)
-INSTANTIATE_MMQV_KERNEL(q4k, block_q4_K, 5)
-INSTANTIATE_MMQV_KERNEL(q4k, block_q4_K, 6)
-INSTANTIATE_MMQV_KERNEL(q4k, block_q4_K, 7)
-INSTANTIATE_MMQV_KERNEL(q4k, block_q4_K, 8)
-#else
-INSTANTIATE_MMQV_KERNEL(q40, block_q4_0, 1)
-INSTANTIATE_MMQV_KERNEL(q40, block_q4_0, 2)
-INSTANTIATE_MMQV_KERNEL(q40, block_q4_0, 3)
-INSTANTIATE_MMQV_KERNEL(q40, block_q4_0, 4)
-INSTANTIATE_MMQV_KERNEL(q40, block_q4_0, 5)
-INSTANTIATE_MMQV_KERNEL(q40, block_q4_0, 6)
-INSTANTIATE_MMQV_KERNEL(q40, block_q4_0, 7)
-INSTANTIATE_MMQV_KERNEL(q40, block_q4_0, 8)
-#endif
+// Every kernel of the format whose block type is block_##name: the library
+// source of that format ends with one INSTANTIATE_GGML_Q(name).
+#define INSTANTIATE_GGML_Q(name)                                               \
+  INSTANTIATE_MMQ_KERNEL_FOR_T(name, N_WARPS, true)                            \
+  INSTANTIATE_MMQ_KERNEL_FOR_T(name, N_WARPS, false)                           \
+  INSTANTIATE_MMQV_KERNEL(name, 1) \
+  INSTANTIATE_MMQV_KERNEL(name, 2) \
+  INSTANTIATE_MMQV_KERNEL(name, 3) \
+  INSTANTIATE_MMQV_KERNEL(name, 4) \
+  INSTANTIATE_MMQV_KERNEL(name, 5) \
+  INSTANTIATE_MMQV_KERNEL(name, 6) \
+  INSTANTIATE_MMQV_KERNEL(name, 7) \
+  INSTANTIATE_MMQV_KERNEL(name, 8)
