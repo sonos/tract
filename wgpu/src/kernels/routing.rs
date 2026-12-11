@@ -818,19 +818,7 @@ fn project_sorted(
         let pipeline = q.context().chain_pipeline(
             ("routed_mm", format),
             layout,
-            EntryPoint::plain(match format {
-                GpuWeightFormat::Q40 => "routed_mm_q4_0",
-                GpuWeightFormat::Q20T => "routed_mm_q2_0_t",
-                GpuWeightFormat::F16 => "routed_mm_f16",
-                GpuWeightFormat::BF16 => unreachable!("wgpu has no bf16 routed kernels"),
-                GpuWeightFormat::Q80
-                | GpuWeightFormat::Q4K
-                | GpuWeightFormat::Q5K
-                | GpuWeightFormat::Q6K => {
-                    unreachable!("wgpu has no routed kernels for {format:?}")
-                }
-                GpuWeightFormat::F32 => "routed_mm_f32",
-            }),
+            EntryPoint::of_format("routed_mm", format),
             || mm_module(format),
         )?;
         let bg = q.context().bind_group(
@@ -890,19 +878,7 @@ fn project(
         let pipeline = q.context().chain_pipeline(
             ("routed_mv", format),
             layout,
-            EntryPoint::plain(match format {
-                GpuWeightFormat::Q40 => "routed_mv_q4_0",
-                GpuWeightFormat::Q20T => "routed_mv_q2_0_t",
-                GpuWeightFormat::F16 => "routed_mv_f16",
-                GpuWeightFormat::BF16 => unreachable!("wgpu has no bf16 routed kernels"),
-                GpuWeightFormat::Q80
-                | GpuWeightFormat::Q4K
-                | GpuWeightFormat::Q5K
-                | GpuWeightFormat::Q6K => {
-                    unreachable!("wgpu has no routed kernels for {format:?}")
-                }
-                GpuWeightFormat::F32 => "routed_mv_f32",
-            }),
+            EntryPoint::of_format("routed_mv", format),
             || mv_module(format),
         )?;
         let bg = q.context().bind_group(
@@ -1194,19 +1170,7 @@ fn fused_pair(
         let pipeline = q.context().chain_pipeline(
             ("routed_mv_pair", format),
             layout,
-            EntryPoint::plain(match format {
-                GpuWeightFormat::Q40 => "routed_mv_pair_q4_0",
-                GpuWeightFormat::Q20T => "routed_mv_pair_q2_0_t",
-                GpuWeightFormat::F16 => "routed_mv_pair_f16",
-                GpuWeightFormat::BF16 => unreachable!("wgpu has no bf16 routed kernels"),
-                GpuWeightFormat::Q80
-                | GpuWeightFormat::Q4K
-                | GpuWeightFormat::Q5K
-                | GpuWeightFormat::Q6K => {
-                    unreachable!("wgpu has no routed kernels for {format:?}")
-                }
-                GpuWeightFormat::F32 => "routed_mv_pair_f32",
-            }),
+            EntryPoint::of_format("routed_mv_pair", format),
             || mv_pair_module(format),
         )?;
         let bg = q.context().bind_group(

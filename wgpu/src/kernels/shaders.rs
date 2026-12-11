@@ -10,6 +10,7 @@
 //! TypeScript generators.
 
 use tract_core::internal::*;
+use tract_gpu::weight_format::GpuWeightFormat;
 
 use crate::kernels::bin_ops::{BINARY_OPS, binary_wgsl};
 use crate::kernels::cast::cast_wgsl;
@@ -335,6 +336,11 @@ impl EntryPoint {
     /// A per-dtype entry point in its `width`-value-per-thread form.
     pub fn wide(stem: &'static str, width: Width, dtype: ShaderDtype) -> Self {
         Self { stem, infix: width.infix(), suffix: dtype.suffix() }
+    }
+
+    /// One of a module's per-weight-format entry points, `<stem>_<format name>`.
+    pub fn of_format(stem: &'static str, format: GpuWeightFormat) -> Self {
+        Self { stem, infix: "", suffix: format.name() }
     }
 
     /// An entry point that names the dtypes it works on itself.
