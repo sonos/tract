@@ -363,6 +363,15 @@ impl ModelInterface for Model {
 // RUNTIME
 wrapper!(Runtime, TractRuntime, tract_runtime_release);
 
+/// Set knob `name` to `value` for the whole process, below the environment
+/// variable of the same name. See `set_global_knob` in the `tract` crate.
+pub fn set_global_knob(name: &str, value: &str) -> Result<()> {
+    let name = CString::new(name)?;
+    let value = CString::new(value)?;
+    check!(sys::tract_set_global_knob(name.as_ptr(), value.as_ptr()))?;
+    Ok(())
+}
+
 pub fn runtime_for_name(name: &str) -> Result<Runtime> {
     let mut rt = null_mut();
     let name = CString::new(name)?;

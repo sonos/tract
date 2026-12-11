@@ -31,6 +31,18 @@ def test_run_options_refuse_bad_knobs(tmp_path, name, value):
         tract.runtime_for_name("default").prepare(model(tmp_path), options)
 
 
+def test_set_global_knob():
+    tract.set_global_knob("TRACT_KEPT_PACK_BYTES", 64 << 20)
+    tract.set_global_knob("TRACT_KEPT_PACK_BYTES", 64 << 20)
+    for name, value in [
+        ("TRACT_KEPT_PACK_BYTES", 1),
+        ("TRACT_KEPT_PACK_BYTES", "many"),
+        ("TRACT_NO_SUCH_KNOB", 1),
+    ]:
+        with pytest.raises(tract.TractError):
+            tract.set_global_knob(name, value)
+
+
 def test_run_options_knobs(tmp_path):
     options = tract.RunOptions(knobs={"TRACT_DISABLE_DIRECT_SPATIAL": True})
     runnable = tract.runtime_for_name("default").prepare(model(tmp_path), options)
