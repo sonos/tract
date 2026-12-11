@@ -209,6 +209,70 @@ load_tiles_q4_k(const char *__restrict__ x, int *__restrict__ x_tile,
   }
 }
 
+// Codes minus 32 in the q8_1 tile, then per row the f32 d and the sixteen i8
+// scales of the block, one per 16 weights.
+template <int mmq_y, int nwarps, bool need_check>
+static __device__ __forceinline__ void
+load_tiles_q6_k(const char *__restrict__ x, int *__restrict__ x_tile,
+                const int kbx0, const int i_max, const int stride) {
+
+  int *x_qs = (int *)x_tile;
+  float *x_df = (float *)(x_qs + 2 * WARP_SIZE);
+  int *x_sc = (int *)(x_df + WARP_SIZE / QI6_K);
+
+  const int txi = threadIdx.x;
+
+  _Pragma("unroll") for (int i0 = 0; i0 < mmq_y; i0 += N_WARPS) {
+    int i = i0 + threadIdx.y;
+
+    if (need_check) {
+      i = min(i, i_max);
+    }
+    const block_q6_k *bxi = (const block_q6_k *)x + kbx0 + i * stride;
+
+    const int ql = get_int_b2(bxi->ql, txi);
+    const int ql0 = (ql >> 0) & 0x0F0F0F0F;
+    const int ql1 = (ql >> 4) & 0x0F0F0F0F;
+
+    const int qh = get_int_b2(bxi->qh, (QI6_K / 4) * (txi / (QI6_K / 2)) +
+                                           txi % (QI6_K / 4));
+    const int qh0 = ((qh >> ((txi & 0x08) >> 2)) << 4) & 0x30303030;
+    const int qh1 = (qh >> ((txi & 0x08) >> 2)) & 0x30303030;
+
+    const int kq0 = 2 * txi - txi % (QI6_K / 2) + 0;
+    const int kq1 = 2 * txi - txi % (QI6_K / 2) + QI6_K / 2;
+
+    x_qs[i * MMQ_MMA_TILE_X_K_Q8_0 + kq0] = __vsub4(ql0 | qh0, 0x20202020);
+    x_qs[i * MMQ_MMA_TILE_X_K_Q8_0 + kq1] = __vsub4(ql1 | qh1, 0x20202020);
+  }
+
+  _Pragma("unroll") for (int i0 = 0; i0 < mmq_y; i0 += N_WARPS * WARP_SIZE) {
+    int i = (i0 + threadIdx.y * WARP_SIZE + threadIdx.x) % mmq_y;
+
+    if (need_check) {
+      i = min(i, i_max);
+    }
+    const block_q6_k *bxi = (const block_q6_k *)x + kbx0 + i * stride;
+
+    x_df[i * MMQ_MMA_TILE_X_K_Q8_0] = bxi->d;
+  }
+
+  constexpr int rows_per_warp = WARP_SIZE / 4;
+
+  _Pragma("unroll") for (int i0 = 0; i0 < mmq_y;
+                         i0 += N_WARPS * rows_per_warp) {
+    int i = (i0 + threadIdx.y * rows_per_warp + threadIdx.x / 4) % mmq_y;
+
+    if (need_check) {
+      i = min(i, i_max);
+    }
+    const block_q6_k *bxi = (const block_q6_k *)x + kbx0 + i * stride;
+
+    x_sc[i * MMQ_MMA_TILE_X_K_Q8_0 + threadIdx.x % 4] =
+        get_int_b2(bxi->scales, threadIdx.x % 4);
+  }
+}
+
 template <int mmq_x, int mmq_y, int nwarps>
 static __device__ __forceinline__ void
 vec_dot_q8_0_q8_1_mma(const int *__restrict__ x, const int *__restrict__ y,
@@ -357,6 +421,108 @@ vec_dot_q8_1_q8_1_mma(const int *__restrict__ x, const int *__restrict__ y,
   }
 }
 
+// One mma per 16 weights, so that each sub-block's i8 scale applies to its
+// integer dot before the block's d and the activation scale.
+template <int mmq_x, int mmq_y, int nwarps>
+static __device__ __forceinline__ void
+vec_dot_q6_k_q8_1_mma(const int *__restrict__ x, const int *__restrict__ y,
+                      float *__restrict__ sum, const int k00) {
+
+  typedef tile<16, 4, int> tile_A;
+  typedef tile<8, 4, int> tile_B;
+  typedef tile<16, 8, int> tile_C;
+
+  constexpr int granularity = mmq_get_granularity_device(mmq_x);
+  constexpr int rows_per_warp = 2 * granularity;
+  constexpr int ntx = rows_per_warp / tile_C::I;
+
+  y += (threadIdx.y % ntx) * (tile_C::J * MMQ_TILE_Y_K);
+
+  const int *x_qs = (const int *)x;
+  const float *x_df = (const float *)x_qs + 2 * WARP_SIZE;
+  const int *x_sc = (const int *)x_df + WARP_SIZE / QI6_K;
+  const int *y_qs = (const int *)y + 4;
+  const half2 *y_ds = (const half2 *)y;
+
+  const int i0 = (threadIdx.y / ntx) * rows_per_warp;
+
+  tile_A A[ntx][8];
+  int scA[ntx][tile_C::ne / 2][8];
+  float dA[ntx][tile_C::ne / 2];
+
+  _Pragma("unroll") for (int n = 0; n < ntx; ++n) {
+    _Pragma("unroll") for (int k01 = 0; k01 < WARP_SIZE; k01 += 8) {
+      const int k0 = k00 + k01;
+
+      load_ldmatrix(A[n][k01 / 4 + 0],
+                    x_qs + (i0 + n * tile_A::I) * MMQ_MMA_TILE_X_K_Q8_0 + k0,
+                    MMQ_MMA_TILE_X_K_Q8_0);
+      load_ldmatrix(A[n][k01 / 4 + 1],
+                    x_qs + (i0 + n * tile_A::I) * MMQ_MMA_TILE_X_K_Q8_0 + k0 +
+                        tile_A::J,
+                    MMQ_MMA_TILE_X_K_Q8_0);
+    }
+
+    _Pragma("unroll") for (int k01 = 0; k01 < WARP_SIZE; k01 += 16) {
+      const int k0 = k00 + k01;
+
+      _Pragma("unroll") for (int l = 0; l < tile_C::ne / 2; ++l) {
+        const int i = i0 + n * tile_C::I + tile_C::get_i(2 * l);
+
+        const int sc_packed = x_sc[i * MMQ_MMA_TILE_X_K_Q8_0 + k0 / 16];
+        const int8_t *sc = (const int8_t *)&sc_packed;
+
+        _Pragma("unroll") for (int ksc = 0; ksc < 4; ++ksc) {
+          scA[n][l][k01 / 4 + ksc] = sc[ksc];
+        }
+      }
+    }
+
+    _Pragma("unroll") for (int l = 0; l < tile_C::ne / 2; ++l) {
+      const int i = i0 + n * tile_C::I + tile_C::get_i(2 * l);
+
+      dA[n][l] = x_df[i * MMQ_MMA_TILE_X_K_Q8_0];
+    }
+  }
+
+  _Pragma("unroll") for (int j0 = 0; j0 < mmq_x; j0 += ntx * tile_C::J) {
+    float tmp[ntx][tile_C::ne] = {{0.0f}};
+
+    _Pragma("unroll") for (int k01 = 0; k01 < WARP_SIZE; k01 += 8) {
+      tile_B B[2];
+      float dB[tile_C::ne / 2];
+
+      load_generic(B[0], y_qs + j0 * MMQ_TILE_Y_K + 0 + k01, MMQ_TILE_Y_K);
+      load_generic(B[1], y_qs + j0 * MMQ_TILE_Y_K + tile_B::J + k01,
+                   MMQ_TILE_Y_K);
+
+      _Pragma("unroll") for (int l = 0; l < tile_C::ne / 2; ++l) {
+        const int j = j0 + tile_C::get_j(l);
+
+        dB[l] = __low2float(y_ds[j * MMQ_TILE_Y_K + k01 / QI8_1]);
+      }
+
+      _Pragma("unroll") for (int n = 0; n < ntx; ++n) {
+        tile_C C[2];
+        mma(C[0], A[n][k01 / 4 + 0], B[0]);
+        mma(C[1], A[n][k01 / 4 + 1], B[1]);
+
+        _Pragma("unroll") for (int l = 0; l < tile_C::ne; ++l) {
+          tmp[n][l] += (C[0].x[l] * scA[n][l / 2][k01 / 4 + 0] +
+                        C[1].x[l] * scA[n][l / 2][k01 / 4 + 1]) *
+                       dB[l % 2];
+        }
+      }
+    }
+
+    _Pragma("unroll") for (int n = 0; n < ntx; ++n) {
+      _Pragma("unroll") for (int l = 0; l < tile_C::ne; ++l) {
+        sum[(j0 / tile_C::J + n) * tile_C::ne + l] += tmp[n][l] * dA[n][l / 2];
+      }
+    }
+  }
+}
+
 template <int mmq_x, int mmq_y, int nwarps, bool need_check>
 static __device__ __forceinline__ void
 mmq_write_back_mma(const float *__restrict__ sum,
@@ -425,6 +591,15 @@ struct mmq_type_traits<block_q4_k, mmq_x, mmq_y, nwarps, need_check> {
       load_tiles_q4_k<mmq_y, nwarps, need_check>;
   static constexpr vec_dot_mmq_t vec_dot_mma =
       vec_dot_q8_1_q8_1_mma<mmq_x, mmq_y, nwarps>;
+};
+
+template <int mmq_x, int mmq_y, int nwarps, bool need_check>
+struct mmq_type_traits<block_q6_k, mmq_x, mmq_y, nwarps, need_check> {
+  static constexpr int qk = QK_K;
+  static constexpr load_tiles_mmq_t load_tiles =
+      load_tiles_q6_k<mmq_y, nwarps, need_check>;
+  static constexpr vec_dot_mmq_t vec_dot_mma =
+      vec_dot_q6_k_q8_1_mma<mmq_x, mmq_y, nwarps>;
 };
 
 template <typename block_t, int mmq_x, int nwarps, bool need_check, bool fixup>
@@ -910,6 +1085,50 @@ vec_dot_q4_k_q8_1(const void *__restrict__ vbq,
   return dm.x * sumf_d - dm.y * sumf_m;
 }
 
+#define VDR_Q6_K_Q8_1_MMVQ 2
+
+// iqs in 0, 2, .., 30 picks eight codes in each of two sub-blocks 64 weights
+// apart.
+static __device__ __forceinline__ float
+vec_dot_q6_k_q8_1(const void *__restrict__ vbq,
+                  const block_q8_1 *__restrict__ bq8_1, const int &kbx,
+                  const int &iqs) {
+
+  const block_q6_k *bq6_k = (const block_q6_k *)vbq + kbx;
+
+  const int bq8_offset =
+      2 * QR6_K * (iqs / (QI6_K / 2)) + (iqs % (QI6_K / 2)) / (QI6_K / 4);
+  const int scale_offset =
+      (QI6_K / 4) * (iqs / (QI6_K / 2)) + (iqs % (QI6_K / 2)) / (QI6_K / 8);
+  const int vh_shift = 2 * ((iqs % (QI6_K / 2)) / (QI6_K / 4));
+
+  const int8_t *scales = bq6_k->scales + scale_offset;
+
+  float sumf = 0.0f;
+
+#pragma unroll
+  for (int i = 0; i < QR6_K; ++i) {
+    const block_q8_1 *bq8i = bq8_1 + bq8_offset + 2 * i;
+    int sumi = 0;
+#pragma unroll
+    for (int j = 0; j < VDR_Q6_K_Q8_1_MMVQ; ++j) {
+      const int vl = get_int_b2(bq6_k->ql, iqs + j);
+      const int vh = get_int_b2(bq6_k->qh, (QI6_K / 4) * (iqs / (QI6_K / 2)) +
+                                               iqs % (QI6_K / 4) + j) >>
+                     vh_shift;
+      const int vil = (vl >> (4 * i)) & 0x0F0F0F0F;
+      const int vih = ((vh >> (4 * i)) << 4) & 0x30303030;
+      const int u = get_int_b4(bq8i->qs, iqs % QI8_1 + j);
+
+      sumi = __dp4a(vil | vih, u, sumi);
+      sumi = __dp4a((int)0xE0E0E0E0, u, sumi);
+    }
+    sumf += __low2float(bq8i->ds) * (sumi * scales[4 * i]);
+  }
+
+  return __half2float(bq6_k->d) * sumf;
+}
+
 typedef float (*vec_dot_mmvq_t)(const void *__restrict__ vbq,
                                 const block_q8_1 *__restrict__ bq8_1,
                                 const int &kbx, const int &iqs);
@@ -936,6 +1155,13 @@ template <> struct mmvq_type_traits<block_q4_k> {
   static constexpr int qi = QI4_K;
   static constexpr int vdr = VDR_Q4_K_Q8_1_MMVQ;
   static constexpr vec_dot_mmvq_t vec_dot = vec_dot_q4_k_q8_1;
+};
+
+template <> struct mmvq_type_traits<block_q6_k> {
+  static constexpr int qk = QK_K;
+  static constexpr int qi = QI6_K;
+  static constexpr int vdr = VDR_Q6_K_Q8_1_MMVQ;
+  static constexpr vec_dot_mmvq_t vec_dot = vec_dot_q6_k_q8_1;
 };
 
 template <typename block_t, int ncols_dst>

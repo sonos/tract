@@ -255,12 +255,12 @@ pub fn get_ggml_q8_1_fact(t: &DeviceTensor) -> Option<GgmlQuantQ81Fact> {
 /// [`crate::kernels::LibraryName::GgmlQ`].
 pub fn ggml_quant(format: &dyn BlockQuant) -> Option<GpuWeightFormat> {
     match GpuWeightFormat::of_block_quant(format)? {
-        format @ (GpuWeightFormat::Q40 | GpuWeightFormat::Q20T | GpuWeightFormat::Q4K) => {
-            Some(format)
-        }
+        format @ (GpuWeightFormat::Q40
+        | GpuWeightFormat::Q20T
+        | GpuWeightFormat::Q4K
+        | GpuWeightFormat::Q6K) => Some(format),
         GpuWeightFormat::Q80
         | GpuWeightFormat::Q5K
-        | GpuWeightFormat::Q6K
         | GpuWeightFormat::F16
         | GpuWeightFormat::BF16
         | GpuWeightFormat::F32 => None,
