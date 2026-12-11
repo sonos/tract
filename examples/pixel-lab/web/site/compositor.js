@@ -7,7 +7,7 @@
 const stamp = new URL(import.meta.url).searchParams.get('stamp') || Date.now();
 const {MotionWarp} = await import(`./motion.js?stamp=${stamp}`);
 const {presentationKey, ringSlot, shownPicture} = await import(`./pairing.mjs?stamp=${stamp}`);
-const {BLEND_KEEP, SHOW_BACKGROUND, SHOW_PERSON} = await import(`./mask-hold.mjs?stamp=${stamp}`);
+const {BLEND_KEEP, CURVE_BIAS, CURVE_END, CURVE_START} = await import(`./mask-hold.mjs?stamp=${stamp}`);
 const FULLSCREEN = `
 struct VsOut { @builtin(position) position: vec4f, @location(0) uv: vec2f };
 @vertex fn vs(@builtin(vertex_index) i: u32) -> VsOut {
@@ -72,7 +72,7 @@ struct Down { window: vec2f, pad: vec2f };
 // there is to the frame colour at the output pixel, so the edge follows the
 // image rather than the low-resolution mask grid.
 const COMPOSITE = FULLSCREEN + `
-struct Params { colour: vec4f, maskTexel: vec2f, mode: u32, refine: u32, motion: u32, haveKey: u32, pad0: u32, pad1: u32, harmon: vec4f };
+struct Params { colour: vec4f, maskTexel: vec2f, mode: u32, refine: u32, motion: u32, haveKey: u32, held: u32, pad: u32, harmon: vec4f };
 fn lumaOf(color: vec3f) -> f32 { return dot(color, vec3f(0.299, 0.587, 0.114)); }
 // Shift chroma toward the background colour and put the original brightness back.
 fn harmonized(color: vec3f) -> vec3f {
@@ -154,6 +154,11 @@ fn refinedAlpha(uv: vec2f, centre: vec3f, shift: vec2f) -> f32 {
   // change into a sparkling fringe, and this pass has no previous frame.
   return sum / total;
 }
+// The same curve as showMask in mask-hold.mjs. Only a held mask takes it.
+fn shaped(alpha: f32) -> f32 {
+  if (params.held == 0u) { return alpha; }
+  return smoothstep(${CURVE_START}, ${CURVE_END}, alpha + ${CURVE_BIAS});
+}
 @fragment fn fs(in: VsOut) -> @location(0) vec4f {
   let fg = textureSampleLevel(frameTex, linearSampler, in.uv, 0.0).rgb;
   let shift = maskShift(in.uv);
@@ -163,6 +168,7 @@ fn refinedAlpha(uv: vec2f, centre: vec3f, shift: vec2f) -> f32 {
   let copied = textureSampleLevel(maskTex, linearSampler, in.uv + shift, 0.0).r;
   var alpha = copied;
   if (params.refine != 0u) { alpha = refinedAlpha(in.uv, fg, shift); }
+  alpha = shaped(alpha);
   let agree = regionAgrees(in.uv, shift);
   alpha *= agree;
   // A one-pixel crack would show the flat colour as a line. Fill it only inside a
@@ -179,7 +185,7 @@ fn refinedAlpha(uv: vec2f, centre: vec3f, shift: vec2f) -> f32 {
         if (a > 0.5) { kept += 1; nearby = max(nearby, a); }
       }
     }
-    if (kept >= 5) { alpha = nearby; }
+    if (kept >= 5) { alpha = shaped(nearby); }
   }
   var bg = params.colour.rgb;
   // Blur and a still image both come through blurTex. The bind group points that
@@ -192,8 +198,7 @@ fn refinedAlpha(uv: vec2f, centre: vec3f, shift: vec2f) -> f32 {
 }`;
 
 // One decision per new mask, at the mask's own resolution. The same rule as
-// mask-hold.mjs. Red is the mask that is drawn. Green is the mix, before the
-// hard picture gate, and the next mask blends against that.
+// mask-hold.mjs. The composite draws this mix, and the next mask blends against it.
 const HOLD = FULLSCREEN + `
 struct HoldParams { seed: u32, pad0: u32, pad1: u32, pad2: u32 };
 @group(0) @binding(0) var currentMask: texture_2d<f32>;
@@ -203,19 +208,13 @@ fn uncertainty_of(v: f32) -> f32 {
   let centered = min(abs(v - 0.5) * 2.0, 1.0);
   return 1.0 - centered * centered;
 }
-fn shown_of(blended: f32) -> f32 {
-  if (blended >= ${SHOW_PERSON}) { return 1.0; }
-  if (blended <= ${SHOW_BACKGROUND}) { return 0.0; }
-  return blended;
-}
 @fragment fn fs(in: VsOut) -> @location(0) vec4f {
   let coord = vec2i(in.position.xy);
   let raw = textureLoad(currentMask, coord, 0).r;
-  let stored = textureLoad(previousMask, coord, 0);
-  let history = select(stored.g, raw, holdParams.seed == 1u);
+  let stored = textureLoad(previousMask, coord, 0).r;
+  let history = select(stored, raw, holdParams.seed == 1u);
   let blended = raw + (history - raw) * uncertainty_of(raw) * ${BLEND_KEEP};
-  let shown = shown_of(blended);
-  return vec4f(shown, blended, 0.0, shown);
+  return vec4f(blended, 0.0, 0.0, 1.0);
 }`;
 
 const MODES={colour:0,blur:1,mask:2,image:3};
@@ -526,7 +525,8 @@ export class Compositor {
     if (Boolean(hold) !== this.hold) this.setHold(hold);
     const maskTexel=[1/this.maskTexture.width,1/this.maskTexture.height];
     const encoder=this.device.createCommandEncoder({label:'pixel-lab composite'});
-    const maskSource = this.settleHold(encoder) ?? this.maskTexture;
+    const steadied = this.settleHold(encoder);
+    const maskSource = steadied ?? this.maskTexture;
     const live = this.ringTexture(frameId);
     const matched = this.maskFrameId >= 0 ? this.ringTexture(this.maskFrameId) : null;
     // Warp only when it can take the mask from its own frame onto this newer one.
@@ -548,7 +548,7 @@ export class Compositor {
     const keyFrame = warped ? this.ringTexture(this.motion.maskFrameId) : null;
     const params=new ArrayBuffer(64);
     new Float32Array(params,0,6).set([...this.colour,1,...maskTexel]);
-    new Uint32Array(params,24,6).set([MODES[view==='mask'?'mask':this.mode],refine?1:0,warped?1:0,keyFrame?1:0,0,0]);
+    new Uint32Array(params,24,6).set([MODES[view==='mask'?'mask':this.mode],refine?1:0,warped?1:0,keyFrame?1:0,steadied?1:0,0]);
     const replacement = this.harmonize && view !== 'mask' && (this.mode === 'colour' || this.mode === 'image');
     const ambient = this.mode === 'colour' ? this.colour : this.imageAmbient;
     new Float32Array(params,48,4).set([...ambient, replacement ? HARMONIZE_STRENGTH : 0]);
