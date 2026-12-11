@@ -67,7 +67,7 @@ typedef struct {
     uint64_t weight_row_stride;
     uint64_t input_row_stride;
     uint64_t output_route_stride;
-} routed_q40_f32_args;
+} routed_f32_args;
 
 // Activation epilogue of the fused routed w1/w3 pair (see
 // kernel_routed_swiglu): mode 0 is plain swiglu silu(g)*u, mode 1
@@ -847,7 +847,7 @@ template <> struct routed_block<block_q2_0_t> {
 
 template <typename block_q>
 kernel void kernel_routed_mv(
-        constant routed_q40_f32_args & args,
+        constant routed_f32_args & args,
         device const char * weights,
         device const float * input,
         device const long * route_token_ids,
@@ -920,7 +920,7 @@ template [[host_name("kernel_routed_mv_q2_0_t")]] kernel decltype(kernel_routed_
 // each lane reading four weights a step. K is a multiple of 4.
 template <typename T, typename T4>
 kernel void kernel_routed_mv_plain(
-        constant routed_q40_f32_args & args,
+        constant routed_f32_args & args,
         device const char * weights,
         device const float * input,
         device const long * route_token_ids,
@@ -989,7 +989,7 @@ template [[host_name("kernel_routed_mv_bf16")]] kernel decltype(kernel_routed_mv
 // to upcasting the activations and running the f32 one.
 template<typename block_q, typename TX>
 kernel void kernel_routed_swiglu(
-        constant routed_q40_f32_args & args,
+        constant routed_f32_args & args,
         constant routed_swiglu_args & sargs,
         device const char * w1,
         device const char * w3,
@@ -1080,7 +1080,7 @@ template [[host_name("kernel_routed_swiglu_q2_0_t_f16x_f32")]] kernel routed_q2_
 // original route order (one dispatch replacing bias adds, activation and
 // two scatters).
 kernel void routed_swiglu_scatter_f32(
-        constant routed_q40_f32_args & args,
+        constant routed_f32_args & args,
         constant routed_swiglu_args & sargs,
         device const float * c1_sorted,
         device const float * c3_sorted,
@@ -1124,7 +1124,7 @@ kernel void routed_swiglu_scatter_f32(
 // the activations had been upcast beforehand.
 template<typename TX, typename TX4>
 kernel void routed_gather_rows(
-        constant routed_q40_f32_args & args,
+        constant routed_f32_args & args,
         device const char * src,
         device float * dst,
         device const uint * sorted_routes,
@@ -1160,7 +1160,7 @@ template [[host_name("routed_gather_rows_f16x")]] kernel routed_gather_rows_t ro
 // Scatter expert-sorted result rows back to original route order (f32).
 // Vectorized like the gather.
 kernel void routed_scatter_rows_f32(
-        constant routed_q40_f32_args & args,
+        constant routed_f32_args & args,
         device const float * src,
         device float * dst,
         device const uint * sorted_routes,
@@ -1192,11 +1192,11 @@ kernel void routed_scatter_rows_f32(
 // gathered f32 activations [route_count, k]; C is written expert-sorted
 // [route_count, n] and scattered afterwards. This is what fixes prefill:
 // the scalar per-route gemv runs at ~1.7 TFLOPS while this path uses the
-// same simdgroup-matrix pipeline as the dense q40 matmuls.
+// same simdgroup-matrix pipeline as the dense Q4_0 matmuls.
 template<typename TA, typename TA4x4, typename simdgroup_TA8x8, typename block_q, short nl,
          void (*dequantize_func)(device const block_q *, short, thread TA4x4 &)>
 kernel void kernel_routed_mm(
-        constant routed_q40_f32_args & args,
+        constant routed_f32_args & args,
         device const char * weights,
         device const float * a_sorted,
         device const uint * chunks,

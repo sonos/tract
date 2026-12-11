@@ -1,4 +1,4 @@
-use crate::kernels::array::dispatch_gather_q40;
+use crate::kernels::array::dispatch_gather_q4_0;
 use tract_core::internal::*;
 use tract_gpu::tensor::DeviceTensorExt;
 
@@ -42,7 +42,7 @@ impl EvalOp for CudaGatherQ40 {
         shape.push(self.k);
         let output = tract_gpu::turn_handler::make_tensor_for_node(ctx, self.output_dt, &shape)?;
         crate::with_cuda_stream(|stream| {
-            dispatch_gather_q40(
+            dispatch_gather_q4_0(
                 stream,
                 data,
                 data.len() / row_len,

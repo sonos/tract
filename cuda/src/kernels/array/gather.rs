@@ -105,7 +105,7 @@ impl Gather {
 /// Gathers rows of the Q4_0 matrix `data`, `rows` rows of `row_blocks` blocks
 /// each, into `output` dequantized: output row `n` is the first `k` values of
 /// row `indices[n]`.
-pub fn dispatch_gather_q40(
+pub fn dispatch_gather_q4_0(
     stream: &TractCudaStream,
     data: &DeviceTensor,
     rows: usize,
@@ -124,7 +124,7 @@ pub fn dispatch_gather_q40(
     let d_view = get_cuda_view(data);
     let i_view = get_cuda_view(indices);
     let o_view = get_cuda_view(output);
-    let kernel = format!("gather_q40_{}", DeviceTensor::tname(output.datum_type())?);
+    let kernel = format!("gather_q4_0_{}", DeviceTensor::tname(output.datum_type())?);
     let func = cuda_context().load_pipeline(LibraryName::Array, kernel)?;
     let mut launch_args = TractLaunchArgs::new(stream, &func);
     launch_args.push_view(&d_view);

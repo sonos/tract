@@ -1,4 +1,4 @@
-use crate::kernels::matmul::RoutedQ40InputMode;
+use crate::kernels::matmul::RoutedInputMode;
 use crate::kernels::matmul::RoutedSwigluAct;
 use crate::kernels::matmul::dispatch_routed_f32;
 use crate::kernels::matmul::dispatch_routed_swiglu_f32;
@@ -47,10 +47,10 @@ crate::register_metal_op!(RoutedCombine, |source, node, op| {
 fn input_mode<'a>(
     rows: Option<&'a DeviceTensor>,
     expert_ids: &'a DeviceTensor,
-) -> (&'a DeviceTensor, RoutedQ40InputMode) {
+) -> (&'a DeviceTensor, RoutedInputMode) {
     match rows {
-        Some(rows) => (rows, RoutedQ40InputMode::TokenRows),
-        None => (expert_ids, RoutedQ40InputMode::RouteRows),
+        Some(rows) => (rows, RoutedInputMode::TokenRows),
+        None => (expert_ids, RoutedInputMode::RouteRows),
     }
 }
 
@@ -133,13 +133,13 @@ mod tests {
     use tract_core::transform::ModelTransform;
     use tract_transformers::ops::moe_ffn::{ExpertLayout, GateMode, MoeFfn};
 
-    fn add_q40_const(
+    fn add_q4_0_const(
         model: &mut TypedModel,
         name: &str,
         shape: &[usize],
         data: &[f32],
     ) -> TractResult<OutletId> {
-        let k = *shape.last().context("Q40 tensor has no last axis")?;
+        let k = *shape.last().context("Q4_0 tensor has no last axis")?;
         ensure!(k % Q4_0.block_len() == 0);
         let rows = shape[..shape.len() - 1].iter().product::<usize>();
         let quant = Q4_0.quant_f32(data)?;
@@ -160,7 +160,7 @@ mod tests {
         }
     }
 
-    fn check_q40_moe_ffn_lowers_to_metal_primitives(
+    fn check_q4_0_moe_ffn_lowers_to_metal_primitives(
         rank3_input: bool,
         input_dt: DatumType,
         router_dt: DatumType,
@@ -186,9 +186,9 @@ mod tests {
         let x = model.add_source("x", input_dt.fact(&input_shape))?;
         let wg =
             model.add_const("wg", tensor_from_f32(&[experts, d_model], &wg_data, router_dt)?)?;
-        let w1 = add_q40_const(&mut model, "w1", &[experts, d_hidden, d_model], &w1_data)?;
-        let w2 = add_q40_const(&mut model, "w2", &[experts, d_model, d_hidden], &w2_data)?;
-        let w3 = add_q40_const(&mut model, "w3", &[experts, d_hidden, d_model], &w3_data)?;
+        let w1 = add_q4_0_const(&mut model, "w1", &[experts, d_hidden, d_model], &w1_data)?;
+        let w2 = add_q4_0_const(&mut model, "w2", &[experts, d_model, d_hidden], &w2_data)?;
+        let w3 = add_q4_0_const(&mut model, "w3", &[experts, d_hidden, d_model], &w3_data)?;
         let op = MoeFfn {
             k: 2,
             activation: "silu".to_string(),
@@ -241,17 +241,17 @@ mod tests {
     }
 
     #[test]
-    fn graph_q40_moe_ffn_lowers_to_metal_primitives() -> TractResult<()> {
-        check_q40_moe_ffn_lowers_to_metal_primitives(false, DatumType::F32, DatumType::F32)
+    fn graph_q4_0_moe_ffn_lowers_to_metal_primitives() -> TractResult<()> {
+        check_q4_0_moe_ffn_lowers_to_metal_primitives(false, DatumType::F32, DatumType::F32)
     }
 
     #[test]
-    fn graph_q40_moe_ffn_lowers_rank3_f16_to_metal_primitives() -> TractResult<()> {
-        check_q40_moe_ffn_lowers_to_metal_primitives(true, DatumType::F16, DatumType::F16)
+    fn graph_q4_0_moe_ffn_lowers_rank3_f16_to_metal_primitives() -> TractResult<()> {
+        check_q4_0_moe_ffn_lowers_to_metal_primitives(true, DatumType::F16, DatumType::F16)
     }
 
     #[test]
-    fn graph_gpt_oss_q40_moe_ffn_lowers_to_metal_primitives() -> TractResult<()> {
+    fn graph_gpt_oss_q4_0_moe_ffn_lowers_to_metal_primitives() -> TractResult<()> {
         let experts = 4;
         let tokens = 3;
         let d_model = 32;
@@ -276,9 +276,9 @@ mod tests {
         let x = model.add_source("x", f16::datum_type().fact(&input_shape))?;
         let wg = model
             .add_const("wg", tensor_from_f32(&[experts, d_model], &wg_data, DatumType::F16)?)?;
-        let w1 = add_q40_const(&mut model, "w1", &[experts, d_hidden, d_model], &w1_data)?;
-        let w2 = add_q40_const(&mut model, "w2", &[experts, d_model, d_hidden], &w2_data)?;
-        let w3 = add_q40_const(&mut model, "w3", &[experts, d_hidden, d_model], &w3_data)?;
+        let w1 = add_q4_0_const(&mut model, "w1", &[experts, d_hidden, d_model], &w1_data)?;
+        let w2 = add_q4_0_const(&mut model, "w2", &[experts, d_model, d_hidden], &w2_data)?;
+        let w3 = add_q4_0_const(&mut model, "w3", &[experts, d_hidden, d_model], &w3_data)?;
         let wg_bias = model
             .add_const("wg_bias", tensor_from_f32(&[experts], &wg_bias_data, DatumType::F16)?)?;
         let w1_bias = model.add_const(

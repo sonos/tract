@@ -1,7 +1,7 @@
 #include "common.cuh"
 
 static __device__ __forceinline__ void
-compute_mmq_q81_block(float4 xi, int64_t ib, int64_t iqs, block_q8_1_mmq *y) {
+compute_mmq_q8_1_block(float4 xi, int64_t ib, int64_t iqs, block_q8_1_mmq *y) {
   constexpr int vals_per_scale = 32;
   constexpr int vals_per_sum = 32;
 
@@ -74,7 +74,7 @@ extern "C" __global__ void quantize_mmq_q8_1_fast_nd2(
   const float4 xi = i0 < k ? x4[(i01 * in_strides_0 + i00) / 4]
                            : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
 
-  compute_mmq_q81_block(xi, ib, iqs, (block_q8_1_mmq *)vy);
+  compute_mmq_q8_1_block(xi, ib, iqs, (block_q8_1_mmq *)vy);
 }
 
 extern "C" __global__ void quantize_mmq_q8_1_fast_nd3(
@@ -111,7 +111,7 @@ extern "C" __global__ void quantize_mmq_q8_1_fast_nd3(
                                 4]
                            : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
 
-  compute_mmq_q81_block(xi, ib, iqs, (block_q8_1_mmq *)vy);
+  compute_mmq_q8_1_block(xi, ib, iqs, (block_q8_1_mmq *)vy);
 }
 
 extern "C" __global__ void quantize_mmq_q8_1_fast_nd4(
@@ -150,7 +150,7 @@ extern "C" __global__ void quantize_mmq_q8_1_fast_nd4(
                                 4]
                            : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
 
-  compute_mmq_q81_block(xi, ib, iqs, (block_q8_1_mmq *)vy);
+  compute_mmq_q8_1_block(xi, ib, iqs, (block_q8_1_mmq *)vy);
 }
 
 extern "C" __global__ void quantize_mmq_q8_1_fast_nd5(
@@ -191,7 +191,7 @@ extern "C" __global__ void quantize_mmq_q8_1_fast_nd5(
                                 4]
                            : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
 
-  compute_mmq_q81_block(xi, ib, iqs, (block_q8_1_mmq *)vy);
+  compute_mmq_q8_1_block(xi, ib, iqs, (block_q8_1_mmq *)vy);
 }
 
 extern "C" __global__ void
@@ -222,7 +222,7 @@ quantize_mmq_q8_1_nd2(const float *__restrict__ x, void *__restrict__ vy,
                      blockIdx.x;        // block index in channel
   const int64_t iqs = i0 % (4 * QK8_1); // quant index in block
 
-  compute_mmq_q81_block(xi, ib, iqs, (block_q8_1_mmq *)vy);
+  compute_mmq_q8_1_block(xi, ib, iqs, (block_q8_1_mmq *)vy);
 }
 
 extern "C" __global__ void
@@ -256,7 +256,7 @@ quantize_mmq_q8_1_nd3(const float *__restrict__ x, void *__restrict__ vy,
                      blockIdx.x;        // block index in channel
   const int64_t iqs = i0 % (4 * QK8_1); // quant index in block
 
-  compute_mmq_q81_block(xi, ib, iqs, (block_q8_1_mmq *)vy);
+  compute_mmq_q8_1_block(xi, ib, iqs, (block_q8_1_mmq *)vy);
 }
 
 extern "C" __global__ void
@@ -292,7 +292,7 @@ quantize_mmq_q8_1_nd4(const float *__restrict__ x, void *__restrict__ vy,
                      blockIdx.x;        // block index in channel
   const int64_t iqs = i0 % (4 * QK8_1); // quant index in block
 
-  compute_mmq_q81_block(xi, ib, iqs, (block_q8_1_mmq *)vy);
+  compute_mmq_q8_1_block(xi, ib, iqs, (block_q8_1_mmq *)vy);
 }
 
 extern "C" __global__ void
@@ -331,11 +331,11 @@ quantize_mmq_q8_1_nd5(const float *__restrict__ x, void *__restrict__ vy,
                      blockIdx.x;        // block index in channel
   const int64_t iqs = i0 % (4 * QK8_1); // quant index in block
 
-  compute_mmq_q81_block(xi, ib, iqs, (block_q8_1_mmq *)vy);
+  compute_mmq_q8_1_block(xi, ib, iqs, (block_q8_1_mmq *)vy);
 }
 
 static __device__ __forceinline__ void
-compute_q81_block(float xi, int64_t i_cont, block_q8_1 **y_ptr) {
+compute_q8_1_block(float xi, int64_t i_cont, block_q8_1 **y_ptr) {
   block_q8_1 *y = *y_ptr;
   const int64_t ib = i_cont / QK8_1;  // block index
   const int64_t iqs = i_cont % QK8_1; // quant index
@@ -377,7 +377,7 @@ quantize_q8_1_nd2(const float *__restrict__ x, void *__restrict__ vy,
 
   const float xi = i0 < k ? x[i01 * in_strides_0 + i00 * in_strides_1] : 0.0f;
 
-  compute_q81_block(xi, i_cont, (block_q8_1 **)&vy);
+  compute_q8_1_block(xi, i_cont, (block_q8_1 **)&vy);
 }
 
 extern "C" __global__ void
@@ -404,7 +404,7 @@ quantize_q8_1_nd3(const float *__restrict__ x, void *__restrict__ vy,
       i0 < k ? x[i02 * in_strides_0 + i01 * in_strides_1 + i00 * in_strides_2]
              : 0.0f;
 
-  compute_q81_block(xi, i_cont, (block_q8_1 **)&vy);
+  compute_q8_1_block(xi, i_cont, (block_q8_1 **)&vy);
 }
 
 extern "C" __global__ void
@@ -435,7 +435,7 @@ quantize_q8_1_nd4(const float *__restrict__ x, void *__restrict__ vy,
                               i01 * in_strides_2 + i00 * in_strides_3]
                           : 0.0f;
 
-  compute_q81_block(xi, i_cont, (block_q8_1 **)&vy);
+  compute_q8_1_block(xi, i_cont, (block_q8_1 **)&vy);
 }
 
 extern "C" __global__ void
@@ -472,5 +472,5 @@ quantize_q8_1_nd5(const float *__restrict__ x, void *__restrict__ vy,
                  i01 * in_strides_3 + i00 * in_strides_4]
              : 0.0f;
 
-  compute_q81_block(xi, i_cont, (block_q8_1 **)&vy);
+  compute_q8_1_block(xi, i_cont, (block_q8_1 **)&vy);
 }

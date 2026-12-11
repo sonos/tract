@@ -240,7 +240,7 @@ pub fn ensure_cuda_runtime_dependencies(context_msg: &'static str) -> TractResul
     Ok(())
 }
 
-pub fn get_ggml_q81_fact(t: &DeviceTensor) -> Option<GgmlQuantQ81Fact> {
+pub fn get_ggml_q8_1_fact(t: &DeviceTensor) -> Option<GgmlQuantQ81Fact> {
     if let DeviceTensor::Owned(t) = t {
         t.exotic_fact().and_then(|of| of.downcast_ref::<GgmlQuantQ81Fact>()).cloned()
     } else if let DeviceTensor::View(t) = t {

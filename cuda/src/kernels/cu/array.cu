@@ -384,8 +384,8 @@ INSTANTIATE_GATHER(i64, int64_t)
 // dequantized: output row n is the first `k` values of row indices[n]. Rows
 // may carry trailing padding blocks past `k`. Indices wrap and default to 0 as
 // in gather above.
-#define INSTANTIATE_GATHER_Q40(name, T)                                        \
-    extern "C" __global__ void gather_q40_##name(                              \
+#define INSTANTIATE_GATHER_Q4_0(name, T)                                        \
+    extern "C" __global__ void gather_q4_0_##name(                              \
         const block_q4_0 *data, const int64_t *indices, T *output,             \
         const int32_t rows, const int32_t row_blocks, const int32_t k) {       \
         const int32_t i = blockIdx.y * blockDim.x + threadIdx.x;               \
@@ -406,9 +406,9 @@ INSTANTIATE_GATHER(i64, int64_t)
         output[n * k + i] = (T)((float)(q - 8) * __half2float(block->d));      \
     }
 
-INSTANTIATE_GATHER_Q40(f32, float)
-INSTANTIATE_GATHER_Q40(f16, __half)
-INSTANTIATE_GATHER_Q40(bf16, __nv_bfloat16)
+INSTANTIATE_GATHER_Q4_0(f32, float)
+INSTANTIATE_GATHER_Q4_0(f16, __half)
+INSTANTIATE_GATHER_Q4_0(bf16, __nv_bfloat16)
 
 // GatherNd with f32 coordinate rows: output element i copies the element of
 // slice `row = i / inner` at `i % inner`, the slice being picked in batch
