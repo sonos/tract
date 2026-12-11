@@ -23,8 +23,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-#[cfg(feature = "onnx")]
 use tract_core::knobs::KnobScope;
+#[cfg(feature = "onnx")]
 use tract_core::ops::konst::Const;
 use tract_extra::WithTractExtra;
 #[cfg(feature = "profile")]
