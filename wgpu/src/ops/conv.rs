@@ -23,7 +23,7 @@ pub fn translate_conv(
         input_facts.iter().all(|f| crate::utils::is_supported_fact(f))
             && matches!(input_facts[0].datum_type, DatumType::F16 | DatumType::F32)
             && conv.pool_spec.kernel_shape.len() == 2
-            && conv.q_params.is_none()
+            && !conv.quantized
     );
     let device_inputs = sync_inputs_if_required(target, node, mapping, DeviceSyncKind::ToDevice)?;
     wire_wgpu_conv(source, node, target, &device_inputs, conv).map(Some)

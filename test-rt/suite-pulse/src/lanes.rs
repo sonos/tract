@@ -62,7 +62,9 @@ fn pulsed(pulse: usize, pad_before: usize, pad_mode: &PadMode) -> TractResult<Ty
             ),
             kernel_fmt: KernelFormat::OIHW,
             group: 1,
-            q_params: None,
+            compute_dt: None,
+            out_dt: f32::datum_type(),
+            quantized: false,
         },
         &[wire, kernel, bias],
     )?;

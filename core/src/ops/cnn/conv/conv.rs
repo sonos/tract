@@ -37,19 +37,55 @@ use crate::ops::nn::{BaseDataShape, DataFormat, DataShape};
 use tract_linalg::mmm::{MMMInputFormat, MatMatMul, Query};
 use tract_linalg::pack::{PackedFormat, PackedI8K4};
 
-#[derive(Debug, Clone, new, Hash, PartialEq, Eq)]
+/// Convolution of `input` by `kernel`, plus `bias`. Quantized convolutions take six more
+/// inputs: the zero points and scales of the input, the kernel and the output.
+///
+/// The type fields follow [`EinSum`]'s:
+/// - `compute_dt` is the accumulation type; `None` leaves it to
+///   [`crate::ops::default_compute_dt`]: the input type for floats, i32 when quantized. Only that
+///   default is implemented, so an explicit value must match it.
+/// - `out_dt` is the output type: the input type for floats. When quantized, either the i32
+///   accumulator (the output quantization inputs are then ignored) or a quantized type, whose
+///   parameters are ignored in favour of the output quantization inputs.
+#[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub struct Conv {
     pub pool_spec: PoolSpec,
     pub kernel_fmt: KernelFormat,
     pub group: usize,
-    // None -> floats
-    // Some(I32) -> output is I32 (use quantized kernels, but output will be i32). last 2 Q inputs
-    // are ignored
-    // Some(QXX) -> quantized XX, but parameters are ignored (I8, U8, or I32) in favor of last 2 Q inputs
-    pub q_params: Option<DatumType>,
+    pub compute_dt: Option<DatumType>,
+    pub out_dt: DatumType,
+    pub quantized: bool,
 }
 
 impl Conv {
+    /// A float convolution producing `out_dt`, its input type, with the compute type
+    /// unspecified.
+    pub fn with_default_compute(
+        pool_spec: PoolSpec,
+        kernel_fmt: KernelFormat,
+        group: usize,
+        out_dt: DatumType,
+    ) -> Conv {
+        Conv { pool_spec, kernel_fmt, group, compute_dt: None, out_dt, quantized: false }
+    }
+
+    /// A quantized convolution, accumulating in i32 and producing `out_dt`.
+    pub fn newq(
+        pool_spec: PoolSpec,
+        kernel_fmt: KernelFormat,
+        group: usize,
+        out_dt: DatumType,
+    ) -> Conv {
+        Conv {
+            pool_spec,
+            kernel_fmt,
+            group,
+            compute_dt: Some(i32::datum_type()),
+            out_dt,
+            quantized: true,
+        }
+    }
+
     pub fn input_channels(&self) -> usize {
         self.pool_spec.input_channels
     }
@@ -173,10 +209,10 @@ impl Conv {
         name: &str,
         wires: &[OutletId],
     ) -> TractResult<TVec<OutletId>> {
-        ensure!(self.q_params.is_some());
+        ensure!(self.quantized);
         use crate::ops::matmul::quant as qmm;
 
-        let c_dt = self.q_params.unwrap();
+        let c_dt = self.out_dt;
         let &[mut x, mut kernel, bias, mut x0, x_scale, mut k0, mut k_scale, y0, y_scale] = wires
         else {
             bail!("Wrong number of inputs")
@@ -730,7 +766,7 @@ impl Conv {
     /// per output point, a stride along W of at most `MAX_DIRECT_SPATIAL_W_STRIDE`, the kernels it
     /// needs, and an output row of at least `MIN_DIRECT_SPATIAL_W` points.
     fn can_direct_spatial(&self, input_fact: &TypedFact) -> bool {
-        if self.q_params.is_some()
+        if self.quantized
             || input_fact.datum_type != f32::datum_type()
             || self.pool_spec.data_format != crate::ops::nn::DataFormat::NCHW
             || self.group != 1
@@ -811,7 +847,7 @@ impl Conv {
         if !enabled {
             return None;
         }
-        if self.q_params.is_some() {
+        if self.quantized {
             return None;
         }
         if input_fact.datum_type != f32::datum_type() {
@@ -944,15 +980,18 @@ impl Conv {
                 .with_extra_axis_occurency('I', InOut::In(1), 1)?;
 
             let bias_fact = input_facts[2];
-            let wire = if self.q_params.is_some() {
+            let wire = if self.quantized {
                 if bias_fact.rank() == 1 {
                     axes = axes.linking('O', (InOut::In(2), 0))?;
                 }
-                let op = EinSum::newq(axes, i32::datum_type(), self.q_params.unwrap());
+                let op = EinSum::newq(axes, i32::datum_type(), self.out_dt);
                 patch.wire_node(format!("{name}.einsum"), op, &taps)?[0]
             } else {
                 axes = axes.remove_slot(InOut::In(2))?;
-                let op = EinSum::with_default_compute(axes, input_facts[0].datum_type);
+                let op = EinSum {
+                    compute_dt: self.compute_dt,
+                    ..EinSum::with_default_compute(axes, self.out_dt)
+                };
                 let mut wire = patch.wire_node(format!("{name}.einsum"), op, &taps[0..2])?[0];
 
                 if !bias_fact.konst.as_ref().map(|f| f.is_zero()).transpose()?.unwrap_or(false) {
@@ -1022,7 +1061,7 @@ impl Conv {
         model: &TypedModel,
         node: &TypedNode,
     ) -> TractResult<Option<TypedModelPatch>> {
-        rule_if!(self.q_params.is_none());
+        rule_if!(!self.quantized);
         rule_if!(self.group == 1);
         rule_if_let!(&[succ_outlet] = &*node.outputs[0].successors);
         let succ = model.node(succ_outlet.node);
@@ -1140,7 +1179,7 @@ impl EvalOp for Conv {
             .map(|(ix, v)| model.add_source(format!("source.{ix}"), v.datum_type().fact(v.shape())))
             .collect::<TractResult<_>>()?;
         let wire = unsafe {
-            if self.q_params.is_some() {
+            if self.quantized {
                 self.wire_as_quant_im2col(&mut model, "im2col-adhoc", &wire)?
             } else {
                 self.wire_as_im2col_pair(&mut model, "im2col-adhoc", &wire)?
@@ -1153,13 +1192,20 @@ impl EvalOp for Conv {
 
 impl TypedOp for Conv {
     fn output_facts(&self, inputs: &[&TypedFact]) -> TractResult<TVec<TypedFact>> {
-        ensure!(self.q_params.is_some() || inputs[0].datum_type.is_float());
-        let q_inputs = if self.q_params.is_some() { 6 } else { 0 };
+        ensure!(self.quantized || inputs[0].datum_type.is_float());
+        let default_compute_dt =
+            crate::ops::default_compute_dt(inputs.iter().copied(), self.quantized)?;
+        ensure!(
+            self.compute_dt.is_none_or(|dt| dt == default_compute_dt),
+            "Convolution computes in {default_compute_dt:?}, got compute_dt {:?}",
+            self.compute_dt
+        );
+        let q_inputs = if self.quantized { 6 } else { 0 };
         ensure!(inputs[1].datum_type.is_number() || self.kernel_fmt == KernelFormat::OIHW);
         if inputs.len() != 3 + q_inputs {
             bail!("Wrong number of inputs: expected {} got {}", 3 + q_inputs, inputs.len());
         }
-        if self.q_params.is_some() {
+        if self.quantized {
             ensure!(inputs[2].datum_type == i32::datum_type());
             ensure!(inputs[3].datum_type == i32::datum_type());
             ensure!(inputs[4].datum_type.is_float());
@@ -1192,14 +1238,18 @@ impl TypedOp for Conv {
             inputs[2]
         );
         let mut fact = self.pool_spec.output_facts(inputs)?.remove(0);
-        if let Some(dt) = self.q_params {
-            fact.datum_type = dt;
-        } else {
+        if !self.quantized {
             ensure!(
                 inputs[1].is_exotic() || inputs[0].datum_type == inputs[1].datum_type,
                 "Convolution input, weights and bias must have the same type, got {inputs:?}",
-            )
+            );
+            ensure!(
+                self.out_dt == inputs[0].datum_type,
+                "Float convolution out_dt must be its input type, got {:?} for {inputs:?}",
+                self.out_dt
+            );
         }
+        fact.datum_type = self.out_dt;
         Ok(tvec!(fact))
     }
 
@@ -1234,7 +1284,7 @@ impl TypedOp for Conv {
                     .linking(repr, (InOut::Out(0), ix + h_axis))?;
             }
         }
-        if self.q_params.is_some() {
+        if self.quantized {
             for (qp_ix, qp) in inputs.iter().enumerate().skip(3) {
                 if qp.rank() == 1 {
                     axes = match qp_ix {
@@ -1390,11 +1440,15 @@ impl TypedOp for Conv {
     ) -> TractResult<Option<TypedModelPatch>> {
         let input_fact = model.outlet_fact(node.inputs[0])?;
         if input_fact.datum_type == DatumType::BF16 {
-            return crate::ops::cast::wire_bf16_through_f32(model, node, self.clone(), &[])
-                .map(Some);
+            let f32_op = Conv {
+                compute_dt: Some(f32::datum_type()),
+                out_dt: f32::datum_type(),
+                ..self.clone()
+            };
+            return crate::ops::cast::wire_bf16_through_f32(model, node, f32_op, &[]).map(Some);
         }
         unsafe {
-            if self.q_params.is_some() {
+            if self.quantized {
                 let mut patch = TypedModelPatch::new("quantized-codegen");
                 let inputs = patch.taps(model, &node.inputs)?;
                 let wire = self
@@ -1691,7 +1745,9 @@ mod test {
             },
             kernel_fmt: KernelFormat::OIHW,
             group: 1,
-            q_params: Some(i32::datum_type()),
+            compute_dt: Some(i32::datum_type()),
+            out_dt: i32::datum_type(),
+            quantized: true,
         };
         let input = tvec!(
             rctensor4(&[[[[1u8, 2, 3], [4, 5, 6], [7, 8, 9]]]]),
@@ -1737,7 +1793,9 @@ mod test {
                 },
                 kernel_fmt: crate::ops::cnn::KernelFormat::OIHW,
                 group: 1,
-                q_params: None,
+                compute_dt: None,
+                out_dt: f32::datum_type(),
+                quantized: false,
             },
             &[wire[0], kernel, bias],
         )?;
@@ -1914,7 +1972,9 @@ mod test {
             },
             kernel_fmt: KernelFormat::OIHW,
             group,
-            q_params: None,
+            compute_dt: None,
+            out_dt: f32::datum_type(),
+            quantized: false,
         };
         let wire = model.wire_node("conv", op, &[wire[0], k, bias])?;
         model.select_output_outlets(&wire)?;

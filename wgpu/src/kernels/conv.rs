@@ -2608,7 +2608,9 @@ mod tests {
                 },
                 kernel_fmt: KernelFormat::OIHW,
                 group: 1,
-                q_params: None,
+                compute_dt: None,
+                out_dt: f32::datum_type(),
+                quantized: false,
             };
             let y = model.wire_node("conv", conv, &[x, k, b])?[0];
             model.select_output_outlets(&[y])?;
@@ -2650,7 +2652,9 @@ mod tests {
                 },
                 kernel_fmt: KernelFormat::OIHW,
                 group: 1,
-                q_params: None,
+                compute_dt: None,
+                out_dt: dt,
+                quantized: false,
             };
             let y = model.wire_node("conv", conv, &[x, k, b])?[0];
             model.select_output_outlets(&[y])?;
@@ -2723,7 +2727,9 @@ mod tests {
                 },
                 kernel_fmt: KernelFormat::OIHW,
                 group: 1,
-                q_params: None,
+                compute_dt: None,
+                out_dt: f32::datum_type(),
+                quantized: false,
             };
             let y = model.wire_node("conv", conv, &[x, k, b])?[0];
             model.select_output_outlets(&[y])?;
@@ -2776,7 +2782,9 @@ mod tests {
                 },
                 kernel_fmt: KernelFormat::OIHW,
                 group: 1,
-                q_params: None,
+                compute_dt: None,
+                out_dt: dt,
+                quantized: false,
             };
             let y = model.wire_node("conv", conv, &[x, k, b])?[0];
             model.select_output_outlets(&[y])?;
@@ -2824,7 +2832,9 @@ mod tests {
                 },
                 kernel_fmt: KernelFormat::OIHW,
                 group: 1,
-                q_params: None,
+                compute_dt: None,
+                out_dt: f32::datum_type(),
+                quantized: false,
             };
             let y = model.wire_node("conv", conv, &[x, k, b])?[0];
             model.select_output_outlets(&[y])?;
@@ -2873,7 +2883,9 @@ mod tests {
                 },
                 kernel_fmt: KernelFormat::OIHW,
                 group: 1,
-                q_params: None,
+                compute_dt: None,
+                out_dt: f32::datum_type(),
+                quantized: false,
             };
             let y = model.wire_node("conv", conv, &[x, k, b])?[0];
             model.select_output_outlets(&[y])?;
@@ -2914,7 +2926,9 @@ mod tests {
                 },
                 kernel_fmt: KernelFormat::OIHW,
                 group: 1,
-                q_params: None,
+                compute_dt: None,
+                out_dt: f32::datum_type(),
+                quantized: false,
             };
             let y = model.wire_node("conv", conv, &[x, k, b])?[0];
             model.select_output_outlets(&[y])?;
@@ -3002,7 +3016,9 @@ mod tests {
                     },
                     kernel_fmt: KernelFormat::OIHW,
                     group,
-                    q_params: None,
+                    compute_dt: None,
+                    out_dt: dt,
+                    quantized: false,
                 };
                 let y = model.wire_node("conv", conv, &[x, k, b])?[0];
                 model.select_output_outlets(&[y])?;
@@ -3055,7 +3071,9 @@ mod tests {
             },
             kernel_fmt: KernelFormat::OIHW,
             group: 1,
-            q_params: None,
+            compute_dt: None,
+            out_dt: f32::datum_type(),
+            quantized: false,
         };
         let x = input.clone().into_device()?;
         let k = weights.clone().into_device()?;
@@ -3149,7 +3167,8 @@ mod tests {
                     .is_some(),
                 "case {i} does not take the split-K path"
             );
-            let conv = Conv { pool_spec, kernel_fmt: KernelFormat::OIHW, group, q_params: None };
+            let conv =
+                Conv::with_default_compute(pool_spec, KernelFormat::OIHW, group, f32::datum_type());
             let mut y = model.wire_node("conv", conv, &[x, k, b])?[0];
             if act {
                 y = model.wire_node("act", sigmoid(), &[y])?[0];
@@ -3187,7 +3206,9 @@ mod tests {
             },
             kernel_fmt: KernelFormat::OIHW,
             group: 1,
-            q_params: None,
+            compute_dt: None,
+            out_dt: f32::datum_type(),
+            quantized: false,
         };
         ensure!(
             super::conv_splitk::slices(super::ShaderDtype::F32, 1, co, 36, ci * 9, 40).is_some()
@@ -3234,7 +3255,9 @@ mod tests {
                 },
                 kernel_fmt: KernelFormat::OIHW,
                 group: 1,
-                q_params: None,
+                compute_dt: None,
+                out_dt: f32::datum_type(),
+                quantized: false,
             };
             let y = model.wire_node("conv", conv, &[x, k, b])?[0];
             model.select_output_outlets(&[y])?;
@@ -3291,7 +3314,9 @@ mod tests {
                 },
                 kernel_fmt: KernelFormat::OIHW,
                 group: 1,
-                q_params: None,
+                compute_dt: None,
+                out_dt: f16::datum_type(),
+                quantized: false,
             };
             let y = model.wire_node("conv", conv, &[x, k, b])?[0];
             model.select_output_outlets(&[y])?;
@@ -3380,7 +3405,9 @@ mod tests {
                 },
                 kernel_fmt: KernelFormat::OIHW,
                 group: 1,
-                q_params: None,
+                compute_dt: None,
+                out_dt: f16::datum_type(),
+                quantized: false,
             };
             let epilogue = if bias {
                 vec![ChainStep::Binary { op: "add".into(), rhs: 1, swapped: false }]
@@ -3525,7 +3552,9 @@ mod tests {
                     },
                     kernel_fmt: KernelFormat::OIHW,
                     group: c,
-                    q_params: None,
+                    compute_dt: None,
+                    out_dt: dt,
+                    quantized: false,
                 };
                 let y = model.wire_node("conv", conv, &[x, k, b])?[0];
                 model.select_output_outlets(&[y])?;
@@ -3582,7 +3611,9 @@ mod tests {
                 },
                 kernel_fmt: KernelFormat::OIHW,
                 group: 1,
-                q_params: None,
+                compute_dt: None,
+                out_dt: f16::datum_type(),
+                quantized: false,
             };
             let epilogue = [crate::kernels::shaders::ChainStep::Binary {
                 op: "add".into(),
@@ -3664,7 +3695,9 @@ mod tests {
                     },
                     kernel_fmt: KernelFormat::OIHW,
                     group: 1,
-                    q_params: None,
+                    compute_dt: None,
+                    out_dt: dt,
+                    quantized: false,
                 };
                 let y = model.wire_node("conv", conv, &[x, k, b])?[0];
                 model.select_output_outlets(&[y])?;

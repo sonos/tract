@@ -924,7 +924,7 @@ mod tests {
             input_channels: c,
             output_channels: c,
         };
-        let conv = Conv { pool_spec, kernel_fmt: KernelFormat::OIHW, group: c, q_params: None };
+        let conv = Conv::with_default_compute(pool_spec, KernelFormat::OIHW, c, f32::datum_type());
         let out = model.wire_node("dw", conv, &[x, k, b]).unwrap();
         model.select_output_outlets(&out).unwrap();
         model.into_decluttered().unwrap().into_optimized().unwrap()
@@ -1046,7 +1046,7 @@ mod tests {
             output_channels: c,
         };
         let computed = pool_spec.computed_padding(&[h, w]);
-        let conv = Conv { pool_spec, kernel_fmt: KernelFormat::OIHW, group: c, q_params: None };
+        let conv = Conv::with_default_compute(pool_spec, KernelFormat::OIHW, c, dt);
         let out = model.wire_node("dw", conv, &[xv, kv, bv]).unwrap();
         model.select_output_outlets(&out).unwrap();
         let model = model.into_decluttered().unwrap().into_optimized().unwrap();

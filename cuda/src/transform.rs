@@ -980,7 +980,9 @@ mod tests {
             },
             kernel_fmt: KernelFormat::OIHW,
             group: 1,
-            q_params: None,
+            compute_dt: None,
+            out_dt: DatumType::BF16,
+            quantized: false,
         };
         let y = model.wire_node("conv", conv, &[x, kernel, bias])?;
         model.select_output_outlets(&y)?;

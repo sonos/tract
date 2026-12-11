@@ -175,7 +175,7 @@ pub struct Explored {
 /// The move flipping the input of convolution `conv` between channel-first and channel-last.
 fn conv_flip(model: &TypedModel, conv: &TypedNode) -> TractResult<Option<AxisOp>> {
     let Some(op) = conv.op_as::<Conv>() else { return Ok(None) };
-    if op.q_params.is_some() {
+    if op.quantized {
         return Ok(None);
     }
     let format = op.pool_spec.data_format;

@@ -43,7 +43,7 @@ fn qconv_unary_dump(
     node: &TypedNode,
     op: &Conv,
 ) -> TractResult<Option<Arc<RValue>>> {
-    if op.q_params.is_none() || node.outputs[0].fact.datum_type.is_quantized() {
+    if !op.quantized || node.outputs[0].fact.datum_type.is_quantized() {
         return Ok(None);
     }
     let mut named_args = make_conv_named_args(node, &op.pool_spec, op.group, false, None)?;
@@ -108,7 +108,7 @@ fn qconv_load(builder: &mut ModelBuilder, invocation: &ResolvedInvocation) -> Tr
     };
 
     let op: Box<dyn TypedOp> =
-        Box::new(Conv::new(pool_spec, KernelFormat::OIHW, group, Some(output_dt)));
+        Box::new(Conv::newq(pool_spec, KernelFormat::OIHW, group, output_dt));
 
     builder.wire(op, &inputs)
 }

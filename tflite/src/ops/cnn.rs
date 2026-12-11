@@ -134,7 +134,7 @@ fn ser_conv(
     );
     let node_name = &node.name;
     let mut inputs = tvec!(builder.map_outlet(model, node.inputs[0])?);
-    if conv.q_params.is_some() {
+    if conv.quantized {
         let facts = model.node_input_facts(node.id)?;
         let iscale = facts[0].datum_type.zp_scale().1;
         // 0 1 2 3  4  5  6  7  8
@@ -264,7 +264,15 @@ fn de_conv2d(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
     inputs[2] =
         op.ctx.target.wire_node(format!("{}.cast_bias", op.prefix), cast(bias_dt), &[inputs[2]])?
             [0];
-    let conv = core::cnn::Conv { pool_spec, kernel_fmt: KernelFormat::OHWI, group: 1, q_params };
+    let conv = match q_params {
+        Some(dt) => core::cnn::Conv::newq(pool_spec, KernelFormat::OHWI, 1, dt),
+        None => core::cnn::Conv::with_default_compute(
+            pool_spec,
+            KernelFormat::OHWI,
+            1,
+            input.datum_type,
+        ),
+    };
     let wires = op.ctx.target.wire_node(op.prefix, conv, &inputs)?;
     wire_fused_activation(op, &wires, &options.fused_activation_function())
 }
@@ -301,11 +309,14 @@ fn de_dw_conv2d(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
         )?[0];
     }
     let q_params = super::linearops_quantization_suport(op, &input, &mut inputs)?;
-    let conv = core::cnn::Conv {
-        pool_spec,
-        kernel_fmt: KernelFormat::OHWI,
-        group: output_channels,
-        q_params,
+    let conv = match q_params {
+        Some(dt) => core::cnn::Conv::newq(pool_spec, KernelFormat::OHWI, output_channels, dt),
+        None => core::cnn::Conv::with_default_compute(
+            pool_spec,
+            KernelFormat::OHWI,
+            output_channels,
+            input.datum_type,
+        ),
     };
     let wires = op.ctx.target.wire_node(op.prefix, conv, &inputs)?;
     wire_fused_activation(op, &wires, &options.fused_activation_function())

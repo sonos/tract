@@ -277,12 +277,16 @@ impl Expansion for Conv {
             qp!(y_scale_input, one, f32);
         };
 
-        let reduced = tract_core::ops::cnn::Conv::new(
-            pool_spec,
-            self.kernel_fmt,
-            group,
-            quantized.then_some(output_type),
-        );
+        let reduced = if quantized {
+            tract_core::ops::cnn::Conv::newq(pool_spec, self.kernel_fmt, group, output_type)
+        } else {
+            tract_core::ops::cnn::Conv::with_default_compute(
+                pool_spec,
+                self.kernel_fmt,
+                group,
+                input.datum_type,
+            )
+        };
         model.wire_node(prefix, reduced, &wires)
     }
 }

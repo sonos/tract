@@ -10,7 +10,7 @@ pub fn nhwc_capable(model: &TypedModel, node: &TypedNode, conv: &Conv) -> TractR
     let input_fact = model.outlet_fact(node.inputs[0])?;
     if conv.pool_spec.rank() != 2
         || conv.group != 1
-        || conv.q_params.is_some()
+        || conv.quantized
         || model.outlet_fact(node.inputs[1])?.konst.is_none()
     {
         return Ok(false);

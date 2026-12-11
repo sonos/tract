@@ -29,7 +29,7 @@ pub fn rewrite_conv_1d_for_nhwc(
     let dt = model.outlet_fact(node.inputs[0])?.datum_type;
     rule_ensure!(crate::transform::is_metal_float(dt));
     rule_ensure!(model.outlet_fact(node.inputs[1])?.datum_type == dt);
-    rule_ensure!(conv.group == 1 && conv.q_params.is_none());
+    rule_ensure!(conv.group == 1 && !conv.quantized);
     rule_if_some!(kernel = &model.outlet_fact(node.inputs[1])?.konst);
     let mut new = conv.clone();
     new.pool_spec = conv.pool_spec.change_geo_axes(&AxisOp::Add(1))?;

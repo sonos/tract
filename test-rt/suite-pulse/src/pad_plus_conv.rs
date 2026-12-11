@@ -107,7 +107,9 @@ impl Test for PadPlusConvProblem {
                 },
                 kernel_fmt: tract_core::ops::cnn::KernelFormat::OIHW,
                 group: 1,
-                q_params: None,
+                compute_dt: None,
+                out_dt: f32::datum_type(),
+                quantized: false,
             },
             &[wire, kernel, bias],
         )?;

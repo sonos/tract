@@ -2,6 +2,7 @@ use crate::internal::translator::Translate;
 use crate::internal::*;
 use crate::ops::binary::TypedBinOp;
 use crate::ops::cast::{Cast, cast};
+use crate::ops::cnn::Conv;
 use crate::ops::einsum::EinSum;
 use crate::ops::element_wise::ElementWiseOp;
 use crate::ops::konst::Const;
@@ -245,6 +246,13 @@ impl FloatPrecisionTranslator {
             } else if let Some(op) = node.op_as::<EinSum>() {
                 let translate = |dt: DatumType| if dt == self.from_dt { self.to_dt } else { dt };
                 Box::new(EinSum {
+                    compute_dt: op.compute_dt.map(translate),
+                    out_dt: translate(op.out_dt),
+                    ..op.clone()
+                })
+            } else if let Some(op) = node.op_as::<Conv>() {
+                let translate = |dt: DatumType| if dt == self.from_dt { self.to_dt } else { dt };
+                Box::new(Conv {
                     compute_dt: op.compute_dt.map(translate),
                     out_dt: translate(op.out_dt),
                     ..op.clone()

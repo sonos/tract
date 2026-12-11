@@ -238,7 +238,7 @@ impl QConvProblem {
         for (ix, qp) in self.qp.iter().enumerate() {
             inputs.push(model.add_const(format!("qp.{ix}"), qp.clone())?);
         }
-        let op = Conv::new(
+        let op = Conv::newq(
             PoolSpec::new(
                 self.shape_in.fmt,
                 self.geo_ker().into(),
@@ -250,7 +250,7 @@ impl QConvProblem {
             ),
             self.kernel_format,
             self.group,
-            Some(self.output_dt()),
+            self.output_dt(),
         );
         let wire = model.wire_node("conv", op, &inputs)?[0];
         model.select_output_outlets(&[wire])?;

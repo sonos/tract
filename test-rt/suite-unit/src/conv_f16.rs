@@ -26,7 +26,7 @@ impl ConvProblemF16 {
             rctensor0(f16::from_f32(0.0))
         };
         let bias = model.add_const("bias", bias_f16)?;
-        let op = Conv::new(
+        let op = Conv::with_default_compute(
             PoolSpec::new(
                 inner.shape_in.fmt,
                 inner.geo_ker().into(),
@@ -38,7 +38,7 @@ impl ConvProblemF16 {
             ),
             inner.kernel_format,
             inner.group,
-            None,
+            f16::datum_type(),
         );
         let wire = model.wire_node("conv", op, &[wire, kernel, bias])?[0];
         model.select_output_outlets(&[wire])?;
