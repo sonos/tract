@@ -1,7 +1,9 @@
 #![allow(clippy::unnecessary_cast)]
 
 use crate::internal::*;
+use crate::ops::cast::Cast;
 use crate::ops::element_wise::ElementWiseOp;
+use crate::ops::identity::Identity;
 use crate::ops::math::QScale;
 use num_traits::AsPrimitive;
 use tract_linalg::Scaler;
@@ -237,16 +239,14 @@ impl TypedOp for DequantizeLinearF32 {
                     return Ok(Some(patch));
                 }
             }
-            let (input_facts, output_facts) = model.node_facts(quant.id)?;
-            let invariants = quant
-                .op
-                .axes_mapping(&input_facts, &output_facts)
-                .with_context(|| format!("Querying invariants for {quant}"))?;
-            if invariants.is_element_wise_unary() {
-                current = quant;
-            } else {
+            // A lookup table needs each output to depend on only its corresponding input.
+            if !quant.op_is::<ElementWiseOp>()
+                && !quant.op_is::<Cast>()
+                && !quant.op_is::<Identity>()
+            {
                 break;
             }
+            current = quant;
         }
         Ok(None)
     }
@@ -448,6 +448,51 @@ impl ElementWiseMiniOp for OffsetU8asI8 {
 }
 pub fn offset_u8_as_i8() -> ElementWiseOp {
     ElementWiseOp(Box::new(OffsetU8asI8 {}), None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::math::floor;
+    use crate::ops::nn::Softmax;
+    use crate::ops::nn::SoftmaxKind;
+
+    fn quantized_unary_model(op: impl TypedOp, output_multiplier: f32) -> TractResult<TypedModel> {
+        let mut model = TypedModel::default();
+        let input = model.add_source("input", u8::fact([2, 4]))?;
+        let dequantized =
+            model.wire_node("dequantize", DequantizeLinearF32::new(0.05, 128), &[input])?;
+        let result = model.wire_node("unary", op, &dequantized)?;
+        let quantized =
+            model.wire_node("quantize", quantize_linear_u8(output_multiplier, 0), &result)?;
+        model.select_output_outlets(&quantized)?;
+        Ok(model)
+    }
+
+    #[test]
+    fn quantized_softmax_preserves_axis_reduction() -> TractResult<()> {
+        let model =
+            quantized_unary_model(Softmax::new(tvec!(1), None, SoftmaxKind::Softmax), 255.0)?;
+        let input = tensor2(&[[148u8, 168, 188, 208], [128, 128, 128, 128]]);
+        let outputs = model.into_optimized()?.into_runnable()?.run(tvec!(input.into_tvalue()))?;
+
+        assert_eq!(
+            outputs[0].try_as_plain_ram()?.as_slice::<u8>()?,
+            &[8, 22, 60, 164, 64, 64, 64, 64]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn quantized_elementwise_chain_still_folds_to_lookup_table() -> TractResult<()> {
+        let model = quantized_unary_model(floor(), 1.0)?.into_optimized()?;
+        let output = model.output_outlets()?[0];
+        let op =
+            model.node(output.node).op_as::<ElementWiseOp>().context("Expected elementwise op")?;
+
+        assert!(op.0.is::<LookupTable>());
+        Ok(())
+    }
 }
 
 #[cfg(test)]
