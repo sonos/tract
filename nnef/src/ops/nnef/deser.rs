@@ -549,7 +549,13 @@ pub fn conv_like(
             } else {
                 tvec!(0; pool_spec.rank())
             };
-            Box::new(Deconv::new(pool_spec, KernelFormat::OIHW, adjustments, group))
+            Box::new(Deconv::with_default_compute(
+                pool_spec,
+                KernelFormat::OIHW,
+                adjustments,
+                group,
+                input_fact.datum_type,
+            ))
         } else {
             if let Some(odt) = &output_dt {
                 for dt in &[&input_fact.datum_type, &kernel_fact.datum_type, odt] {

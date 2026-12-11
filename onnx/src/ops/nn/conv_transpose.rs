@@ -159,6 +159,7 @@ impl Expansion for ConvTranspose {
             ci,
             co,
         );
+        let x_dt = target.outlet_fact(inputs[0])?.datum_type;
         let op = if let Some(output_shape) = &self.output_shape {
             let x_shape = &target.outlet_fact(inputs[0])?.shape;
             let adjustments = adjustments(
@@ -166,18 +167,20 @@ impl Expansion for ConvTranspose {
                 &x_shape.as_concrete().context("expects concrete dim for deconv")?[2..],
                 output_shape,
             )?;
-            tract_core::ops::cnn::Deconv::new(
+            tract_core::ops::cnn::Deconv::with_default_compute(
                 pool_spec,
                 KernelFormat::OIHW,
                 adjustments,
                 self.group,
+                x_dt,
             )
         } else {
-            tract_core::ops::cnn::Deconv::new(
+            tract_core::ops::cnn::Deconv::with_default_compute(
                 pool_spec,
                 KernelFormat::OIHW,
                 self.adjustments.clone().unwrap_or_else(|| tvec!(0; kernel_shape.len() - 2)),
                 self.group,
+                x_dt,
             )
         };
         target.wire_node(prefix, op, &[inputs[0], kernel[0], bias])

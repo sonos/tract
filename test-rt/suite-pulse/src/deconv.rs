@@ -32,6 +32,8 @@ impl DeconvOp {
             kernel_format: KernelFormat::OIHW,
             adjustments: tvec!(self.adj),
             group: 1,
+            compute_dt: None,
+            out_dt: f32::datum_type(),
         };
         let kernel = model.add_const("kernel", self.ker.clone()).unwrap();
         let bias = model.add_const("bias", rctensor0(0f32)).unwrap();
@@ -151,6 +153,8 @@ impl Test for Deconv2d {
             kernel_format: KernelFormat::OIHW,
             adjustments: tvec!(0, 0),
             group: 1,
+            compute_dt: None,
+            out_dt: f32::datum_type(),
         };
         let kernel = model.add_const("kernel", kernel).unwrap();
         let bias = model.add_const("bias", rctensor0(0f32)).unwrap();
@@ -226,6 +230,8 @@ impl Test for Issue2203 {
             kernel_format: KernelFormat::OIHW,
             adjustments: tvec!(0),
             group,
+            compute_dt: None,
+            out_dt: f32::datum_type(),
         };
         let kernel_node = model.add_const("kernel", kernel).unwrap();
         let bias_node = model.add_const("bias", bias).unwrap();

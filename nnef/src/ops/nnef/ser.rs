@@ -279,6 +279,11 @@ pub fn deconv(
     node: &TypedNode,
     op: &ops::cnn::deconv::Deconv,
 ) -> TractResult<Option<Arc<RValue>>> {
+    ensure!(
+        op.compute_dt.is_none(),
+        "NNEF deconv has no compute type: cannot write compute_dt {:?}",
+        op.compute_dt
+    );
     conv_like(ast, node, &op.pool_spec, op.group, true, Some(&op.adjustments))
 }
 
