@@ -66,6 +66,8 @@ fn main() -> TractResult<()> {
             act_alpha_bits: clamped.then_some(1.7f32.to_bits()),
             act_limit_bits: clamped.then_some(2.0f32.to_bits()),
             expert_layout: ExpertLayout::Linear,
+            compute_dt: None,
+            out_dt: None,
         };
         let mut inputs = tvec!(x, wg, w1, w2, w3);
         if clamped {

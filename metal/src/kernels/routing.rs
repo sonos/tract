@@ -201,6 +201,8 @@ mod tests {
             act_alpha_bits: None,
             act_limit_bits: None,
             expert_layout: ExpertLayout::Linear,
+            compute_dt: None,
+            out_dt: None,
         };
         let y = model.wire_node("moe", op, &[x, wg, w1, w2, w3])?;
         model.select_output_outlets(&y)?;
@@ -303,6 +305,8 @@ mod tests {
             act_alpha_bits: Some(1.702f32.to_bits()),
             act_limit_bits: Some(7.0f32.to_bits()),
             expert_layout: ExpertLayout::Linear,
+            compute_dt: None,
+            out_dt: None,
         };
         let y =
             model.wire_node("moe", op, &[x, wg, w1, w2, w3, wg_bias, w1_bias, w3_bias, w2_bias])?;

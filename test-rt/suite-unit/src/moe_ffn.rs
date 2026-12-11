@@ -283,6 +283,8 @@ impl Test for MoeProblem {
             act_alpha_bits: None,
             act_limit_bits: None,
             expert_layout: if self.linear { ExpertLayout::Linear } else { ExpertLayout::Canonical },
+            compute_dt: None,
+            out_dt: None,
         };
         let output = model.wire_node("moe", op, &inputs)?;
         model.select_output_outlets(&output)?;

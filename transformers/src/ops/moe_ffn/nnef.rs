@@ -7,6 +7,7 @@
 use super::{ExpertLayout, GateMode, MoeFfn, OptMoeFfn};
 use std::sync::Arc;
 use tract_nnef::internal::*;
+use tract_nnef::ser::datum_type;
 
 pub fn register(registry: &mut Registry) {
     registry.register_dumper(ser_moe_ffn);
@@ -48,6 +49,8 @@ pub fn register(registry: &mut Registry) {
             //   canonical: w1/w3 [E,D,H], w2 [E,H,D] (existing exports)
             //   linear:    w1/w3 [E,H,D], w2 [E,D,H] (nn.Linear layout)
             TypeName::String.named("expert_layout"),
+            TypeName::String.named("compute_dt"),
+            TypeName::String.named("out_dt"),
         ],
         // single output: tract is inference-only, so router_logits (a
         // training-time load-balancing-loss signal) is computed internally for
@@ -103,6 +106,12 @@ fn ser_moe_ffn(
             args.push((name, numeric(value)));
         }
     }
+    if let Some(dt) = op.compute_dt {
+        args.push(("compute_dt", datum_type(dt)));
+    }
+    if let Some(dt) = op.out_dt {
+        args.push(("out_dt", datum_type(dt)));
+    }
     let inputs = node.inputs[..4].iter().map(|o| ast.mapping[o].clone()).collect::<Vec<_>>();
     Ok(Some(invocation("tract_moe_ffn", &inputs, &args)))
 }
@@ -138,6 +147,11 @@ fn deser_moe_ffn(
     let expert_layout_str: Option<String> =
         invocation.get_named_arg_as(builder, "expert_layout")?;
     let expert_layout = ExpertLayout::parse(expert_layout_str.as_deref().unwrap_or("canonical"))?;
+    let mut dt_arg = |name: &str| -> TractResult<Option<DatumType>> {
+        invocation.get_named_arg_as::<String>(builder, name)?.map(|dt| dt.parse()).transpose()
+    };
+    let compute_dt = dt_arg("compute_dt")?;
+    let out_dt = dt_arg("out_dt")?;
 
     // Inputs are pushed in a fixed order so eval can recover their positions
     // from the has_* flags: x, wg, w1, w2, [w3], [wg_bias], [w1_bias],
@@ -165,6 +179,8 @@ fn deser_moe_ffn(
             act_alpha_bits: act_alpha.map(f32::to_bits),
             act_limit_bits: act_limit.map(f32::to_bits),
             expert_layout,
+            compute_dt,
+            out_dt,
         },
         &inputs,
     )
