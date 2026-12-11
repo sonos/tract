@@ -57,7 +57,7 @@ typedef struct {
   uint8_t qs[QK_K / 2];
 } block_q4_k;
 static_assert(sizeof(block_q4_k) == 2 * sizeof(half) + K_SCALE_SIZE + QK_K / 2,
-              "wrong q4_K block size/padding");
+              "wrong q4_k block size/padding");
 
 typedef struct {
   half2 ds;

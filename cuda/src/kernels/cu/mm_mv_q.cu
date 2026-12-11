@@ -161,7 +161,7 @@ static __device__ __forceinline__ int unpack_scales_q45_K(const int *scales,
 // that vec_dot_q8_1_q8_1_mma applies to the code dot and the activation sum.
 template <int mmq_y, int nwarps, bool need_check>
 static __device__ __forceinline__ void
-load_tiles_q4_K(const char *__restrict__ x, int *__restrict__ x_tile,
+load_tiles_q4_k(const char *__restrict__ x, int *__restrict__ x_tile,
                 const int kbx0, const int i_max, const int stride) {
 
   int *x_qs = (int *)x_tile;
@@ -422,7 +422,7 @@ template <int mmq_x, int mmq_y, int nwarps, bool need_check>
 struct mmq_type_traits<block_q4_k, mmq_x, mmq_y, nwarps, need_check> {
   static constexpr int qk = QK_K;
   static constexpr load_tiles_mmq_t load_tiles =
-      load_tiles_q4_K<mmq_y, nwarps, need_check>;
+      load_tiles_q4_k<mmq_y, nwarps, need_check>;
   static constexpr vec_dot_mmq_t vec_dot_mma =
       vec_dot_q8_1_q8_1_mma<mmq_x, mmq_y, nwarps>;
 };
@@ -859,19 +859,19 @@ vec_dot_q2_0_t_q8_1(const void *__restrict__ vbq,
 
 // iqs in 0, 2, .., 30 picks four codes in each of two 32-weight sub-blocks.
 static __device__ __forceinline__ float
-vec_dot_q4_K_q8_1(const void *__restrict__ vbq,
+vec_dot_q4_k_q8_1(const void *__restrict__ vbq,
                   const block_q8_1 *__restrict__ bq8_1, const int &kbx,
                   const int &iqs) {
 
-  const block_q4_k *bq4_K = (const block_q4_k *)vbq + kbx;
+  const block_q4_k *bq4_k = (const block_q4_k *)vbq + kbx;
 
   const int bq8_offset = QR4_K * ((iqs / 2) / (QI8_1 / 2));
   const int *q4 =
-      (const int *)(bq4_K->qs + 16 * bq8_offset + 4 * ((iqs / 2) % 4));
+      (const int *)(bq4_k->qs + 16 * bq8_offset + 4 * ((iqs / 2) % 4));
   const int v0 = q4[0];
   const int v1 = q4[4];
 
-  const uint16_t *scales = (const uint16_t *)bq4_K->scales;
+  const uint16_t *scales = (const uint16_t *)bq4_k->scales;
   const int j = bq8_offset / 2;
   const int jm = j & 1;
   const uint32_t s0 = scales[jm + 0];
@@ -906,7 +906,7 @@ vec_dot_q4_K_q8_1(const void *__restrict__ vbq,
     sumf_m += d8 * (sum_u * m[i]);
   }
 
-  const float2 dm = __half22float2(bq4_K->dm);
+  const float2 dm = __half22float2(bq4_k->dm);
   return dm.x * sumf_d - dm.y * sumf_m;
 }
 
@@ -935,7 +935,7 @@ template <> struct mmvq_type_traits<block_q4_k> {
   static constexpr int qk = QK_K;
   static constexpr int qi = QI4_K;
   static constexpr int vdr = VDR_Q4_K_Q8_1_MMVQ;
-  static constexpr vec_dot_mmvq_t vec_dot = vec_dot_q4_K_q8_1;
+  static constexpr vec_dot_mmvq_t vec_dot = vec_dot_q4_k_q8_1;
 };
 
 template <typename block_t, int ncols_dst>
