@@ -148,6 +148,67 @@ load_tiles_q2_0_t(const char *__restrict__ x, int *__restrict__ x_tile,
   }
 }
 
+// The 6-bit scales (ksc 0, 1) or mins (ksc 2, 3) of sub-blocks 4 * (ksc % 2)
+// to 4 * (ksc % 2) + 3, one per byte.
+static __device__ __forceinline__ int unpack_scales_q45_K(const int *scales,
+                                                          const int ksc) {
+  return ((scales[(ksc % 2) + (ksc != 0)] >> (4 * (ksc & (ksc / 2)))) &
+          0x0F0F0F0F) |
+         ((scales[ksc / 2] >> (2 * (ksc % 2))) & 0x30303030);
+}
+
+// Codes 0..15 in the q8_1 tile, and per 32 weights the pair (d * sc, -dmin * m)
+// that vec_dot_q8_1_q8_1_mma applies to the code dot and the activation sum.
+template <int mmq_y, int nwarps, bool need_check>
+static __device__ __forceinline__ void
+load_tiles_q4_K(const char *__restrict__ x, int *__restrict__ x_tile,
+                const int kbx0, const int i_max, const int stride) {
+
+  int *x_qs = (int *)x_tile;
+  half2 *x_dm = (half2 *)(x_qs + 2 * WARP_SIZE);
+
+  const int txi = threadIdx.x;
+
+  _Pragma("unroll") for (int i0 = 0; i0 < mmq_y; i0 += N_WARPS) {
+    int i = i0 + threadIdx.y;
+
+    if (need_check) {
+      i = min(i, i_max);
+    }
+    const block_q4_K *bxi = (const block_q4_K *)x + kbx0 + i * stride;
+    const int qs0 = get_int_b4(bxi->qs, txi);
+
+    x_qs[i * MMQ_MMA_TILE_X_K_Q8_0 + 16 * (txi / 8) + txi % 8 + 0] =
+        (qs0 >> 0) & 0x0F0F0F0F;
+    x_qs[i * MMQ_MMA_TILE_X_K_Q8_0 + 16 * (txi / 8) + txi % 8 + 8] =
+        (qs0 >> 4) & 0x0F0F0F0F;
+  }
+
+  constexpr int rows_per_warp = WARP_SIZE / 2;
+
+  _Pragma("unroll") for (int i0 = 0; i0 < mmq_y;
+                         i0 += N_WARPS * rows_per_warp) {
+    int i = (i0 + threadIdx.y * rows_per_warp + threadIdx.x / 2) % mmq_y;
+
+    if (need_check) {
+      i = min(i, i_max);
+    }
+    const block_q4_K *bxi = (const block_q4_K *)x + kbx0 + i * stride;
+
+    const int ksc = threadIdx.x % 2;
+    const int sc32 = unpack_scales_q45_K((const int *)bxi->scales, ksc + 0);
+    const int m32 = unpack_scales_q45_K((const int *)bxi->scales, ksc + 2);
+    const uint8_t *sc8 = (const uint8_t *)&sc32;
+    const uint8_t *m8 = (const uint8_t *)&m32;
+    const float2 dm = __half22float2(bxi->dm);
+
+    _Pragma("unroll") for (int l = 0; l < 4; ++l) {
+      x_dm[i * MMQ_MMA_TILE_X_K_Q8_0 + 4 * ksc + l] =
+          __floats2half2_rn(dm.x * sc8[l], -dm.y * m8[l]);
+    }
+  }
+}
+
 template <int mmq_x, int mmq_y, int nwarps>
 static __device__ __forceinline__ void
 vec_dot_q8_0_q8_1_mma(const int *__restrict__ x, const int *__restrict__ y,
@@ -221,6 +282,81 @@ vec_dot_q8_0_q8_1_mma(const int *__restrict__ x, const int *__restrict__ y,
   }
 }
 
+// x carries a (scale, offset) pair per 32 weights: the offset multiplies the
+// activation sum the q8_1 tile holds next to its scale.
+template <int mmq_x, int mmq_y, int nwarps>
+static __device__ __forceinline__ void
+vec_dot_q8_1_q8_1_mma(const int *__restrict__ x, const int *__restrict__ y,
+                      float *__restrict__ sum, const int k00) {
+
+  typedef tile<16, 8, int> tile_A;
+  typedef tile<8, 8, int> tile_B;
+  typedef tile<16, 8, int> tile_C;
+
+  constexpr int granularity = mmq_get_granularity_device(mmq_x);
+  constexpr int rows_per_warp = 2 * granularity;
+  constexpr int ntx = rows_per_warp / tile_C::I;
+
+  y += (threadIdx.y % ntx) * (tile_B::I * MMQ_TILE_Y_K);
+
+  const int *x_qs = (const int *)x;
+  const half2 *x_dm = (const half2 *)x_qs + 2 * WARP_SIZE;
+  const int *y_qs = (const int *)y + 4;
+  const half2 *y_ds = (const half2 *)y;
+
+  tile_A A[ntx][WARP_SIZE / QI8_1];
+  float2 dmA[ntx][tile_C::ne / 2][WARP_SIZE / QI8_1];
+
+  const int i0 = (threadIdx.y / ntx) * rows_per_warp;
+
+  _Pragma("unroll") for (int n = 0; n < ntx; ++n) {
+    _Pragma("unroll") for (int k01 = 0; k01 < WARP_SIZE; k01 += QI8_1) {
+      const int k0 = k00 + k01;
+
+      load_ldmatrix(A[n][k01 / QI8_1],
+                    x_qs + (i0 + n * tile_A::I) * MMQ_MMA_TILE_X_K_Q8_0 + k0,
+                    MMQ_MMA_TILE_X_K_Q8_0);
+    }
+
+    _Pragma("unroll") for (int l = 0; l < tile_C::ne / 2; ++l) {
+      const int i = i0 + n * tile_A::I + tile_C::get_i(2 * l);
+
+      _Pragma("unroll") for (int k01 = 0; k01 < WARP_SIZE; k01 += QI8_1) {
+        const int k0 = k00 + k01;
+
+        dmA[n][l][k01 / QI8_1] =
+            __half22float2(x_dm[i * MMQ_MMA_TILE_X_K_Q8_0 + k0 / QI8_1]);
+      }
+    }
+  }
+
+  _Pragma("unroll") for (int j0 = 0; j0 < mmq_x; j0 += ntx * tile_C::J) {
+    _Pragma("unroll") for (int k01 = 0; k01 < WARP_SIZE; k01 += QI8_1) {
+      tile_B B;
+      float2 dsB[tile_C::ne / 2];
+
+      load_generic(B, y_qs + j0 * MMQ_TILE_Y_K + k01, MMQ_TILE_Y_K);
+
+      _Pragma("unroll") for (int l = 0; l < tile_C::ne / 2; ++l) {
+        const int j = j0 + tile_C::get_j(l);
+
+        dsB[l] = __half22float2(y_ds[j * MMQ_TILE_Y_K + k01 / QI8_1]);
+      }
+
+      _Pragma("unroll") for (int n = 0; n < ntx; ++n) {
+        tile_C C;
+        mma(C, A[n][k01 / QI8_1], B);
+
+        _Pragma("unroll") for (int l = 0; l < tile_C::ne; ++l) {
+          const float2 dm = dmA[n][l / 2][k01 / QI8_1];
+          sum[(j0 / tile_C::J + n) * tile_C::ne + l] +=
+              dm.x * dsB[l % 2].x * C.x[l] + dm.y * dsB[l % 2].y;
+        }
+      }
+    }
+  }
+}
+
 template <int mmq_x, int mmq_y, int nwarps, bool need_check>
 static __device__ __forceinline__ void
 mmq_write_back_mma(const float *__restrict__ sum,
@@ -266,6 +402,7 @@ struct mmq_type_traits;
 
 template <int mmq_x, int mmq_y, int nwarps, bool need_check>
 struct mmq_type_traits<block_q4_0, mmq_x, mmq_y, nwarps, need_check> {
+  static constexpr int qk = QK4_0;
   static constexpr load_tiles_mmq_t load_tiles =
       load_tiles_q4_0<mmq_y, nwarps, need_check>;
   static constexpr vec_dot_mmq_t vec_dot_mma =
@@ -274,10 +411,20 @@ struct mmq_type_traits<block_q4_0, mmq_x, mmq_y, nwarps, need_check> {
 
 template <int mmq_x, int mmq_y, int nwarps, bool need_check>
 struct mmq_type_traits<block_q2_0_t, mmq_x, mmq_y, nwarps, need_check> {
+  static constexpr int qk = QK2_0_T;
   static constexpr load_tiles_mmq_t load_tiles =
       load_tiles_q2_0_t<mmq_y, nwarps, need_check>;
   static constexpr vec_dot_mmq_t vec_dot_mma =
       vec_dot_q8_0_q8_1_mma<mmq_x, mmq_y, nwarps>;
+};
+
+template <int mmq_x, int mmq_y, int nwarps, bool need_check>
+struct mmq_type_traits<block_q4_K, mmq_x, mmq_y, nwarps, need_check> {
+  static constexpr int qk = QK_K;
+  static constexpr load_tiles_mmq_t load_tiles =
+      load_tiles_q4_K<mmq_y, nwarps, need_check>;
+  static constexpr vec_dot_mmq_t vec_dot_mma =
+      vec_dot_q8_1_q8_1_mma<mmq_x, mmq_y, nwarps>;
 };
 
 template <typename block_t, int mmq_x, int nwarps, bool need_check, bool fixup>
@@ -288,7 +435,8 @@ static __device__ __forceinline__ void mul_mat_q_process_tile(
     const int stride_col_dst, const int tile_x_max_i, const int tile_y_max_j,
     const int kb0_start, const int kb0_stop) {
 
-  constexpr int qk = QK4_0;
+  constexpr int qk =
+      mmq_type_traits<block_t, mmq_x, MMQ_Y, N_WARPS, need_check>::qk;
   constexpr load_tiles_mmq_t load_tiles =
       mmq_type_traits<block_t, mmq_x, MMQ_Y, N_WARPS, need_check>::load_tiles;
 
@@ -366,7 +514,8 @@ mul_mat_q(const char *__restrict__ x, const int *__restrict__ y,
           const int32_t channel_ratio, const int32_t nchannels_y,
           const int32_t stride_channel_x, const int32_t stride_channel_y,
           const int32_t stride_channel_dst) {
-  constexpr int qk = QK4_0;
+  constexpr int qk =
+      mmq_type_traits<block_t, mmq_x, MMQ_Y, nwarps, need_check>::qk;
 
   const int ntx = (ncols_dst + mmq_x - 1) / mmq_x; // Number of tiles x
   const int nty = (nrows_x + MMQ_Y - 1) / MMQ_Y;   // Number of tiles y
@@ -471,14 +620,15 @@ mul_mat_q(const char *__restrict__ x, const int *__restrict__ y,
       kb0_start, kb0_stop);
 }
 
-template <int mmq_x, int nwarps, bool need_check>
+template <typename block_t, int mmq_x, int nwarps, bool need_check>
 static __device__ __forceinline__ void
 mul_mat_q_stream_k_fixup(float *__restrict__ dst,
                          const float *__restrict__ tmp_last_tile,
                          const int32_t ncols_x, const int32_t nrows_x,
                          const int32_t ncols_dst, const int32_t stride_col_dst,
                          const int32_t nchannels_y, const int32_t stride_channel_dst) {
-  constexpr int qk = QK4_0;
+  constexpr int qk =
+      mmq_type_traits<block_t, mmq_x, MMQ_Y, nwarps, need_check>::qk;
   constexpr int blocks_per_iter = MMQ_ITER_K / qk;
   const int64_t blocks_per_ne00 = ncols_x / qk;
 
@@ -608,7 +758,7 @@ mul_mat_q_stream_k_fixup(float *__restrict__ dst,
           const int32_t ncols_x, const int32_t nrows_x, const int32_t ncols_dst,           \
           const int32_t stride_col_dst, const int32_t nchannels_y,                     \
           const int32_t stride_channel_dst) {                                      \
-    mul_mat_q_stream_k_fixup<mmq_x, nwarps, need_check>(                       \
+    mul_mat_q_stream_k_fixup<block_t, mmq_x, nwarps, need_check>(                       \
         dst, tmp_last_tile, ncols_x, nrows_x, ncols_dst, stride_col_dst,       \
         nchannels_y, stride_channel_dst);                                      \
   }                                                                            \
@@ -627,10 +777,14 @@ mul_mat_q_stream_k_fixup(float *__restrict__ dst,
   INSTANTIATE_MMQ_KERNEL(name, block_t, 112, n_warps, needs_check)\
   INSTANTIATE_MMQ_KERNEL(name, block_t, 128, n_warps, needs_check)
 
-// GGML_Q_TERNARY selects the Q2_0_T kernels, a separate library compiled on first use.
-#ifdef GGML_Q_TERNARY
+// GGML_Q_TERNARY and GGML_Q4_K select the Q2_0_T and Q4_K kernels, each a
+// separate library compiled on first use.
+#if defined(GGML_Q_TERNARY)
 INSTANTIATE_MMQ_KERNEL_FOR_T(q20t, block_q2_0_t, N_WARPS, true)
 INSTANTIATE_MMQ_KERNEL_FOR_T(q20t, block_q2_0_t, N_WARPS, false)
+#elif defined(GGML_Q4_K)
+INSTANTIATE_MMQ_KERNEL_FOR_T(q4k, block_q4_K, N_WARPS, true)
+INSTANTIATE_MMQ_KERNEL_FOR_T(q4k, block_q4_K, N_WARPS, false)
 #else
 INSTANTIATE_MMQ_KERNEL_FOR_T(q40, block_q4_0, N_WARPS, true)
 INSTANTIATE_MMQ_KERNEL_FOR_T(q40, block_q4_0, N_WARPS, false)
@@ -714,6 +868,61 @@ vec_dot_q2_0_t_q8_1(const void *__restrict__ vbq,
   return __half2float(bq2->d) * __low2float(bq8_1->ds) * sumi;
 }
 
+#define VDR_Q4_K_Q8_1_MMVQ 2
+
+// iqs in 0, 2, .., 30 picks four codes in each of two 32-weight sub-blocks.
+static __device__ __forceinline__ float
+vec_dot_q4_K_q8_1(const void *__restrict__ vbq,
+                  const block_q8_1 *__restrict__ bq8_1, const int &kbx,
+                  const int &iqs) {
+
+  const block_q4_K *bq4_K = (const block_q4_K *)vbq + kbx;
+
+  const int bq8_offset = QR4_K * ((iqs / 2) / (QI8_1 / 2));
+  const int *q4 =
+      (const int *)(bq4_K->qs + 16 * bq8_offset + 4 * ((iqs / 2) % 4));
+  const int v0 = q4[0];
+  const int v1 = q4[4];
+
+  const uint16_t *scales = (const uint16_t *)bq4_K->scales;
+  const int j = bq8_offset / 2;
+  const int jm = j & 1;
+  const uint32_t s0 = scales[jm + 0];
+  const uint32_t s2 = scales[jm + 2];
+  const uint32_t s4 = scales[jm + 4];
+  const uint32_t hi = (uint32_t) - (int32_t)(j >= 2);
+
+  uint16_t aux[2];
+  aux[0] = (uint16_t)(((s0 & 0x3f3f) & ~hi) |
+                      ((((s4 >> 0) & 0x0f0f) | ((s0 & 0xc0c0) >> 2)) & hi));
+  aux[1] = (uint16_t)(((s2 & 0x3f3f) & ~hi) |
+                      ((((s4 >> 4) & 0x0f0f) | ((s2 & 0xc0c0) >> 2)) & hi));
+  const uint8_t *sc = (const uint8_t *)aux;
+  const uint8_t *m = sc + 2;
+
+  float sumf_d = 0.0f;
+  float sumf_m = 0.0f;
+
+#pragma unroll
+  for (int i = 0; i < QR4_K; ++i) {
+    const block_q8_1 *bq8i = bq8_1 + bq8_offset + i;
+    const float d8 = __low2float(bq8i->ds);
+    const int *q8 = (const int *)bq8i->qs + ((iqs / 2) % 4);
+
+    const int v0i = (v0 >> (4 * i)) & 0x0F0F0F0F;
+    const int v1i = (v1 >> (4 * i)) & 0x0F0F0F0F;
+
+    const int dot = __dp4a(v1i, q8[4], __dp4a(v0i, q8[0], 0));
+    const int sum_u = __dp4a(0x01010101, q8[4], __dp4a(0x01010101, q8[0], 0));
+
+    sumf_d += d8 * (dot * sc[i]);
+    sumf_m += d8 * (sum_u * m[i]);
+  }
+
+  const float2 dm = __half22float2(bq4_K->dm);
+  return dm.x * sumf_d - dm.y * sumf_m;
+}
+
 typedef float (*vec_dot_mmvq_t)(const void *__restrict__ vbq,
                                 const block_q8_1 *__restrict__ bq8_1,
                                 const int &kbx, const int &iqs);
@@ -733,6 +942,13 @@ template <> struct mmvq_type_traits<block_q2_0_t> {
   static constexpr int qi = QK2_0_T / 16;
   static constexpr int vdr = 1;
   static constexpr vec_dot_mmvq_t vec_dot = vec_dot_q2_0_t_q8_1;
+};
+
+template <> struct mmvq_type_traits<block_q4_K> {
+  static constexpr int qk = QK_K;
+  static constexpr int qi = QI4_K;
+  static constexpr int vdr = VDR_Q4_K_Q8_1_MMVQ;
+  static constexpr vec_dot_mmvq_t vec_dot = vec_dot_q4_K_q8_1;
 };
 
 template <typename block_t, int ncols_dst>
@@ -843,7 +1059,7 @@ mul_mat_vec_q(const void *__restrict__ vx, const void *__restrict__ vy,
   }                                                                            \
   }
 
-#ifdef GGML_Q_TERNARY
+#if defined(GGML_Q_TERNARY)
 INSTANTIATE_MMQV_KERNEL(q20t, block_q2_0_t, 1)
 INSTANTIATE_MMQV_KERNEL(q20t, block_q2_0_t, 2)
 INSTANTIATE_MMQV_KERNEL(q20t, block_q2_0_t, 3)
@@ -852,6 +1068,15 @@ INSTANTIATE_MMQV_KERNEL(q20t, block_q2_0_t, 5)
 INSTANTIATE_MMQV_KERNEL(q20t, block_q2_0_t, 6)
 INSTANTIATE_MMQV_KERNEL(q20t, block_q2_0_t, 7)
 INSTANTIATE_MMQV_KERNEL(q20t, block_q2_0_t, 8)
+#elif defined(GGML_Q4_K)
+INSTANTIATE_MMQV_KERNEL(q4k, block_q4_K, 1)
+INSTANTIATE_MMQV_KERNEL(q4k, block_q4_K, 2)
+INSTANTIATE_MMQV_KERNEL(q4k, block_q4_K, 3)
+INSTANTIATE_MMQV_KERNEL(q4k, block_q4_K, 4)
+INSTANTIATE_MMQV_KERNEL(q4k, block_q4_K, 5)
+INSTANTIATE_MMQV_KERNEL(q4k, block_q4_K, 6)
+INSTANTIATE_MMQV_KERNEL(q4k, block_q4_K, 7)
+INSTANTIATE_MMQV_KERNEL(q4k, block_q4_K, 8)
 #else
 INSTANTIATE_MMQV_KERNEL(q40, block_q4_0, 1)
 INSTANTIATE_MMQV_KERNEL(q40, block_q4_0, 2)

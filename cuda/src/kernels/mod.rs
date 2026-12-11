@@ -117,6 +117,11 @@ fn ggml_q_ternary_ops() -> &'static str {
     OPS.get_or_init(|| format!("#define GGML_Q_TERNARY\n{GGML_MM_MV_Q}"))
 }
 
+fn ggml_q4k_ops() -> &'static str {
+    static OPS: OnceLock<String> = OnceLock::new();
+    OPS.get_or_init(|| format!("#define GGML_Q4_K\n{GGML_MM_MV_Q}"))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LibraryName {
     ElementWise,
@@ -129,6 +134,7 @@ pub enum LibraryName {
     Ggml,
     GgmlQ,
     GgmlQTernary,
+    GgmlQ4K,
     Quant,
     FlashAttn,
     Fft,
@@ -148,8 +154,8 @@ fn fnv1a64(parts: &[&str]) -> u64 {
 
 impl LibraryName {
     // Libraries compiled when a CUDA context is created. Gated DeltaNet, the
-    // ternary GGML kernels and MoE routing are intentionally omitted: they are
-    // model-specific and compiled on first use.
+    // ternary and Q4_K GGML kernels and MoE routing are intentionally omitted:
+    // they are model-specific and compiled on first use.
     pub const EAGER: [LibraryName; 10] = [
         Self::FlashAttn,
         Self::ElementWise,
@@ -175,6 +181,7 @@ impl LibraryName {
             Self::Ggml => GGML_MM_MV,
             Self::GgmlQ => GGML_MM_MV_Q,
             Self::GgmlQTernary => ggml_q_ternary_ops(),
+            Self::GgmlQ4K => ggml_q4k_ops(),
             Self::Quant => GGML_QUANTIZE,
             Self::FlashAttn => FLASH_ATTN,
             Self::Fft => FFT_OPS,
@@ -195,6 +202,7 @@ impl LibraryName {
             Self::Ggml => "mm_mv",
             Self::GgmlQ => "mm_mv_q",
             Self::GgmlQTernary => "mm_mv_q20t",
+            Self::GgmlQ4K => "mm_mv_q4k",
             Self::Quant => "quantize",
             Self::FlashAttn => "flash_attn",
             Self::Fft => "fft",

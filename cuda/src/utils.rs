@@ -258,8 +258,8 @@ pub fn ggml_q_kernels(format: &dyn BlockQuant) -> Option<(LibraryName, &'static 
     match format {
         GpuWeightFormat::Q40 => Some((LibraryName::GgmlQ, "q40")),
         GpuWeightFormat::Q20T => Some((LibraryName::GgmlQTernary, "q20t")),
+        GpuWeightFormat::Q4K => Some((LibraryName::GgmlQ4K, "q4k")),
         GpuWeightFormat::Q80
-        | GpuWeightFormat::Q4K
         | GpuWeightFormat::Q5K
         | GpuWeightFormat::Q6K
         | GpuWeightFormat::F16

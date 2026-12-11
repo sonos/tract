@@ -832,7 +832,7 @@ mod tests {
     use proptest::prelude::*;
     use tract_core::ops::einsum::prefix_matmul::PrefixMatMul;
     use tract_core::tract_data::itertools::Itertools;
-    use tract_core::tract_linalg::block_quant::{BlockQuant, BlockQuantStorage, Q4_0};
+    use tract_core::tract_linalg::block_quant::{BlockQuant, BlockQuantStorage, Q4_0, Q4_K};
     use tract_gpu::tensor::IntoDevice;
 
     pub(crate) fn run_mmm_test_case(
@@ -1125,7 +1125,7 @@ mod tests {
         fn mmm_ggml_prop_f32(pb in <MmmProblem<f32>>::arbitrary_with(
             MmmProblemParams {
                 force_k_as_inner_axis: true,
-                q4_0_weights: false,
+                weights_format: None,
             }
         )) {
             let output = pb.run().unwrap();
@@ -1136,7 +1136,7 @@ mod tests {
         fn mmm_ggml_prop_f16(pb in <MmmProblem<f16>>::arbitrary_with(
             MmmProblemParams {
                 force_k_as_inner_axis: true,
-                q4_0_weights: false,
+                weights_format: None,
             }
         )) {
             let output = pb.run().unwrap();
@@ -1147,7 +1147,18 @@ mod tests {
         fn mmm_ggml_prop_q4(pb in <MmmProblem<f32>>::arbitrary_with(
             MmmProblemParams {
                 force_k_as_inner_axis: true,
-                q4_0_weights: true,
+                weights_format: Some(&Q4_0),
+            }
+        )) {
+            let output = pb.run().unwrap();
+            prop_assert!(output.close_enough(&pb.reference().unwrap(), Approximation::VeryApproximate).is_ok())
+        }
+
+        #[test]
+        fn mmm_ggml_prop_q4_k(pb in <MmmProblem<f32>>::arbitrary_with(
+            MmmProblemParams {
+                force_k_as_inner_axis: true,
+                weights_format: Some(&Q4_K),
             }
         )) {
             let output = pb.run().unwrap();
@@ -1158,26 +1169,32 @@ mod tests {
     /// Tiles over 64 rows need more shared memory than a kernel is granted by default.
     #[test]
     fn mmm_ggml_q4_tall_tile() -> TractResult<()> {
-        let (b, m, k, n) = (1, 128, 64, 128);
-        let data = |len: usize| (0..len).map(|i| (i % 7) as f32 / 7.0).collect();
-        let pb = MmmProblem::<f32> {
-            b,
-            m,
-            k,
-            n,
-            lhs: data(b * m * k),
-            transpose_lhs: false,
-            rhs: data(b * n * k),
-            transpose_rhs: true,
-            q4_0: true,
-        };
-        pb.run()?.close_enough(&pb.reference()?, Approximation::VeryApproximate)
+        let formats: [(&'static dyn BlockQuant, usize); 2] = [(&Q4_0, 64), (&Q4_K, 768)];
+        for (format, k) in formats {
+            let (b, m, n) = (1, 128, 128);
+            let data = |len: usize| (0..len).map(|i| (i % 7) as f32 / 7.0).collect();
+            let pb = MmmProblem::<f32> {
+                b,
+                m,
+                k,
+                n,
+                lhs: data(b * m * k),
+                transpose_lhs: false,
+                rhs: data(b * n * k),
+                transpose_rhs: true,
+                weights_format: Some(format),
+            };
+            pb.run()?
+                .close_enough(&pb.reference()?, Approximation::VeryApproximate)
+                .with_context(|| format!("{format}"))?;
+        }
+        Ok(())
     }
 
     #[derive(Default, Debug, Clone)]
     pub struct MmmProblemParams {
         pub force_k_as_inner_axis: bool,
-        pub q4_0_weights: bool,
+        pub weights_format: Option<&'static dyn BlockQuant>,
     }
 
     #[derive(Debug)]
@@ -1194,7 +1211,7 @@ mod tests {
         pub transpose_lhs: bool,
         pub rhs: Vec<F>,
         pub transpose_rhs: bool,
-        pub q4_0: bool,
+        pub weights_format: Option<&'static dyn BlockQuant>,
     }
 
     impl<F> Arbitrary for MmmProblem<F>
@@ -1208,8 +1225,8 @@ mod tests {
         fn arbitrary_with(params: MmmProblemParams) -> Self::Strategy {
             (1usize..4, 1usize..16, 1usize..128, 1usize..16)
                 .prop_flat_map(move |(b, m, mut k, n)| {
-                    if params.q4_0_weights {
-                        k = k.div_ceil(32) * 32
+                    if let Some(format) = params.weights_format {
+                        k = k.next_multiple_of(format.block_len())
                     };
 
                     let lhs_len = b * m * k;
@@ -1239,7 +1256,7 @@ mod tests {
                         transpose_lhs,
                         rhs,
                         transpose_rhs,
-                        q4_0: params.q4_0_weights,
+                        weights_format: params.weights_format,
                     }
                 })
                 .boxed()
@@ -1270,8 +1287,8 @@ mod tests {
                 Tensor::from_shape(&[self.b, self.k, self.n], &self.rhs)?
             };
 
-            if self.q4_0 {
-                rhs_tensor = Q4_0.simulate_precision_loss(rhs_tensor, 2)?
+            if let Some(format) = self.weights_format {
+                rhs_tensor = format.simulate_precision_loss(rhs_tensor, 2)?
             };
             let output = matmul.eval(
                 &EvalContext::out_of_plan(),
@@ -1288,7 +1305,7 @@ mod tests {
                 } else {
                     let mut lhs =
                         Tensor::from_shape(&[self.b, self.m, self.k], &self.lhs)?.into_device()?;
-                    if self.q4_0 {
+                    if self.weights_format.is_some() {
                         let act_shape_tdim: ShapeFact = tvec![
                             TDim::Val(self.b as i64),
                             TDim::Val(self.m as i64),
@@ -1306,10 +1323,8 @@ mod tests {
                     lhs
                 };
                 let rhs = if self.transpose_rhs {
-                    if !self.q4_0 {
-                        Tensor::from_shape(&[self.b, self.n, self.k], &self.rhs)?
-                    } else {
-                        let w_quant = Q4_0.quant_f32(
+                    if let Some(format) = self.weights_format {
+                        let w_quant = format.quant_f32(
                             &self
                                 .rhs
                                 .clone()
@@ -1318,15 +1333,17 @@ mod tests {
                                 .collect_vec(),
                         )?;
                         let bqs = BlockQuantStorage::new(
-                            Box::new(Q4_0),
+                            tract_core::dyn_clone::clone_box(format),
                             self.b * self.n,
                             self.k,
                             Arc::new(w_quant),
                         )?;
-                        let padded_q40 = pad_ggml_q(&bqs, self.b * self.n, self.k)?;
+                        let padded = pad_ggml_q(&bqs, self.b * self.n, self.k)?;
                         let padded_k = self.k.next_multiple_of(crate::GGML_Q_ROW_PADDING);
-                        padded_q40
+                        padded
                             .into_tensor_with_shape(f32::datum_type(), &[self.b, self.n, padded_k])
+                    } else {
+                        Tensor::from_shape(&[self.b, self.n, self.k], &self.rhs)?
                     }
                 } else {
                     Tensor::from_shape(&[self.b, self.k, self.n], &self.rhs)?
