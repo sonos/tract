@@ -14,7 +14,7 @@ use tract_data::knobs::KnobValue;
 pub mod mincut;
 
 crate::declare_knob!(
-    scopable TRACT_CNN_LAYOUT,
+    prepare TRACT_CNN_LAYOUT,
     Option<CnnLayout>,
     None,
     "CNN layout the layout planner applies on every backend, overriding the one it is asked for: keep, nhwc, nchw \

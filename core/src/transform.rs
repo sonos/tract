@@ -315,7 +315,7 @@ impl ModelTransform for ForceScanExternalState {
 register_simple_model_transform!("force_scan_external_state", ForceScanExternalState);
 
 crate::declare_knob!(
-    scopable(load) TRACT_EAGER_WEIGHT_MAX_BYTES,
+    load TRACT_EAGER_WEIGHT_MAX_BYTES,
     usize,
     65536,
     "Bytes up to which a weight linked by name is read when linked, becoming a plain constant that \

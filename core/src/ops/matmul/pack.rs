@@ -81,7 +81,7 @@ impl EvalOp for OptMatMulPack {
 }
 
 crate::declare_knob!(
-    scopable TRACT_LAZY_PACK_MIN_BYTES,
+    prepare TRACT_LAZY_PACK_MIN_BYTES,
     usize,
     default_lazy_pack_min_bytes(),
     "Runtime A operand bytes from which a matmul packs panel by panel inside the kernel loop rather than up front, read when the matmul is lowered. Defaults to one core's share of L2, or never when that share is under 512 KiB or unknown."
@@ -97,7 +97,7 @@ fn default_lazy_pack_min_bytes() -> usize {
 }
 
 crate::declare_knob!(
-    TRACT_KEPT_PACK_BYTES,
+    global TRACT_KEPT_PACK_BYTES,
     usize,
     64 << 20,
     "Bytes of packed matmul operands a session may keep between turns to repack in place."

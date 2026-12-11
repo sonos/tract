@@ -5,7 +5,7 @@ use tract_core::internal::*;
 use tract_gpu::tensor::DeviceTensor;
 
 tract_core::declare_knob!(
-    TRACT_METAL_DISABLE_GDN_CHUNKED,
+    global TRACT_METAL_DISABLE_GDN_CHUNKED,
     bool,
     false,
     "Disable the chunked gated-delta-rule prefill kernel, forcing the \

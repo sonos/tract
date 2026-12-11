@@ -5,7 +5,7 @@ use crate::tensor::DeviceTensor;
 use tract_core::internal::*;
 
 tract_core::declare_knob!(
-    scopable TRACT_GPU_RETAIN_ARENA,
+    prepare TRACT_GPU_RETAIN_ARENA,
     bool,
     false,
     "Keep a state's arena storage allocated between turns instead of allocating it on every turn."

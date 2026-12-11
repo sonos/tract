@@ -925,15 +925,13 @@ fn handle(matches: clap::ArgMatches, probe: Option<&Probe>) -> TractResult<()> {
                 let default = shown((k.default)());
                 let suffix =
                     if current != default { format!(", default {default}") } else { String::new() };
-                let scopable = if k.read_at_load {
-                    ", scopable at load"
-                } else if k.scopable {
-                    ", scopable"
-                } else {
-                    ""
+                let reach = match k.reach {
+                    tract_core::knobs::KnobReach::Global => "",
+                    tract_core::knobs::KnobReach::Load => ", load",
+                    tract_core::knobs::KnobReach::Prepare => ", prepare",
                 };
                 println!(
-                    "{} = {current}  [{}{scopable}{suffix}]",
+                    "{} = {current}  [{}{reach}{suffix}]",
                     name_style.paint(k.name),
                     k.type_name
                 );

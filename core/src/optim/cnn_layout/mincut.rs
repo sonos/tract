@@ -144,7 +144,7 @@ impl LayoutCosts {
 }
 
 crate::declare_knob!(
-    scopable TRACT_CNN_LAYOUT_COSTS,
+    prepare TRACT_CNN_LAYOUT_COSTS,
     String,
     String::new(),
     "Cost constants of the mincut CNN layout, replacing the runtime's: transpose per byte, depthwise in the other \

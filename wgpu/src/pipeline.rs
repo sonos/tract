@@ -4,7 +4,7 @@ use std::sync::{Arc, OnceLock};
 
 #[cfg(not(target_arch = "wasm32"))]
 tract_core::declare_knob!(
-    TRACT_DISABLE_WGPU_PARALLEL_COMPILE,
+    global TRACT_DISABLE_WGPU_PARALLEL_COMPILE,
     bool,
     false,
     "Compile each shader on the thread that records its dispatch. By default shaders compile on \

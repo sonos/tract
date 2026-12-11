@@ -42,7 +42,7 @@ pub mod tiled_gemm;
 pub mod topk;
 
 tract_core::declare_knob!(
-    TRACT_DISABLE_WGPU_SUBGROUPS,
+    global TRACT_DISABLE_WGPU_SUBGROUPS,
     bool,
     false,
     "Skip subgroup GEMV and subgroup-matrix GEMM. Off by default: those paths run when the \
@@ -55,7 +55,7 @@ tract_core::declare_knob!(
 );
 
 tract_core::declare_knob!(
-    TRACT_DISABLE_WGPU_GEMV_N_V4_K,
+    global TRACT_DISABLE_WGPU_GEMV_N_V4_K,
     bool,
     false,
     "Keep n=1 products with k past the workgroup on scalar gemv_n. By default those products \
@@ -63,7 +63,7 @@ tract_core::declare_knob!(
 );
 
 tract_core::declare_knob!(
-    TRACT_DISABLE_WGPU_COPY_VEC4,
+    global TRACT_DISABLE_WGPU_COPY_VEC4,
     bool,
     false,
     "Keep multi-D copies on the scalar kernel. By default a contiguous last axis that is a \
@@ -71,7 +71,7 @@ tract_core::declare_knob!(
 );
 
 tract_core::declare_knob!(
-    TRACT_DISABLE_WGPU_GLOBAL_MAX_POOL,
+    global TRACT_DISABLE_WGPU_GLOBAL_MAX_POOL,
     bool,
     false,
     "Keep a global max pool on the serial reduce. By default it is one cooperative workgroup per \
@@ -79,7 +79,7 @@ tract_core::declare_knob!(
 );
 
 tract_core::declare_knob!(
-    TRACT_DISABLE_WGPU_POOL_VEC4,
+    global TRACT_DISABLE_WGPU_POOL_VEC4,
     bool,
     false,
     "Keep NCHW global pools on scalar loads. By default a spatial size that is a multiple of four \
@@ -87,7 +87,7 @@ tract_core::declare_knob!(
 );
 
 tract_core::declare_knob!(
-    TRACT_DISABLE_WGPU_CONV_1X1_GEMM,
+    global TRACT_DISABLE_WGPU_CONV_1X1_GEMM,
     bool,
     false,
     "Keep a packed NCHW 1x1 convolution on the implicit-GEMM conv kernel. By default it runs as a \
@@ -95,7 +95,7 @@ tract_core::declare_knob!(
 );
 
 tract_core::declare_knob!(
-    TRACT_DISABLE_WGPU_SOFTMAX_STRIDED,
+    global TRACT_DISABLE_WGPU_SOFTMAX_STRIDED,
     bool,
     false,
     "Keep a large strided softmax on one thread per row. By default that case is a cooperative \
@@ -103,7 +103,7 @@ tract_core::declare_knob!(
 );
 
 tract_core::declare_knob!(
-    scopable TRACT_DISABLE_WGPU_CONV_VEC4,
+    prepare TRACT_DISABLE_WGPU_CONV_VEC4,
     bool,
     false,
     "Keep the scalar tiled convolution for 1x1 layers whose reduction is contiguous. \
@@ -111,7 +111,7 @@ tract_core::declare_knob!(
 );
 
 tract_core::declare_knob!(
-    scopable TRACT_DISABLE_WGPU_MEAN_F32,
+    prepare TRACT_DISABLE_WGPU_MEAN_F32,
     bool,
     false,
     "Keep an f32 mean over a trailing run of axes on the serial reduce. By default that mean is \
@@ -119,7 +119,7 @@ tract_core::declare_knob!(
 );
 
 tract_core::declare_knob!(
-    scopable TRACT_DISABLE_WGPU_FLASH,
+    prepare TRACT_DISABLE_WGPU_FLASH,
     bool,
     false,
     "Keep attention on the unfused score-matrix path. By default eligible Sdpa ops use the flash kernel. \
@@ -127,7 +127,7 @@ tract_core::declare_knob!(
 );
 
 tract_core::declare_knob!(
-    scopable TRACT_DISABLE_WGPU_LN_FUSE,
+    prepare TRACT_DISABLE_WGPU_LN_FUSE,
     bool,
     false,
     "Leave a unary after LayerNorm as its own kernel. By default that unary is fused into the \
@@ -135,7 +135,7 @@ tract_core::declare_knob!(
 );
 
 tract_core::declare_knob!(
-    scopable TRACT_WGPU_ALLOW_F16_ACCUMULATION,
+    prepare TRACT_WGPU_ALLOW_F16_ACCUMULATION,
     bool,
     false,
     "Let f16 convolutions and matrix products accumulate in f16 in the blocked, split-K and \
@@ -144,7 +144,7 @@ tract_core::declare_knob!(
 );
 
 tract_core::declare_knob!(
-    scopable TRACT_DISABLE_WGPU_GUIDED_UPSAMPLE,
+    prepare TRACT_DISABLE_WGPU_GUIDED_UPSAMPLE,
     bool,
     false,
     "Leave an RVM refiner tail as separate bilinear resizes and elementwise dispatches. Read \
