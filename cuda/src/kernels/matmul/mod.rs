@@ -425,9 +425,10 @@ fn kernel_name_ggml_q(
 ) -> TractResult<(LibraryName, String)> {
     let need_check = !params.n.is_multiple_of(mmq_act);
     let fixup_str = if fixup { "stream_k_fixup_" } else { "" };
-    let (library, tag) = crate::utils::ggml_q_kernels(format)
+    let format = crate::utils::ggml_quant(format)
         .with_context(|| format!("No GGML quantized kernel for {format:?}"))?;
-    Ok((library, format!("mul_mat_{tag}_{fixup_str}{mmq_w}_8_{need_check}")))
+    let name = format.name();
+    Ok((LibraryName::GgmlQ(format), format!("mul_mat_{name}_{fixup_str}{mmq_w}_8_{need_check}")))
 }
 
 fn find_best_mmq_w(smbpo: usize, m: usize) -> usize {
@@ -626,9 +627,11 @@ fn dispatch_ggml_matvec_q(
 
     let batch_ratio = params.act_batch / params.w_batch;
 
-    let (library, tag) = crate::utils::ggml_q_kernels(format)
+    let format = crate::utils::ggml_quant(format)
         .with_context(|| format!("No GGML quantized kernel for {format:?}"))?;
-    let func = context.load_pipeline(library, format!("mul_vec_{tag}_m_{}", params.m))?;
+    let library = LibraryName::GgmlQ(format);
+    let func =
+        context.load_pipeline(library, format!("mul_vec_{}_m_{}", format.name(), params.m))?;
     let mut launch_args = TractLaunchArgs::new(stream, &func);
     launch_args.push_view(weights);
     launch_args.push_view(activs);
