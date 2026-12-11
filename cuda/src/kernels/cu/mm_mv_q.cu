@@ -94,6 +94,48 @@ load_tiles_q4_0(const char *__restrict__ x, int *__restrict__ x_tile,
   }
 }
 
+template <int mmq_y, int nwarps, bool need_check>
+static __device__ __forceinline__ void
+load_tiles_q8_0(const char *__restrict__ x, int *__restrict__ x_tile,
+                const int kbx0, const int i_max, const int stride) {
+
+  int *x_qs = (int *)x_tile;
+  float *x_df = (float *)(x_qs + 2 * WARP_SIZE);
+
+  const int kbx = threadIdx.x / QI8_0;
+  const int kqsx = threadIdx.x % QI8_0;
+
+  _Pragma("unroll") for (int i0 = 0; i0 < mmq_y; i0 += N_WARPS) {
+    int i = i0 + threadIdx.y;
+
+    if (need_check) {
+      i = min(i, i_max);
+    }
+    const block_q8_0 *bxi = (const block_q8_0 *)x + kbx0 + i * stride + kbx;
+
+    x_qs[i * MMQ_MMA_TILE_X_K_Q8_0 + threadIdx.x] = get_int_b2(bxi[0].qs, kqsx);
+    x_qs[i * MMQ_MMA_TILE_X_K_Q8_0 + WARP_SIZE + threadIdx.x] =
+        get_int_b2(bxi[WARP_SIZE / QI8_0].qs, kqsx);
+  }
+
+  constexpr int blocks_per_tile_x_row = 2 * WARP_SIZE / QI8_0;
+  constexpr int rows_per_warp = WARP_SIZE / blocks_per_tile_x_row;
+  const int kbxd = threadIdx.x % blocks_per_tile_x_row;
+
+  _Pragma("unroll") for (int i0 = 0; i0 < mmq_y;
+                         i0 += N_WARPS * rows_per_warp) {
+    int i = i0 + threadIdx.y * rows_per_warp +
+            threadIdx.x / blocks_per_tile_x_row;
+
+    if (need_check) {
+      i = min(i, i_max);
+    }
+    const block_q8_0 *bxi = (const block_q8_0 *)x + kbx0 + i * stride + kbxd;
+
+    x_df[i * MMQ_MMA_TILE_X_K_Q8_0 + kbxd] = bxi->d;
+  }
+}
+
 // Four 2-bit codes, one per byte, minus the zero point 1.
 static __device__ __forceinline__ int q2_0_t_codes_to_i8x4(const int byte) {
   const int spread = (byte & 0x03) | ((byte & 0x0C) << 6) |
@@ -567,6 +609,15 @@ template <typename block_t, int mmq_x, int mmq_y, int nwarps, bool need_check>
 struct mmq_type_traits;
 
 template <int mmq_x, int mmq_y, int nwarps, bool need_check>
+struct mmq_type_traits<block_q8_0, mmq_x, mmq_y, nwarps, need_check> {
+  static constexpr int qk = QK8_0;
+  static constexpr load_tiles_mmq_t load_tiles =
+      load_tiles_q8_0<mmq_y, nwarps, need_check>;
+  static constexpr vec_dot_mmq_t vec_dot_mma =
+      vec_dot_q8_0_q8_1_mma<mmq_x, mmq_y, nwarps>;
+};
+
+template <int mmq_x, int mmq_y, int nwarps, bool need_check>
 struct mmq_type_traits<block_q4_0, mmq_x, mmq_y, nwarps, need_check> {
   static constexpr int qk = QK4_0;
   static constexpr load_tiles_mmq_t load_tiles =
@@ -1012,6 +1063,25 @@ vec_dot_q4_0_q8_1(const void *__restrict__ vbq,
   return vec_dot_q4_0_q8_1_impl<VDR_Q4_0_Q8_1_MMVQ>(v, u, bq4_0->d, bq8_1->ds);
 }
 
+#define VDR_Q8_0_Q8_1_MMVQ 2
+
+static __device__ __forceinline__ float
+vec_dot_q8_0_q8_1(const void *__restrict__ vbq,
+                  const block_q8_1 *__restrict__ bq8_1, const int &kbx,
+                  const int &iqs) {
+
+  const block_q8_0 *bq8_0 = (const block_q8_0 *)vbq + kbx;
+
+  int sumi = 0;
+#pragma unroll
+  for (int i = 0; i < VDR_Q8_0_Q8_1_MMVQ; ++i) {
+    sumi = __dp4a(get_int_b2(bq8_0->qs, iqs + i),
+                  get_int_b4(bq8_1->qs, iqs + i), sumi);
+  }
+
+  return __half2float(bq8_0->d) * __low2float(bq8_1->ds) * sumi;
+}
+
 static __device__ __forceinline__ float
 vec_dot_q2_0_t_q8_1(const void *__restrict__ vbq,
                     const block_q8_1 *__restrict__ bq8_1, const int &kbx,
@@ -1135,6 +1205,13 @@ typedef float (*vec_dot_mmvq_t)(const void *__restrict__ vbq,
 
 // qi: ints of codes per block, vdr: ints each thread reads per block.
 template <typename block_t> struct mmvq_type_traits;
+
+template <> struct mmvq_type_traits<block_q8_0> {
+  static constexpr int qk = QK8_0;
+  static constexpr int qi = QI8_0;
+  static constexpr int vdr = VDR_Q8_0_Q8_1_MMVQ;
+  static constexpr vec_dot_mmvq_t vec_dot = vec_dot_q8_0_q8_1;
+};
 
 template <> struct mmvq_type_traits<block_q4_0> {
   static constexpr int qk = QK4_0;

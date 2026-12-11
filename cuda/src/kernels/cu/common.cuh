@@ -34,6 +34,13 @@ typedef struct {
   uint8_t qs[QK4_0 / 2]; // nibbles / quants
 } block_q4_0;
 
+typedef struct {
+  half d;
+  int8_t qs[QK8_0];
+} block_q8_0;
+static_assert(sizeof(block_q8_0) == sizeof(half) + QK8_0,
+              "wrong q8_0 block size/padding");
+
 #define QK2_0_T 32
 
 // Ternary weights: code c in bits 2*(i%4) of qs[i/4] is weight i, worth (c - 1) * d.
