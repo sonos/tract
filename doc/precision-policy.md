@@ -41,8 +41,9 @@ correct. They break down in four places.
 >
 > **The floor.**
 >
-> **Compute type.** Every op has one: the floor for its hidden values. It is either
-> declared by the model or inferred by tract:
+> **Compute type.** Every op has one, and every hidden value of the op stays at or
+> above it: weights and activations as fed to the arithmetic, accumulators,
+> epilogues. It is either declared by the model or inferred by tract:
 > - linear and attention ops (EinSum, PrefixMatMul, Conv, Deconv, Sdpa, MoeFfn, the
 >   recurrent ops) carry `compute_dt`, next to `out_dt`. Declared (`Some`): the floor
 >   as stated. Unspecified (`None`, the source did not say): inferred when the op is
@@ -54,10 +55,6 @@ correct. They break down in four places.
 >
 > Rewrites keep a declared compute type and leave an unspecified one unspecified; a
 > lowered op carries the resolved type.
->
-> **Hidden values.** Every hidden value of an op stays at or above its
-> compute type: weights and activations as fed to the arithmetic, accumulators,
-> epilogues. Only a tolerance lifts this.
 >
 > **Tolerances.** Going below the compute type requires a tolerance,
 > `tract.tolerate.<family>.<role> = <formats>`. It is set as a model property, per
