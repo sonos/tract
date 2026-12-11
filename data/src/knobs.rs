@@ -191,6 +191,11 @@ impl KnobScope {
         Ok(KnobScope(Arc::new(map)))
     }
 
+    /// The scope active on the calling thread, empty outside any.
+    pub fn current() -> KnobScope {
+        SCOPE.with_borrow(|scope| scope.clone().unwrap_or_default())
+    }
+
     /// Run `f` with this scope active on the calling thread, nested in the
     /// scope already active there: a knob this scope sets takes its value, any
     /// other keeps the outer scope's. The outer scope is restored afterwards.
@@ -294,8 +299,9 @@ pub enum KnobReach {
     /// Read while a model is loaded or its weights linked: a [`KnobScope`]
     /// around loading sets it for that model.
     Load,
-    /// Read while a model is transformed or prepared: a [`KnobScope`] around
-    /// those calls sets it for that model.
+    /// Read while a model is transformed or prepared, or by a step that
+    /// re-enters the scope it was prepared in (the API's autobatch): a
+    /// [`KnobScope`] around those calls sets it for that model.
     Prepare,
 }
 
@@ -440,6 +446,9 @@ mod tests {
         let scope = KnobScope::new([("TRACT_TEST_KNOB_SCOPED", "3")]).unwrap();
         assert_eq!(scope.enter(|| TRACT_TEST_KNOB_SCOPED.get()), 3);
         assert_eq!(TRACT_TEST_KNOB_SCOPED.get(), 7);
+        let captured = scope.enter(KnobScope::current);
+        assert_eq!(captured.enter(|| TRACT_TEST_KNOB_SCOPED.get()), 3);
+        assert_eq!(KnobScope::current().enter(|| TRACT_TEST_KNOB_SCOPED.get()), 7);
         let other = std::thread::spawn(move || scope.enter(|| TRACT_TEST_KNOB_SCOPED.get()));
         assert_eq!(other.join().unwrap(), 3);
     }

@@ -251,7 +251,8 @@ crate::declare_knob!(
     prepare TRACT_AUTOBATCH_LANES,
     Option<usize>,
     None,
-    "Sessions a deployment config's subnet is autobatched for; unset, it is not autobatched."
+    "Sessions a deployment config's subnet is autobatched for; unset, it is not autobatched. Read \
+     by the deploy runtime only."
 );
 
 crate::declare_knob!(
