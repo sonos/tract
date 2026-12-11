@@ -784,13 +784,15 @@ where
         ) -> Result<TVec<TValue>, E>,
         E: Into<anyhow::Error> + Send + Sync + 'static,
     {
-        if let Some(executor) = self.plan().executor.as_ref() {
-            tract_linalg::multithread::multithread_tract_scope(executor.clone(), || {
+        tract_data::buffer_cache::scope(|| {
+            if let Some(executor) = self.plan().executor.as_ref() {
+                tract_linalg::multithread::multithread_tract_scope(executor.clone(), || {
+                    self.do_exec_plan_with_eval(eval)
+                })
+            } else {
                 self.do_exec_plan_with_eval(eval)
-            })
-        } else {
-            self.do_exec_plan_with_eval(eval)
-        }
+            }
+        })
     }
 
     fn do_exec_plan_with_eval<Eval, E>(&mut self, mut eval: Eval) -> TractResult<()>
