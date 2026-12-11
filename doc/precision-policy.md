@@ -77,8 +77,8 @@ correct. They break down in four places.
 > - Approximations of transcendental functions and division whose error is bounded
 >   and well below the resolution of the declared type.
 > - Assuming values are normal: finite, with subnormals allowed to flush to zero.
->   What a kernel produces after an emergent inf or NaN (overflow, 0/0) is
->   unspecified.
+>   Apart from `IsNaN` and `IsInf`, what a kernel produces after an emergent inf or
+>   NaN (overflow, 0/0) is unspecified.
 >
 > **Footguns.** The first is a floor, which only a tolerance or an explicit
 > `compute_dt` lowers; the rest always hold.
