@@ -631,6 +631,7 @@ mod tests {
             None,
             None,
             None,
+            true,
         )?;
         let got = pollster::block_on(crate::to_host_async(&output))?;
         let got = got.to_plain_array_view::<f16>()?;
@@ -653,6 +654,7 @@ mod tests {
             None,
             None,
             None,
+            true,
         )?;
         let got = pollster::block_on(crate::to_host_async(&output))?;
         Ok(got.to_plain_array_view::<f32>()?.iter().copied().collect())
@@ -805,6 +807,7 @@ mod tests {
             None,
             None,
             None,
+            true,
         )?;
         let got = pollster::block_on(crate::to_host_async(&output))?;
         let labels = crate::take_dispatch_labels();

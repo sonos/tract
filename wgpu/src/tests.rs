@@ -874,16 +874,13 @@ fn frame_budget_submits_early() -> TractResult<()> {
     let rt = tract_core::runtime::runtime_for_name("wgpu")?.context("no wgpu runtime")?;
     let cpu = Arc::new(SimplePlan::new(model.clone())?).run(tvec!(input.clone().into()))?.remove(0);
     for (budget, early) in [("1", true), ("0", false)] {
-        KnobScope::new([("TRACT_WGPU_FRAME_BUDGET_MB", budget)])?.enter(
-            || -> TractResult<()> {
-                let gpu = rt.prepare(model.clone())?;
-                let before = with_wgpu_queue(|q| Ok(q.frames_submitted()))?;
-                let out = gpu.run(tvec!(input.clone().into()))?.remove(0).into_tensor();
-                let frames = with_wgpu_queue(|q| Ok(q.frames_submitted()))? - before;
-                ensure!((frames > 1) == early, "budget {budget}: {frames} submissions");
-                out.close_enough(&cpu, Approximation::Close)
-            },
-        )?;
+        let scope = KnobScope::new([("TRACT_WGPU_FRAME_BUDGET_MB", budget)])?;
+        let gpu = scope.enter(|| rt.prepare(model.clone()))?;
+        let before = with_wgpu_queue(|q| Ok(q.frames_submitted()))?;
+        let out = gpu.run(tvec!(input.clone().into()))?.remove(0).into_tensor();
+        let frames = with_wgpu_queue(|q| Ok(q.frames_submitted()))? - before;
+        ensure!((frames > 1) == early, "budget {budget}: {frames} submissions");
+        out.close_enough(&cpu, Approximation::Close)?;
     }
     Ok(())
 }
@@ -909,7 +906,7 @@ fn compiles_on_workers_or_inline() -> TractResult<()> {
         model.select_output_outlets(&[x])?;
         let cpu = Arc::new(SimplePlan::new(model.clone())?);
         let cpu = cpu.run(tvec!(input.clone().into()))?.remove(0);
-        KnobScope::new([("TRACT_DISABLE_WGPU_PARALLEL_COMPILE", disabled)])?.enter(
+        KnobScope::for_tests([("TRACT_DISABLE_WGPU_PARALLEL_COMPILE", disabled)])?.enter(
             || -> TractResult<()> {
                 let out = rt.prepare(model)?.run(tvec!(input.clone().into()))?.remove(0);
                 out.into_tensor().close_enough(&cpu, Approximation::Approximate)

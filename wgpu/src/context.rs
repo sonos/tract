@@ -189,7 +189,8 @@ tract_core::declare_knob!(
     usize,
     256,
     "Megabytes of buffers a frame may allocate before what it recorded so far is submitted, so \
-     later allocations can reuse buffers the frame no longer holds. 0 never submits early."
+     later allocations can reuse buffers the frame no longer holds. 0 never submits early. \
+     Read when a model is prepared."
 );
 
 /// The buffers one pool position has been handed, oldest first.
@@ -1175,6 +1176,9 @@ pub struct WgpuQueue {
     /// Whether an upload was written since the last submission.
     upload_pending: Cell<bool>,
     frame_budget: Cell<Option<u64>>,
+    /// The frame budget, in bytes, of the plan running on this thread, captured
+    /// when it was prepared. Outside a plan the budget comes from the knob.
+    plan_frame_budget: Cell<Option<u64>>,
     frames_submitted: Cell<u64>,
     profile: Cell<bool>,
     profiled: RefCell<Vec<(&'static str, u32)>>,
@@ -1314,6 +1318,7 @@ impl WgpuQueue {
             frame_bytes: Cell::new(0),
             upload_pending: Cell::new(false),
             frame_budget: Cell::new(None),
+            plan_frame_budget: Cell::new(None),
             frames_submitted: Cell::new(0),
             profile: Cell::new(false),
             profiled: RefCell::new(vec![]),
@@ -1561,7 +1566,7 @@ impl WgpuQueue {
     /// Submits what the frame recorded once it has allocated or uploaded past its budget, and
     /// says whether it did.
     fn submit_past_budget(&self) -> bool {
-        let budget = match self.frame_budget.get() {
+        let budget = match self.plan_frame_budget.get().or(self.frame_budget.get()) {
             Some(b) => b,
             None => {
                 let b = TRACT_WGPU_FRAME_BUDGET_MB.get() as u64 * (1 << 20);
@@ -1696,6 +1701,10 @@ impl WgpuQueue {
         self.slot_cursor.borrow_mut().clear();
         self.frame_bytes.set(0);
         self.frame_budget.set(None);
+    }
+
+    pub(crate) fn set_plan_frame_budget(&self, bytes: Option<u64>) {
+        self.plan_frame_budget.set(bytes);
     }
 
     /// Submissions so far, early ones included.

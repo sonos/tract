@@ -96,6 +96,7 @@ pub fn fuse_conv_epilogue(
             packed_weights: op.packed_weights.clone(),
             packed_tile: op.packed_tile,
             pixel_packed: op.pixel_packed.clone(),
+            vec4_loads: op.vec4_loads,
         }
     })
 }

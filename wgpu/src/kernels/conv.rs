@@ -338,8 +338,7 @@ fn conv_vec4_1x1(
     off_w: usize,
     extras: usize,
 ) -> bool {
-    if super::TRACT_DISABLE_WGPU_CONV_VEC4.get()
-        || kh != 1
+    if kh != 1
         || kw != 1
         || pad_h != 0
         || pad_w != 0
@@ -385,6 +384,7 @@ pub fn wgpu_conv_dispatch(
     packed_weights: Option<&DeviceTensor>,
     packed_tile: Option<DirectTile>,
     pixel_packed: Option<&DeviceTensor>,
+    vec4_loads: bool,
 ) -> TractResult<()> {
     with_wgpu_queue(|q| {
         q.retain_tensor(input);
@@ -624,6 +624,7 @@ pub fn wgpu_conv_dispatch(
             );
         }
         let vec4_k = tiled
+            && vec4_loads
             && conv_vec4_1x1(
                 kh,
                 kw,
@@ -3067,7 +3068,7 @@ mod tests {
         }];
         crate::set_dispatch_capture(true);
         let _ = crate::take_dispatch_labels();
-        wgpu_conv_dispatch(&op, &epilogue, &x, &k, &[&b], &output, false, None, None, None)?;
+        wgpu_conv_dispatch(&op, &epilogue, &x, &k, &[&b], &output, false, None, None, None, true)?;
         let labels = crate::take_dispatch_labels();
         ensure!(
             labels.contains(&"conv_tiled_vec4"),
@@ -3255,7 +3256,8 @@ mod tests {
     /// shapes take the direct and the split-K kernels.
     /// Runs a check of kernels the cooperative convolution would serve first.
     fn without_subgroups(check: fn() -> TractResult<()>) -> TractResult<()> {
-        tract_data::knobs::KnobScope::new([("TRACT_DISABLE_WGPU_SUBGROUPS", "true")])?.enter(check)
+        tract_data::knobs::KnobScope::for_tests([("TRACT_DISABLE_WGPU_SUBGROUPS", "true")])?
+            .enter(check)
     }
 
     #[test]
@@ -3399,6 +3401,7 @@ mod tests {
                 None,
                 None,
                 None,
+                true,
             )?;
             wgpu_conv_dispatch(
                 &op,
@@ -3411,6 +3414,7 @@ mod tests {
                 Some(&packed),
                 Some(DirectTile { co: 8, rows }),
                 None,
+                true,
             )?;
             crate::with_wgpu_queue(|q| q.flush())?;
             let scalar = scalar_out.to_host()?;
@@ -3598,6 +3602,7 @@ mod tests {
                         None,
                         None,
                         None,
+                        true,
                     )
                 })
             })?;
