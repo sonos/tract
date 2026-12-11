@@ -1,14 +1,17 @@
 use num_traits::Zero;
 
+use crate::buffer_cache;
 use crate::{TractError, TractResult};
 use std::alloc::*;
 use std::fmt::Display;
 use std::hash::Hash;
+use std::ptr::NonNull;
 use std::ptr::null_mut;
 
 #[derive(Eq)]
 pub struct Blob {
     layout: std::alloc::Layout,
+    block: usize,
     data: *mut u8,
 }
 
@@ -29,8 +32,8 @@ impl Clone for Blob {
 impl Drop for Blob {
     #[inline]
     fn drop(&mut self) {
-        if !self.data.is_null() {
-            unsafe { dealloc(self.data, self.layout) }
+        if let Some(data) = NonNull::new(self.data) {
+            unsafe { buffer_cache::release(data, self.block_layout()) }
         }
     }
 }
@@ -59,23 +62,27 @@ impl Blob {
     #[inline]
     pub unsafe fn ensure_size_and_align(&mut self, size: usize, align: usize) {
         if size > self.layout.size() || align > self.layout.align() {
-            if !self.data.is_null() {
-                unsafe { std::alloc::dealloc(self.data as _, self.layout) };
+            if let Some(data) = NonNull::new(self.data) {
+                unsafe { buffer_cache::release(data, self.block_layout()) };
             }
             self.layout = unsafe { Layout::from_size_align_unchecked(size, align) };
-            self.data = unsafe { std::alloc::alloc(self.layout) };
+            (self.data, self.block) = unsafe { buffer_cache::allocate(self.layout) };
             assert!(!self.data.is_null());
         }
     }
 
     #[inline]
     pub unsafe fn for_layout(layout: Layout) -> Blob {
-        let mut data = null_mut();
+        let (mut data, mut block) = (null_mut(), 0);
         if layout.size() > 0 {
-            data = unsafe { alloc(layout) };
+            (data, block) = unsafe { buffer_cache::allocate(layout) };
             assert!(!data.is_null(), "failed to allocate {layout:?}");
         }
-        Blob { layout, data }
+        Blob { layout, block, data }
+    }
+
+    fn block_layout(&self) -> Layout {
+        unsafe { Layout::from_size_align_unchecked(self.block, self.layout.align()) }
     }
 
     #[inline]
