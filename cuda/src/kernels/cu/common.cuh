@@ -80,6 +80,20 @@ typedef struct {
 static_assert(sizeof(block_q6_k) == sizeof(half) + QK_K / 16 + 3 * QK_K / 4,
               "wrong q6_k block size/padding");
 
+#define QR5_K 2
+#define QI5_K (QK_K / (4 * QR5_K))
+
+// As block_q4_k, with the fifth bit of weight 32 * j + l in bit j of qh[l].
+typedef struct {
+  half2 dm;
+  uint8_t scales[K_SCALE_SIZE];
+  uint8_t qh[QK_K / 8];
+  uint8_t qs[QK_K / 2];
+} block_q5_k;
+static_assert(sizeof(block_q5_k) ==
+                  2 * sizeof(half) + K_SCALE_SIZE + QK_K / 8 + QK_K / 2,
+              "wrong q5_k block size/padding");
+
 typedef struct {
   half2 ds;
   int8_t qs[QK8_1]; // quants
