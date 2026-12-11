@@ -486,7 +486,8 @@ impl RuntimeInterface for Runtime {
         options: impl Into<RunOptionsSpec>,
     ) -> Result<Self::Runnable> {
         let options = options.into().parse()?;
-        let scope = KnobScope::new(options.knobs.iter().map(|(name, value)| (&**name, &**value)))?;
+        let scope =
+            KnobScope::for_prepare(options.knobs.iter().map(|(name, value)| (&**name, &**value)))?;
         let mut hints = SymbolValues::default();
         for (name, &value) in &options.memory_sizing_hints {
             anyhow::ensure!(value >= 0, "Negative memory sizing hint for {name}");

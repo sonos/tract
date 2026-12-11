@@ -22,6 +22,7 @@ def model(tmp_path):
     [
         ("TRACT_NO_SUCH_KNOB", 1),
         ("TRACT_KEPT_PACK_BYTES", 0),
+        ("TRACT_EAGER_WEIGHT_MAX_BYTES", 0),
         ("TRACT_DISABLE_DIRECT_SPATIAL", "maybe"),
     ],
 )

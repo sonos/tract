@@ -925,7 +925,13 @@ fn handle(matches: clap::ArgMatches, probe: Option<&Probe>) -> TractResult<()> {
                 let default = shown((k.default)());
                 let suffix =
                     if current != default { format!(", default {default}") } else { String::new() };
-                let scopable = if k.scopable { ", scopable" } else { "" };
+                let scopable = if k.read_at_load {
+                    ", scopable at load"
+                } else if k.scopable {
+                    ", scopable"
+                } else {
+                    ""
+                };
                 println!(
                     "{} = {current}  [{}{scopable}{suffix}]",
                     name_style.paint(k.name),

@@ -224,8 +224,10 @@ pub struct RunOptions {
 
     /// Knob values for this model, by knob name, in force while it is
     /// prepared. Only knobs read at that time are accepted: a name no knob
-    /// carries, a knob that only takes a process-wide value, or a value that
-    /// does not parse as the knob's type is an error. Knobs are tuning and
+    /// carries, a knob that only takes a process-wide value, one read when the
+    /// model is loaded, or a value that does not parse as the knob's type is an
+    /// error. A knob read at load is set for the process with
+    /// `set_global_knob`. Knobs are tuning and
     /// debugging switches; their names are not part of the stable API.
     pub knobs: BTreeMap<String, String>,
 }
