@@ -415,7 +415,7 @@ impl ModelInterface for Model {
 
     fn into_runnable(self) -> Result<Runnable> {
         let runnable = tract_nnef::internal::DefaultRuntime.prepare(self.0)?;
-        Ok(Runnable(runnable.into()))
+        Ok(Runnable(runnable.into(), KnobScope::current()))
     }
 
     fn transform(&mut self, spec: impl Into<TransformSpec>) -> Result<()> {
@@ -499,14 +499,23 @@ impl RuntimeInterface for Runtime {
             memory_sizing_hints: (!options.memory_sizing_hints.is_empty()).then_some(hints),
             ..Default::default()
         };
-        let runnable = scope.enter(|| self.0.prepare_with_options(model.0, &options))?;
-        Ok(Runnable(runnable.into()))
+        let (runnable, scope) = scope.enter(|| {
+            Ok::<_, anyhow::Error>((
+                self.0.prepare_with_options(model.0, &options)?,
+                KnobScope::current(),
+            ))
+        })?;
+        Ok(Runnable(runnable.into(), scope))
     }
 }
 
 // RUNNABLE
+/// A prepared model, with the knob scope it was prepared in.
 #[derive(Debug, Clone)]
-pub struct Runnable(Arc<dyn tract_nnef::internal::Runnable>);
+pub struct Runnable(
+    Arc<dyn tract_nnef::internal::Runnable>,
+    #[cfg_attr(not(feature = "unstable-autobatch"), allow(dead_code))] KnobScope,
+);
 
 impl RunnableInterface for Runnable {
     type Tensor = Tensor;
@@ -618,9 +627,15 @@ impl Runnable {
     /// one input and one output. A session feeds one row of it per turn, and how
     /// many rows a run carries is the load's business, not the caller's. A model
     /// which cannot be served that way fails here.
+    ///
+    /// The knobs the model was prepared with, from [`RunOptions`] or a scope
+    /// around preparing it, apply here too (`TRACT_MAX_SEATS`,
+    /// `TRACT_TURN_LINGER_US`).
     pub fn autobatch(&self, max_sessions: usize) -> Result<Runnable> {
-        let laned = tract_core::lanes::LanedRunnable::wrap(self.0.clone(), max_sessions)?;
-        Ok(Runnable(Arc::new(laned)))
+        let laned = self
+            .1
+            .enter(|| tract_core::lanes::LanedRunnable::wrap(self.0.clone(), max_sessions))?;
+        Ok(Runnable(Arc::new(laned), self.1.clone()))
     }
 }
 

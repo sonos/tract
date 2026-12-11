@@ -39,14 +39,16 @@ crate::declare_knob!(
     prepare TRACT_POOL_WORKERS,
     Option<usize>,
     None,
-    "States a deployment config's model is served through, one thread each; unset, it is not pooled."
+    "States a deployment config's model is served through, one thread each; unset, it is not pooled. \
+     Read by the deploy runtime only."
 );
 
 crate::declare_knob!(
     prepare TRACT_POOL_QUEUE,
     usize,
     64,
-    "Most calls a pooled model holds waiting for a worker; one more fails as overloaded."
+    "Most calls a pooled model holds waiting for a worker; one more fails as overloaded. Read by \
+     the deploy runtime only."
 );
 
 /// The error a [`PooledRunnable`] call fails with when its queue is full. Find
