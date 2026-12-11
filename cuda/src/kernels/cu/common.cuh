@@ -44,6 +44,21 @@ typedef struct {
 static_assert(sizeof(block_q2_0_t) == sizeof(half) + QK2_0_T / 4,
               "wrong q2_0_t block size/padding");
 
+#define QK_K 256
+#define K_SCALE_SIZE 12
+#define QR4_K 2
+#define QI4_K (QK_K / (4 * QR4_K))
+
+// Weight i of sub-block j (32 weights) is d * sc[j] * q[i] - dmin * m[j], with
+// the 6-bit sc and m packed in scales.
+typedef struct {
+  half2 dm;
+  uint8_t scales[K_SCALE_SIZE];
+  uint8_t qs[QK_K / 2];
+} block_q4_K;
+static_assert(sizeof(block_q4_K) == 2 * sizeof(half) + K_SCALE_SIZE + QK_K / 2,
+              "wrong q4_K block size/padding");
+
 typedef struct {
   half2 ds;
   int8_t qs[QK8_1]; // quants
