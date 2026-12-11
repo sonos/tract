@@ -76,6 +76,15 @@ pub struct ScratchSpaceImpl<TI: LADatum> {
     remnant_down: usize,
     valid_right_tiles: usize,
     remnant_right: usize,
+    /// `k` of the first `AddMatMul`, 0 if there is none.
+    pub(super) matmul_k: usize,
+    /// Whether the last `AddMatMul` whose operands differ in eagerness has an eager `a`.
+    pub(super) prefer_col_outer: bool,
+    /// Whether an `AddMatMul` takes `a` through a [`super::PanelExtractInput`]. The
+    /// tile walk keeps only the last extracted A panel, so such a product walks
+    /// row-outer and unblocked: each A panel is extracted once per rectangle, at
+    /// the cost of re-streaming B per A panel.
+    pub(super) extracts_a: bool,
 }
 
 #[derive(Debug, new)]
@@ -158,6 +167,10 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
         self.remnant_down = m % ker.mr();
         self.valid_right_tiles = n / ker.nr();
         self.remnant_right = n % ker.nr();
+        self.matmul_k = 0;
+        self.prefer_col_outer = false;
+        self.extracts_a = false;
+        let mut seen_matmul = false;
         let mut offset = 0;
         let mut align = std::mem::size_of::<*const ()>();
         fn ld(spec: usize, uspec: usize, loc: usize) -> LocDependent {
@@ -242,6 +255,16 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
                     // The kernel walks `ceil(m / mr)` panels of `a` and `ceil(n / nr)` of `b`,
                     // `k` records each, without bounds checks.
                     let k = a.k();
+                    if !seen_matmul {
+                        self.matmul_k = k;
+                        seen_matmul = true;
+                    }
+                    if let Some(col) = spec.prefer_col_outer() {
+                        self.prefer_col_outer = col;
+                    }
+                    let a_buffer = a.scratch_panel_buffer_layout();
+                    self.extracts_a |= a_buffer.is_some()
+                        && a.downcast_ref::<super::PanelExtractInput>().is_some();
                     ensure!(
                         k == b.k() && (k == 0 || (a.mn() >= m && b.mn() >= n)),
                         "AddMatMul operands do not fit a {m}x{n} product: a is {}x{k}, b is {}x{}",
@@ -256,7 +279,7 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
                     }
                     let mut ld = ld(ix, self.ker_specs.len(), offset);
                     offset += std::mem::size_of::<AddMatMulTemp>();
-                    if let Some(tmp) = a.scratch_panel_buffer_layout() {
+                    if let Some(tmp) = a_buffer {
                         align = tmp.align().lcm(&align);
                         offset = Integer::next_multiple_of(&offset, &tmp.align());
                         ld.buffer_a = Some(offset);
