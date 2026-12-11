@@ -1,9 +1,9 @@
 # RFC: numerical precision policy
 
-**Status: proposal, feedback wanted.** Once agreed, section 2 is the policy, and its
-short form (2.1) replaces the "Numerical precision" section of
-[`AGENTS.md`](../AGENTS.md). The rest of this document is the rationale, the
-inventory of where tract deviates today, and the migration.
+**Status: accepted, being implemented.** Section 2 is the policy. Its short form
+(2.1) is the "Numerical precision" section of [`AGENTS.md`](../AGENTS.md), in an
+interim form until the mechanism of section 4 lands. The rest of this document is
+the rationale, the inventory of where tract deviates today, and the migration.
 
 ## 1. Why
 
@@ -113,28 +113,36 @@ Transitional clause, removed in 0.25:
 ### 2.1 AGENTS.md wording
 
 AGENTS.md is read in full on every task, so it carries only what a kernel or
-lowering author must not miss, and points here for the rest:
+lowering author must not miss, and points here for the rest. Until the mechanism of
+section 4 exists, it names only what exists today:
 
 > ## Numerical precision
 > Speed first, within the precision the model declares; a few rules dodge known
 > footguns. Details: [`doc/precision-policy.md`](doc/precision-policy.md), to read
 > before changing a kernel's arithmetic or a lowering. f64 is out of scope.
 > - Every op has a compute type, declared or inferred: `compute_dt` on linear and
->   attention ops (unspecified: `default_compute_dt` infers it at lowering, at least
->   f32 for f16 and bf16), at least f32 for reductions, the input type otherwise.
->   Rewrites and lowerings carry it.
+>   attention ops (unspecified: `default_compute_dt` infers it at lowering), at
+>   least f32 for reductions, the input type otherwise. Rewrites and lowerings
+>   carry it.
 > - No hidden value (weights and activations as fed, accumulators, epilogues) goes
->   below it unless a tolerance (`tract.tolerate.<family>.<role>`) allows it; an
->   untolerated kernel is not selected.
+>   below it, except behind an opt-in knob (e.g. `TRACT_CUDA_ALLOW_TF32`) or a
+>   precision transform (`f32_to_f16`, `float_precision`).
 > - Fair game: computing wider, reassociation, FMA, fused epilogues, bounded
 >   approximations, flush-to-zero.
 > - `-inf` masks and starting values keep their meaning; `IsNaN` / `IsInf` and the
 >   CPU reference evaluation stay IEEE. After an emergent inf or NaN, anything goes.
 > - Integer arithmetic is exact.
-> - Identical results across backends or run to run are not promised;
->   `TRACT_REPRODUCIBLE` opts into the latter.
-> - Until 0.25, kernels marked `legacy("0.23")` may deviate under the `legacy-0.23`
->   profile. No new marks.
+> - Identical results across backends or run to run are not promised.
+> - The deviations listed in `doc/precision-policy.md` section 5 are known: fix them
+>   where the fix is free, add no new ones.
+
+As the mechanism lands, the wording follows:
+
+- L6: the inferred `compute_dt` is at least f32 for f16 and bf16;
+- I1: the opt-in becomes a tolerance (`tract.tolerate.<family>.<role>`), and an
+  untolerated kernel is not selected;
+- I6: `TRACT_REPRODUCIBLE` opts into run-to-run reproducibility;
+- I3: the last bullet becomes the transitional clause above, until 0.25.
 
 ## 3. Concepts
 
@@ -366,7 +374,7 @@ tolerances such as `mm.w=f16`, which would let new kernels take the same shortcu
 It admits exactly the marked kernels, and the CI-checked list may only shrink.
 
 - **P0, 0.23.12: no behaviour change except bug fixes.**
-  - AGENTS.md rewording, with the transitional clause.
+  - AGENTS.md rewording: done early, in the interim form of 2.1.
   - I1, then I2 + I3. The profile defaults to `legacy-0.23`, so `--audit-json` is
     unchanged and benches are neutral.
   - B1–B4, one PR each.
