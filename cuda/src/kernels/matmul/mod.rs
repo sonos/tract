@@ -835,7 +835,7 @@ mod tests {
     use proptest::prelude::*;
     use tract_core::ops::einsum::prefix_matmul::PrefixMatMul;
     use tract_core::tract_data::itertools::Itertools;
-    use tract_core::tract_linalg::block_quant::{BlockQuant, BlockQuantStorage, Q4_0, Q4_K};
+    use tract_core::tract_linalg::block_quant::{BlockQuant, BlockQuantStorage, Q4_0, Q4_K, Q6_K};
     use tract_gpu::tensor::IntoDevice;
 
     pub(crate) fn run_mmm_test_case(
@@ -1167,12 +1167,24 @@ mod tests {
             let output = pb.run().unwrap();
             prop_assert!(output.close_enough(&pb.reference().unwrap(), Approximation::VeryApproximate).is_ok())
         }
+
+        #[test]
+        fn mmm_ggml_prop_q6_k(pb in <MmmProblem<f32>>::arbitrary_with(
+            MmmProblemParams {
+                force_k_as_inner_axis: true,
+                weights_format: Some(&Q6_K),
+            }
+        )) {
+            let output = pb.run().unwrap();
+            prop_assert!(output.close_enough(&pb.reference().unwrap(), Approximation::VeryApproximate).is_ok())
+        }
     }
 
     /// Tiles over 64 rows need more shared memory than a kernel is granted by default.
     #[test]
     fn mmm_ggml_q4_tall_tile() -> TractResult<()> {
-        let formats: [(&'static dyn BlockQuant, usize); 2] = [(&Q4_0, 64), (&Q4_K, 768)];
+        let formats: [(&'static dyn BlockQuant, usize); 3] =
+            [(&Q4_0, 64), (&Q4_K, 768), (&Q6_K, 768)];
         for (format, k) in formats {
             let (b, m, n) = (1, 128, 128);
             let data = |len: usize| (0..len).map(|i| (i % 7) as f32 / 7.0).collect();
