@@ -25,10 +25,8 @@ impl DeviceTestBackend for WgpuBackend {
         plan: TypedSimplePlan,
         memory_hint: &SymbolValues,
     ) -> TractResult<TypedSimplePlan> {
-        Ok(match tract_wgpu::WgpuTurnHandler::for_plan(&plan, Some(memory_hint))? {
-            Some(handler) => plan.with_turn_handler(handler),
-            None => plan,
-        })
+        let handler = tract_wgpu::WgpuTurnHandler::for_plan(&plan, Some(memory_hint))?;
+        Ok(plan.with_turn_handler(handler))
     }
 
     fn check(&self) -> TractResult<()> {
