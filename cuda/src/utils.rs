@@ -259,11 +259,9 @@ pub fn ggml_quant(format: &dyn BlockQuant) -> Option<GpuWeightFormat> {
         | GpuWeightFormat::Q20T
         | GpuWeightFormat::Q80
         | GpuWeightFormat::Q4K
+        | GpuWeightFormat::Q5K
         | GpuWeightFormat::Q6K) => Some(format),
-        GpuWeightFormat::Q5K
-        | GpuWeightFormat::F16
-        | GpuWeightFormat::BF16
-        | GpuWeightFormat::F32 => None,
+        GpuWeightFormat::F16 | GpuWeightFormat::BF16 | GpuWeightFormat::F32 => None,
     }
 }
 
