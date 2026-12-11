@@ -17,7 +17,10 @@
 //! (`linalg/MULTITHREAD_BENCHMARKS.md`). In a video call that is the correct
 //! trade: inference must not take four CPU cores.
 //!
-//! Startup is one async (`wgpu_context_async`). Fully-covered models stay
+//! Startup is one async (`wgpu_context_async`). After a lost device,
+//! `wgpu_context_rebind` drops this thread's queue and installs a new one.
+//! Tensors and pipelines from the old device are invalid and must be rebuilt.
+//! Fully-covered models stay
 //! synchronous: **one await at the end of `run()`**. On web, `PollType::Wait`
 //! is a no-op — do not use blocking `to_host` unless Cargo feature `jspi` is
 //! on (JSPI suspends across `mapAsync`; Safari 26 lacks it, Safari 27 has it).
@@ -49,9 +52,9 @@ use tract_core::transform::ModelTransform;
 pub use memory::WgpuTurnHandler;
 
 pub use crate::context::{
-    CACHE_STATS, KernelTime, WgpuBuffer, WgpuContext, WgpuQueue, set_dispatch_capture,
-    take_dispatch_labels, try_wgpu_context, wgpu_context, wgpu_context_async, wgpu_context_created,
-    with_wgpu_queue,
+    CACHE_STATS, KernelTime, WgpuBuffer, WgpuContext, WgpuQueue, clear_wgpu_context,
+    set_dispatch_capture, take_dispatch_labels, try_wgpu_context, wgpu_context, wgpu_context_async,
+    wgpu_context_created, wgpu_context_rebind, with_wgpu_queue,
 };
 pub use crate::coverage::{UncoveredOp, ensure_wgpu_coverage, mid_graph_readbacks, uncovered_ops};
 pub use crate::jspi::{hybrid_fallback_available, jspi_in_browser};

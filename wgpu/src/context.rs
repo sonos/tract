@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::num::NonZeroU64;
-use std::sync::{Arc, Mutex, OnceLock, RwLock, Weak};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use tract_core::tract_linalg::block_quant::BlockQuantStorage;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -101,20 +101,47 @@ fn bump(i: usize) {
     CACHE_STATS[i].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn context_slot() -> &'static OnceLock<WgpuContext> {
-    static INSTANCE: OnceLock<WgpuContext> = OnceLock::new();
+fn context_slot() -> &'static Mutex<Option<WgpuContext>> {
+    static INSTANCE: Mutex<Option<WgpuContext>> = Mutex::new(None);
     &INSTANCE
 }
 
 /// Whether this process has created its wgpu context (and so holds a live device).
 pub fn wgpu_context_created() -> bool {
-    context_slot().get().is_some()
+    context_slot().lock().unwrap().is_some()
 }
 
 fn install_context(ctxt: WgpuContext) -> TractResult<WgpuContext> {
     let _ = tract_gpu::device::set_context(Box::new(ctxt.clone()));
-    let _ = context_slot().set(ctxt.clone());
-    Ok(context_slot().get().cloned().unwrap_or(ctxt))
+    *context_slot().lock().unwrap() = Some(ctxt.clone());
+    Ok(ctxt)
+}
+
+/// Drop this thread's queue, then the process wgpu context, so
+/// [`wgpu_context_async`] can build a new device after a loss. Existing GPU
+/// tensors and pipelines are invalid afterward.
+pub fn clear_wgpu_context() {
+    release_thread_queue();
+    *context_slot().lock().unwrap() = None;
+    *tract_gpu::device::DEVICE_CONTEXT.lock().unwrap() = None;
+}
+
+/// Install a fresh context after [`clear_wgpu_context`], replacing the
+/// tract-gpu device slot as well.
+pub fn replace_wgpu_context(ctxt: WgpuContext) -> TractResult<WgpuContext> {
+    let _ = tract_gpu::device::replace_context(Box::new(ctxt.clone()));
+    *context_slot().lock().unwrap() = Some(ctxt.clone());
+    Ok(ctxt)
+}
+
+/// Drop the queue cached on this thread while the thread is still alive, so
+/// its buffers are freed instead of leaked from the TLS destructor.
+fn release_thread_queue() {
+    WGPU_QUEUE.with(|cell| {
+        if let Some(mut queue) = cell.borrow_mut().take() {
+            queue.release_gpu_objects();
+        }
+    });
 }
 
 /// Native: creates the adapter synchronously. Wasm: panics unless
@@ -127,8 +154,8 @@ pub fn wgpu_context() -> WgpuContext {
 /// As [`wgpu_context`], reporting a host with no usable adapter instead of
 /// panicking, which is what `Runtime::check` needs to answer.
 pub fn try_wgpu_context() -> TractResult<WgpuContext> {
-    if let Some(ctxt) = context_slot().get() {
-        return Ok(ctxt.clone());
+    if let Some(ctxt) = context_slot().lock().unwrap().clone() {
+        return Ok(ctxt);
     }
     #[cfg(target_arch = "wasm32")]
     bail!(
@@ -141,8 +168,8 @@ pub fn try_wgpu_context() -> TractResult<WgpuContext> {
         // the tract-gpu and wgpu slots independently, so they could keep different ones.
         static INIT: Mutex<()> = Mutex::new(());
         let _guard = INIT.lock().unwrap();
-        if let Some(ctxt) = context_slot().get() {
-            return Ok(ctxt.clone());
+        if let Some(ctxt) = context_slot().lock().unwrap().clone() {
+            return Ok(ctxt);
         }
         install_context(WgpuContext::new()?)
     }
@@ -151,11 +178,20 @@ pub fn try_wgpu_context() -> TractResult<WgpuContext> {
 /// One-shot async device init. Safe to call from wasm `wasm_bindgen` async
 /// startup; subsequent [`wgpu_context`] calls are free.
 pub async fn wgpu_context_async() -> TractResult<WgpuContext> {
-    if let Some(ctxt) = context_slot().get() {
-        return Ok(ctxt.clone());
+    if let Some(ctxt) = context_slot().lock().unwrap().clone() {
+        return Ok(ctxt);
     }
     let ctxt = WgpuContext::new_async().await?;
     install_context(ctxt)
+}
+
+/// Build a new device and install it after a loss ([`clear_wgpu_context`] first).
+/// Tensors, pipelines and the calling thread's queue from the old device are
+/// dropped. Other threads still holding a queue must not use it.
+pub async fn wgpu_context_rebind() -> TractResult<WgpuContext> {
+    clear_wgpu_context();
+    let ctxt = WgpuContext::new_async().await?;
+    replace_wgpu_context(ctxt)
 }
 
 #[derive(Clone)]
@@ -1148,6 +1184,9 @@ pub(crate) struct ExportSlot {
 
 pub struct WgpuQueue {
     context: WgpuContext,
+    /// Set once GPU objects have been released or leaked, so [`Drop`] does not
+    /// take the uniform buffer a second time.
+    released: Cell<bool>,
     encoder: RefCell<Option<wgpu::CommandEncoder>>,
     pending: RefCell<Vec<Dispatch>>,
     uniform_staging: RefCell<Vec<u8>>,
@@ -1308,6 +1347,7 @@ impl WgpuQueue {
         });
         Ok(Self {
             context,
+            released: Cell::new(false),
             encoder: RefCell::new(None),
             pending: RefCell::new(vec![]),
             uniform_staging: RefCell::new(vec![]),
@@ -1343,9 +1383,12 @@ impl WgpuQueue {
 
     /// wgpu-core buffer drop takes a TLS snatch lock. Doing that from this
     /// thread-local's destructor panics (`cannot access a Thread Local Storage
-    /// value during or after destruction`). Leak GPU objects; the device lives
-    /// in a process-level `OnceLock` for the rest of the run.
+    /// value during or after destruction`). Leak GPU objects on that path.
+    /// [`clear_wgpu_context`] releases them first, while the thread is alive.
     fn leak_gpu_objects(&mut self) {
+        if self.released.replace(true) {
+            return;
+        }
         std::mem::forget(self.encoder.replace(None));
         std::mem::forget(self.staging.replace(None));
         std::mem::forget(self.queries.replace(None));
@@ -1358,6 +1401,28 @@ impl WgpuQueue {
         std::mem::forget(std::mem::take(&mut *self.repacked.borrow_mut()));
         unsafe {
             std::mem::forget(ManuallyDrop::take(&mut self.uniform));
+        }
+    }
+
+    /// Drop GPU objects while this thread is still running. [`Drop`] only
+    /// leaks them, because that path also runs during TLS destruction.
+    fn release_gpu_objects(&mut self) {
+        if self.released.replace(true) {
+            return;
+        }
+        drop(self.encoder.borrow_mut().take());
+        self.pending.borrow_mut().clear();
+        drop(self.staging.borrow_mut().take());
+        drop(self.queries.borrow_mut().take());
+        drop(self.ingest.borrow_mut().take());
+        drop(self.export_group.borrow_mut().take());
+        self.retained.borrow_mut().clear();
+        self.retained_textures.borrow_mut().clear();
+        self.buffer_slots.borrow_mut().clear();
+        self.partition_sets.borrow_mut().clear();
+        self.repacked.borrow_mut().clear();
+        unsafe {
+            drop(ManuallyDrop::take(&mut self.uniform));
         }
     }
 

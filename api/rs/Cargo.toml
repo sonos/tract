@@ -98,7 +98,7 @@ metal = ["dep:tract-metal", "tract-libcli?/metal"]
 # WebGPU on wasm32. Off by default. In a browser it also takes
 # `unstable-wgpu-async`: the device can only be requested asynchronously, and
 # outputs stay on the GPU until downloaded.
-wgpu = ["dep:tract-wgpu", "dep:tract-gpu", "dep:wgpu", "dep:wasm-bindgen", "dep:web-sys"]
+wgpu = ["dep:tract-wgpu", "dep:tract-gpu", "dep:wgpu", "dep:wasm-bindgen", "dep:web-sys", "dep:js-sys"]
 
 # The asynchronous half of the WebGPU runtime, which a browser needs:
 # `tract::wgpu::init().await` brings the device up, and
@@ -151,6 +151,7 @@ unstable-named-weights = ["tract-nnef/unstable-safetensors"]
 unstable-load-read = []
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = { version = "0.3", optional = true }
 wgpu = { workspace = true, optional = true }
 wasm-bindgen = { version = "0.2", optional = true }
 web-sys = { version = "0.3", features = ["OffscreenCanvas", "VideoFrame"], optional = true }
