@@ -30,8 +30,9 @@ correct. They break down in four places.
 ## 2. Proposed policy
 
 > 1. **Speed first.** Above the precision floor, the fastest path wins.
-> 2. **The model sets the floor.** Its declared types, lowered only by a tolerance it
->    carries or its deployer grants. A backend never lowers it on its own.
+> 2. **The model sets the floor.** The types it declares, and tract's documented
+>    default where it says nothing; lowered only by a tolerance it carries or its
+>    deployer grants. A backend never lowers it on its own.
 > 3. **Footgun rules.** A short list of places where the obvious fast path breaks
 >    real models.
 >
@@ -40,27 +41,28 @@ correct. They break down in four places.
 >
 > **The floor.**
 >
-> **Declared compute type.** Every op has one:
+> **Compute type.** Every op has one: the floor for its hidden values. It is either
+> declared by the model or inferred by tract:
 > - linear and attention ops (EinSum, PrefixMatMul, Conv, Deconv, Sdpa, MoeFfn, the
->   recurrent ops) carry `compute_dt` and `out_dt`. An explicit `compute_dt` is the
->   floor, as stated. An unspecified one (`None`: the source did not say) is resolved
->   by tract's default policy, `default_compute_dt`, when the op is lowered for
->   execution;
-> - reductions (sums, means, norm statistics, softmax denominators): at least f32;
-> - other ops: their input type.
+>   recurrent ops) carry `compute_dt`, next to `out_dt`. Declared (`Some`): the floor
+>   as stated. Unspecified (`None`, the source did not say): inferred by
+>   `default_compute_dt` when the op is lowered for execution;
+> - reductions (sums, means, norm statistics, softmax denominators): inferred, at
+>   least f32;
+> - other ops: inferred, their input type.
 >
-> It is carried through every rewrite and lowering; a lowered op carries the resolved
-> type.
+> Rewrites keep a declared compute type and leave an unspecified one unspecified; a
+> lowered op carries the resolved type.
 >
-> **Hidden values.** Every hidden value of an op stays at or above its declared
+> **Hidden values.** Every hidden value of an op stays at or above its
 > compute type: weights and activations as fed to the arithmetic, accumulators,
 > epilogues. Only a tolerance lifts this.
 >
-> **Tolerances.** Going below the declared compute type requires a tolerance,
+> **Tolerances.** Going below the compute type requires a tolerance,
 > `tract.tolerate.<family>.<role> = <formats>`. It is set as a model property, per
 > model in a deploy config, or with the knob `TRACT_TOLERATE_<FAMILY>_<ROLE>`. Every
 > kernel declares its signature in this vocabulary. A kernel that goes below the
-> declared compute type is selected only when tolerated; otherwise the op is
+> compute type is selected only when tolerated; otherwise the op is
 > unsupported on that backend and placed like any other unsupported op. Explicit
 > transforms (`f32_to_f16`, `float_precision`) change the declared types and are not
 > tolerances.
@@ -68,11 +70,11 @@ correct. They break down in four places.
 > **Fair game.**
 > - Reassociation, FMA, fused epilogues. No bit-level matching with other frameworks
 >   or with IEEE evaluation order.
-> - Computing wider than the declared compute type, the declared output type
+> - Computing wider than the compute type, the declared output type
 >   unchanged.
-> - Accumulating at the declared compute type, whatever it is: an explicit f16 or bf16
+> - Accumulating at the compute type, whatever it is: a declared f16 or bf16
 >   `compute_dt` allows f16 or bf16 accumulation.
-> - Rounding dequantised weights to the declared compute type.
+> - Rounding dequantised weights to the compute type.
 > - Approximations of transcendental functions and division whose error is bounded
 >   and well below the resolution of the declared type.
 > - Assuming values are normal: finite, with subnormals allowed to flush to zero.
@@ -118,10 +120,10 @@ lowering author must not miss, and points here for the rest:
 > Speed first, within the precision the model declares; a few rules dodge known
 > footguns. Details: [`doc/precision-policy.md`](doc/precision-policy.md), to read
 > before changing a kernel's arithmetic or a lowering. f64 is out of scope.
-> - Every op has a declared compute type: `compute_dt` on linear and attention ops
->   (unspecified: `default_compute_dt` decides at lowering, at least f32 for f16 and
->   bf16), at least f32 for reductions, the input type otherwise. Rewrites and
->   lowerings carry it.
+> - Every op has a compute type, declared or inferred: `compute_dt` on linear and
+>   attention ops (unspecified: `default_compute_dt` infers it at lowering, at least
+>   f32 for f16 and bf16), at least f32 for reductions, the input type otherwise.
+>   Rewrites and lowerings carry it.
 > - No hidden value (weights and activations as fed, accumulators, epilogues) goes
 >   below it unless a tolerance (`tract.tolerate.<family>.<role>`) allows it; an
 >   untolerated kernel is not selected.
@@ -137,9 +139,9 @@ lowering author must not miss, and points here for the rest:
 
 ## 3. Concepts
 
-### 3.1 Declared compute type
+### 3.1 Compute type
 
-| op | declared compute type | state on main |
+| op | compute type | state on main |
 |---|---|---|
 | EinSum, PrefixMatMul, Conv, Deconv, Sdpa, MoeFfn, GatedDeltaNetRecurrent, Mamba2Recurrent | `compute_dt: Option`, plus `out_dt` | in place (#3761 to #3828); explicit values must still equal the default |
 | RoutedLinear, RoutedMatMul, OptMoeFfn | none: internal lowered forms, f32 in their kernels | the field comes with their kernels |
@@ -164,7 +166,7 @@ Without a single reference type per op, verdicts on mixed ops are arbitrary:
   so this is a deviation.
 - f16 activations × Q4_0 weights, same kernel, explicit `compute_dt = f16`: compliant.
   Q4_0 values need up to 14 significant bits, so the tiles round; rounding to the
-  declared compute type is fair game. With the compute type unspecified, it resolves
+  compute type is fair game. With the compute type unspecified, it resolves
   to f32 and the f16 tiles are a deviation.
 - An f16 MoE model: unspecified, its compute type resolves to f32, and tract's cast of
   x to f32 is right. With an explicit `compute_dt = f16`, the cast is a needless
@@ -188,27 +190,27 @@ block formats and OCP names for MX formats. A scale scheme is part of the format
 name.
 
 - **Values are sets, not thresholds,** because f16 and bf16 are not ordered (range
-  vs precision). The source format is not part of the key: it is the op's declared
+  vs precision). The source format is not part of the key: it is the op's
   compute type. So `tract.tolerate.mm.acc = f16`, not `mm_acc_f32_to_f16`.
 - **Coupled modes need every role they touch.** TF32 needs both `mm.w` and `mm.act`
   to tolerate `tf32`.
 - **Kernel signatures.** Each kernel declares its tuple, e.g. Metal ggml f32 GEMM
   `{w: f16, act: f32, acc: f32}`, CUDA GGML dense `{w: q4_0, act: q8_1, acc: i32}`,
   cuDNN TF32 `{w: tf32, act: tf32, acc: f32}`. With signatures, the policy becomes a
-  test: with no tolerance, every reachable kernel's signature is ≥ the declared
+  test: with no tolerance, every reachable kernel's signature is ≥ the
   compute type. They also give `dump --audit-json` a per-node `relaxed` field.
 
 ### 3.3 Tolerances
 
-A tolerance is a model-scoped *permission* to compute below the declared compute
+A tolerance is a model-scoped *permission* to compute below the compute
 type, optionally restricted to some nodes.
 
 - **It is a permission, not a command.** A backend with no faster kernel ignores it.
   Where it is granted, the backend should take the fastest permitted path.
 - **The same key is also a preference at the floor.** A backend may default above
-  the declared compute type; wgpu, for instance, accumulates f16 matmuls and convs in
+  the compute type; wgpu, for instance, accumulates f16 matmuls and convs in
   f32. Its f16-accumulation path is then fair game but not taken unless asked.
-  `mm.acc=f16` on an op whose declared compute type is already f16 asks for it.
+  `mm.acc=f16` on an op whose compute type is already f16 asks for it.
 - **It is read at transform, codegen or prepare time, never at eval.** Optimised
   models bake the decision in.
 - **One declaration gives two names:** a scopable knob (`TRACT_TOLERATE_MM_ACC`) and
@@ -297,10 +299,10 @@ switches to `precise::`.
 | id | what |
 |---|---|
 | I1 | Tolerance infrastructure: `declare_tolerance!` (scopable knob + property), resolution (3.3), node scope, `tolerate` transform, CLI `--tolerate`, `--list-tolerances`. |
-| I2 | Kernel signatures. CPU MMM kernels already expose an internal type and packings; GPU kernels need annotating. A CI test checks signatures against the declared compute type. The audit gets a `relaxed` field. |
+| I2 | Kernel signatures. CPU MMM kernels already expose an internal type and packings; GPU kernels need annotating. A CI test checks signatures against the compute type. The audit gets a `relaxed` field. |
 | I3 | The `legacy-0.23` profile (section 6): `legacy("0.23")` markers, a profile knob/property, and a checked-in list of marked kernels that may only shrink. |
 | I4 | Compute-type plumbing. In place: `compute_dt: Option` / `out_dt` on EinSum, PrefixMatMul, Conv, Deconv, Sdpa, MoeFfn and the recurrent ops, `default_compute_dt` in core, `None` kept across NNEF dump and load, device PrefixMatMul resolved. Left: core ops accept a non-default `compute_dt` (they refuse one today); GPU translators honour it or refuse translation, leaving the op on the CPU; RoutedLinear, RoutedMatMul and OptMoeFfn get the field with their kernels. PrefixMatMul's compute type is mandatory once lowered for a device; `None` stays legal in its serialisation role (standard NNEF `matmul`, tflite `BATCH_MATMUL`). |
-| I5 | Test tolerances tied to the declared compute type (and to active tolerances) in `Approximation`, ULP-based where possible. |
+| I5 | Test tolerances tied to the compute type (and to active tolerances) in `Approximation`, ULP-based where possible. |
 | I6 | `TRACT_REPRODUCIBLE` (bool, off, read at prepare time). A no-op until a backend gains a timed kernel choice or an order-free reduction; each such path comes with its reproducible fallback. |
 | I7 | `TRACT_DISABLE_PROMOTION` (bool, off). Where a platform lacks the resolved compute type and computes wider (f16 on x86, through f32), emulate the narrow type instead, so a host reproduces what a native target (armv8.2 f16) computes. Implementation only: never changes resolved types. |
 
@@ -440,9 +442,9 @@ Decided:
   family/role keys.
 - **f64 is out of scope.** It stays supported where it is; the policy covers f32, f16,
   bf16 and the quantised formats.
-- **Linear and attention ops accumulate in their declared compute type**, f16 and bf16
-  alike: no matmul exemption, no bf16 special case. An unspecified compute type
-  defaults to at least f32 for f16/bf16 inputs (L6). Exporters (torch-to-nnef) write
+- **Linear and attention ops accumulate in their compute type**, declared or
+  inferred, f16 and bf16 alike: no matmul exemption, no bf16 special case. An
+  unspecified compute type is inferred as at least f32 for f16/bf16 inputs (L6). Exporters (torch-to-nnef) write
   `compute_dt` only when they mean it; omitting it gives torch semantics.
 - **Reproducibility is opt-in** (`TRACT_REPRODUCIBLE`), not a goal: it serves
   validation, while production use is often random anyway (sampling temperature). It
