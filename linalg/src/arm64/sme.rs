@@ -80,6 +80,14 @@ MMMExternKernel!(aarch64;
 
 );
 
+// The GEMV that reads `sme_mmm_f32_32x32`'s A panels, so a matmul with a symbolic `n` can pack
+// its weights once for the 32x32 tile and still run the `n == 1` calls as a GEMV.
+MMMExternKernel!(aarch64;
+    sme_mmv_f32_32x1<f32>(32, 1)@(128, 128)
+    isa(Aarch64Sme2)
+    can_fuse(CAN_FUSE)
+);
+
 #[cfg(target_os = "macos")]
 pub fn has_sme() -> bool {
     // TRACT_SME_DISABLE=1 forces the SME path off so callers can A/B
