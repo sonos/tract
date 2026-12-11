@@ -67,7 +67,16 @@ struct Down { window: vec2f, pad: vec2f };
   return vec4f(sum / max(total, 1e-6), 1.0);
 }`;
 
-// The mask arrives at model resolution. Refinement resamples it on a 5x5
+// Soft coverage is nudged toward the person on the final mix. A hard 0 or 1
+// is unchanged, so the background is not veiled.
+const FOREGROUND_BIAS = 0.035;
+// 11×11 colour-weighted resample. Space 28.125 keeps the corner tap alive.
+// The colour term is 0.02.
+const BILATERAL_RADIUS = 5;
+const BILATERAL_SPACE = 4.5 * (BILATERAL_RADIUS / 2) ** 2;
+const BILATERAL_COLOR = 0.02;
+
+// The mask arrives at model resolution. Refinement resamples it on an 11×11
 // mask-texel neighbourhood, weighting each tap by how close the frame colour
 // there is to the frame colour at the output pixel, so the edge follows the
 // image rather than the low-resolution mask grid.
@@ -140,12 +149,12 @@ fn maskAt(uv: vec2f, shift: vec2f) -> f32 {
 fn refinedAlpha(uv: vec2f, centre: vec3f, shift: vec2f) -> f32 {
   var sum = 0.0;
   var total = 0.0;
-  for (var y = -2; y <= 2; y++) {
-    for (var x = -2; x <= 2; x++) {
+  for (var y = -${BILATERAL_RADIUS}; y <= ${BILATERAL_RADIUS}; y++) {
+    for (var x = -${BILATERAL_RADIUS}; x <= ${BILATERAL_RADIUS}; x++) {
       let offset = vec2f(f32(x), f32(y));
       let p = uv + offset * params.maskTexel;
       let d = textureSampleLevel(frameTex, linearSampler, p, 0.0).rgb - centre;
-      let w = exp(-dot(offset, offset) / 4.5 - dot(d, d) / 0.02);
+      let w = exp(-dot(offset, offset) / ${BILATERAL_SPACE} - dot(d, d) / ${BILATERAL_COLOR});
       sum += w * maskAt(p, shift);
       total += w;
     }
@@ -188,7 +197,9 @@ fn refinedAlpha(uv: vec2f, centre: vec3f, shift: vec2f) -> f32 {
     bg = textureSampleLevel(blurTex, linearSampler, in.uv, 0.0).rgb;
   }
   if (params.mode == 2u) { return vec4f(vec3f(alpha), 1.0); }
-  return vec4f(mix(bg, harmonized(fg), alpha), 1.0);
+  let soft = alpha > 0.0 && alpha < 1.0;
+  let coverage = select(alpha, clamp(alpha + ${FOREGROUND_BIAS}, 0.0, 1.0), soft);
+  return vec4f(mix(bg, harmonized(fg), coverage), 1.0);
 }`;
 
 // One decision per new mask, at the mask's own resolution. The same rule as
