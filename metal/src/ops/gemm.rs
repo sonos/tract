@@ -75,7 +75,7 @@ impl<K: GemmKernel + 'static> EvalOp for MetalGemm<K> {
             .to_device_tensor()
             .with_context(|| format!("B tensor is not a metal tensor {:?}", b_raw))?;
 
-        // For q40 weights the tensor shape already carries the full logical
+        // For block-quantized weights the tensor shape already carries the full logical
         // dimensions [batch, n, k].  No need to chain with the fact shape.
         let b_shape = b.shape().to_vec();
 

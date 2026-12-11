@@ -1,6 +1,6 @@
 use crate::kernels::matmul::GgmlGemm;
 use crate::ops::GgmlQuantQ81Fact;
-use crate::utils::{as_ggml_q_fact, get_ggml_q81_fact};
+use crate::utils::{as_ggml_q_fact, get_ggml_q8_1_fact};
 
 use anyhow::{bail, ensure};
 use derive_new::new;
@@ -77,7 +77,7 @@ impl EvalOp for CudaGgmlGemm {
 
         let out_shape = GgmlGemm.output_shape(&activ_shape, &weights_shape);
         let out_dt =
-            if get_ggml_q81_fact(activs).is_some() { DatumType::F32 } else { activs.datum_type() };
+            if get_ggml_q8_1_fact(activs).is_some() { DatumType::F32 } else { activs.datum_type() };
         let out = tract_gpu::turn_handler::make_tensor_for_node(ctx, out_dt, &out_shape)?;
 
         crate::with_cuda_stream(|stream| {
@@ -104,7 +104,7 @@ impl TypedOp for CudaGgmlGemm {
                 .as_ref()
                 .and_then(|f| f.downcast_ref::<GgmlQuantQ81Fact>())
             {
-                Some(q81) => q81.in_shape().last().cloned(),
+                Some(q8_1) => q8_1.in_shape().last().cloned(),
                 None => activs.shape.last().cloned(),
             }
             .context("GEMM activations without a contraction axis")?;

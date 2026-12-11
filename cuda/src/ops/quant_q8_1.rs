@@ -3,7 +3,7 @@ use tract_core::tract_linalg::block_quant::{BlockQuant, Q8_1};
 use tract_gpu::tensor::DeviceTensorExt;
 use tract_gpu::turn_handler::make_scalar_exotic_tensor_for_node;
 
-use crate::kernels::matmul::quant_act_q81::GgmlQuantQ81;
+use crate::kernels::matmul::quant_act_q8_1::GgmlQuantQ81;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GgmlQuantQ81Fact {

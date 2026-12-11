@@ -229,8 +229,8 @@ impl CudaTensor {
                     exotic_fact: Some(Box::new(bqf.clone())),
                 })
             })
-        } else if let Some(ggml_q81_fact) = exotic_fact.downcast_ref::<GgmlQuantQ81Fact>() {
-            let mem_size = ggml_q81_fact.mem_size().as_i64().unwrap() as usize;
+        } else if let Some(ggml_q8_1_fact) = exotic_fact.downcast_ref::<GgmlQuantQ81Fact>() {
+            let mem_size = ggml_q8_1_fact.mem_size().as_i64().unwrap() as usize;
 
             crate::with_cuda_stream(|stream| unsafe {
                 let device_data = stream.alloc(mem_size)?;
@@ -240,7 +240,7 @@ impl CudaTensor {
                     datum_type: f32::datum_type(),
                     shape: tvec!(),
                     strides: tvec!(),
-                    exotic_fact: Some(Box::new(ggml_q81_fact.clone())),
+                    exotic_fact: Some(Box::new(ggml_q8_1_fact.clone())),
                 })
             })
         } else {
@@ -308,8 +308,8 @@ impl OwnedDeviceTensor for CudaTensor {
                 stream.memcpy_dtoh(&self.buffer.inner, blob.as_bytes_mut())?;
                 let bqf = if let Some(bqf) = of.downcast_ref::<BlockQuantFact>() {
                     (*bqf).clone()
-                } else if let Some(ggml_q81) = of.downcast_ref::<GgmlQuantQ81Fact>() {
-                    let out_shape = ggml_q81.concrete_out_shape()?;
+                } else if let Some(ggml_q8_1) = of.downcast_ref::<GgmlQuantQ81Fact>() {
+                    let out_shape = ggml_q8_1.concrete_out_shape()?;
                     BlockQuantFact::new(Box::new(Q8_1), out_shape.into())
                 } else {
                     bail!("Unknown exotic fact")

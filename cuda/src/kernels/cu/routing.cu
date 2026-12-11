@@ -203,7 +203,7 @@ struct w_bf16 {
   }
 };
 
-struct w_q40 {
+struct w_q4_0 {
   static __device__ __forceinline__ const block_q4_0 *
   block(const void *w, long long row, int row_len, int k) {
     return (const block_q4_0 *)w + row * (row_len / 32) + k / 32;
@@ -224,7 +224,7 @@ struct w_q40 {
   }
 };
 
-struct w_q20t {
+struct w_q2_0_t {
   static __device__ __forceinline__ const block_q2_0_t *
   block(const void *w, long long row, int row_len, int k) {
     return (const block_q2_0_t *)w + row * (row_len / 32) + k / 32;
@@ -491,8 +491,8 @@ INSTANTIATE_ROUTED_PAIR(f32, routed_mul_vec_plain_pair<float>, float)
 INSTANTIATE_ROUTED_PAIR(f16, routed_mul_vec_plain_pair<half>, half)
 INSTANTIATE_ROUTED_PAIR(bf16, routed_mul_vec_plain_pair<__nv_bfloat16>,
                         __nv_bfloat16)
-INSTANTIATE_ROUTED_PAIR(q4_0, routed_mul_vec_q_pair<w_q40>, void)
-INSTANTIATE_ROUTED_PAIR(q2_0_t, routed_mul_vec_q_pair<w_q20t>, void)
+INSTANTIATE_ROUTED_PAIR(q4_0, routed_mul_vec_q_pair<w_q4_0>, void)
+INSTANTIATE_ROUTED_PAIR(q2_0_t, routed_mul_vec_q_pair<w_q2_0_t>, void)
 
 #define RMM_M 64
 #define RMM_N 64
@@ -715,32 +715,32 @@ static __device__ void routed_mv_grouped(const void *w, const float *x,
   }
 }
 
-#define INSTANTIATE_ROUTED_TILED(name, W)                                      \
+#define INSTANTIATE_ROUTED_TILED(name)                                         \
   extern "C" __launch_bounds__(256) __global__ void routed_mm_##name(          \
       const void *w, const float *x, float *dst, const long long *row_ids,     \
       const int *sorted, const int *chunks, int k, int n) {                    \
-    routed_mm<W>(w, x, dst, row_ids, sorted, chunks, k, n);                    \
+    routed_mm<w_##name>(w, x, dst, row_ids, sorted, chunks, k, n);             \
   }                                                                            \
   extern "C" __launch_bounds__(ROUTED_WARPS *WARP_SIZE) __global__ void        \
       routed_mv_grouped_##name(const void *w, const float *x, float *dst,      \
                                const long long *row_ids, const int *sorted,    \
                                const int *chunks, int k, int n) {              \
-    routed_mv_grouped<W>(w, x, dst, row_ids, sorted, chunks, k, n);            \
+    routed_mv_grouped<w_##name>(w, x, dst, row_ids, sorted, chunks, k, n);     \
   }
 
 // Block-quantized formats also get the per-route GEMV over codes4; plain ones
 // keep routed_mul_vec_plain, one warp per output row.
-#define INSTANTIATE_ROUTED_BLOCK_QUANT(name, W)                                \
-  INSTANTIATE_ROUTED_TILED(name, W)                                            \
+#define INSTANTIATE_ROUTED_BLOCK_QUANT(name)                                   \
+  INSTANTIATE_ROUTED_TILED(name)                                               \
   extern "C" __launch_bounds__(ROUTED_WARPS *WARP_SIZE, 1) __global__ void     \
       routed_mul_vec_##name(const void *w, const float *x, float *dst,         \
                             const long long *row_ids,                          \
                             const long long *expert_ids, int k, int n) {       \
-    routed_mul_vec_q<W>(w, x, dst, row_ids, expert_ids, k, n);                 \
+    routed_mul_vec_q<w_##name>(w, x, dst, row_ids, expert_ids, k, n);          \
   }
 
-INSTANTIATE_ROUTED_TILED(f32, w_f32)
-INSTANTIATE_ROUTED_TILED(f16, w_f16)
-INSTANTIATE_ROUTED_TILED(bf16, w_bf16)
-INSTANTIATE_ROUTED_BLOCK_QUANT(q4_0, w_q40)
-INSTANTIATE_ROUTED_BLOCK_QUANT(q2_0_t, w_q20t)
+INSTANTIATE_ROUTED_TILED(f32)
+INSTANTIATE_ROUTED_TILED(f16)
+INSTANTIATE_ROUTED_TILED(bf16)
+INSTANTIATE_ROUTED_BLOCK_QUANT(q4_0)
+INSTANTIATE_ROUTED_BLOCK_QUANT(q2_0_t)

@@ -1,4 +1,4 @@
-pub(crate) mod quant_act_q81;
+pub(crate) mod quant_act_q8_1;
 
 use cudarc::cublas::{self, CudaBlas, Gemm};
 use cudarc::cublaslt::{Matmul, MatmulConfig};
@@ -15,11 +15,11 @@ use tract_gpu::utils::{as_quant_fact, get_quant_fact};
 use crate::GGML_Q_ROW_PADDING;
 use crate::context::{TractCudaStream, cuda_context};
 use crate::kernels::launch_args::TractLaunchArgs;
-use crate::kernels::matmul::quant_act_q81::{QUANTIZE_BLOCK_SIZE, QUANTIZE_BLOCK_SIZE_MMQ};
+use crate::kernels::matmul::quant_act_q8_1::{QUANTIZE_BLOCK_SIZE, QUANTIZE_BLOCK_SIZE_MMQ};
 use crate::kernels::{
     LibraryName, get_cuda_view, get_cuda_view_mut, get_sliced_cuda_view, get_sliced_cuda_view_mut,
 };
-use crate::utils::{get_ggml_q_fact, get_ggml_q81_fact};
+use crate::utils::{get_ggml_q_fact, get_ggml_q8_1_fact};
 
 use DatumType::{F16, F32};
 
@@ -59,10 +59,10 @@ pub fn get_concrete_shapes(
     a: &DeviceTensor,
     b: &DeviceTensor,
 ) -> TractResult<(Vec<usize>, Vec<usize>)> {
-    let q81_a = get_ggml_q81_fact(a);
-    ensure!(get_ggml_q_fact(b).is_none() || q81_a.is_some());
+    let q8_1_a = get_ggml_q8_1_fact(a);
+    ensure!(get_ggml_q_fact(b).is_none() || q8_1_a.is_some());
 
-    let a_shape = match q81_a {
+    let a_shape = match q8_1_a {
         Some(bqf) => {
             let concrete = bqf.concrete_in_shape()?;
             a.shape().iter().copied().chain(concrete.iter().copied()).collect()
@@ -826,7 +826,7 @@ impl GgmlGemm {
 mod tests {
     use super::*;
 
-    use crate::kernels::matmul::quant_act_q81::GgmlQuantQ81;
+    use crate::kernels::matmul::quant_act_q8_1::GgmlQuantQ81;
     use crate::ops::GgmlQuantQ81Fact;
     use crate::utils::pad_ggml_q;
     use num_traits::AsPrimitive;
