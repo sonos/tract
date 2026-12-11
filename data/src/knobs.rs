@@ -158,10 +158,20 @@ impl KnobScope {
         Ok(KnobScope(Arc::new(map)))
     }
 
-    /// Run `f` with this scope active on the calling thread. The previously
-    /// active scope, if any, is restored afterwards.
+    /// Run `f` with this scope active on the calling thread, nested in the
+    /// scope already active there: a knob this scope sets takes its value, any
+    /// other keeps the outer scope's. The outer scope is restored afterwards.
     pub fn enter<R>(&self, f: impl FnOnce() -> R) -> R {
-        let previous = SCOPE.replace(Some(self.clone()));
+        let nested = SCOPE.with_borrow(|outer| match outer {
+            Some(outer) if !self.0.is_empty() => {
+                let mut values = (*outer.0).clone();
+                values.extend(self.0.iter().map(|(name, value)| (*name, value.clone())));
+                KnobScope(Arc::new(values))
+            }
+            Some(outer) => outer.clone(),
+            None => self.clone(),
+        });
+        let previous = SCOPE.replace(Some(nested));
         struct Restore(Option<KnobScope>);
         impl Drop for Restore {
             fn drop(&mut self) {
@@ -367,6 +377,7 @@ mod tests {
     declare_knob!(TRACT_TEST_KNOB_INT, usize, 7, "Test int knob.");
     declare_knob!(TRACT_TEST_KNOB_SET_INT, usize, 7, "Test int knob for set-by-name.");
     declare_knob!(scopable TRACT_TEST_KNOB_SCOPED, usize, 7, "Test scopable knob.");
+    declare_knob!(scopable TRACT_TEST_KNOB_NESTED, usize, 7, "Test scopable knob, outer only.");
     declare_knob!(TRACT_TEST_KNOB_GLOBAL, usize, 7, "Test global knob.");
 
     #[test]
@@ -376,6 +387,24 @@ mod tests {
         assert_eq!(TRACT_TEST_KNOB_SCOPED.get(), 7);
         let other = std::thread::spawn(move || scope.enter(|| TRACT_TEST_KNOB_SCOPED.get()));
         assert_eq!(other.join().unwrap(), 3);
+    }
+
+    #[test]
+    fn nested_scope_overrides_outer_knob_by_knob() {
+        let outer =
+            KnobScope::new([("TRACT_TEST_KNOB_SCOPED", "3"), ("TRACT_TEST_KNOB_NESTED", "4")])
+                .unwrap();
+        let inner = KnobScope::new([("TRACT_TEST_KNOB_SCOPED", "5")]).unwrap();
+        let empty = KnobScope::default();
+        let seen = outer.enter(|| {
+            let nested =
+                inner.enter(|| (TRACT_TEST_KNOB_SCOPED.get(), TRACT_TEST_KNOB_NESTED.get()));
+            let under_empty =
+                empty.enter(|| (TRACT_TEST_KNOB_SCOPED.get(), TRACT_TEST_KNOB_NESTED.get()));
+            (nested, under_empty, TRACT_TEST_KNOB_SCOPED.get())
+        });
+        assert_eq!(seen, ((5, 4), (3, 4), 3));
+        assert_eq!(TRACT_TEST_KNOB_SCOPED.get(), 7);
     }
 
     #[test]
