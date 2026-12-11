@@ -45,8 +45,9 @@ correct. They break down in four places.
 > declared by the model or inferred by tract:
 > - linear and attention ops (EinSum, PrefixMatMul, Conv, Deconv, Sdpa, MoeFfn, the
 >   recurrent ops) carry `compute_dt`, next to `out_dt`. Declared (`Some`): the floor
->   as stated. Unspecified (`None`, the source did not say): inferred by
->   `default_compute_dt` when the op is lowered for execution;
+>   as stated. Unspecified (`None`, the source did not say): inferred when the op is
+>   lowered for execution (`default_compute_dt`), at least f32 for f16 and bf16
+>   inputs, the input type otherwise (i32 when quantised);
 > - reductions (sums, means, norm statistics, softmax denominators): inferred, at
 >   least f32;
 > - other ops: inferred, their input type.
