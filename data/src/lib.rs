@@ -67,6 +67,7 @@ pub use half;
 pub mod knobs;
 
 mod blob;
+pub mod buffer_cache;
 mod datum;
 mod dim;
 pub mod dyn_eq;
