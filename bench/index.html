@@ -67,6 +67,8 @@ tbody tr { cursor: pointer; } tr:last-child td { border-bottom: 0; }
 .sw { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; }
 .cathead .sub { font-size: 12px; color: var(--muted); }
 #status { font-size: 13px; color: var(--muted); min-height: 1.4em; }
+#fresh { font-size: 13px; color: var(--muted); }
+#fresh button { font: inherit; color: var(--series); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; }
 footer { margin-top: 40px; font-size: 12px; color: var(--muted); }
 </style>
 </head>
@@ -83,6 +85,7 @@ footer { margin-top: 40px; font-size: 12px; color: var(--muted); }
   <div class="controls">
     <div class="lbl">Window<div class="seg" id="windows" role="group" aria-label="Window"></div></div>
   </div>
+  <div id="fresh"></div>
   <div id="status" role="status"></div>
 
   <section id="view-explorer" hidden>
@@ -122,7 +125,7 @@ footer { margin-top: 40px; font-size: 12px; color: var(--muted); }
     </div>
   </section>
 
-  <footer>Each device file is <code>&lt;build-triple&gt;/&lt;device&gt;.json</code> on <code>bench-data</code>: one array per metric, one value per day, rounded to 4 significant figures. Δ compares the median of the last 7 points in the window with the median of its first 7.</footer>
+  <footer>Each device file is <code>&lt;build-triple&gt;/&lt;device&gt;.json</code> on <code>bench-data</code>: one array per metric, one value per day, rounded to 4 significant figures. Δ compares the median of the last 7 points in the window with the median of its first 7; the explorer also compares the latest point with the first 7.</footer>
 </div>
 <script>
 (function () {
@@ -193,7 +196,8 @@ footer { margin-top: 40px; font-size: 12px; color: var(--muted); }
 
   const state = { view: 'overview', win: '90d', file: null, part: null, reading: 'evaltime', metric: null, ovReading: 'evaltime', ovCat: 'all', model: null, mReading: null, mVariant: null };
   const files = {}, loading = {};
-  let index = [];
+  let index = [], fetchedAt = 0;
+  const STALE_MS = 3600000;
 
   function readHash() {
     const h = new URLSearchParams(location.hash.slice(1).replace(/^(explorer|overview|model)&?/, (m, v) => { state.view = v; return ''; }));
@@ -217,7 +221,7 @@ footer { margin-top: 40px; font-size: 12px; color: var(--muted); }
 
   async function load(f) {
     if (files[f]) return files[f];
-    if (!loading[f]) loading[f] = fetch(`${DATA_URL}/${f}.json`).then(r => { if (!r.ok) throw new Error(`${f}.json: HTTP ${r.status}`); return r.json(); }).then(j => {
+    if (!loading[f]) loading[f] = fetch(`${DATA_URL}/${f}.json`, { cache: 'no-cache' }).then(r => { if (!r.ok) throw new Error(`${f}.json: HTTP ${r.status}`); return r.json(); }).then(j => {
       const start = dayNum(j.start_day), commits = j.commits || [];
       const series = {};
       let last = -1;
@@ -226,7 +230,9 @@ footer { margin-top: 40px; font-size: 12px; color: var(--muted); }
         for (let i = 0; i < arr.length; i++) if (arr[i] !== null && arr[i] > 0) pts.push([start + i, arr[i], commits[i] || null]);
         if (pts.length) { series[name] = pts; last = Math.max(last, pts[pts.length - 1][0]); }
       }
-      return (files[f] = { series, last });
+      files[f] = { series, last };
+      showFresh();
+      return files[f];
     });
     return loading[f];
   }
@@ -240,7 +246,7 @@ footer { margin-top: 40px; font-size: 12px; color: var(--muted); }
     if (pts.length < 14) return null;
     const v = pts.map(p => p[1]), base = median(v.slice(0, 7)), cur = median(v.slice(-7));
     const rel = []; for (let i = 1; i < v.length; i++) rel.push(Math.abs(Math.log(v[i] / v[i - 1])));
-    return { base, cur, delta: (cur / base - 1) * 100, noise: p90(rel) * 100 };
+    return { base, cur, delta: (cur / base - 1) * 100, latest: (v[v.length - 1] / base - 1) * 100, noise: p90(rel) * 100 };
   }
   const winDays = () => WINDOWS.find(w => w[0] === state.win)[1];
   const worse = (r, d) => higherIsBetter(r) ? -d : d;
@@ -317,6 +323,27 @@ footer { margin-top: 40px; font-size: 12px; color: var(--muted); }
   }
 
   const status = msg => { $('status').textContent = msg || ''; };
+  function showFresh() {
+    const host = $('fresh'); host.textContent = '';
+    if (!Object.keys(files).length) return;
+    const at = new Date(fetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    host.append(`Data through ${dateOf(globalLast())}, fetched at ${at} · `);
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = 'reload data';
+    b.addEventListener('click', reloadData); host.appendChild(b);
+  }
+  function reloadData() {
+    for (const k of Object.keys(files)) delete files[k];
+    for (const k of Object.keys(loading)) delete loading[k];
+    $('dev').textContent = '';
+    loadIndex();
+  }
+  function loadIndex() {
+    fetchedAt = Date.now();
+    return fetch(`${DATA_URL}/index.json`, { cache: 'no-cache' }).then(r => r.ok ? r.json() : FALLBACK_INDEX).catch(() => FALLBACK_INDEX).then(list => {
+      index = list.slice().sort(byDevice);
+      render();
+    });
+  }
 
   function renderWindows() {
     const host = $('windows'); host.textContent = '';
@@ -366,7 +393,7 @@ footer { margin-top: 40px; font-size: 12px; color: var(--muted); }
     const all = data.series[n], from = last - wd + 1, shown = all.filter(p => p[0] >= from);
     const s = summarize(clip(f, n, all, wd, last));
     $('stats').innerHTML = s
-      ? `<span>First 7 points <b>${u(s.base)}</b></span><span>Last 7 points <b>${u(s.cur)}</b></span><span>Δ <b class="${tone(r, s.delta)}">${fmtPct(s.delta)}</b></span><span>Day-to-day noise, p90 <b>${s.noise.toFixed(1)}%</b></span><span class="muted mono">${esc(n)}</span>`
+      ? `<span>First 7 points <b>${u(s.base)}</b></span><span>Last 7 points <b>${u(s.cur)}</b></span><span>Δ <b class="${tone(r, s.delta)}">${fmtPct(s.delta)}</b></span><span>Latest point <b>${u(all[all.length - 1][1])}</b> (<b class="${tone(r, s.latest)}">${fmtPct(s.latest)}</b> vs first 7)</span><span>Day-to-day noise, p90 <b>${s.noise.toFixed(1)}%</b></span><span class="muted mono">${esc(n)}</span>`
       : `<span class="muted">Fewer than 14 comparable points in this window.</span><span class="muted mono">${esc(n)}</span>`;
     const notes = [...BREAKS, ...CAVEATS].filter(b => b.file.test(f) && b.metric.test(n) && (!b.before || dayNum(b.before) > from)).map(b => b.note);
     $('caveat').hidden = !notes.length; $('caveat').textContent = notes.join(' ');
@@ -645,10 +672,8 @@ footer { margin-top: 40px; font-size: 12px; color: var(--muted); }
 
   readHash();
   renderWindows();
-  fetch(`${DATA_URL}/index.json`).then(r => r.ok ? r.json() : FALLBACK_INDEX).catch(() => FALLBACK_INDEX).then(list => {
-    index = list.slice().sort(byDevice);
-    render();
-  });
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && Date.now() - fetchedAt > STALE_MS) reloadData(); });
+  loadIndex();
 })();
 </script>
 </body>
