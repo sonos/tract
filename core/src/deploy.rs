@@ -37,7 +37,8 @@
 //! added keeps the contract it was handed over with, autobatched or not: its
 //! facts and properties are the unbatched ones, and its states take and give
 //! back tensors without the axis ([`UnbatchedRunnable`]). A model's knobs beat the plain
-//! `TRACT_<KNOB>` environment variable, which beats the global `[knobs]` table.
+//! `TRACT_<KNOB>` environment variable, which beats the global `[knobs]` table, which beats
+//! what the application set ([`tract_data::knobs::set_app_global`]).
 //! A model without a section, unnamed models included, is prepared on
 //! `gpu-or-cpu` with no transform.
 //!

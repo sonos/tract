@@ -39,3 +39,13 @@ fn global_knobs_are_checked_and_set_once() -> anyhow::Result<()> {
     assert!(tract::set_global_knob("TRACT_NO_SUCH_KNOB", "1").is_err());
     Ok(())
 }
+
+#[test]
+fn a_deployment_config_wins_over_global_knobs() -> anyhow::Result<()> {
+    tract::set_global_knob("TRACT_AVGPOOL_SEPARABLE", "true")?;
+    tract_data::knobs::set_config_global("TRACT_AVGPOOL_SEPARABLE", "false")?;
+    let listed = tract_data::knobs::list();
+    let line = listed.lines().find(|l| l.starts_with("TRACT_AVGPOOL_SEPARABLE ")).unwrap();
+    assert!(line.starts_with("TRACT_AVGPOOL_SEPARABLE = false") && line.contains("from config"));
+    Ok(())
+}

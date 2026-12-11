@@ -414,7 +414,8 @@ enum TRACT_RESULT tract_model_destroy(struct TractModel **model);
 
 /**
  * Set knob `name` to `value` for the whole process, below the environment
- * variable of the same name. See `set_global_knob` in the Rust API.
+ * variable of the same name and a deployment config. See `set_global_knob` in
+ * the Rust API.
  */
 enum TRACT_RESULT tract_set_global_knob(const char *name, const char *value);
 

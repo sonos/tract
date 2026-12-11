@@ -807,7 +807,8 @@ pub unsafe extern "C" fn tract_model_destroy(model: *mut *mut TractModel) -> TRA
 }
 
 /// Set knob `name` to `value` for the whole process, below the environment
-/// variable of the same name. See `set_global_knob` in the Rust API.
+/// variable of the same name and a deployment config. See `set_global_knob` in
+/// the Rust API.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn tract_set_global_knob(
     name: *const c_char,
