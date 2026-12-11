@@ -261,7 +261,9 @@ fn conv_split_relu_lifts_into_the_epilogue() -> TractResult<()> {
         },
         kernel_fmt: KernelFormat::OIHW,
         group: 1,
-        q_params: None,
+        compute_dt: None,
+        out_dt: f32::datum_type(),
+        quantized: false,
     };
     let y = model.wire_node("conv", conv, &[x, k, bias])?[0];
     let a = model.wire_node("lo", Slice::new(1, 0, 4), &[y])?[0];
@@ -317,7 +319,9 @@ fn conv_epilogue_holds_four_scalar_ops() -> TractResult<()> {
         },
         kernel_fmt: KernelFormat::OIHW,
         group: 1,
-        q_params: None,
+        compute_dt: None,
+        out_dt: f32::datum_type(),
+        quantized: false,
     };
     let mut y = model.wire_node("conv", conv, &[x, k, bias])?[0];
     for (name, op, value) in
@@ -364,7 +368,9 @@ fn conv_split_different_ops_do_not_lift() -> TractResult<()> {
         },
         kernel_fmt: KernelFormat::OIHW,
         group: 1,
-        q_params: None,
+        compute_dt: None,
+        out_dt: f32::datum_type(),
+        quantized: false,
     };
     let y = model.wire_node("conv", conv, &[x, k, bias])?[0];
     let a = model.wire_node("lo", Slice::new(1, 0, 4), &[y])?[0];
@@ -405,7 +411,9 @@ fn conv_split_extra_consumer_does_not_lift() -> TractResult<()> {
         },
         kernel_fmt: KernelFormat::OIHW,
         group: 1,
-        q_params: None,
+        compute_dt: None,
+        out_dt: f32::datum_type(),
+        quantized: false,
     };
     let y = model.wire_node("conv", conv, &[x, k, bias])?[0];
     let a = model.wire_node("lo", Slice::new(1, 0, 4), &[y])?[0];
@@ -787,7 +795,9 @@ fn launches_past_one_grid_dimension_match_cpu() -> TractResult<()> {
         },
         kernel_fmt: KernelFormat::OIHW,
         group: 1,
-        q_params: None,
+        compute_dt: None,
+        out_dt: f32::datum_type(),
+        quantized: false,
     };
     let y = model.wire_node("conv", conv, &[x, k, bias])?[0];
     model.select_output_outlets(&[y])?;
@@ -1055,7 +1065,9 @@ fn a_move_into_a_convolution_matches_cpu() -> TractResult<()> {
             },
             kernel_fmt: KernelFormat::OIHW,
             group: 1,
-            q_params: None,
+            compute_dt: None,
+            out_dt: f32::datum_type(),
+            quantized: false,
         };
         let y = model.wire_node("conv", conv, &[m, k, b])?[0];
         model.select_output_outlets(&[y])?;

@@ -558,7 +558,15 @@ pub fn conv_like(
                     inputs.push(builder.add_const(tensor0(qp.zp_scale().1))?);
                 }
             }
-            Box::new(Conv::new(pool_spec, KernelFormat::OIHW, group, output_dt))
+            Box::new(match output_dt {
+                Some(dt) => Conv::newq(pool_spec, KernelFormat::OIHW, group, dt),
+                None => Conv::with_default_compute(
+                    pool_spec,
+                    KernelFormat::OIHW,
+                    group,
+                    input_fact.datum_type,
+                ),
+            })
         };
     if variant == ConvLikeVariant::Debox {
         let outlets = builder.wire_as_outlets(op, &inputs)?;

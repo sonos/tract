@@ -621,7 +621,7 @@ mod tests {
         let output = DeviceTensor::uninitialized_dt(DatumType::F16, &[1, co, h, w])?;
         let epilogue = [ChainStep::Binary { op: "add".into(), rhs: 1, swapped: false }];
         crate::kernels::conv::wgpu_conv_dispatch(
-            &conv3x3(ci, co),
+            &conv3x3(ci, co, DatumType::F16),
             &epilogue,
             &x,
             &weights,
@@ -644,7 +644,7 @@ mod tests {
         let x = Tensor::from_shape(&[1, ci, hh, ww], x)?.into_device()?;
         let output = DeviceTensor::uninitialized_dt(DatumType::F32, &[1, co, hh, ww])?;
         crate::kernels::conv::wgpu_conv_dispatch(
-            &conv3x3(ci, co),
+            &conv3x3(ci, co, DatumType::F32),
             &[],
             &x,
             w,
@@ -719,7 +719,7 @@ mod tests {
         Ok(())
     }
 
-    fn conv3x3(ci: usize, co: usize) -> Conv {
+    fn conv3x3(ci: usize, co: usize, dt: DatumType) -> Conv {
         Conv {
             pool_spec: PoolSpec {
                 data_format: DataFormat::NCHW,
@@ -732,7 +732,9 @@ mod tests {
             },
             kernel_fmt: KernelFormat::OIHW,
             group: 1,
-            q_params: None,
+            compute_dt: None,
+            out_dt: dt,
+            quantized: false,
         }
     }
 
@@ -789,7 +791,7 @@ mod tests {
         let weights = Tensor::from_shape(&[co, ci, 3, 3], &w_h)?.into_device()?;
         let bias = Tensor::from_shape(&[co], &bias_h)?.into_device()?;
         let output = DeviceTensor::uninitialized_dt(dt, &[1, co, h, w])?;
-        let op = conv3x3(ci, co);
+        let op = conv3x3(ci, co, dt);
         let epilogue = [
             ChainStep::Binary { op: "add".into(), rhs: 1, swapped: false },
             ChainStep::Unary("abs".into()),

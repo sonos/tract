@@ -43,7 +43,7 @@ impl WinogradGeometry {
     pub fn for_conv(conv: &Conv, in_facts: &[&TypedFact]) -> Option<WinogradGeometry> {
         let dt = in_facts[0].datum_type;
         if conv.group != 1
-            || conv.q_params.is_some()
+            || conv.quantized
             || conv.kernel_fmt != KernelFormat::OHWI
             || !crate::transform::is_metal_float(dt)
             || in_facts[1].datum_type != dt
@@ -170,7 +170,7 @@ mod tests {
             c,
             o,
         );
-        let op = Conv { pool_spec, kernel_fmt: KernelFormat::OIHW, group: 1, q_params: None };
+        let op = Conv::with_default_compute(pool_spec, KernelFormat::OIHW, 1, dt);
         let mut model = TypedModel::default();
         let i = model.add_source("i", dt.fact([1, hw, hw, c]))?;
         let kernel = Tensor::zero_dt(dt, &[o, c, 3, 3])?;

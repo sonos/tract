@@ -170,7 +170,8 @@ mod tests {
             input_channels: c_in,
             output_channels: c_out,
         };
-        let conv = Conv { pool_spec, kernel_fmt: KernelFormat::OIHW, group, q_params: None };
+        let conv =
+            Conv::with_default_compute(pool_spec, KernelFormat::OIHW, group, f32::datum_type());
         model.wire_node(name, conv, &[input, k, b]).unwrap()[0]
     }
 
@@ -512,7 +513,7 @@ mod tests {
             input_channels: 32,
             output_channels: 32,
         };
-        let conv = Conv { pool_spec, kernel_fmt: KernelFormat::OIHW, group: 32, q_params: None };
+        let conv = Conv::with_default_compute(pool_spec, KernelFormat::OIHW, 32, f32::datum_type());
         let y = model.wire_node("dw", conv, &[x, k, b]).unwrap();
         model.select_output_outlets(&y).unwrap();
         let mut model = model.into_decluttered().unwrap();

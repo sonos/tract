@@ -251,7 +251,7 @@ mod mlx_conv_tests {
             c,
             o,
         );
-        let op = Conv { pool_spec, kernel_fmt: KernelFormat::OHWI, group: 1, q_params: None };
+        let op = Conv::with_default_compute(pool_spec, KernelFormat::OHWI, 1, dt);
         let input = ramp(dt, &[n, ih, iw, c], 1)?;
         let weights = ramp(dt, &[o, kh, kw, c], 2)?;
         let bias = Tensor::zero_dt(reference_dt(dt), &[o])?;
@@ -352,10 +352,11 @@ mod mlx_conv_tests {
                     pool_spec: pool_spec.clone(),
                     kernel_fmt: KernelFormat::OHWI,
                     group: 1,
-                    q_params: None,
+                    compute_dt: None,
+                    out_dt: dt,
+                    quantized: false,
                 };
-                let op_dir =
-                    Conv { pool_spec, kernel_fmt: KernelFormat::OIHW, group: 1, q_params: None };
+                let op_dir = Conv::with_default_compute(pool_spec, KernelFormat::OIHW, 1, dt);
                 let input = ramp(dt, &[n, ih, iw, c], 1)?;
                 let weights = ramp(dt, &[o, k, k, c], 2)?;
                 let weights_oihw = ohwi_to_oihw(&weights)?;
@@ -416,7 +417,7 @@ mod mlx_conv_tests {
                 c,
                 o,
             );
-            Conv { pool_spec, kernel_fmt: fmt, group: 1, q_params: None }
+            Conv::with_default_compute(pool_spec, fmt, 1, dt)
         };
         let op_mlx = spec(KernelFormat::OHWI);
         let op_dir = spec(KernelFormat::OIHW);
@@ -483,7 +484,7 @@ mod mlx_conv_tests {
             o,
         );
         // an exported model arrives in OIHW; the metal rule must flip it
-        let op = Conv { pool_spec, kernel_fmt: KernelFormat::OIHW, group: 1, q_params: None };
+        let op = Conv::with_default_compute(pool_spec, KernelFormat::OIHW, 1, dt);
         let input = ramp(dt, &[n, ih, iw, c], 1)?;
         let w_oihw = ohwi_to_oihw(&ramp(dt, &[o, k, k, c], 2)?)?;
         let bias = Tensor::zero_dt(dt, &[o])?;
@@ -573,10 +574,11 @@ mod mlx_conv_tests {
                 pool_spec: pool_spec.clone(),
                 kernel_fmt: KernelFormat::OHWI,
                 group: 1,
-                q_params: None,
+                compute_dt: None,
+                out_dt: dt,
+                quantized: false,
             };
-            let op_dir =
-                Conv { pool_spec, kernel_fmt: KernelFormat::OIHW, group: 1, q_params: None };
+            let op_dir = Conv::with_default_compute(pool_spec, KernelFormat::OIHW, 1, dt);
             let input = ramp(dt, &[1, ih, iw, c], 1)?;
             let w = ramp(dt, &[o, kh, kw, c], 2)?;
             let w_dir = ohwi_to_oihw(&w)?;
@@ -641,7 +643,7 @@ mod mlx_conv_tests {
                 c,
                 o,
             );
-            let op = Conv { pool_spec, kernel_fmt: fmt, group: 1, q_params: None };
+            let op = Conv::with_default_compute(pool_spec, fmt, 1, dt);
             let input = ramp(dt, &[n, ih, iw, c], 1)?;
             let bias = Tensor::zero_dt(dt, &[o])?;
             let mut model = TypedModel::default();
@@ -683,7 +685,7 @@ mod mlx_conv_tests {
             c,
             c,
         );
-        let op = Conv { pool_spec, kernel_fmt: KernelFormat::OIHW, group: c, q_params: None };
+        let op = Conv::with_default_compute(pool_spec, KernelFormat::OIHW, c, dt);
         let input = ramp(dt, &[n, ih, iw, c], 1)?;
         let weights = ramp(dt, &[c, 1, kh, kw], 2)?;
         let bias = Tensor::zero_dt(reference_dt(dt), &[c])?;
@@ -760,7 +762,7 @@ mod mlx_conv_tests {
             c,
             c,
         );
-        let op = Conv { pool_spec, kernel_fmt: KernelFormat::OIHW, group: c, q_params: None };
+        let op = Conv::with_default_compute(pool_spec, KernelFormat::OIHW, c, dt);
         let input = ramp(dt, &[n, ih, iw, c], 1)?;
         let weights = ramp(dt, &[c, 1, k, k], 2)?;
         let bias = Tensor::zero_dt(dt, &[c])?;
@@ -805,8 +807,7 @@ mod mlx_conv_tests {
                     c,
                     c,
                 );
-                let op =
-                    Conv { pool_spec, kernel_fmt: KernelFormat::OIHW, group: c, q_params: None };
+                let op = Conv::with_default_compute(pool_spec, KernelFormat::OIHW, c, dt);
                 let input = ramp(dt, &[1, ih, iw, c], 1)?;
                 let weights = ramp(dt, &[c, 1, k, k], 2)?;
                 let (oh, ow) = (ih.div_ceil(st), iw.div_ceil(st));

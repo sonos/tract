@@ -315,7 +315,7 @@ fn geometry(model: &TypedModel, node: &TypedNode, op: &Conv) -> TractResult<Opti
     let spec = &op.pool_spec;
     rule_if!(
         op.group == 1
-            && op.q_params.is_none()
+            && !op.quantized
             && op.kernel_fmt == KernelFormat::OIHW
             && spec.data_format.has_n()
             && spec.kernel_shape == tvec![3, 3]
@@ -408,7 +408,9 @@ pub fn conv_to_winograd_f43(
         },
         kernel_fmt: KernelFormat::OIHW,
         group: ci,
-        q_params: None,
+        compute_dt: None,
+        out_dt: dt,
+        quantized: false,
     };
     let mut wire = patch.wire_node(format!("{name}.wino.d"), extract, &[data, w_in, zero])?[0];
     wire = patch.wire_node(

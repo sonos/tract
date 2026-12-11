@@ -368,7 +368,7 @@ fn build(model: &TypedModel) -> TractResult<Report> {
     for id in model.eval_order()? {
         let node = model.node(id);
         let Some(conv) = node.op_as::<Conv>() else { continue };
-        if claimed.contains(&id) || conv.q_params.is_some() {
+        if claimed.contains(&id) || conv.quantized {
             continue;
         }
         let shape = model.outlet_fact(node.inputs[0])?.shape.to_tvec();

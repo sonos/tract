@@ -263,9 +263,14 @@ pub fn conv(
     node: &TypedNode,
     op: &ops::cnn::conv::Conv,
 ) -> TractResult<Option<Arc<RValue>>> {
-    if op.q_params.is_some() && !node.outputs[0].fact.datum_type.is_quantized() {
+    if op.quantized && !node.outputs[0].fact.datum_type.is_quantized() {
         return Ok(None);
     }
+    ensure!(
+        op.quantized || op.compute_dt.is_none(),
+        "NNEF conv has no compute type: cannot write compute_dt {:?}",
+        op.compute_dt
+    );
     conv_like(ast, node, &op.pool_spec, op.group, false, None)
 }
 

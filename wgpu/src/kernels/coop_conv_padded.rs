@@ -309,7 +309,7 @@ mod tests {
             && accumulator(crate::wgpu_context().subgroup_caps(), dt, false).is_some()
     }
 
-    fn same_conv(kernel: usize, ci: usize, co: usize) -> Conv {
+    fn same_conv(kernel: usize, ci: usize, co: usize, dt: DatumType) -> Conv {
         let radius = kernel / 2;
         Conv {
             pool_spec: PoolSpec {
@@ -323,7 +323,9 @@ mod tests {
             },
             kernel_fmt: KernelFormat::OIHW,
             group: 1,
-            q_params: None,
+            compute_dt: None,
+            out_dt: dt,
+            quantized: false,
         }
     }
 
@@ -345,7 +347,7 @@ mod tests {
         let epilogue = if bias.is_some() { &epilogue[..] } else { &[] };
         let extras: Vec<&DeviceTensor> = bias.iter().collect();
         let dt = ShaderDtype::from_datum(T::datum_type())?;
-        let op = same_conv(kernel, ci, co);
+        let op = same_conv(kernel, ci, co, T::datum_type());
         let ran = with_wgpu_queue(|q| {
             for t in [&x, weights, &output].into_iter().chain(extras.iter().copied()) {
                 q.retain_tensor(t);
@@ -490,7 +492,7 @@ mod tests {
         crate::set_dispatch_capture(true);
         let _ = crate::take_dispatch_labels();
         crate::kernels::conv::wgpu_conv_dispatch(
-            &same_conv(5, ci, co),
+            &same_conv(5, ci, co, DatumType::F32),
             &[],
             &x,
             &weights,

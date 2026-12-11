@@ -75,7 +75,7 @@ fn pulsify(
 
 impl PulsedOp for Conv {
     fn pulsed_output_facts(&self, inputs: &[&PulsedFact]) -> TractResult<TVec<PulsedFact>> {
-        let dt = self.q_params.unwrap_or(inputs[0].datum_type);
+        let dt = self.out_dt;
         super::pools::pulsed_output_facts(&self.pool_spec, inputs, dt)
     }
 

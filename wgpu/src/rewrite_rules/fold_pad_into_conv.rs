@@ -90,7 +90,9 @@ mod tests {
             },
             kernel_fmt: KernelFormat::OIHW,
             group: 1,
-            q_params: None,
+            compute_dt: None,
+            out_dt: f32::datum_type(),
+            quantized: false,
         };
         let y = model.wire_node("conv", conv, &[y, k, b])?[0];
         model.select_output_outlets(&[y])?;
