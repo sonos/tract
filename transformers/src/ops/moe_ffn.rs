@@ -9,7 +9,9 @@
 //! uses `w1/w3: [E,D,H]`, `w2: [E,H,D]`; linear layout uses their per-expert
 //! transposes. Router bias is `[E]`, gate/up biases `[E,H]`, down bias `[E,D]`.
 //! Facts use f16 or f32; expert tensors can also carry block-quantized storage.
-//! The output has the shape and datum type of `x`; accumulation is in f32.
+//! The output has the shape of `x` and the datum type `out_dt`, `None` being
+//! the type of `x`. `compute_dt` is the accumulation type, `None` being f32.
+//! Only these types are implemented: a `Some` must match them.
 //!
 //! `k` selects between one and E experts. `gate` is `softmax_topk` (normalize
 //! selected logits), `softmax_all` (normalize all logits before selection),
@@ -188,6 +190,8 @@ pub struct MoeFfn {
     pub act_alpha_bits: Option<u32>,
     pub act_limit_bits: Option<u32>,
     pub expert_layout: ExpertLayout,
+    pub compute_dt: Option<DatumType>,
+    pub out_dt: Option<DatumType>,
 }
 
 /// Resolved positions of the optional inputs within the `inputs` slice,
@@ -228,6 +232,8 @@ impl MoeFfn {
             act_alpha_bits: None,
             act_limit_bits: None,
             expert_layout,
+            compute_dt: None,
+            out_dt: None,
         }
     }
 
@@ -253,6 +259,11 @@ impl MoeFfn {
         ensure!(
             inputs.len() == 4 + optional.iter().flatten().count(),
             "MoeFfn input count disagrees with its optional inputs"
+        );
+        ensure!(self.compute_dt.is_none_or(|dt| dt == DatumType::F32), "MoeFfn computes in f32");
+        ensure!(
+            self.out_dt.is_none_or(|dt| dt == inputs[0].datum_type),
+            "MoeFfn out_dt must be the x type"
         );
         ensure!(self.k > 0, "MoeFfn k must be positive");
         ensure!(!self.has_w3_bias || self.has_w3, "MoeFfn w3_bias requires w3");

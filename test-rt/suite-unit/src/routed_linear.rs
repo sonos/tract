@@ -377,6 +377,8 @@ impl Test for DecompositionProblem {
             act_alpha_bits: self.clamped.then_some(1.702f32.to_bits()),
             act_limit_bits: self.clamped.then_some(1.5f32.to_bits()),
             expert_layout: self.layout,
+            compute_dt: None,
+            out_dt: None,
         };
         let output = model.wire_node("moe", op.clone(), &inputs)?;
         model.select_output_outlets(&output)?;
