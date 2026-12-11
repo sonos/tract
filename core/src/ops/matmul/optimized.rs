@@ -433,7 +433,7 @@ impl Op for OptMatMul {
 /// Scratch the op manages itself, per session: `space` is one reusable kernel
 /// buffer -- only one op evaluates at a time, and it is reallocated whenever the
 /// picked kernel cannot use the one already there -- and `stores` memoizes the
-/// trivial path's output-store descriptors per node, since those depend on that
+/// trivial path's output-store descriptors per node id, since those depend on that
 /// node's micro-ops. Thread-local, so nothing here has to be `Send`; a session's
 /// entry goes when the plan calls [`EvalOp::drop_session`] on this thread, and its
 /// kernel buffer is kept to start the thread's next session, whose first op would
@@ -442,7 +442,7 @@ impl Op for OptMatMul {
 #[derive(Default)]
 struct MmmScratch {
     space: Option<Box<dyn tract_linalg::mmm::ScratchSpace>>,
-    stores: HashMap<usize, StoreMemo>,
+    stores: Vec<Option<StoreMemo>>,
 }
 
 /// The [`OutputStore`]s of one node, and the output shape and kernel they were
@@ -455,8 +455,8 @@ struct StoreMemo {
 }
 
 thread_local! {
-    static MMM_SCRATCH: std::cell::RefCell<HashMap<SessionId, MmmScratch>> =
-        std::cell::RefCell::new(HashMap::new());
+    static MMM_SCRATCH: std::cell::RefCell<Vec<(SessionId, MmmScratch)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
     static SPARE_SPACE: std::cell::RefCell<Option<Box<dyn tract_linalg::mmm::ScratchSpace>>> =
         const { std::cell::RefCell::new(None) };
     static SCRATCH_REAPER: std::cell::RefCell<SessionReaper> =
@@ -469,17 +469,24 @@ impl EvalOp for OptMatMul {
     fn eval(&self, ctx: &EvalContext, inputs: TVec<TValue>) -> TractResult<TVec<TValue>> {
         MMM_SCRATCH.with_borrow_mut(|per_session| {
             SCRATCH_REAPER
-                .with_borrow_mut(|reaper| reaper.reap(|live| per_session.retain(|s, _| live(*s))));
-            let scratch = per_session.entry(ctx.session).or_insert_with(|| MmmScratch {
-                space: SPARE_SPACE.take(),
-                stores: HashMap::new(),
-            });
-            self.eval_with_scratch(ctx, inputs, scratch)
+                .with_borrow_mut(|reaper| reaper.reap(|live| per_session.retain(|s| live(s.0))));
+            let ix = match per_session.iter().position(|s| s.0 == ctx.session) {
+                Some(ix) => ix,
+                None => {
+                    let scratch = MmmScratch { space: SPARE_SPACE.take(), stores: vec![] };
+                    per_session.push((ctx.session, scratch));
+                    per_session.len() - 1
+                }
+            };
+            self.eval_with_scratch(ctx, inputs, &mut per_session[ix].1)
         })
     }
 
     fn drop_session(&self, session: SessionId, _node_id: usize) {
-        let space = MMM_SCRATCH.with_borrow_mut(|per_session| per_session.remove(&session));
+        let space = MMM_SCRATCH.with_borrow_mut(|per_session| {
+            let ix = per_session.iter().position(|s| s.0 == session)?;
+            Some(per_session.swap_remove(ix).1)
+        });
         if let Some(space) = space.and_then(|scratch| scratch.space) {
             SPARE_SPACE.set(Some(space));
         }
@@ -518,10 +525,17 @@ impl OptMatMul {
                         })
                         .collect(),
                 };
-                let stores = stores.entry(ctx.node_id).or_insert_with(memo);
-                if stores.c_shape.as_slice() != c.shape() || stores.mode != mode {
-                    *stores = memo();
+                if stores.len() <= ctx.node_id {
+                    stores.resize_with(ctx.node_id + 1, || None);
                 }
+                let slot = &mut stores[ctx.node_id];
+                if !slot
+                    .as_ref()
+                    .is_some_and(|s| s.c_shape.as_slice() == c.shape() && s.mode == mode)
+                {
+                    *slot = Some(memo());
+                }
+                let stores = slot.as_ref().unwrap();
                 let uops: TVec<FusedSpec> = self
                     .micro_ops
                     .iter()
