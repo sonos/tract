@@ -1,6 +1,8 @@
 use std::borrow::Borrow;
 use std::fmt::Debug;
 
+pub(crate) mod ocr_pruned_ffn;
+
 use crate::internal::*;
 use crate::ops::array::MultiBroadcastTo;
 use crate::tract_data::itertools::Itertools;
