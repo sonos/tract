@@ -142,7 +142,8 @@ fn partial_m_direct<TI: LADatum>(
                     return false;
                 }
             }
-            FusedSpec::AddMatMul { .. } => saw_matmul = true,
+            // `prepare` drops an empty product, and the live-M count rides on it.
+            FusedSpec::AddMatMul { a, .. } if a.k() > 0 => saw_matmul = true,
             _ => {}
         }
     }
