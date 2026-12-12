@@ -18,7 +18,7 @@ use crate::ops::cnn::Deconv;
 pub use self::blocked::BlockedConv;
 pub use self::conv::Conv;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-pub(crate) use self::depth_wise::depthwise9_enabled;
+pub(crate) use self::depth_wise::{depthwise7_enabled, depthwise9_enabled};
 pub use self::direct_spatial::DirectSpatialConv;
 pub use self::im2col::Im2Col;
 pub(crate) use self::q_sum_b::QSumB;
