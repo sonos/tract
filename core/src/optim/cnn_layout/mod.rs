@@ -101,20 +101,43 @@ pub fn plan(model: &mut TypedModel, layout: CnnLayout) -> TractResult<()> {
     plan_with(model, layout, &mincut::LayoutCosts::CPU)
 }
 
+// The kernels are portable; changing a graph's layout is a separately measured policy.
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+fn use_planar_pins(
+    layout: CnnLayout,
+    explicit_layout: Option<CnnLayout>,
+    apple_silicon_mac: bool,
+    threads: usize,
+    kernel_enabled: bool,
+    plain_graph: impl FnOnce() -> bool,
+) -> bool {
+    layout == CnnLayout::Mincut
+        && explicit_layout.is_none()
+        && apple_silicon_mac
+        && threads == 1
+        && kernel_enabled
+        && plain_graph()
+}
+
 /// CPU native layout planning. Other backends and explicit layout overrides are unaffected.
+/// Native Apple Silicon Macs may change layouts for these kernels. Other CPUs can use the
+/// portable kernel where the existing planner already produces planar tensors.
 pub(crate) fn plan_cpu(model: &mut TypedModel, layout: CnnLayout) -> TractResult<()> {
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    if layout == CnnLayout::Mincut
-        && TRACT_CNN_LAYOUT.get().is_none()
-        && tract_linalg::arm64::is_base_apple_m4()
-        && std::arch::is_aarch64_feature_detected!("neon")
-        && crate::ops::cnn::conv::depthwise9_enabled()
-        && tract_linalg::multithread::current_executor_threads() == 1
-    {
+    if use_planar_pins(
+        layout,
+        TRACT_CNN_LAYOUT.get(),
+        true, // This branch is built only for macOS AArch64.
+        tract_linalg::multithread::current_executor_threads(),
+        crate::ops::cnn::conv::depthwise9_enabled() || crate::ops::cnn::conv::depthwise7_enabled(),
+        // A post-lowering device graph can be passed through TypedModel::optimize.
+        // Do not install a CPU layout pin even on its residual host convolutions.
+        || model.nodes().iter().all(|node| node.outputs.iter().all(|out| out.fact.is_plain())),
+    ) {
         return plan_with(
             model,
             layout,
-            &mincut::LayoutCosts { nchw_pin: Some(planar9_conv), ..mincut::LayoutCosts::CPU },
+            &mincut::LayoutCosts { nchw_pin: Some(planar_ocr_conv), ..mincut::LayoutCosts::CPU },
         );
     }
     plan(model, layout)
@@ -123,6 +146,18 @@ pub(crate) fn plan_cpu(model: &mut TypedModel, layout: CnnLayout) -> TractResult
 #[cfg(any(test, target_arch = "aarch64"))]
 pub(crate) fn supports_planar9(channels: usize, side: usize) -> bool {
     matches!((channels, side), (256, 20 | 36 | 40 | 72 | 80 | 144) | (64, 80 | 144))
+}
+
+#[cfg(any(test, target_arch = "aarch64"))]
+pub(crate) fn supports_planar7(channels: usize, side: usize) -> bool {
+    channels == 96 && matches!(side, 40 | 72 | 80 | 144)
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn planar_ocr_conv(model: &TypedModel, node: &TypedNode) -> TractResult<bool> {
+    use crate::ops::cnn::conv::{depthwise7_enabled, depthwise9_enabled};
+    Ok((depthwise9_enabled() && planar9_conv(model, node)?)
+        || (depthwise7_enabled() && planar7_conv(model, node)?))
 }
 
 #[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
@@ -151,6 +186,44 @@ fn planar9_conv(model: &TypedModel, node: &TypedNode) -> TractResult<bool> {
             .computed_padding(shape.hw_dims())
             .iter()
             .all(|p| p.pad_before == 4 && p.pad_after == 4)
+    {
+        return Ok(false);
+    }
+    // Skip dynamic/non-finite kernels: the implementation would not take those.
+    let kernel = model.outlet_fact(node.inputs[1])?;
+    let Some(kernel) = kernel.konst.as_ref().and_then(|k| k.as_plain_ram()) else {
+        return Ok(false);
+    };
+    Ok(kernel.datum_type() == DatumType::F32
+        && kernel.as_slice::<f32>()?.iter().all(|w| w.is_finite()))
+}
+
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+fn planar7_conv(model: &TypedModel, node: &TypedNode) -> TractResult<bool> {
+    let Some(op) = node.op_as::<Conv>() else { return Ok(false) };
+    let spec = &op.pool_spec;
+    if op.quantized
+        || op.out_dt != DatumType::F32
+        || op.compute_dt.is_some_and(|dt| dt != DatumType::F32)
+        || op.group <= 1
+        || op.group != spec.input_channels
+        || op.group != spec.output_channels
+        || spec.kernel_shape.as_slice() != [7, 7]
+        || spec.strides().as_ref() != [1, 1]
+        || spec.dilations().as_ref() != [1, 1]
+    {
+        return Ok(false);
+    }
+    let input = model.outlet_fact(node.inputs[0])?;
+    let Some(shape) = input.shape.as_concrete() else { return Ok(false) };
+    let shape = spec.data_format.shape(shape)?;
+    if input.datum_type != DatumType::F32
+        || shape.n().copied().unwrap_or(1) != 1
+        || !matches!(shape.hw_dims(), [h, w] if h == w && supports_planar7(*shape.c(), *h))
+        || !spec
+            .computed_padding(shape.hw_dims())
+            .iter()
+            .all(|p| p.pad_before == 3 && p.pad_after == 3)
     {
         return Ok(false);
     }
@@ -253,6 +326,20 @@ mod tests {
         let x = conv_op(&mut model, "pw2", x, channels, channels, 1, 1);
         model.select_output_outlets(&[x]).unwrap();
         model
+    }
+
+    #[test]
+    fn planar_pins_require_native_apple_silicon_plain_graph_and_no_override() {
+        assert!(use_planar_pins(CnnLayout::Mincut, None, true, 1, true, || true));
+        assert!(!use_planar_pins(CnnLayout::Mincut, None, true, 1, true, || false));
+        // Even explicitly enabled kernels must not install a pin on other CPUs.
+        assert!(!use_planar_pins(CnnLayout::Mincut, None, false, 1, true, || true));
+        assert!(!use_planar_pins(CnnLayout::Mincut, None, true, 2, true, || true));
+        assert!(!use_planar_pins(CnnLayout::Mincut, None, true, 1, false, || true));
+        assert!(!use_planar_pins(CnnLayout::Keep, None, true, 1, true, || true));
+        for layout in [CnnLayout::Keep, CnnLayout::Nchw, CnnLayout::Nhwc, CnnLayout::Mincut] {
+            assert!(!use_planar_pins(CnnLayout::Mincut, Some(layout), true, 1, true, || true));
+        }
     }
 
     #[test]

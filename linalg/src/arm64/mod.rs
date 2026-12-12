@@ -164,14 +164,6 @@ fn apple_chip() -> Option<&'static str> {
     apple_chip_from_brand(&apple_get_syscall("machdep.cpu.brand_string"))
 }
 
-/// Whether the host reports the measured base Apple M4 CPU, excluding virtualized
-/// and other chip variants until equivalent measurements are available.
-#[cfg(target_os = "macos")]
-pub fn is_base_apple_m4() -> bool {
-    static IS_M4: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *IS_M4.get_or_init(|| apple_get_syscall("machdep.cpu.brand_string") == "Apple M4")
-}
-
 #[cfg(target_os = "macos")]
 fn apple_chip_from_brand(brand: &str) -> Option<&'static str> {
     brand.split_whitespace().find_map(|word| match word {
