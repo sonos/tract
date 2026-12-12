@@ -557,14 +557,21 @@ mod tests {
             return;
         }
         for fuse in [false, true] {
-            for (m, k, n) in
-                [(1usize, 4usize, 32usize), (12, 96, 64), (12, 96, 40), (16, 8, 32), (16, 3, 96)]
-            {
+            for (m, k, n) in [
+                (1usize, 4usize, 32usize),
+                (12, 96, 64),
+                (12, 96, 40),
+                (16, 8, 32),
+                (16, 3, 96),
+                (12, 0, 32),
+            ] {
                 check_live_rows(0, m, k, n, fuse);
             }
         }
         for (m, k, n) in [
             (17usize, 8usize, 32usize),
+            (17, 0, 32),
+            (40, 0, 64),
             (24, 8, 64),
             (32, 8, 32),
             (40, 8, 64),
