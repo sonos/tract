@@ -39,6 +39,14 @@ impl Op for DepthWise {
     op_as_typed_op!();
 }
 
+#[cfg(target_arch = "aarch64")]
+crate::declare_knob!(
+    global TRACT_ENABLE_OCR_DEPTHWISE9_NEON,
+    bool,
+    false,
+    "Use the single-thread FP32 NEON 9x9 planar depthwise kernel on eligible OCR shapes."
+);
+
 impl EvalOp for DepthWise {
     op_out_of_plan!();
 
@@ -50,6 +58,13 @@ impl EvalOp for DepthWise {
             output_shape: &geometry.output_shape,
         };
         let dt = inputs[0].datum_type();
+        #[cfg(target_arch = "aarch64")]
+        if dt == f32::datum_type()
+            && let Some(output) = self.eval_ocr_depthwise9_neon(&dw, &inputs)?
+        {
+            return Ok(tvec!(output.into_tvalue()));
+        }
+
         #[cfg(target_arch = "aarch64")]
         if dt == f16::datum_type() && tract_linalg::arm64::has_fp16() {
             return unsafe {
@@ -92,6 +107,43 @@ impl Resolved<'_> {
 }
 
 impl DepthWise {
+    #[cfg(target_arch = "aarch64")]
+    fn eval_ocr_depthwise9_neon(
+        &self, dw: &Resolved<'_>, inputs: &[TValue],
+    ) -> TractResult<Option<Tensor>> {
+        if !TRACT_ENABLE_OCR_DEPTHWISE9_NEON.get()
+            || tract_linalg::multithread::current_executor_threads() != 1
+            || dw.input_shape.fmt.c_is_last()
+            || dw.input_shape.n().copied().unwrap_or(1) != 1
+            || dw.output_shape.shape != dw.input_shape.shape
+            || dw.patch.spec.kernel_shape.as_slice() != [9, 9]
+            || dw.patch.spec.strides.as_slice() != [1, 1]
+            || dw.patch.spec.dilations.as_slice() != [1, 1]
+            || dw.patch.pad_before.as_slice() != [4, 4]
+            || dw.patch.pad_after.as_slice() != [4, 4]
+        {
+            return Ok(None);
+        }
+        let &[h, w] = dw.input_shape.hw_dims() else { return Ok(None) };
+        let channels = *dw.input_shape.c();
+        if h != w || !super::ocr_depthwise9::supports(channels, h) { return Ok(None); }
+        let [x, w, b] = inputs else { return Ok(None) };
+        if w.datum_type() != f32::datum_type() || b.datum_type() != f32::datum_type()
+            || x.shape() != dw.input_shape.shape.as_slice() || w.shape() != [channels, 1, 81]
+            || b.len() != channels
+        {
+            return Ok(None);
+        }
+        let (Some(x), Some(w), Some(b)) = (x.as_plain_ram(), w.as_plain_ram(), b.as_plain_ram())
+        else { return Ok(None) };
+        let mut y = Tensor::zero::<f32>(&dw.output_shape.shape)?;
+        let written = super::ocr_depthwise9::run(
+            x.as_slice::<f32>()?, w.as_slice::<f32>()?, b.as_slice::<f32>()?,
+            y.try_as_plain_ram_mut()?.as_slice_mut::<f32>()?, h,
+        );
+        Ok(written.then_some(y))
+    }
+
     fn shapes(&self) -> TractResult<(SymDataShape, SymDataShape)> {
         let to_dim = |shape: &DataShape| {
             shape.fmt.shape(shape.shape.iter().map(|d| d.to_dim()).collect::<TVec<TDim>>())
