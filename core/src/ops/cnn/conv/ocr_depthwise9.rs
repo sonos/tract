@@ -4,12 +4,7 @@ use std::arch::is_aarch64_feature_detected;
 const KERNEL: usize = 9;
 const PAD: usize = KERNEL / 2;
 
-pub(super) fn supports(channels: usize, side: usize) -> bool {
-    matches!(
-        (channels, side),
-        (256, 20 | 36 | 40 | 72 | 80 | 144) | (64, 80 | 144)
-    )
-}
+pub(super) use crate::optim::cnn_layout::supports_planar9 as supports;
 
 pub(super) fn run(x: &[f32], weights: &[f32], bias: &[f32], y: &mut [f32], side: usize) -> bool {
     let channels = bias.len();
@@ -166,12 +161,9 @@ mod tests {
         // The two widths exercise all four block sizes, plus every border.
         for side in [20, 40] {
             let area = side * side;
-            let x: Vec<_> = (0..channels * area)
-                .map(|i| (i % 43) as f32 * 0.021 - 0.45)
-                .collect();
-            let weights: Vec<_> = (0..channels * KERNEL * KERNEL)
-                .map(|i| (i % 17) as f32 * 0.013 - 0.105)
-                .collect();
+            let x: Vec<_> = (0..channels * area).map(|i| (i % 43) as f32 * 0.021 - 0.45).collect();
+            let weights: Vec<_> =
+                (0..channels * KERNEL * KERNEL).map(|i| (i % 17) as f32 * 0.013 - 0.105).collect();
             let bias: Vec<_> = (0..channels).map(|i| (i % 9) as f32 * 0.015 - 0.06).collect();
             let mut y = vec![f32::NAN; x.len()];
             assert!(run(&x, &weights, &bias, &mut y, side));
@@ -186,14 +178,16 @@ mod tests {
                                 let ix = (col + kx).wrapping_sub(PAD);
                                 if iy < side && ix < side {
                                     let w = weights[(c * KERNEL + ky) * KERNEL + kx];
-                                    reference += f64::from(w)
-                                        * f64::from(x[c * area + iy * side + ix]);
+                                    reference +=
+                                        f64::from(w) * f64::from(x[c * area + iy * side + ix]);
                                 }
                             }
                         }
                         let actual = y[c * area + row * side + col];
-                        assert!((f64::from(actual) - reference).abs() < 1e-6,
-                            "{side}x{side}, channel {c} at ({row}, {col}): {actual} vs {reference}");
+                        assert!(
+                            (f64::from(actual) - reference).abs() < 1e-6,
+                            "{side}x{side}, channel {c} at ({row}, {col}): {actual} vs {reference}"
+                        );
                     }
                 }
             }

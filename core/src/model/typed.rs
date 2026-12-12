@@ -299,7 +299,7 @@ impl TypedModel {
         } else {
             CnnLayout::Keep
         };
-        crate::optim::cnn_layout::plan(self, layout)?;
+        crate::optim::cnn_layout::plan_cpu(self, layout)?;
         self.optimize_with_session(&mut crate::optim::Optimizer::codegen().session())
     }
 

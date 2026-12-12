@@ -101,6 +101,68 @@ pub fn plan(model: &mut TypedModel, layout: CnnLayout) -> TractResult<()> {
     plan_with(model, layout, &mincut::LayoutCosts::CPU)
 }
 
+/// CPU native layout planning. Other backends and explicit layout overrides are unaffected.
+pub(crate) fn plan_cpu(model: &mut TypedModel, layout: CnnLayout) -> TractResult<()> {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if layout == CnnLayout::Mincut
+        && TRACT_CNN_LAYOUT.get().is_none()
+        && tract_linalg::arm64::is_base_apple_m4()
+        && std::arch::is_aarch64_feature_detected!("neon")
+        && crate::ops::cnn::conv::depthwise9_enabled()
+        && tract_linalg::multithread::current_executor_threads() == 1
+    {
+        return plan_with(
+            model,
+            layout,
+            &mincut::LayoutCosts { nchw_pin: Some(planar9_conv), ..mincut::LayoutCosts::CPU },
+        );
+    }
+    plan(model, layout)
+}
+
+#[cfg(any(test, target_arch = "aarch64"))]
+pub(crate) fn supports_planar9(channels: usize, side: usize) -> bool {
+    matches!((channels, side), (256, 20 | 36 | 40 | 72 | 80 | 144) | (64, 80 | 144))
+}
+
+#[cfg(any(test, all(target_os = "macos", target_arch = "aarch64")))]
+fn planar9_conv(model: &TypedModel, node: &TypedNode) -> TractResult<bool> {
+    let Some(op) = node.op_as::<Conv>() else { return Ok(false) };
+    let spec = &op.pool_spec;
+    if op.quantized
+        || op.out_dt != DatumType::F32
+        || op.compute_dt.is_some_and(|dt| dt != DatumType::F32)
+        || op.group <= 1
+        || op.group != spec.input_channels
+        || op.group != spec.output_channels
+        || spec.kernel_shape.as_slice() != [9, 9]
+        || spec.strides().as_ref() != [1, 1]
+        || spec.dilations().as_ref() != [1, 1]
+    {
+        return Ok(false);
+    }
+    let input = model.outlet_fact(node.inputs[0])?;
+    let Some(shape) = input.shape.as_concrete() else { return Ok(false) };
+    let shape = spec.data_format.shape(shape)?;
+    if input.datum_type != DatumType::F32
+        || shape.n().copied().unwrap_or(1) != 1
+        || !matches!(shape.hw_dims(), [h, w] if h == w && supports_planar9(*shape.c(), *h))
+        || !spec
+            .computed_padding(shape.hw_dims())
+            .iter()
+            .all(|p| p.pad_before == 4 && p.pad_after == 4)
+    {
+        return Ok(false);
+    }
+    // Skip dynamic/non-finite kernels: the implementation would not take those.
+    let kernel = model.outlet_fact(node.inputs[1])?;
+    let Some(kernel) = kernel.konst.as_ref().and_then(|k| k.as_plain_ram()) else {
+        return Ok(false);
+    };
+    Ok(kernel.datum_type() == DatumType::F32
+        && kernel.as_slice::<f32>()?.iter().all(|w| w.is_finite()))
+}
+
 /// [`plan`], with the cost constants `costs` for [`CnnLayout::Mincut`]. The other layouts ignore them.
 pub fn plan_with(
     model: &mut TypedModel,
@@ -191,6 +253,65 @@ mod tests {
         let x = conv_op(&mut model, "pw2", x, channels, channels, 1, 1);
         model.select_output_outlets(&[x]).unwrap();
         model
+    }
+
+    #[test]
+    fn planar9_pin_does_not_change_other_convolutions_or_layout_overrides() {
+        use crate::optim::cnn_layout::mincut::LayoutCosts;
+        let mut model = TypedModel::default();
+        for (name, c, k, n) in [
+            ("eligible", 256, 9, 40),
+            ("small_kernel", 256, 3, 40),
+            ("other_channels", 128, 9, 40),
+            ("multiple_batches", 256, 9, 40),
+        ] {
+            let b = if name == "multiple_batches" { 2 } else { 1 };
+            let x = model.add_source(format!("{name}.input"), f32::fact([b, n, n, c])).unwrap();
+            let y = conv_op_in(&mut model, name, x, c, c, c, k, DataFormat::NHWC);
+            let mut outputs = model.output_outlets().unwrap().to_vec();
+            outputs.push(y);
+            model.select_output_outlets(&outputs).unwrap();
+        }
+        for n in model.nodes.iter().filter(|n| n.op_as::<Conv>().is_some()) {
+            assert_eq!(planar9_conv(&model, n).unwrap(), n.name == "eligible", "{n:?}");
+        }
+        let call = |model: &mut TypedModel, forced: &[(&str, &str)]| {
+            let scope = tract_data::knobs::KnobScope::new(forced.iter().copied()).unwrap();
+            scope
+                .enter(|| {
+                    plan_with(
+                        model,
+                        CnnLayout::Mincut,
+                        &LayoutCosts { nchw_pin: Some(planar9_conv), ..LayoutCosts::CPU },
+                    )
+                })
+                .unwrap();
+        };
+        let report = |model: &TypedModel| {
+            model
+                .nodes
+                .iter()
+                .filter_map(|n| {
+                    n.op_as::<Conv>().map(|c| {
+                        (c.pool_spec.kernel_shape[0], c.group, c.pool_spec.data_format.c_is_last())
+                    })
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut forced = model.clone();
+        call(&mut forced, &[("TRACT_CNN_LAYOUT", "nhwc")]);
+        assert!(report(&forced).iter().all(|&(_, _, last)| last));
+        let mut auto = model.clone();
+        call(&mut auto, &[]);
+        let rows = report(&auto);
+        assert_eq!(rows.iter().filter(|&&(_, _, last)| !last).count(), 1);
+        assert!(rows.contains(&(9, 256, false)));
+        // Non-macOS/other architecture CPU dispatch doesn't install the pin.
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+        {
+            plan_cpu(&mut model, CnnLayout::Mincut).unwrap();
+            assert!(report(&model).iter().all(|&(_, _, last)| last));
+        }
     }
 
     #[test]
