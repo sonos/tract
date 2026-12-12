@@ -1101,3 +1101,27 @@ fn softmax_rows_match_cpu() -> TractResult<()> {
     }
     Ok(())
 }
+
+/// The weights of this product are repacked on the GPU once and kept, which a run that
+/// dispatches nothing must not do.
+#[test]
+fn compile_pipelines_leaves_later_runs_alone() -> TractResult<()> {
+    use tract_core::ops::einsum::prefix_matmul::PrefixMatMul;
+    crate::context::wgpu_context();
+    let (m, k, n) = (64, 12, 16);
+    let mut model = TypedModel::default();
+    let a = model.add_source("a", f32::fact([k, m]))?;
+    let b = model.add_const("b", Tensor::from_shape(&[n, k], &fill(1, n * k))?)?;
+    let op =
+        PrefixMatMul { transpose_a: true, transpose_b: true, transpose_c: true, compute_dt: None };
+    let y = model.wire_node("mm", op, &[a, b])?[0];
+    model.select_output_outlets(&[y])?;
+    let cpu = Arc::new(SimplePlan::new(model.clone())?);
+    let rt = tract_core::runtime::runtime_for_name("wgpu")?.context("no wgpu runtime")?;
+    let gpu = rt.prepare(model)?;
+    let input = Tensor::from_shape(&[k, m], &fill(3, k * m))?.into_tvalue();
+    pollster::block_on(crate::compile_pipelines(|| gpu.run(tvec!(input.clone())).map(|_| ())))?;
+    let got = gpu.run(tvec!(input.clone()))?.remove(0).into_tensor();
+    let expected = cpu.run(tvec!(input))?.remove(0).into_tensor();
+    got.close_enough(&expected, Approximation::Approximate)
+}

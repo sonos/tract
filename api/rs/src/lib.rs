@@ -804,6 +804,14 @@ pub mod wgpu {
         tract_wgpu::wgpu_context_async().await?;
         Ok(())
     }
+
+    /// Compiles the shaders the models run by `run` need, without running them on the GPU, so
+    /// that the next run does not wait for them. What `run` computes is left undefined: do not
+    /// use its outputs, nor a state it advanced. In a browser the shaders compile concurrently
+    /// and the future resolves once they are ready.
+    pub async fn compile_pipelines(run: impl FnOnce() -> Result<()>) -> Result<()> {
+        tract_wgpu::compile_pipelines(run).await
+    }
 }
 
 /// Produces the bytes of a weight known by its name, the first time the model needs them.

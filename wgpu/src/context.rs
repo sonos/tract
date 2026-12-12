@@ -87,6 +87,34 @@ pub fn with_wgpu_queue<R>(f: impl FnOnce(&WgpuQueue) -> TractResult<R>) -> Tract
     })
 }
 
+/// Compiles the pipelines `run` dispatches to, without dispatching them, so that a later run
+/// does not wait for them. What `run` computes is left undefined: its outputs and any state it
+/// advanced are not to be used. In a browser the pipelines compile concurrently and the future
+/// resolves once they are ready.
+pub async fn compile_pipelines(run: impl FnOnce() -> TractResult<()>) -> TractResult<()> {
+    with_wgpu_queue(|q| q.flush())?;
+    #[cfg(target_arch = "wasm32")]
+    crate::wasm_record::tract_begin_compile();
+    with_wgpu_queue(|q| {
+        q.compiling.set(true);
+        Ok(())
+    })?;
+    let ran = run();
+    let flushed = with_wgpu_queue(|q| {
+        let flushed = q.flush();
+        q.compiling.set(false);
+        flushed
+    });
+    #[cfg(target_arch = "wasm32")]
+    let compiled = wasm_bindgen_futures::JsFuture::from(crate::wasm_record::tract_end_compile())
+        .await
+        .map_err(|e| anyhow!("Compiling pipelines: {e:?}"));
+    ran.and(flushed)?;
+    #[cfg(target_arch = "wasm32")]
+    compiled?;
+    Ok(())
+}
+
 /// Cache behaviour, for the ignored probes: bind groups and pooled buffers
 /// found versus built.
 pub static CACHE_STATS: [std::sync::atomic::AtomicUsize; 5] = [
@@ -1181,6 +1209,8 @@ pub struct WgpuQueue {
     plan_frame_budget: Cell<Option<u64>>,
     frames_submitted: Cell<u64>,
     profile: Cell<bool>,
+    /// Set by [`compile_pipelines`]: dispatches are dropped instead of recorded.
+    compiling: Cell<bool>,
     profiled: RefCell<Vec<(&'static str, u32)>>,
     queries: RefCell<Option<Queries>>,
     uniform: ManuallyDrop<wgpu::Buffer>,
@@ -1321,6 +1351,7 @@ impl WgpuQueue {
             plan_frame_budget: Cell::new(None),
             frames_submitted: Cell::new(0),
             profile: Cell::new(false),
+            compiling: Cell::new(false),
             profiled: RefCell::new(vec![]),
             queries: RefCell::new(None),
             uniform: ManuallyDrop::new(uniform),
@@ -1461,6 +1492,9 @@ impl WgpuQueue {
     }
 
     pub fn store_repacked(&self, key: RepackKey, packed: DeviceTensor) {
+        if self.compiling.get() {
+            return;
+        }
         self.repacked.borrow_mut().insert(key, packed);
     }
 
@@ -1588,6 +1622,12 @@ impl WgpuQueue {
     fn drain_pending(&self) {
         let pending = std::mem::take(&mut *self.pending.borrow_mut());
         if pending.is_empty() {
+            return;
+        }
+        if self.compiling.get() {
+            for d in &pending {
+                d.pipeline.get();
+            }
             return;
         }
         if self.profile.get() {
