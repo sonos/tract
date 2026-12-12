@@ -117,7 +117,7 @@ avx2_mmm_i32_8x8_{{suffix}} proc
     jmp             {{L}}non_linear_loop
 
 {{L}}main_loop_packed_packed_i8i8:
-    movq            xmm8, qword ptr [rax]          // read 8 bytes
+    vmovq           xmm8, qword ptr [rax]
     vpmovsxbw       ymm8, xmm8                     // promote byte to i32x8
 
     vpbroadcastb    ymm9, byte ptr [rbx]           // broadcast 1 byte from B
