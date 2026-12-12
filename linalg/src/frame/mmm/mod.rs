@@ -384,7 +384,7 @@ fn tier_budget_bytes(cache_bytes: usize, num: usize, den: usize, fallback: usize
 
 /// Inner tier: ~a third of L2 (private per perf-core), 256 KiB fallback.
 fn l2_block_budget_bytes() -> usize {
-    tier_budget_bytes(crate::cache::cache_info().l2, 1, 3, 256 * 1024)
+    tier_budget_bytes(crate::cache::cache_info_for_tuning().l2, 1, 3, 256 * 1024)
 }
 
 /// Outer tier: `(llc_bytes, budget_bytes)` — the raw last-level-cache size and the
@@ -465,7 +465,7 @@ fn inner_block_edge(
 ) -> usize {
     let (panels, r) = if col_outer { (m_panels, mr) } else { (n_panels, nr) };
     let share = l2_share.max(1);
-    if !inner_tier_pays(panels, r, k, elem_bytes, crate::cache::cache_info().l2 / share) {
+    if !inner_tier_pays(panels, r, k, elem_bytes, crate::cache::cache_info_for_tuning().l2 / share) {
         return usize::MAX;
     }
     block_edge_for(l2_block_budget_bytes() / share, mr, nr, k, elem_bytes, BLK_MAX)
@@ -608,7 +608,7 @@ unsafe fn run_blocked<K: MatMatMulKer>(
         let (blk, blk_outer, col_outer) = if scratch.extracts_a {
             (usize::MAX, usize::MAX, false)
         } else {
-            let l2_share = llc_share.min(crate::cache::cache_info().l2_sharers_or_one());
+            let l2_share = llc_share.min(crate::cache::cache_info_for_tuning().l2_sharers_or_one());
             let blk = inner_block_edge(mr, nr, k, elem, m_panels, n_panels, col_outer, l2_share);
             let blk_outer = outer_block_edge(mr, nr, k, elem, blk, m_panels, n_panels, llc_share);
             (blk, blk_outer, col_outer)
@@ -743,7 +743,7 @@ fn chunk_gate_env() -> (usize, usize, Option<usize>) {
     *ENV.get_or_init(|| {
         let llc = crate::cache::last_level_cache()
             .map(|(bytes, _)| bytes)
-            .unwrap_or_else(|| crate::cache::cache_info().l2);
+            .unwrap_or_else(|| crate::cache::cache_info_for_tuning().l2);
         let slack =
             crate::knobs::TRACT_MMM_CHUNK_SLACK_BYTES.get().unwrap_or(CHUNK_SLACK_OPERAND_BYTES);
         (llc, slack, crate::knobs::TRACT_MMM_CHUNKS_PER_THREAD.get())
