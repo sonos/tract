@@ -18,7 +18,7 @@ where
         TMP.with(|buffer| {
             let mut buffer = buffer.borrow_mut();
             buffer.ensure(nr * T::datum_type().size_of(), alignment_bytes);
-            let tmp = std::slice::from_raw_parts_mut(buffer.buffer as *mut T, nr);
+            let tmp = std::slice::from_raw_parts_mut(buffer.as_mut_ptr() as *mut T, nr);
             let mut compute_via_temp_buffer = |slice: &mut [T]| {
                 tmp[..slice.len()].copy_from_slice(slice);
                 f(tmp);
@@ -59,7 +59,7 @@ where
         TMP.with(|buffer| {
             let mut buffer = buffer.borrow_mut();
             buffer.ensure(nr * T::datum_type().size_of(), alignment_bytes);
-            let tmp = std::slice::from_raw_parts_mut(buffer.buffer as *mut T, nr);
+            let tmp = std::slice::from_raw_parts_mut(buffer.as_mut_ptr() as *mut T, nr);
             let mut compute_via_temp_buffer = |slice: &[T], red: &mut T| {
                 tmp[..slice.len()].copy_from_slice(slice);
                 tmp[slice.len()..].fill(neutral);
@@ -102,7 +102,7 @@ where
         TMP.with(|buffer| {
             let mut buffer = buffer.borrow_mut();
             buffer.ensure(nr * T::datum_type().size_of(), alignment_bytes);
-            let tmp = std::slice::from_raw_parts_mut(buffer.buffer as *mut T, nr);
+            let tmp = std::slice::from_raw_parts_mut(buffer.as_mut_ptr() as *mut T, nr);
             let mut compute_via_temp_buffer = |slice: &mut [T], red: &mut T| {
                 tmp[..slice.len()].copy_from_slice(slice);
                 tmp[slice.len()..].fill(map_neutral);
@@ -130,9 +130,11 @@ std::thread_local! {
     static TMP: std::cell::RefCell<TempBuffer> = std::cell::RefCell::new(TempBuffer::default());
 }
 
+/// Thread-local scratch block with a stable pointer, grown on demand by [`TempBuffer::ensure`].
+/// Its allocation is only ever replaced through `ensure`, which keeps the pointer and layout paired.
 pub struct TempBuffer {
-    pub layout: Layout,
-    pub buffer: *mut u8,
+    layout: Layout,
+    buffer: *mut u8,
 }
 
 impl Default for TempBuffer {
@@ -142,19 +144,27 @@ impl Default for TempBuffer {
 }
 
 impl TempBuffer {
+    /// Grows the block to at least `size` bytes aligned to `alignment`, which must be a power of two.
+    /// Previous contents are not preserved.
     pub fn ensure(&mut self, size: usize, alignment: usize) {
-        unsafe {
-            if size > self.layout.size() || alignment > self.layout.align() {
-                let size = size.max(self.layout.size());
-                let alignment = alignment.max(self.layout.align());
+        if size > self.layout.size() || alignment > self.layout.align() {
+            let size = size.max(self.layout.size()).max(1);
+            let alignment = alignment.max(self.layout.align());
+            let layout =
+                Layout::from_size_align(size, alignment).expect("invalid temp buffer layout");
+            unsafe {
                 if !self.buffer.is_null() {
                     std::alloc::dealloc(self.buffer, self.layout);
                 }
-                self.layout = Layout::from_size_align_unchecked(size, alignment);
-                self.buffer = std::alloc::alloc(self.layout);
+                self.buffer = std::alloc::alloc(layout);
                 assert!(!self.buffer.is_null());
+                self.layout = layout;
             }
         }
+    }
+
+    pub fn as_mut_ptr(&mut self) -> *mut u8 {
+        self.buffer
     }
 }
 
