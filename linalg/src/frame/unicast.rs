@@ -189,8 +189,8 @@ where
             let mut buffers = buffers.borrow_mut();
             buffers.0.ensure(nr * T::datum_type().size_of(), alignment_bytes);
             buffers.1.ensure(nr * T::datum_type().size_of(), alignment_bytes);
-            let tmp_a = std::slice::from_raw_parts_mut(buffers.0.buffer as *mut T, nr);
-            let tmp_b = std::slice::from_raw_parts_mut(buffers.1.buffer as *mut T, nr);
+            let tmp_a = std::slice::from_raw_parts_mut(buffers.0.as_mut_ptr() as *mut T, nr);
+            let tmp_b = std::slice::from_raw_parts_mut(buffers.1.as_mut_ptr() as *mut T, nr);
             let mut compute_via_temp_buffer = |a: &mut [T], b: &[T]| {
                 tmp_a[..a.len()].copy_from_slice(a);
                 tmp_b[..b.len()].copy_from_slice(b);
