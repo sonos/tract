@@ -61,6 +61,27 @@ Windows ABI:
     mov     rsi,    [rdi + 16]          // row stride
     mov     rbx,    [rdi + 24]          // col stride
 
+    cmp     rsi,    4
+    jne     {{L}}add_unicast_strided
+    vaddps          ymm0, ymm0, ymmword ptr [r10 + 0]
+    add             r10, rbx
+    vaddps          ymm1, ymm1, ymmword ptr [r10 + 0]
+    add             r10, rbx
+    vaddps          ymm2, ymm2, ymmword ptr [r10 + 0]
+    add             r10, rbx
+    vaddps          ymm3, ymm3, ymmword ptr [r10 + 0]
+    add             r10, rbx
+    vaddps          ymm4, ymm4, ymmword ptr [r10 + 0]
+    add             r10, rbx
+    vaddps          ymm5, ymm5, ymmword ptr [r10 + 0]
+    add             r10, rbx
+    vaddps          ymm6, ymm6, ymmword ptr [r10 + 0]
+    add             r10, rbx
+    vaddps          ymm7, ymm7, ymmword ptr [r10 + 0]
+    jmp     {{L}}non_linear_loop
+
+{{L}}add_unicast_strided:
+
     mov     eax,    0
 {% for i in range(0, 4) %}
     pinsrd  xmm14, eax, {{i}}
@@ -98,6 +119,27 @@ Windows ABI:
     mov     r8,     [rdi + 8]           // c ptr
     mov     rsi,    [rdi + 16]          // row stride
     mov     rbx,    [rdi + 24]          // col stride
+
+    cmp     rsi,    4
+    jne     {{L}}store_strided
+    vmovups         ymmword ptr [r8 + 0], ymm0
+    add             r8, rbx
+    vmovups         ymmword ptr [r8 + 0], ymm1
+    add             r8, rbx
+    vmovups         ymmword ptr [r8 + 0], ymm2
+    add             r8, rbx
+    vmovups         ymmword ptr [r8 + 0], ymm3
+    add             r8, rbx
+    vmovups         ymmword ptr [r8 + 0], ymm4
+    add             r8, rbx
+    vmovups         ymmword ptr [r8 + 0], ymm5
+    add             r8, rbx
+    vmovups         ymmword ptr [r8 + 0], ymm6
+    add             r8, rbx
+    vmovups         ymmword ptr [r8 + 0], ymm7
+    jmp     {{L}}non_linear_loop
+
+{{L}}store_strided:
 
     // tops of cols
     lea     r9,     [ r8 + rbx ]
