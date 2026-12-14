@@ -310,7 +310,11 @@ fn mv_kernel_name_and_dispatch_params(
     if let Some(quant) = params.quant_b {
         ensure!(matches!(params.dts[0], F32 | F16));
         // Activation/output dtype is carried at runtime by GgmlGemvParams::out_f16.
-        Ok((format!("kernel_mul_mv_{}", quant.name()), (8, 8, 1)))
+        let (simdgroups, rows) = match quant {
+            GpuWeightFormat::Q80 => (4, 2),
+            _ => (2, 8),
+        };
+        Ok((format!("kernel_mul_mv_{}", quant.name()), (32, simdgroups, rows)))
     } else if params.dts[1] == F32 {
         if params.dts[0] == F16 {
             // f32 weights, f16 activations, full-precision f32 output (the
@@ -377,7 +381,7 @@ fn dispatch_metal_ggml_gemv(
             }
         } else {
             MTLSize {
-                width: (params.n as u64).div_ceil(8),
+                width: (params.n as u64).div_ceil(nrows),
                 height: params.m as u64,
                 depth: /* batch_size_out */ params.a_batch as u64,
             }
@@ -438,11 +442,28 @@ fn dispatch_metal_ggml_gemm(
         };
         let group_size = MTLSize { width: 128, height: 1, depth: 1 };
 
-        encoder.set_threadgroup_memory_length(0, 8192);
+        let weight_tile_bytes = if half_weight_tiles(quant_b, dts[0]) { 4096 } else { 8192 };
+        encoder.set_threadgroup_memory_length(0, weight_tile_bytes + 4096);
         encoder.dispatch_thread_groups(grid_size, group_size);
     });
 
     Ok(())
+}
+
+/// Whether the GEMM stages the weights in f16 tiles: always with f16 activations, and with
+/// f32 activations for the plain formats and Q4_0 / Q2_0_T (precision policy L1).
+fn half_weight_tiles(quant: Option<GpuWeightFormat>, activations: DatumType) -> bool {
+    activations == F16
+        || matches!(
+            quant,
+            None | Some(
+                GpuWeightFormat::Q40
+                    | GpuWeightFormat::Q20T
+                    | GpuWeightFormat::F16
+                    | GpuWeightFormat::BF16
+                    | GpuWeightFormat::F32
+            )
+        )
 }
 
 /// Computes router scores with f32 products and accumulation for every token count.
