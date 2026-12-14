@@ -10,6 +10,13 @@ use num_traits::Zero;
 /// is 121. The taps live in stack arrays of this size, two per call.
 const MAX_VECTORISED_TAPS: usize = 128;
 
+crate::declare_knob!(
+    scopable TRACT_DISABLE_DEPTHWISE_PLANE,
+    bool,
+    false,
+    "Disable the x86 whole-plane f32 depthwise kernel, falling back to the zone walk."
+);
+
 /// Depthwise convolution: one kernel per channel, as many output channels as input ones. The
 /// geometry is resolved against the input shape at eval when it is symbolic.
 #[derive(Debug, Clone, new, Hash, PartialEq, Eq)]
@@ -70,7 +77,99 @@ impl Resolved<'_> {
         &self,
         inputs: TVec<TValue>,
     ) -> TractResult<TVec<TValue>> {
+        #[cfg(target_arch = "x86_64")]
+        if T::datum_type() == f32::datum_type()
+            && let Some(plane) = self.x86_plane_geometry()
+        {
+            return self.eval_planes_f32(inputs, plane);
+        }
         unsafe { eval_t_generic::<T>(self, inputs, |a, b| a + b, |a, b| a * b) }
+    }
+
+    /// The plane geometry when every (n, c) plane of input and output is contiguous and the
+    /// x86 plane kernel takes the convolution: 2D, NCHW-like, unit dilation, strides of 1 or 2.
+    #[cfg(target_arch = "x86_64")]
+    fn x86_plane_geometry(&self) -> Option<tract_linalg::x86_64::depthwise::DepthwisePlane> {
+        use tract_linalg::x86_64::depthwise::DepthwisePlane;
+        let (i, o, spec) = (self.input_shape, self.output_shape, &self.patch.spec);
+        if TRACT_DISABLE_DEPTHWISE_PLANE.get()
+            || i.fmt.c_is_last()
+            || i.hw_rank() != 2
+            || spec.dilations.iter().any(|&d| d != 1)
+            || !std::is_x86_feature_detected!("avx")
+        {
+            return None;
+        }
+        let (h, w, oh, ow) = (i.hw_dims()[0], i.hw_dims()[1], o.hw_dims()[0], o.hw_dims()[1]);
+        if *i.w_stride() != 1
+            || *i.h_stride() != w
+            || *i.c_stride() != h * w
+            || *o.w_stride() != 1
+            || *o.h_stride() != ow
+            || *o.c_stride() != oh * ow
+        {
+            return None;
+        }
+        let plane = DepthwisePlane {
+            h,
+            w,
+            kh: spec.kernel_shape[0],
+            kw: spec.kernel_shape[1],
+            stride_h: spec.strides[0],
+            stride_w: spec.strides[1],
+            pad_top: self.patch.pad_before[0],
+            pad_left: self.patch.pad_before[1],
+            oh,
+            ow,
+        };
+        plane.supported().then_some(plane)
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    fn eval_planes_f32(
+        &self,
+        inputs: TVec<TValue>,
+        plane: tract_linalg::x86_64::depthwise::DepthwisePlane,
+    ) -> TractResult<TVec<TValue>> {
+        let (img, kernel, bias) = args_3!(inputs);
+        let c = *self.input_shape.c();
+        let taps = plane.kh * plane.kw;
+        let k_stride = kernel.strides()[1] as usize;
+        let img = img.try_as_plain_ram()?.as_slice::<f32>()?;
+        let kernel = kernel.try_as_plain_ram()?.as_slice::<f32>()?;
+        let bias = bias.try_as_plain_ram()?.as_slice::<f32>()?;
+        ensure!(bias.len() >= c && kernel.len() >= (c - 1) * k_stride + taps);
+        let in_plane = plane.h * plane.w;
+        let out_plane = plane.oh * plane.ow;
+        let mut output = unsafe { Tensor::uninitialized::<f32>(&self.output_shape.shape)? };
+        let planes = output.len() / out_plane;
+        ensure!(img.len() == planes * in_plane && planes.is_multiple_of(c));
+        tract_linalg::multithread::par_chunks_mut(
+            unsafe { output.as_slice_mut_unchecked::<f32>() },
+            out_plane,
+            self.threading_work(planes * out_plane),
+            |first, chunk| {
+                for (ix, out) in chunk.chunks_mut(out_plane).enumerate() {
+                    let p = first + ix;
+                    let ci = p % c;
+                    let input = &img[p * in_plane..][..in_plane];
+                    let ker = &kernel[ci * k_stride..][..taps];
+                    // SAFETY: the slices cover the plane geometry, which `supported` accepts,
+                    // and AVX was detected when the geometry was built.
+                    unsafe {
+                        tract_linalg::x86_64::depthwise::depthwise_plane_f32(
+                            input.as_ptr(),
+                            out.as_mut_ptr(),
+                            ker,
+                            bias[ci],
+                            &plane,
+                        )
+                    };
+                }
+                Ok(())
+            },
+        )?;
+        Ok(tvec!(output.into_tvalue()))
     }
 
     /// The work `par_chunks_mut` is told about for `outputs` output points. The launch
