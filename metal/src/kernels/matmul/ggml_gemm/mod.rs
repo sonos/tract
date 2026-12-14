@@ -312,6 +312,7 @@ fn mv_kernel_name_and_dispatch_params(
         // Activation/output dtype is carried at runtime by GgmlGemvParams::out_f16.
         let (simdgroups, rows) = match quant {
             GpuWeightFormat::Q80 => (4, 2),
+            GpuWeightFormat::Q4K => (2, 4),
             _ => (2, 8),
         };
         Ok((format!("kernel_mul_mv_{}", quant.name()), (32, simdgroups, rows)))
