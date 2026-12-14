@@ -1,0 +1,496 @@
+//! Dynamic-quantised linear layer: `y = (Wq · quant(x)) * (w_scale * x_scale) + bias`.
+//!
+//! `Wq` is a per-row symmetric i8 matrix prepared once. `x` is a float matrix quantised on the fly,
+//! symmetric per tensor (`x_scale = max|x| / 127`). The matmul runs on an i8 kernel selected from the
+//! platform, a block of `x` columns at a time: each block is quantised and packed into a small
+//! reusable buffer, multiplied into an i32 tile buffer that stays in cache, and dequantised with the
+//! bias straight into the float output.
+
+use std::sync::Arc;
+
+use tract_data::internal::*;
+
+use crate::WeightType;
+use crate::mmm::{
+    AsInputValue, EagerPackedInput, FusedSpec, MMMInputValue, MatMatMul, MmmDispatch,
+    PackedExoticFact, Query, ScratchSpace,
+};
+use crate::pack::PackedI8K4;
+
+const TMP_BYTES: usize = 256 << 10;
+const MAX_BLOCK: usize = 256;
+
+pub struct DynQuantGemm {
+    mmm: Box<dyn MatMatMul>,
+    packing: usize,
+    weights: Box<dyn MMMInputValue>,
+    scale: Vec<f32>,
+    bias: Option<Vec<f32>>,
+    m: usize,
+    k: usize,
+}
+
+impl std::fmt::Debug for DynQuantGemm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "DynQuantGemm({}x{}, {})", self.m, self.k, self.mmm.name())
+    }
+}
+
+/// Reusable buffers of one [`DynQuantGemm::run`] call.
+#[derive(Default)]
+pub struct DynQuantScratch {
+    tmp: Vec<i32>,
+    row_scale: Vec<f32>,
+    space: Option<Box<dyn ScratchSpace>>,
+    packed: Option<EagerPackedInput>,
+    quantized: Vec<i8>,
+}
+
+/// Where the elements of a float matrix with `k` rows and `n` columns live in a slice: element
+/// `(row, col)` is at `row * row_stride + col * col_stride`.
+#[derive(Clone, Copy, Debug)]
+pub struct MatrixLayout {
+    pub row_stride: usize,
+    pub col_stride: usize,
+}
+
+impl MatrixLayout {
+    fn last_index(&self, rows: usize, cols: usize) -> usize {
+        if rows == 0 || cols == 0 {
+            0
+        } else {
+            (rows - 1) * self.row_stride + (cols - 1) * self.col_stride
+        }
+    }
+
+    fn is_dense(&self, rows: usize, cols: usize) -> bool {
+        (self.col_stride == 1 && self.row_stride == cols)
+            || (self.row_stride == 1 && self.col_stride == rows)
+    }
+}
+
+impl DynQuantGemm {
+    /// `weights` is `m x k` row-major, `scale` has one entry per row, `bias` one per row too.
+    pub fn new(
+        weights: &[i8],
+        m: usize,
+        k: usize,
+        scale: Vec<f32>,
+        bias: Option<Vec<f32>>,
+    ) -> TractResult<DynQuantGemm> {
+        Self::with_kernel(weights, m, k, scale, bias, None)
+    }
+
+    /// Like [`Self::new`], on the kernel called `kernel` when given instead of the platform's pick.
+    pub fn with_kernel(
+        weights: &[i8],
+        m: usize,
+        k: usize,
+        scale: Vec<f32>,
+        bias: Option<Vec<f32>>,
+        kernel: Option<&str>,
+    ) -> TractResult<DynQuantGemm> {
+        ensure!(weights.len() == m * k, "weights hold {} items, expected {m}x{k}", weights.len());
+        ensure!(scale.len() == m, "{} scales for {m} rows", scale.len());
+        ensure!(bias.as_ref().is_none_or(|b| b.len() == m), "bias length differs from {m}");
+        let query = Query {
+            weight: WeightType::Plain(DatumType::I8),
+            activation: DatumType::I8,
+            accumulators: tvec!(DatumType::I32),
+            store: Some(DatumType::I32),
+            allow_extractor: false,
+            m: Some(m),
+            k: Some(k),
+            n: None,
+        };
+        let dispatch = MmmDispatch::native();
+        let (mmm, packing, _) = match kernel {
+            None => dispatch.pick(&query),
+            Some(name) => dispatch.suitable(&query).into_iter().find(|s| s.0.name() == name),
+        }
+        .context("no i8 matmul kernel on this platform")?;
+        let weights_tensor = Tensor::from_shape(&[m, k], weights)?;
+        let weights = mmm.packings()[packing].0.prepare_one(&weights_tensor, 1, 0)?;
+        Ok(DynQuantGemm { mmm, packing, weights, scale, bias, m, k })
+    }
+
+    /// Names of the kernels the platform can run an i8 product with.
+    pub fn kernel_names() -> Vec<String> {
+        let query = Query {
+            weight: WeightType::Plain(DatumType::I8),
+            activation: DatumType::I8,
+            accumulators: tvec!(DatumType::I32),
+            store: Some(DatumType::I32),
+            allow_extractor: false,
+            m: None,
+            k: None,
+            n: None,
+        };
+        MmmDispatch::native().suitable(&query).iter().map(|s| s.0.name().to_string()).collect()
+    }
+
+    pub fn m(&self) -> usize {
+        self.m
+    }
+
+    pub fn k(&self) -> usize {
+        self.k
+    }
+
+    pub fn kernel_name(&self) -> &str {
+        self.mmm.name()
+    }
+
+    /// `x` is `k x n`, `y` is `m x n`, both float, laid out as described by their layouts.
+    pub fn run(
+        &self,
+        scratch: &mut DynQuantScratch,
+        x: &[f32],
+        x_layout: MatrixLayout,
+        n: usize,
+        y: &mut [f32],
+        y_layout: MatrixLayout,
+    ) -> TractResult<()> {
+        let (m, k) = (self.m, self.k);
+        if n == 0 {
+            return Ok(());
+        }
+        ensure!(x_layout.last_index(k, n) < x.len(), "input too short for its layout");
+        ensure!(y_layout.last_index(m, n) < y.len(), "output too short for its layout");
+        let amax = max_abs(x, x_layout, k, n);
+        let x_scale = amax / 127.0;
+        let inv_scale = if amax > 0.0 { 127.0 / amax } else { 0.0 };
+        scratch.row_scale.clear();
+        scratch.row_scale.extend(self.scale.iter().map(|s| s * x_scale));
+
+        let nr = self.mmm.nr();
+        let block = ((TMP_BYTES / (4 * m.max(1))).clamp(nr, MAX_BLOCK) / nr * nr).max(nr);
+        scratch.tmp.resize(block * m, 0);
+        let packing_format = &self.mmm.packings()[self.packing].1;
+        let k4 = packing_format.downcast_ref::<PackedI8K4>().cloned();
+        if !unsafe { scratch.space.as_deref().is_some_and(|s| self.mmm.can_use_scratch_space(s)) } {
+            scratch.space = Some(unsafe { self.mmm.allocate_scratch_space() });
+        }
+        let store_spec = unsafe { self.mmm.c_from_data_and_strides(4, 1, m as isize) };
+        for n0 in (0..n).step_by(block) {
+            let nc = block.min(n - n0);
+            let boxed;
+            let b: &dyn MMMInputValue = if let Some(fmt) = &k4 {
+                let fits = scratch.packed.as_ref().is_some_and(|p| {
+                    p.fact.k == k
+                        && p.fact.format.downcast_ref::<PackedI8K4>() == Some(fmt)
+                        && p.packed.len() >= block.div_ceil(fmt.r) * p.panel_bytes
+                });
+                if !fits {
+                    scratch.packed = Some(empty_packed(fmt, k, block));
+                }
+                let packed = scratch.packed.as_mut().unwrap();
+                pack_k4(packed, fmt, x, x_layout, n0, nc, k, inv_scale)?;
+                packed
+            } else {
+                scratch.quantized.clear();
+                scratch.quantized.resize(k * nc, 0);
+                for kk in 0..k {
+                    for j in 0..nc {
+                        scratch.quantized[kk * nc + j] = quantize(
+                            x[kk * x_layout.row_stride + (n0 + j) * x_layout.col_stride],
+                            inv_scale,
+                        );
+                    }
+                }
+                let t = Tensor::from_shape(&[k, nc], &scratch.quantized)?;
+                boxed = packing_format.prepare_one(&t, 0, 1)?;
+                &*boxed
+            };
+            let tmp_bytes = unsafe {
+                std::slice::from_raw_parts_mut(scratch.tmp.as_mut_ptr() as *mut u8, nc * m * 4)
+            };
+            let (shape, strides) = ([nc, m], [m as isize, 1]);
+            let mut view =
+                TensorViewMut::from_pod_bytes(DatumType::I32, tmp_bytes, &shape, &strides)?;
+            let store = unsafe { store_spec.wrap(&mut view) };
+            let uops = [
+                FusedSpec::AddMatMul {
+                    a: AsInputValue::Borrowed(&*self.weights),
+                    b: AsInputValue::Borrowed(b),
+                    packing: self.packing,
+                },
+                FusedSpec::Store(store),
+            ];
+            unsafe {
+                self.mmm.run_with_scratch_space(
+                    m,
+                    nc,
+                    &mut **scratch.space.as_mut().unwrap(),
+                    &uops,
+                )?
+            };
+            dequantize(
+                &scratch.tmp[..nc * m],
+                &scratch.row_scale,
+                self.bias.as_deref(),
+                y,
+                y_layout,
+                n0,
+                nc,
+                m,
+            );
+        }
+        Ok(())
+    }
+}
+
+#[inline(always)]
+fn quantize(v: f32, inv_scale: f32) -> i8 {
+    (v * inv_scale).round_ties_even().clamp(-127.0, 127.0) as i8
+}
+
+fn max_abs(x: &[f32], layout: MatrixLayout, rows: usize, cols: usize) -> f32 {
+    fn fold(xs: &[f32]) -> f32 {
+        let mut lanes = [0f32; 16];
+        let (chunks, remainder) = xs.as_chunks::<16>();
+        for c in chunks {
+            for (l, &v) in lanes.iter_mut().zip(c) {
+                let v = v.abs();
+                *l = if v > *l { v } else { *l };
+            }
+        }
+        let mut max = 0f32;
+        for &v in &lanes {
+            max = if v > max { v } else { max };
+        }
+        for &v in remainder {
+            let v = v.abs();
+            max = if v > max { v } else { max };
+        }
+        max
+    }
+    if layout.is_dense(rows, cols) {
+        return fold(&x[..rows * cols]);
+    }
+    let mut max = 0f32;
+    for r in 0..rows {
+        for c in 0..cols {
+            let v = x[r * layout.row_stride + c * layout.col_stride].abs();
+            max = if v > max { v } else { max };
+        }
+    }
+    max
+}
+
+fn empty_packed(fmt: &PackedI8K4, k: usize, block: usize) -> EagerPackedInput {
+    let panel_bytes = fmt.single_panel_len(k);
+    let panels = block.div_ceil(fmt.r);
+    let blob = unsafe { Blob::new_for_size_and_align(panels * panel_bytes, fmt.alignment()) };
+    EagerPackedInput {
+        fact: PackedExoticFact { format: Box::new(fmt.clone()), mn: block.to_dim(), k },
+        packed: Arc::new(blob),
+        panel_bytes,
+        mn: block,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pack_k4(
+    packed: &mut EagerPackedInput,
+    fmt: &PackedI8K4,
+    x: &[f32],
+    layout: MatrixLayout,
+    n0: usize,
+    nc: usize,
+    k: usize,
+    inv_scale: f32,
+) -> TractResult<()> {
+    let r = fmt.r;
+    let panel_bytes = packed.panel_bytes;
+    packed.mn = nc;
+    packed.fact.mn = nc.to_dim();
+    let blob = Arc::get_mut(&mut packed.packed).context("packed block still shared")?;
+    let out = unsafe { std::slice::from_raw_parts_mut(blob.as_mut_ptr() as *mut i8, blob.len()) };
+    let used = nc.div_ceil(r) * panel_bytes;
+    out[..used].fill(0);
+    for (p, panel) in out[..used].chunks_exact_mut(panel_bytes).enumerate() {
+        let cols = r.min(nc - p * r);
+        let first = (n0 + p * r) * layout.col_stride;
+        for kk in 0..k {
+            let dst = &mut panel[(kk / 4) * r * 4 + kk % 4..];
+            let row = kk * layout.row_stride + first;
+            if layout.col_stride == 1 {
+                for (lm, &v) in x[row..row + cols].iter().enumerate() {
+                    dst[lm * 4] = quantize(v, inv_scale);
+                }
+            } else {
+                for lm in 0..cols {
+                    dst[lm * 4] = quantize(x[row + lm * layout.col_stride], inv_scale);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dequantize(
+    tmp: &[i32],
+    row_scale: &[f32],
+    bias: Option<&[f32]>,
+    y: &mut [f32],
+    layout: MatrixLayout,
+    n0: usize,
+    nc: usize,
+    m: usize,
+) {
+    let b = |mi: usize| bias.map_or(0.0, |b| b[mi]);
+    if layout.row_stride == 1 {
+        for j in 0..nc {
+            let dst = &mut y[(n0 + j) * layout.col_stride..][..m];
+            let src = &tmp[j * m..][..m];
+            match bias {
+                Some(bias) => {
+                    for ((d, &s), (&sc, &bi)) in
+                        dst.iter_mut().zip(src).zip(row_scale.iter().zip(bias))
+                    {
+                        *d = s as f32 * sc + bi;
+                    }
+                }
+                None => {
+                    for ((d, &s), &sc) in dst.iter_mut().zip(src).zip(row_scale) {
+                        *d = s as f32 * sc;
+                    }
+                }
+            }
+        }
+    } else if layout.col_stride == 1 {
+        let (m4, nc4) = (m / 4 * 4, nc / 4 * 4);
+        for mi in (0..m4).step_by(4) {
+            let sc: [f32; 4] = row_scale[mi..mi + 4].try_into().unwrap();
+            let bi: [f32; 4] = bias.map_or([0.0; 4], |b| b[mi..mi + 4].try_into().unwrap());
+            for j in (0..nc4).step_by(4) {
+                let mut t = [[0f32; 4]; 4];
+                for dj in 0..4 {
+                    let s = &tmp[(j + dj) * m + mi..][..4];
+                    for dm in 0..4 {
+                        t[dm][dj] = s[dm] as f32 * sc[dm] + bi[dm];
+                    }
+                }
+                for (dm, row) in t.iter().enumerate() {
+                    y[(mi + dm) * layout.row_stride + n0 + j..][..4].copy_from_slice(row);
+                }
+            }
+        }
+        for mi in 0..m {
+            let (sc, bi) = (row_scale[mi], b(mi));
+            let from = if mi < m4 { nc4 } else { 0 };
+            for j in from..nc {
+                y[mi * layout.row_stride + n0 + j] = tmp[j * m + mi] as f32 * sc + bi;
+            }
+        }
+    } else {
+        for mi in 0..m {
+            for j in 0..nc {
+                y[mi * layout.row_stride + (n0 + j) * layout.col_stride] =
+                    tmp[j * m + mi] as f32 * row_scale[mi] + b(mi);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    fn reference(
+        w: &[i8],
+        scale: &[f32],
+        bias: &[f32],
+        x: &[f32],
+        xl: MatrixLayout,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) -> Vec<f32> {
+        let amax = (0..k)
+            .flat_map(|r| (0..n).map(move |c| (r, c)))
+            .map(|(r, c)| x[r * xl.row_stride + c * xl.col_stride].abs())
+            .fold(0f32, f32::max);
+        let inv = if amax > 0.0 { 127.0 / amax } else { 0.0 };
+        let mut y = vec![0f32; m * n];
+        for mi in 0..m {
+            for c in 0..n {
+                let acc: i32 = (0..k)
+                    .map(|r| {
+                        w[mi * k + r] as i32
+                            * quantize(x[r * xl.row_stride + c * xl.col_stride], inv) as i32
+                    })
+                    .sum();
+                y[mi * n + c] = acc as f32 * scale[mi] * (amax / 127.0) + bias[mi];
+            }
+        }
+        y
+    }
+
+    fn check(m: usize, k: usize, n: usize, x_transposed: bool, y_transposed: bool) {
+        let w: Vec<i8> = (0..m * k).map(|i| ((i * 37 + 11) % 255) as i32 as i8 / 2).collect();
+        let scale: Vec<f32> = (0..m).map(|i| 0.01 + i as f32 * 0.001).collect();
+        let bias: Vec<f32> = (0..m).map(|i| i as f32 * 0.1 - 1.0).collect();
+        let x: Vec<f32> = (0..k * n).map(|i| ((i * 53 + 7) % 201) as f32 / 40.0 - 2.5).collect();
+        let xl = if x_transposed {
+            MatrixLayout { row_stride: 1, col_stride: k }
+        } else {
+            MatrixLayout { row_stride: n, col_stride: 1 }
+        };
+        let yl = if y_transposed {
+            MatrixLayout { row_stride: 1, col_stride: m }
+        } else {
+            MatrixLayout { row_stride: n, col_stride: 1 }
+        };
+        let expected = reference(&w, &scale, &bias, &x, xl, m, k, n);
+        for kernel in DynQuantGemm::kernel_names() {
+            let gemm = DynQuantGemm::with_kernel(
+                &w,
+                m,
+                k,
+                scale.clone(),
+                Some(bias.clone()),
+                Some(&kernel),
+            )
+            .unwrap();
+            let mut y = vec![0f32; m * n];
+            gemm.run(&mut DynQuantScratch::default(), &x, xl, n, &mut y, yl).unwrap();
+            compare(&y, &expected, yl, m, n, k, &kernel);
+        }
+    }
+
+    fn compare(
+        y: &[f32],
+        expected: &[f32],
+        yl: MatrixLayout,
+        m: usize,
+        n: usize,
+        k: usize,
+        kernel: &str,
+    ) {
+        for mi in 0..m {
+            for c in 0..n {
+                let got = y[mi * yl.row_stride + c * yl.col_stride];
+                let want = expected[mi * n + c];
+                assert!(
+                    (got - want).abs() <= 1e-3 * want.abs().max(1.0),
+                    "{} m={m} k={k} n={n} [{mi},{c}] {got} != {want}",
+                    kernel
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn matches_reference() {
+        for (m, k, n) in [(1, 1, 1), (8, 4, 8), (13, 7, 19), (96, 48, 300), (40, 160, 1)] {
+            for xt in [false, true] {
+                for yt in [false, true] {
+                    check(m, k, n, xt, yt);
+                }
+            }
+        }
+    }
+}
