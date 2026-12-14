@@ -1,5 +1,7 @@
 use crate::internal::*;
 use crate::ops::array::MultiBroadcastTo;
+use tract_linalg::half_slice::f16_to_f32;
+use tract_linalg::half_slice::f32_to_f16;
 
 /// Maps an output coordinate back to the input axis. The ONNX coordinate
 /// transformation modes that have a well-defined inverse without an input ROI.
@@ -336,6 +338,100 @@ pub fn resample_axis(
     }
 }
 
+/// An [`AxisPlan`] whose every output cell reads one or two non-zero taps.
+struct TwoTaps {
+    first: Vec<usize>,
+    first_weight: Vec<f32>,
+    second: Vec<Option<(usize, f32)>>,
+}
+
+impl TwoTaps {
+    fn new(plan: &AxisPlan) -> Option<TwoTaps> {
+        if plan.extrapolated.contains(&true) {
+            return None;
+        }
+        let mut taps = TwoTaps { first: vec![], first_weight: vec![], second: vec![] };
+        for (indices, weights) in
+            plan.indices.chunks_exact(plan.window).zip(plan.weights.chunks_exact(plan.window))
+        {
+            let mut live = indices.iter().zip(weights).filter(|(_, w)| **w != 0.0);
+            let (Some((&i, &w)), second, None) = (live.next(), live.next(), live.next()) else {
+                return None;
+            };
+            taps.first.push(i);
+            taps.first_weight.push(w);
+            taps.second.push(second.map(|(&j, &v)| (j, v)));
+        }
+        Some(taps)
+    }
+}
+
+/// An element type the fused resample reads and writes through F32 rows.
+trait ResampleElement: Datum + Copy {
+    fn widen<'a>(src: &'a [Self], scratch: &'a mut [f32]) -> &'a [f32];
+    fn narrow(src: &[f32], dst: &mut [Self]);
+}
+
+impl ResampleElement for f32 {
+    fn widen<'a>(src: &'a [f32], _: &'a mut [f32]) -> &'a [f32] {
+        src
+    }
+
+    fn narrow(src: &[f32], dst: &mut [f32]) {
+        dst.copy_from_slice(src)
+    }
+}
+
+impl ResampleElement for f16 {
+    fn widen<'a>(src: &'a [f16], scratch: &'a mut [f32]) -> &'a [f32] {
+        let scratch = &mut scratch[..src.len()];
+        f16_to_f32(src, scratch);
+        scratch
+    }
+
+    fn narrow(src: &[f32], dst: &mut [f16]) {
+        f32_to_f16(src, dst)
+    }
+}
+
+/// Resamples the trailing `(height, width)` planes of `input` into `output` through one F32
+/// row of the vertical result at a time.
+fn resample_two_tap<T: ResampleElement>(
+    input: &[T],
+    output: &mut [T],
+    (h_in, w_in): (usize, usize),
+    (h_out, w_out): (usize, usize),
+    rows: &TwoTaps,
+    cols: &TwoTaps,
+) {
+    let (mut scratch_a, mut scratch_b) = (vec![0f32; w_in], vec![0f32; w_in]);
+    let (mut mid, mut line) = (vec![0f32; w_in], vec![0f32; w_out]);
+    for (src, dst) in input.chunks_exact(h_in * w_in).zip(output.chunks_exact_mut(h_out * w_out)) {
+        for (y, dst) in dst.chunks_exact_mut(w_out).enumerate() {
+            let (w, a) = (rows.first_weight[y], &src[rows.first[y] * w_in..][..w_in]);
+            let a = T::widen(a, &mut scratch_a);
+            if let Some((j, v)) = rows.second[y] {
+                let b = T::widen(&src[j * w_in..][..w_in], &mut scratch_b);
+                for ((m, a), b) in mid.iter_mut().zip(a).zip(b) {
+                    *m = 0.0 + w * a + v * b;
+                }
+            } else {
+                for (m, a) in mid.iter_mut().zip(a) {
+                    *m = 0.0 + w * a;
+                }
+            }
+            for (x, l) in line.iter_mut().enumerate() {
+                let mut acc = 0.0 + cols.first_weight[x] * mid[cols.first[x]];
+                if let Some((j, v)) = cols.second[x] {
+                    acc += v * mid[j];
+                }
+                *l = acc;
+            }
+            T::narrow(&line, dst);
+        }
+    }
+}
+
 /// Resamples `input` along the axes given by `scales`/`sizes`, the clean subset
 /// of ONNX Resize: `interpolator` × `coord_transformer` × `nearest`, fixed
 /// `cubic_coeff_a = -0.75`, no ROI and no `exclude_outside`. The ONNX op carries
@@ -442,6 +538,50 @@ impl Resize {
                 .all(|&len| is_pixel_replication(&self.plan_axis(1.0, len, len), 1)))
     }
 
+    /// Resamples the last two axes of an F32 or F16 tensor in one fused pass when every other
+    /// axis is left alone and no output cell of either axis reads more than two taps. The
+    /// arithmetic is that of the per-axis passes: rows first, then columns, computed in F32.
+    fn resample_two_tap(
+        &self,
+        input: &Tensor,
+        output_shape: &[usize],
+        scales: &[f32],
+    ) -> TractResult<Option<Tensor>> {
+        let (shape, rank, dt) = (input.shape(), input.rank(), input.datum_type());
+        if rank < 2 || !(dt == f32::datum_type() || dt == f16::datum_type()) {
+            return Ok(None);
+        }
+        let untouched = |axis: usize| shape[axis] == output_shape[axis] && scales[axis] == 1.0;
+        if !(0..rank - 2).all(untouched)
+            || untouched(rank - 2)
+            || untouched(rank - 1)
+            || shape.iter().chain(output_shape).any(|d| *d == 0)
+        {
+            return Ok(None);
+        }
+        let (h, w) = (rank - 2, rank - 1);
+        let (Some(rows), Some(cols)) = (
+            TwoTaps::new(&self.plan_axis(scales[h], shape[h], output_shape[h])),
+            TwoTaps::new(&self.plan_axis(scales[w], shape[w], output_shape[w])),
+        ) else {
+            return Ok(None);
+        };
+        let mut output = Tensor::zero_dt(dt, output_shape)?;
+        let (dims_in, dims_out) = ((shape[h], shape[w]), (output_shape[h], output_shape[w]));
+        if dt == f32::datum_type() {
+            let src = input.try_as_plain_ram()?.as_slice::<f32>()?;
+            let mut dst = output.try_as_plain_ram_mut()?;
+            let dst = dst.as_slice_mut::<f32>()?;
+            resample_two_tap(src, dst, dims_in, dims_out, &rows, &cols);
+        } else {
+            let src = input.try_as_plain_ram()?.as_slice::<f16>()?;
+            let mut dst = output.try_as_plain_ram_mut()?;
+            let dst = dst.as_slice_mut::<f16>()?;
+            resample_two_tap(src, dst, dims_in, dims_out, &rows, &cols);
+        }
+        Ok(Some(output))
+    }
+
     /// The resampling plan for one axis under this op's interpolator.
     pub fn plan_axis(&self, scale: f32, len_in: usize, len_out: usize) -> AxisPlan {
         let window = window_size(&self.interpolator, false, scale);
@@ -488,6 +628,9 @@ impl EvalOp for Resize {
         } else {
             output_shape.iter().zip(inputs[0].shape()).map(|(o, i)| *o as f32 / *i as f32).collect()
         };
+        if let Some(out) = self.resample_two_tap(&inputs[0], &output_shape, &scales)? {
+            return Ok(tvec!(out.into_tvalue()));
+        }
         let input = inputs.remove(0).into_tensor();
         let input = input.cast_to::<f32>()?;
         let mut shape: TVec<usize> = input.shape().into();
