@@ -1528,6 +1528,11 @@ impl WgpuQueue {
         self.repacked.borrow().get(key).cloned()
     }
 
+    /// Whether [`compile_pipelines`] is running a model on this thread.
+    pub(crate) fn compiling(&self) -> bool {
+        self.compiling.get()
+    }
+
     pub fn store_repacked(&self, key: RepackKey, packed: DeviceTensor) {
         if self.compiling.get() {
             return;
