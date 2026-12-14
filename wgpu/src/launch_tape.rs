@@ -69,7 +69,7 @@ impl TapedRunnable {
         inputs: TVec<TValue>,
         mut run: impl FnMut(TVec<TValue>) -> TractResult<TVec<TValue>>,
     ) -> TractResult<TVec<TValue>> {
-        if inputs.iter().any(|t| t.is_exotic()) {
+        if inputs.iter().any(|t| t.is_exotic()) || with_wgpu_queue(|q| Ok(q.compiling()))? {
             return run(inputs);
         }
         let key: InputKey = inputs.iter().map(|t| (t.datum_type(), t.shape().into())).collect();

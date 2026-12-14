@@ -1312,3 +1312,20 @@ fn compile_pipelines_leaves_later_runs_alone() -> TractResult<()> {
     let expected = cpu.run(tvec!(input))?.remove(0).into_tensor();
     got.close_enough(&expected, Approximation::Approximate)
 }
+
+#[test]
+fn compile_pipelines_leaves_the_launch_tape_alone() -> TractResult<()> {
+    let shape = [1, 4, 32, 32];
+    let gpu = prepare_taped(residual_chain(&shape)?)?;
+    let frame = taped_frame(&shape, 0)?;
+    pollster::block_on(crate::compile_pipelines(|| {
+        gpu.run(tvec!(frame.clone().into())).map(|_| ())
+    }))?;
+    let mut held = vec![];
+    for seed in 0..3 {
+        gpu.run(tvec!(taped_frame(&shape, seed)?.into()))?;
+        held.push(tapes_held()?);
+    }
+    ensure!(held == [0, 1, 1], "tapes held: {held:?}");
+    Ok(())
+}
