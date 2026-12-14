@@ -11,7 +11,7 @@ use std::ptr::null_mut;
 use std::sync::Mutex;
 
 crate::declare_knob!(
-    TRACT_BLOB_CACHE_BYTES,
+    global TRACT_BLOB_CACHE_BYTES,
     usize,
     256 << 20,
     "Bytes of freed large tensor buffers kept for reuse by a later allocation of the same layout, sparing the page faults of fresh memory on every run; 0 frees them at once."
