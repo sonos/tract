@@ -564,6 +564,16 @@ inventory::submit! {
     }
 }
 
+#[cfg(all(target_os = "macos", tract_sme))]
+fn sme_takes_narrow(isa: &IsaSet, query: &Query) -> bool {
+    isa.has(Isa::Aarch64Sme) && query.n.is_some_and(|n| n < 32) && sme::f32_narrow(query).is_some()
+}
+
+#[cfg(all(target_os = "macos", not(tract_sme)))]
+fn sme_takes_narrow(_isa: &IsaSet, _query: &Query) -> bool {
+    false
+}
+
 /// The per-chip Apple f32 cost model, the top rung: it refines the AMX heuristic and the
 /// always-SME default wherever the shape is pinned. Which chip this is and what the chip can run
 /// are separate questions — the model is fitted per microarchitecture, and whether its AMX or SME
@@ -574,17 +584,20 @@ inventory::submit! {
 /// say: it declines, and the tier below states what a wide AMX or SME tile is worth at an unknown
 /// shape.
 ///
+/// It also declines a product under 32 columns that the SME tier claims on an SME host: the
+/// model was not fitted over the SME narrow tile, which is ahead there.
+///
 /// A kind forced with `TRACT_CPU_AARCH64_KIND` takes this tier out, so the forced kind's rules
 /// pick the kernels.
 #[cfg(target_os = "macos")]
 fn apple_chip_preferred(
-    _isa: &IsaSet,
+    isa: &IsaSet,
     dt: DatumType,
     query: &Query,
     suitable: &[Suitable],
 ) -> Option<&'static str> {
     let pinned = query.m.is_some() && query.k.is_some() && query.n.is_some();
-    if dt != DatumType::F32 || query.n == Some(1) || !pinned {
+    if dt != DatumType::F32 || query.n == Some(1) || !pinned || sme_takes_narrow(isa, query) {
         return None;
     }
     let model = match apple_chip()? {
