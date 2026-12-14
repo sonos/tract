@@ -2696,8 +2696,9 @@ mod tests {
 
     #[test]
     fn cast_quantized_to_quantized_rounds_before_zero_point() {
-        let mut x = tensor1(&[1u8, 3, 5]);
-        unsafe { x.set_datum_type(qu8(0, 1.0)) };
+        let x = tensor1(&[1u8, 3, 5]).cast_to_dt(qu8(0, 1.0)).unwrap().into_owned();
+        assert_eq!(x.datum_type(), qu8(0, 1.0));
+        assert_eq!(x.try_as_plain_ram().unwrap().as_slice::<u8>().unwrap(), &[1u8, 3, 5]);
         let y = x.cast_to_dt(qi8(-1, 2.0)).unwrap();
         assert_eq!(y.try_as_plain_ram().unwrap().as_slice::<i8>().unwrap(), &[-1i8, 1, 1]);
     }
