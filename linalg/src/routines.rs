@@ -720,6 +720,65 @@ pub fn depthwise_w<T: Datum>() -> Option<DepthwiseW<T>> {
     }
 }
 
+/// A 3x3 or 5x5 stride-1 depthwise kernel over a zero-padded plane, several output rows at a
+/// time: input, output, taps in row-major order, kernel height and width, bias, output width,
+/// output rows, input row stride, output row stride. Returns `false`, having written nothing, for
+/// a kernel size or width it does not cover.
+///
+/// # Safety
+/// The input must hold `rows + kh - 1` rows of `width + kw - 1` points at the input stride, and
+/// the output `rows` rows of `width` points at the output stride.
+pub type DepthwiseRows<T> =
+    unsafe fn(*const T, *mut T, &[T], usize, usize, T, usize, usize, isize, isize) -> bool;
+
+/// The multi-row depthwise kernel this host runs for `T`, `None` where none is written.
+pub fn depthwise_rows<T: Datum>() -> Option<DepthwiseRows<T>> {
+    #[cfg(target_arch = "aarch64")]
+    {
+        let dt = T::datum_type();
+        // SAFETY: the kernel for `dt` has the signature of `DepthwiseRows<T>` with `T` its own
+        // element type, so the cast only renames a type the pointer already has.
+        unsafe {
+            if dt == DatumType::F32 {
+                return Some(std::mem::transmute::<
+                    unsafe fn(
+                        *const f32,
+                        *mut f32,
+                        &[f32],
+                        usize,
+                        usize,
+                        f32,
+                        usize,
+                        usize,
+                        isize,
+                        isize,
+                    ) -> bool,
+                    DepthwiseRows<T>,
+                >(crate::arm64::arm64simd_depthwise_rows_f32));
+            }
+            #[cfg(not(feature = "no_fp16"))]
+            if dt == DatumType::F16 && crate::arm64::has_fp16() {
+                return Some(std::mem::transmute::<
+                    unsafe fn(
+                        *const f16,
+                        *mut f16,
+                        &[f16],
+                        usize,
+                        usize,
+                        f16,
+                        usize,
+                        usize,
+                        isize,
+                        isize,
+                    ) -> bool,
+                    DepthwiseRows<T>,
+                >(crate::arm64::depthwise_rows_f16));
+            }
+        }
+    }
+    None
+}
+
 /// The channel-inner depthwise kernel this host runs for `T`, `None` where none is written.
 pub fn depthwise_c<T: Datum>() -> Option<DepthwiseC<T>> {
     let dt = T::datum_type();

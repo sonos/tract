@@ -285,6 +285,8 @@ impl Resolved<'_> {
 /// row is one call of the width-inner kernel: no border zone is left to the scalar fallback.
 struct PaddedPlanes<T> {
     kernel: tract_linalg::routines::DepthwiseW<T>,
+    rows_kernel: Option<tract_linalg::routines::DepthwiseRows<T>>,
+    kernel_hw: [usize; 2],
     offsets: TVec<isize>,
     taps: Vec<T>,
     padded: Vec<T>,
@@ -329,8 +331,12 @@ impl<T: Datum + Copy + Zero> PaddedPlanes<T> {
             .flat_map(|y| (0..spec.kernel_shape[1]).map(move |x| (y, x)))
             .map(|(y, x)| (y * spec.dilations[0] * padded_width + x * spec.dilations[1]) as isize)
             .collect();
+        let unit_steps = strides == [1, 1] && spec.dilations[..] == [1, 1];
+        let rows_kernel = tract_linalg::routines::depthwise_rows::<T>().filter(|_| unit_steps);
         Some(PaddedPlanes {
             kernel,
+            rows_kernel,
+            kernel_hw: [spec.kernel_shape[0], spec.kernel_shape[1]],
             offsets,
             taps: vec![T::zero(); taps],
             padded: vec![T::zero(); padded_height * padded_width],
@@ -356,6 +362,25 @@ impl<T: Datum + Copy + Zero> PaddedPlanes<T> {
         let taps = unsafe { std::slice::from_raw_parts(kernel, self.taps.len()) };
         self.taps.copy_from_slice(taps);
         let [output_height, output_width] = self.output_hw;
+        if let Some(rows_kernel) = self.rows_kernel {
+            let done = unsafe {
+                rows_kernel(
+                    self.padded.as_ptr(),
+                    output,
+                    &self.taps,
+                    self.kernel_hw[0],
+                    self.kernel_hw[1],
+                    bias,
+                    output_width,
+                    output_height,
+                    self.padded_width as isize,
+                    output_width as isize,
+                )
+            };
+            if done {
+                return;
+            }
+        }
         for y in 0..output_height {
             unsafe {
                 (self.kernel)(
@@ -1586,6 +1611,14 @@ mod tests {
         run_dw(DataFormat::NCHW, 8, 24, 24, 5, 5, PaddingSpec::Valid, (1, 1));
         run_dw(DataFormat::NCHW, 8, 12, 20, 5, 1, PaddingSpec::Valid, (1, 1));
         run_dw(DataFormat::NCHW, 8, 12, 20, 3, 5, PaddingSpec::Valid, (1, 1));
+        run_dw(DataFormat::NCHW, 5, 13, 17, 3, 3, PaddingSpec::SameUpper, (2, 1));
+        // Multi-row kernel: heights off the 4-row groups, widths off the pass width.
+        for (h, w) in [(1, 33), (2, 40), (5, 47), (7, 64), (11, 100), (16, 16), (9, 31)] {
+            run_dw(DataFormat::NCHW, 3, h, w, 3, 3, PaddingSpec::SameUpper, (1, 1));
+            run_dw(DataFormat::NCHW, 3, h, w, 5, 5, PaddingSpec::SameUpper, (1, 1));
+            run_dw(DataFormat::NCHW, 2, h + 4, w + 4, 5, 5, PaddingSpec::Valid, (1, 1));
+        }
+        run_dw(DataFormat::NCHW, 3, 14, 19, 5, 5, PaddingSpec::SameLower, (1, 2));
         // 49, 81 and 121 taps take the vectorised kernel; 169 is past the limit and stays scalar.
         run_dw(DataFormat::NCHW, 8, 30, 30, 7, 7, PaddingSpec::SameUpper, (1, 1));
         run_dw(DataFormat::NCHW, 8, 30, 30, 9, 9, PaddingSpec::SameUpper, (1, 1));
@@ -1613,6 +1646,11 @@ mod tests {
         run_dw_dt(f16, DataFormat::NCHW, 4, 33, 35, 5, 5, PaddingSpec::SameUpper, (1, 1));
         run_dw_dt(f16, DataFormat::NCHW, 6, 29, 29, 3, 3, PaddingSpec::SameUpper, (2, 2));
         run_dw_dt(f16, DataFormat::NCHW, 3, 1, 481, 1, 3, PaddingSpec::Valid, (1, 1));
+        for (h, w) in [(1, 33), (2, 40), (5, 47), (7, 64), (11, 100), (6, 227), (9, 31)] {
+            run_dw_dt(f16, DataFormat::NCHW, 3, h, w, 3, 3, PaddingSpec::SameUpper, (1, 1));
+            run_dw_dt(f16, DataFormat::NCHW, 3, h, w, 5, 5, PaddingSpec::SameUpper, (1, 1));
+            run_dw_dt(f16, DataFormat::NCHW, 2, h + 4, w + 4, 5, 5, PaddingSpec::Valid, (1, 1));
+        }
         let pool = tract_linalg::multithread::Executor::multithread(4);
         tract_linalg::multithread::multithread_tract_scope(pool, || {
             run_dw_dt(f16, DataFormat::NCHW, 128, 20, 20, 3, 3, PaddingSpec::SameUpper, (1, 1));

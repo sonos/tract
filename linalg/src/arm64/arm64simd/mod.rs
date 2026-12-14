@@ -30,6 +30,7 @@ pub(crate) use act_f16::cvt_f32_to_f16;
 pub(crate) use act_f16::f16_sum_f32;
 pub use by_scalar::*;
 pub use depthwise::depthwise_c_f32 as arm64simd_depthwise_c_f32;
+pub use depthwise::depthwise_rows_f32 as arm64simd_depthwise_rows_f32;
 pub use depthwise::depthwise_w_f32 as arm64simd_depthwise_w_f32;
 pub use exp::arm64simd_exp_f32_16n;
 pub use gelu::arm64simd_gelu_f32_4n;
