@@ -274,10 +274,42 @@ fn transpose_tile(
     }
 }
 
+/// [`transpose_cells`] when one of the two extents is small: the long extent is walked in
+/// order on one side and strided by the short one on the other.
+fn transpose_narrow_cells<const N: usize>(src: &[u8], dst: &mut [u8], a: usize, mid: usize) {
+    let (src, _) = src.as_chunks::<N>();
+    let (dst, _) = dst.as_chunks_mut::<N>();
+    if mid <= a {
+        for (m, row) in dst.chunks_exact_mut(a).enumerate() {
+            for (cell, s) in row.iter_mut().zip(src[m..].iter().step_by(mid)) {
+                *cell = *s;
+            }
+        }
+    } else {
+        for (i, row) in src.chunks_exact(mid).enumerate() {
+            for (cell, s) in dst[i..].iter_mut().step_by(a).zip(row) {
+                *cell = *s;
+            }
+        }
+    }
+}
+
 /// Transpose a `[a, mid]` matrix of `item`-byte cells into a `[mid, a]` matrix,
 /// visiting both in cache-sized tiles. `src` holds `a * mid` cells and `dst`
 /// `mid * a` cells, both densely packed.
 fn transpose_cells(src: &[u8], dst: &mut [u8], a: usize, mid: usize, item: usize) {
+    if a == 0 || mid == 0 {
+        return;
+    }
+    if a.min(mid) <= 8 {
+        match item {
+            1 => return transpose_narrow_cells::<1>(src, dst, a, mid),
+            2 => return transpose_narrow_cells::<2>(src, dst, a, mid),
+            4 => return transpose_narrow_cells::<4>(src, dst, a, mid),
+            8 => return transpose_narrow_cells::<8>(src, dst, a, mid),
+            _ => {}
+        }
+    }
     let tile = (64 / item).max(16);
     let mut i0 = 0;
     while i0 < a {
@@ -2842,6 +2874,11 @@ mod tests {
             vec![1030usize, 17],
             vec![1024, 5],
             vec![4096, 3],
+            vec![0, 3],
+            vec![3, 0],
+            vec![0, 0, 2],
+            vec![2, 4001, 2],
+            vec![1, 2, 4001],
             vec![2048, 64],
             vec![3, 1024, 7],
             vec![2, 70, 33],
