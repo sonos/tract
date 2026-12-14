@@ -78,6 +78,8 @@ pub enum Isa {
     Aarch64Sve2,
     Aarch64Sme,
     Aarch64Sme2,
+    /// FEAT_SME_F16F16: the non-widening f16 outer product and multi-vector FMLA into ZA.H.
+    Aarch64SmeF16F16,
     Aarch64AppleAmx,
     X86_64Avx,
     X86_64Avx2,
@@ -104,7 +106,7 @@ pub enum Isa {
 }
 
 impl Isa {
-    pub const ALL: [Isa; 29] = [
+    pub const ALL: [Isa; 30] = [
         Isa::Arm,
         Isa::Aarch64,
         Isa::X86_64,
@@ -117,6 +119,7 @@ impl Isa {
         Isa::Aarch64Sve2,
         Isa::Aarch64Sme,
         Isa::Aarch64Sme2,
+        Isa::Aarch64SmeF16F16,
         Isa::Aarch64AppleAmx,
         Isa::X86_64Avx,
         Isa::X86_64Avx2,
@@ -151,6 +154,7 @@ impl Isa {
             Isa::Aarch64Sve2 => "sve2",
             Isa::Aarch64Sme => "sme",
             Isa::Aarch64Sme2 => "sme2",
+            Isa::Aarch64SmeF16F16 => "sme-f16f16",
             Isa::Aarch64AppleAmx => "apple-amx",
             Isa::X86_64Avx => "avx",
             Isa::X86_64Avx2 => "avx2",
@@ -213,7 +217,7 @@ impl Isa {
             Isa::ArmNeon => 1,
             Isa::Aarch64Fp16 | Isa::Aarch64DotProd | Isa::Aarch64Bf16 => 2,
             Isa::Aarch64Sve2 => 3,
-            Isa::Aarch64Sme | Isa::Aarch64Sme2 => 4,
+            Isa::Aarch64Sme | Isa::Aarch64Sme2 | Isa::Aarch64SmeF16F16 => 4,
             Isa::Aarch64AppleAmx => 5,
             // relaxed-simd brings the fused multiply-add the baseline proposal lacks.
             Isa::Wasm32Simd128 => 0,
@@ -240,6 +244,7 @@ impl Isa {
             | Isa::Aarch64Sve2
             | Isa::Aarch64Sme
             | Isa::Aarch64Sme2
+            | Isa::Aarch64SmeF16F16
             | Isa::Aarch64AppleAmx => Arch::Aarch64,
             Isa::X86_64
             | Isa::X86_64Avx

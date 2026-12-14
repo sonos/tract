@@ -647,6 +647,10 @@ pub fn isa_set() -> crate::isa::IsaSet {
         if sme::has_sme2() {
             set = set.with(Isa::Aarch64Sme2);
         }
+        #[cfg(tract_sme_f16f16)]
+        if sme::has_sme_f16f16() {
+            set = set.with(Isa::Aarch64SmeF16F16);
+        }
     }
     #[cfg(any(target_os = "macos", all(target_os = "ios", feature = "apple-amx-ios")))]
     if has_amx() {
