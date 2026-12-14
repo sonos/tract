@@ -63,6 +63,18 @@ fn assembler_supports_sme() -> bool {
         .is_ok()
 }
 
+// Probe whether the assembler also encodes FEAT_SME_F16F16 (non-widening `fmopa za.h`). Kept apart
+// from `assembler_supports_sme` so a toolchain with base SME still builds the f32 kernels.
+fn assembler_supports_sme_f16f16() -> bool {
+    cc::Build::new()
+        .file("arm64/sme/dummy_sme_f16f16.S")
+        .cargo_metadata(false)
+        .cargo_warnings(false)
+        .warnings(false)
+        .try_compile("tract_sme_f16f16_probe")
+        .is_ok()
+}
+
 // Probe whether the target assembler can encode FEAT_DotProd `sdot` (the
 // indexed int8 form used by arm64simd_mmm_i32_8x8_dot). Old binutils — notably
 // the Debian stretch aarch64 cross-toolchain in CI — predate FEAT_DotProd and
@@ -338,6 +350,8 @@ fn main() {
     // `tract_sme` is set below only when both include_sme() and the assembler
     // SME probe succeed; declare it so rustc's unexpected-cfg lint stays quiet.
     println!("cargo:rustc-check-cfg=cfg(tract_sme)");
+    // Set below when the assembler also encodes FEAT_SME_F16F16.
+    println!("cargo:rustc-check-cfg=cfg(tract_sme_f16f16)");
     // Set below only when include_sve() and the SVE compiler probe both pass.
     println!("cargo:rustc-check-cfg=cfg(tract_sve)");
     // Set below only when, in addition, the SVE f16 kernels find an accepted
@@ -598,8 +612,14 @@ fn main() {
             }
             if include_sme() && assembler_supports_sme() {
                 let files = preprocess_files("arm64/sme", &[], &suffix, false);
-                cc::Build::new().files(files).compile("sme");
+                let (f16_files, base_files): (Vec<_>, Vec<_>) =
+                    files.into_iter().partition(|f| f.to_string_lossy().contains("_f16_"));
+                cc::Build::new().files(base_files).compile("sme");
                 println!("cargo:rustc-cfg=tract_sme");
+                if assembler_supports_sme_f16f16() {
+                    cc::Build::new().files(f16_files).compile("sme_f16f16");
+                    println!("cargo:rustc-cfg=tract_sme_f16f16");
+                }
             }
             if include_sve() && compiler_supports_sve() {
                 println!("cargo:rerun-if-changed=arm64/sve");
