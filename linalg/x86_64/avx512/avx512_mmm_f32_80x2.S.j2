@@ -23,6 +23,7 @@ Windows ABI:
 */
 #}
 
+{% from "zmm_ops.j2" import store_m_contiguous, add_unicast_m_contiguous %}
 {% set size = "80x2" %}{% set suffix = suffix %}{% set G = G %}{% set arch = "avx512" %}{% include "preamble.j2" %}
 
 {{L}}clear:
@@ -55,6 +56,8 @@ Windows ABI:
     mov     r10,    [rdi + 8]           // c ptr
     mov     rsi,    [rdi + 16]          // row stride
     mov     rbx,    [rdi + 24]          // col stride
+
+{{ add_unicast_m_contiguous("add_unicast_strided", 80, 2) }}
 
     mov     eax,    0
 
@@ -122,6 +125,8 @@ Windows ABI:
     mov     r8,     [rdi + 8]           // c ptr
     mov     rsi,    [rdi + 16]          // row stride
     mov     rbx,    [rdi + 24]          // col stride
+
+{{ store_m_contiguous("store_strided", 80, 2) }}
 
     // tops of cols
     lea     r9,     [ r8 + rbx ]
