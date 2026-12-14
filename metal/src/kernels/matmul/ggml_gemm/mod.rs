@@ -314,6 +314,7 @@ fn mv_kernel_name_and_dispatch_params(
             GpuWeightFormat::Q80 => (4, 2),
             GpuWeightFormat::Q4K => (2, 4),
             GpuWeightFormat::Q6K => (2, 4),
+            GpuWeightFormat::Q5K => (2, 2),
             _ => (2, 8),
         };
         Ok((format!("kernel_mul_mv_{}", quant.name()), (32, simdgroups, rows)))
