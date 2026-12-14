@@ -340,17 +340,43 @@ fn pack_k4<T: DynQuantElem>(
     for (p, panel) in out[..used].chunks_exact_mut(panel_bytes).enumerate() {
         let cols = r.min(nc - p * r);
         let first = (n0 + p * r) * layout.col_stride;
-        for kk in 0..k {
+        let mut done = 0;
+        if layout.row_stride == 1 {
+            done = k / 4 * 4;
+            for lm in 0..cols {
+                let src = &x[first + lm * layout.col_stride..][..k];
+                for (kb, q) in src.chunks_exact(4).enumerate() {
+                    let dst: &mut [i8; 4] =
+                        (&mut panel[kb * r * 4 + lm * 4..][..4]).try_into().unwrap();
+                    for (d, &v) in dst.iter_mut().zip(q) {
+                        *d = quantize(v, inv_scale);
+                    }
+                }
+            }
+        } else if r == 8 && cols == 8 && layout.col_stride == 1 {
+            done = k / 4 * 4;
+            for kb in 0..k / 4 {
+                let mut q = [[0i8; 8]; 4];
+                for (kr, q) in q.iter_mut().enumerate() {
+                    let src: &[T; 8] =
+                        x[(kb * 4 + kr) * layout.row_stride + first..][..8].try_into().unwrap();
+                    for (d, &v) in q.iter_mut().zip(src) {
+                        *d = quantize(v, inv_scale);
+                    }
+                }
+                let dst: &mut [i8; 32] = (&mut panel[kb * 32..][..32]).try_into().unwrap();
+                for lm in 0..8 {
+                    for (kr, q) in q.iter().enumerate() {
+                        dst[lm * 4 + kr] = q[lm];
+                    }
+                }
+            }
+        }
+        for kk in done..k {
             let dst = &mut panel[(kk / 4) * r * 4 + kk % 4..];
             let row = kk * layout.row_stride + first;
-            if layout.col_stride == 1 {
-                for (lm, &v) in x[row..row + cols].iter().enumerate() {
-                    dst[lm * 4] = quantize(v, inv_scale);
-                }
-            } else {
-                for lm in 0..cols {
-                    dst[lm * 4] = quantize(x[row + lm * layout.col_stride], inv_scale);
-                }
+            for lm in 0..cols {
+                dst[lm * 4] = quantize(x[row + lm * layout.col_stride], inv_scale);
             }
         }
     }
