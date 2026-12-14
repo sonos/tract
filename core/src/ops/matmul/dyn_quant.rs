@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
-use tract_linalg::dyn_quant::{DynQuantGemm, DynQuantScratch, MatrixLayout};
+use tract_linalg::dyn_quant::{DynQuantElem, DynQuantGemm, DynQuantScratch, MatrixLayout};
 
 use crate::internal::*;
 
@@ -68,12 +68,10 @@ impl DynQuantLinear {
     }
 }
 
-impl EvalOp for DynQuantLinear {
-    op_out_of_plan!();
-
-    fn eval(&self, _ctx: &EvalContext, inputs: TVec<TValue>) -> TractResult<TVec<TValue>> {
-        let input = &inputs[0];
-        let x = input.try_as_plain_ram()?.as_slice::<f32>()?;
+impl DynQuantLinear {
+    fn run<T: Datum + DynQuantElem>(&self, input: &Tensor) -> TractResult<Tensor> {
+        let x = input.try_as_plain_ram()?;
+        let x = x.as_slice::<T>()?;
         let shape = input.shape();
         let (k, m) = (self.gemm.k(), self.gemm.m());
         ensure!(
@@ -84,9 +82,9 @@ impl EvalOp for DynQuantLinear {
         let (batch, n) = self.geometry(shape);
         let mut out_shape: TVec<usize> = shape.into();
         out_shape[self.k_axis] = m;
-        let mut output = unsafe { Tensor::uninitialized::<f32>(&out_shape)? };
+        let mut output = unsafe { Tensor::uninitialized::<T>(&out_shape)? };
         let mut plain = output.try_as_plain_ram_mut()?;
-        let y = plain.as_slice_mut::<f32>()?;
+        let y = plain.as_slice_mut::<T>()?;
         let x_layout = self.layout(shape.len(), k, n);
         let y_layout = self.layout(shape.len(), m, n);
         let mut scratch = SCRATCH.with_borrow_mut(|pool| pool.pop()).unwrap_or_default();
@@ -102,6 +100,19 @@ impl EvalOp for DynQuantLinear {
         });
         SCRATCH.with_borrow_mut(|pool| pool.push(scratch));
         result?;
+        Ok(output)
+    }
+}
+
+impl EvalOp for DynQuantLinear {
+    op_out_of_plan!();
+
+    fn eval(&self, _ctx: &EvalContext, inputs: TVec<TValue>) -> TractResult<TVec<TValue>> {
+        let output = match inputs[0].datum_type() {
+            DatumType::F32 => self.run::<f32>(&inputs[0])?,
+            DatumType::F16 => self.run::<f16>(&inputs[0])?,
+            dt => bail!("DynQuantLinear takes f32 or f16, got {dt:?}"),
+        };
         Ok(tvec!(output.into_tvalue()))
     }
 }
@@ -110,14 +121,14 @@ impl TypedOp for DynQuantLinear {
     fn output_facts(&self, inputs: &[&TypedFact]) -> TractResult<TVec<TypedFact>> {
         ensure!(inputs.len() == 1);
         ensure!(
-            inputs[0].datum_type == f32::datum_type(),
-            "DynQuantLinear takes f32, got {:?}",
+            inputs[0].datum_type == f32::datum_type() || inputs[0].datum_type == f16::datum_type(),
+            "DynQuantLinear takes f32 or f16, got {:?}",
             inputs[0].datum_type
         );
         ensure!(self.k_axis < inputs[0].rank() && inputs[0].rank() >= 2);
         let mut shape = inputs[0].shape.clone();
         shape.set(self.k_axis, self.gemm.m().to_dim());
-        Ok(tvec!(f32::fact(shape)))
+        Ok(tvec!(inputs[0].datum_type.fact(shape)))
     }
 
     fn cost(&self, inputs: &[&TypedFact]) -> TractResult<TVec<(Cost, TDim)>> {
