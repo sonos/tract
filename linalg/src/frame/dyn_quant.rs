@@ -17,6 +17,34 @@ use crate::mmm::{
 };
 use crate::pack::PackedI8K4;
 
+/// A float type [`DynQuantGemm::run`] reads activations from and writes results to.
+pub trait DynQuantElem: Copy {
+    fn to_f32(self) -> f32;
+    fn from_f32(v: f32) -> Self;
+}
+
+impl DynQuantElem for f32 {
+    #[inline(always)]
+    fn to_f32(self) -> f32 {
+        self
+    }
+    #[inline(always)]
+    fn from_f32(v: f32) -> Self {
+        v
+    }
+}
+
+impl DynQuantElem for f16 {
+    #[inline(always)]
+    fn to_f32(self) -> f32 {
+        f16::to_f32(self)
+    }
+    #[inline(always)]
+    fn from_f32(v: f32) -> Self {
+        f16::from_f32(v)
+    }
+}
+
 const TMP_BYTES: usize = 256 << 10;
 const MAX_BLOCK: usize = 256;
 
@@ -142,13 +170,13 @@ impl DynQuantGemm {
     }
 
     /// `x` is `k x n`, `y` is `m x n`, both float, laid out as described by their layouts.
-    pub fn run(
+    pub fn run<T: DynQuantElem>(
         &self,
         scratch: &mut DynQuantScratch,
-        x: &[f32],
+        x: &[T],
         x_layout: MatrixLayout,
         n: usize,
-        y: &mut [f32],
+        y: &mut [T],
         y_layout: MatrixLayout,
     ) -> TractResult<()> {
         let (m, k) = (self.m, self.k);
@@ -241,17 +269,17 @@ impl DynQuantGemm {
 }
 
 #[inline(always)]
-fn quantize(v: f32, inv_scale: f32) -> i8 {
-    (v * inv_scale).round_ties_even().clamp(-127.0, 127.0) as i8
+fn quantize<T: DynQuantElem>(v: T, inv_scale: f32) -> i8 {
+    (v.to_f32() * inv_scale).round_ties_even().clamp(-127.0, 127.0) as i8
 }
 
-fn max_abs(x: &[f32], layout: MatrixLayout, rows: usize, cols: usize) -> f32 {
-    fn fold(xs: &[f32]) -> f32 {
+fn max_abs<T: DynQuantElem>(x: &[T], layout: MatrixLayout, rows: usize, cols: usize) -> f32 {
+    fn fold<T: DynQuantElem>(xs: &[T]) -> f32 {
         let mut lanes = [0f32; 16];
         let (chunks, remainder) = xs.as_chunks::<16>();
         for c in chunks {
             for (l, &v) in lanes.iter_mut().zip(c) {
-                let v = v.abs();
+                let v = v.to_f32().abs();
                 *l = if v > *l { v } else { *l };
             }
         }
@@ -260,7 +288,7 @@ fn max_abs(x: &[f32], layout: MatrixLayout, rows: usize, cols: usize) -> f32 {
             max = if v > max { v } else { max };
         }
         for &v in remainder {
-            let v = v.abs();
+            let v = v.to_f32().abs();
             max = if v > max { v } else { max };
         }
         max
@@ -271,7 +299,7 @@ fn max_abs(x: &[f32], layout: MatrixLayout, rows: usize, cols: usize) -> f32 {
     let mut max = 0f32;
     for r in 0..rows {
         for c in 0..cols {
-            let v = x[r * layout.row_stride + c * layout.col_stride].abs();
+            let v = x[r * layout.row_stride + c * layout.col_stride].to_f32().abs();
             max = if v > max { v } else { max };
         }
     }
@@ -291,10 +319,10 @@ fn empty_packed(fmt: &PackedI8K4, k: usize, block: usize) -> EagerPackedInput {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pack_k4(
+fn pack_k4<T: DynQuantElem>(
     packed: &mut EagerPackedInput,
     fmt: &PackedI8K4,
-    x: &[f32],
+    x: &[T],
     layout: MatrixLayout,
     n0: usize,
     nc: usize,
@@ -330,11 +358,11 @@ fn pack_k4(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn dequantize(
+fn dequantize<T: DynQuantElem>(
     tmp: &[i32],
     row_scale: &[f32],
     bias: Option<&[f32]>,
-    y: &mut [f32],
+    y: &mut [T],
     layout: MatrixLayout,
     n0: usize,
     nc: usize,
@@ -350,12 +378,12 @@ fn dequantize(
                     for ((d, &s), (&sc, &bi)) in
                         dst.iter_mut().zip(src).zip(row_scale.iter().zip(bias))
                     {
-                        *d = s as f32 * sc + bi;
+                        *d = T::from_f32(s as f32 * sc + bi);
                     }
                 }
                 None => {
                     for ((d, &s), &sc) in dst.iter_mut().zip(src).zip(row_scale) {
-                        *d = s as f32 * sc;
+                        *d = T::from_f32(s as f32 * sc);
                     }
                 }
             }
@@ -374,7 +402,11 @@ fn dequantize(
                     }
                 }
                 for (dm, row) in t.iter().enumerate() {
-                    y[(mi + dm) * layout.row_stride + n0 + j..][..4].copy_from_slice(row);
+                    for (d, &v) in
+                        y[(mi + dm) * layout.row_stride + n0 + j..][..4].iter_mut().zip(row)
+                    {
+                        *d = T::from_f32(v);
+                    }
                 }
             }
         }
@@ -382,14 +414,14 @@ fn dequantize(
             let (sc, bi) = (row_scale[mi], b(mi));
             let from = if mi < m4 { nc4 } else { 0 };
             for j in from..nc {
-                y[mi * layout.row_stride + n0 + j] = tmp[j * m + mi] as f32 * sc + bi;
+                y[mi * layout.row_stride + n0 + j] = T::from_f32(tmp[j * m + mi] as f32 * sc + bi);
             }
         }
     } else {
         for mi in 0..m {
             for j in 0..nc {
                 y[mi * layout.row_stride + (n0 + j) * layout.col_stride] =
-                    tmp[j * m + mi] as f32 * row_scale[mi] + b(mi);
+                    T::from_f32(tmp[j * m + mi] as f32 * row_scale[mi] + b(mi));
             }
         }
     }
