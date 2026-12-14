@@ -40,6 +40,7 @@ unsafe fn run(
     mmm: &dyn MatMatMul,
     a: &dyn MMMInputValue,
     b: &dyn MMMInputValue,
+    packing: usize,
     cold: bool,
 ) {
     let mut scratch = unsafe { mmm.allocate_scratch_space() };
@@ -58,7 +59,7 @@ unsafe fn run(
                     &[FusedSpec::AddMatMul {
                         a: AsInputValue::Borrowed(a),
                         b: AsInputValue::Borrowed(b),
-                        packing: 0,
+                        packing,
                     }],
                 )
                 .unwrap()
@@ -72,8 +73,9 @@ unsafe fn run(
 
 fn mat_mat(be: &mut Bencher, params: &(DatumType, usize, usize, usize, bool)) {
     let (dt, m, k, n, _) = *params;
+    let acc = if dt.is_integer() { I32 } else { dt };
     let mm = tract_linalg::MmmDispatch::native()
-        .preferred_kernel(dt, Some(m), Some(k), Some(n))
+        .preferred_kernel(acc, Some(m), Some(k), Some(n))
         .unwrap();
     mat_mat_with_mm(be, &*mm, params)
 }
@@ -85,10 +87,17 @@ pub fn mat_mat_with_mm(
 ) {
     let a = Tensor::zero_dt(dt, &[m, k]).unwrap();
     let b = Tensor::zero_dt(dt, &[k, n]).unwrap();
-    let packing = &mmm.packings()[0];
+    let ix = mmm
+        .packings()
+        .iter()
+        .position(|(pa, pb)| {
+            pa.precursor().as_dt() == Some(dt) && pb.precursor().as_dt() == Some(dt)
+        })
+        .unwrap();
+    let packing = &mmm.packings()[ix];
     let pa = packing.0.prepare_one(&a, 1, 0).unwrap();
     let pb = packing.1.prepare_one(&b, 0, 1).unwrap();
     unsafe {
-        run(m, k, n, be, mmm, &*pa, &*pb, cold);
+        run(m, k, n, be, mmm, &*pa, &*pb, ix, cold);
     }
 }
