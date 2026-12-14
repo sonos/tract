@@ -3,6 +3,8 @@ mod blocked;
 #[allow(clippy::module_inception)]
 mod conv;
 mod depth_wise;
+#[cfg(target_arch = "x86_64")]
+mod direct_avx2;
 mod direct_spatial;
 mod im2col;
 mod lazy_im2col;

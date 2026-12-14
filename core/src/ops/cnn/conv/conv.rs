@@ -1483,6 +1483,10 @@ impl TypedOp for Conv {
                 .map(|s| should_use_lazy(&self.pool_spec, self.group, s, input_fact.datum_type))
                 .unwrap_or(false)
             {
+                #[cfg(target_arch = "x86_64")]
+                if let Some(patch) = super::direct_avx2::try_wire(self, model, node, input_fact)? {
+                    return Ok(Some(patch));
+                }
                 let mut patch = TypedModelPatch::new("lazy-im2col");
                 let inputs = patch.taps(model, &node.inputs)?;
                 let wire = self
