@@ -9,7 +9,7 @@ mod run_as_f16 {
     use tract_core::model::translator::Translate;
 
     #[derive(Debug)]
-    struct RunAsF16;
+    pub(super) struct RunAsF16;
 
     impl Runtime for RunAsF16 {
         fn name(&self) -> StaticName {
@@ -106,12 +106,49 @@ mod run_as_f16 {
         }
     }
 
-    fn runtime() -> &'static RunAsF16 {
+    pub(super) fn runtime() -> &'static RunAsF16 {
         static RUN_AS_F16: RunAsF16 = RunAsF16;
         &RUN_AS_F16
     }
 
     include!(concat!(env!("OUT_DIR"), "/tests/tests.rs"));
+}
+
+/// f16 matmuls with the f16-accumulating SME kernels granted. Same results contract as
+/// `run_as_f16`; a no-op on hosts without FEAT_SME_F16F16.
+mod run_as_f16_sme_acc {
+    use super::*;
+    use tract_core::internal::*;
+
+    #[derive(Debug)]
+    struct SmeAccumulatesF16;
+
+    impl Runtime for SmeAccumulatesF16 {
+        fn name(&self) -> StaticName {
+            "run_as_f16_sme_acc".into()
+        }
+
+        fn prepare_with_options(
+            &self,
+            model: TypedModel,
+            options: &RunOptions,
+        ) -> TractResult<Box<dyn Runnable>> {
+            let scope =
+                tract_core::tract_data::knobs::KnobScope::new([("TRACT_SME_F16_ACCUMULATE", "1")])?;
+            scope.enter(|| run_as_f16::runtime().prepare_with_options(model, options))
+        }
+
+        fn check(&self) -> TractResult<()> {
+            Ok(())
+        }
+    }
+
+    fn runtime() -> &'static SmeAccumulatesF16 {
+        static RT: SmeAccumulatesF16 = SmeAccumulatesF16;
+        &RT
+    }
+
+    include!(concat!(env!("OUT_DIR"), "/tests/tests_sme_acc.rs"));
 }
 
 mod nnef_f16 {
