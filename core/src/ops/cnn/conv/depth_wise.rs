@@ -91,6 +91,98 @@ impl Resolved<'_> {
     }
 }
 
+/// Plane-at-a-time driver for zero-padded 2-D depthwise on row-major planes. Each input plane is
+/// copied into a zero-padded buffer, so every output point is a full-kernel one and each output
+/// row is one call of the width-inner kernel: no border zone is left to the scalar fallback.
+struct PaddedPlanes<T> {
+    kernel: tract_linalg::routines::DepthwiseW<T>,
+    offsets: TVec<isize>,
+    taps: Vec<T>,
+    padded: Vec<T>,
+    input_hw: [usize; 2],
+    output_hw: [usize; 2],
+    pad_before: [usize; 2],
+    padded_width: usize,
+    strides: [usize; 2],
+}
+
+impl<T: Datum + Copy + Zero> PaddedPlanes<T> {
+    /// `None` unless the geometry is a padded 2-D one with contiguous row-major input and output
+    /// planes, a kernel of 2 to [`MAX_VECTORISED_TAPS`] taps, and this host has a kernel for `T`.
+    fn new(dw: &Resolved) -> Option<Self> {
+        let kernel = tract_linalg::routines::depthwise_w::<T>()?;
+        let spec = &dw.patch.spec;
+        let taps = spec.kernel_shape.iter().product::<usize>();
+        let (input, output) = (dw.input_shape, dw.output_shape);
+        let contiguous = |shape: &DataShape| {
+            shape.hw_rank() == 2 && shape.hw_strides() == [shape.hw_dims()[1], 1]
+        };
+        if !dw.patch.padded
+            || spec.kernel_shape.len() != 2
+            || !(2..=MAX_VECTORISED_TAPS).contains(&taps)
+            || !contiguous(input)
+            || !contiguous(output)
+        {
+            return None;
+        }
+        let input_hw = [input.hw_dims()[0], input.hw_dims()[1]];
+        let output_hw = [output.hw_dims()[0], output.hw_dims()[1]];
+        let pad_before = [dw.patch.pad_before[0], dw.patch.pad_before[1]];
+        let strides = [spec.strides[0], spec.strides[1]];
+        let extent = |axis: usize| {
+            let reach = output_hw[axis].saturating_sub(1) * strides[axis]
+                + (spec.kernel_shape[axis] - 1) * spec.dilations[axis]
+                + 1;
+            reach.max(input_hw[axis] + pad_before[axis])
+        };
+        let (padded_height, padded_width) = (extent(0), extent(1));
+        let offsets = (0..spec.kernel_shape[0])
+            .flat_map(|y| (0..spec.kernel_shape[1]).map(move |x| (y, x)))
+            .map(|(y, x)| (y * spec.dilations[0] * padded_width + x * spec.dilations[1]) as isize)
+            .collect();
+        Some(PaddedPlanes {
+            kernel,
+            offsets,
+            taps: vec![T::zero(); taps],
+            padded: vec![T::zero(); padded_height * padded_width],
+            input_hw,
+            output_hw,
+            pad_before,
+            padded_width,
+            strides,
+        })
+    }
+
+    /// One plane: `kernel` holds the plane's taps in row-major order.
+    ///
+    /// # Safety
+    /// `input` and `output` address whole planes, and `kernel` and its `taps` values are readable.
+    unsafe fn run(&mut self, input: *const T, kernel: *const T, bias: T, output: *mut T) {
+        let [height, width] = self.input_hw;
+        for y in 0..height {
+            let row = unsafe { std::slice::from_raw_parts(input.add(y * width), width) };
+            let at = (y + self.pad_before[0]) * self.padded_width + self.pad_before[1];
+            self.padded[at..at + width].copy_from_slice(row);
+        }
+        let taps = unsafe { std::slice::from_raw_parts(kernel, self.taps.len()) };
+        self.taps.copy_from_slice(taps);
+        let [output_height, output_width] = self.output_hw;
+        for y in 0..output_height {
+            unsafe {
+                (self.kernel)(
+                    self.padded.as_ptr().add(y * self.strides[0] * self.padded_width),
+                    output.add(y * output_width),
+                    &self.taps,
+                    &self.offsets,
+                    bias,
+                    output_width,
+                    self.strides[1] as isize,
+                );
+            }
+        }
+    }
+}
+
 impl DepthWise {
     fn shapes(&self) -> TractResult<(SymDataShape, SymDataShape)> {
         let to_dim = |shape: &DataShape| {
@@ -241,6 +333,24 @@ macro_rules! impl_eval {
                         // channel of it -- the difference was a 63% tax on small planes, which is
                         // a third of the frame on the streaming models.
                         if first == 0 && chunk.len() == total {
+                            if let Some(mut planes) = PaddedPlanes::<T>::new(dw) {
+                                for ni in 0..n as isize {
+                                    for ci in 0..c {
+                                        unsafe {
+                                            planes.run(
+                                                (i_base as *const T)
+                                                    .offset(n_stride_i * ni + c_stride_i * ci),
+                                                (k_base as *const T).offset(k_stride_i * ci),
+                                                *(b_base as *const T).offset(ci),
+                                                chunk
+                                                    .as_mut_ptr()
+                                                    .offset(n_stride_o * ni + c_stride_o * ci),
+                                            )
+                                        }
+                                    }
+                                }
+                                return Ok(());
+                            }
                             let mut scanners = dw.zone_scanners();
                             unsafe {
                                 for ni in 0..n as isize {
@@ -262,6 +372,23 @@ macro_rules! impl_eval {
                                             c,
                                         )
                                     }
+                                }
+                            }
+                            return Ok(());
+                        }
+                        if let Some(mut planes) = PaddedPlanes::<T>::new(dw) {
+                            for (ix, out) in chunk.chunks_mut(plane).enumerate() {
+                                let row = first + ix;
+                                let (ni, ci) = (row / c_us, row % c_us);
+                                unsafe {
+                                    planes.run(
+                                        (i_base as *const T).offset(
+                                            n_stride_i * ni as isize + c_stride_i * ci as isize,
+                                        ),
+                                        (k_base as *const T).offset(k_stride_i * ci as isize),
+                                        *(b_base as *const T).add(ci),
+                                        out.as_mut_ptr(),
+                                    )
                                 }
                             }
                             return Ok(());
