@@ -7,7 +7,7 @@ use tract_linalg::isa::Isa;
 use tract_linalg::x86_64::winograd as kernel;
 
 crate::declare_knob!(
-    scopable TRACT_ENABLE_WINOGRAD,
+    prepare TRACT_ENABLE_WINOGRAD,
     bool,
     false,
     "Compute f32 stride-1 square convolutions of 2 to 7 taps with output-preserving padding and at least 16 input and output channels, multiples of 8, by Winograd over 8x8 tiles on AVX2: fewer multiplications, different rounding than the direct convolution."
@@ -29,7 +29,9 @@ pub(super) fn try_wire(
         || tract_linalg::multithread::current_executor_threads() != 1
         || !isa.has(Isa::X86_64Avx2)
         || !isa.has(Isa::X86_64Fma)
-        || conv.q_params.is_some()
+        || conv.quantized
+        || conv.out_dt != DatumType::F32
+        || conv.compute_dt.is_some_and(|dt| dt != DatumType::F32)
         || conv.group != 1
         || conv.kernel_fmt != KernelFormat::OIHW
         || x.datum_type != DatumType::F32
