@@ -10,6 +10,7 @@ pub mod panel_extract;
 mod sum;
 mod unicast;
 pub use by_scalar::*;
+pub use depthwise::depthwise_rows_f16;
 pub use gelu::*;
 pub use hardswish::*;
 pub use leaky_relu::*;
