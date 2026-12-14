@@ -1583,10 +1583,11 @@ fn unpadded_planes_alias(
 /// Default minimum kernel volume for picking LazyIm2col over eager Im2col.
 ///
 /// LazyIm2col gathers each packed panel straight from the input; eager Im2col materialises the
-/// whole patch matrix first, writing each input row across every packed panel, which costs more
-/// than the gather from two taps on. Both feed the same packed values to the same kernel.
-/// Override via `TRACT_LAZY_IM2COL_MIN_KERNEL`.
-const DEFAULT_LAZY_IM2COL_MIN_KERNEL: usize = 2;
+/// whole patch matrix first, writing each input row across every packed panel. On x86_64 that
+/// costs more than the gather from two taps on; elsewhere the threshold stays at six until
+/// measured. Both feed the same packed values to the same kernel. Override via
+/// `TRACT_LAZY_IM2COL_MIN_KERNEL`.
+const DEFAULT_LAZY_IM2COL_MIN_KERNEL: usize = if cfg!(target_arch = "x86_64") { 2 } else { 6 };
 
 /// The shortest output row a direct spatial convolution takes: its taps are repacked per zone and
 /// per four output channels, which a shorter row does not pay back against im2col.
