@@ -11,7 +11,7 @@ use num_traits::Zero;
 const MAX_VECTORISED_TAPS: usize = 128;
 
 crate::declare_knob!(
-    scopable TRACT_DISABLE_DEPTHWISE_PLANE,
+    global TRACT_DISABLE_DEPTHWISE_PLANE,
     bool,
     false,
     "Disable the x86 whole-plane f32 depthwise kernel, falling back to the zone walk."
