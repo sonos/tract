@@ -1529,6 +1529,10 @@ impl TypedOp for Conv {
         if let Some(patch) = super::ocr_winograd_avx2::try_wire(self, model, node, input_fact)? {
             return Ok(Some(patch));
         }
+        #[cfg(target_arch = "x86_64")]
+        if let Some(patch) = super::winograd::try_wire(self, model, node, input_fact)? {
+            return Ok(Some(patch));
+        }
         unsafe {
             if self.quantized {
                 let mut patch = TypedModelPatch::new("quantized-codegen");
