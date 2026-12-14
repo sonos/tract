@@ -208,6 +208,9 @@ non_linear_addc_i32:
     b           .non_linear_loop
 
 .store_strides_i32:
+    cmp         x6, #4
+    beq         .store_contiguous_i32
+
     {% for col in range(8, 16) %}
         mov x4, x5
         {% for reg in range(0, 2) %}
@@ -215,6 +218,14 @@ non_linear_addc_i32:
                 st1 { v{{ col * 2 + reg }}.s }[{{lane}}], [ x4 ], x6
             {% endfor %}
         {% endfor %}
+        add x5, x5, x7
+    {% endfor %}
+
+    b           .non_linear_loop
+
+.store_contiguous_i32:
+    {% for col in range(8, 16) %}
+        st1 { v{{ col * 2 }}.4s, v{{ col * 2 + 1 }}.4s }, [ x5 ]
         add x5, x5, x7
     {% endfor %}
 
