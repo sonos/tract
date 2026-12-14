@@ -40,11 +40,11 @@ pub enum MetalGemmImplKind {
 /// list of the [`GpuWeightFormat`]s they have kernels for.
 pub fn ggml_quant(format: &dyn BlockQuant) -> Option<GpuWeightFormat> {
     match GpuWeightFormat::of_block_quant(format)? {
-        format @ (GpuWeightFormat::Q40 | GpuWeightFormat::Q20T | GpuWeightFormat::Q80) => {
-            Some(format)
-        }
-        GpuWeightFormat::Q4K
-        | GpuWeightFormat::Q5K
+        format @ (GpuWeightFormat::Q40
+        | GpuWeightFormat::Q20T
+        | GpuWeightFormat::Q80
+        | GpuWeightFormat::Q4K) => Some(format),
+        GpuWeightFormat::Q5K
         | GpuWeightFormat::Q6K
         | GpuWeightFormat::F16
         | GpuWeightFormat::BF16
@@ -423,7 +423,7 @@ mod tests {
     use proptest::prelude::*;
     use tract_core::ops::einsum::prefix_matmul::PrefixMatMul;
     use tract_core::tract_data::itertools::Itertools;
-    use tract_core::tract_linalg::block_quant::{BlockQuant, BlockQuantStorage, Q4_0, Q8_0};
+    use tract_core::tract_linalg::block_quant::{BlockQuant, BlockQuantStorage, Q4_0, Q4_K, Q8_0};
     use tract_gpu::tensor::IntoDevice;
 
     pub(crate) fn run_mmm_test_case<K: GemmKernel>(
@@ -986,13 +986,35 @@ mod tests {
             let output = pb.run().unwrap();
             prop_assert!(output.close_enough(&pb.reference().unwrap(), Approximation::VeryApproximate).is_ok())
         }
+
+        #[test]
+        fn mmm_ggml_prop_q4_k(pb in <MmmProblem<GgmlGemm, f32>>::arbitrary_with(
+            MmmProblemParams {
+                force_k_as_inner_axis: true,
+                weights_format: Some(&Q4_K),
+            }
+        )) {
+            let output = pb.run().unwrap();
+            prop_assert!(output.close_enough(&pb.reference().unwrap(), Approximation::Approximate).is_ok())
+        }
+
+        #[test]
+        fn mmm_ggml_prop_q4_k_f16(pb in <MmmProblem<GgmlGemm, f16>>::arbitrary_with(
+            MmmProblemParams {
+                force_k_as_inner_axis: true,
+                weights_format: Some(&Q4_K),
+            }
+        )) {
+            let output = pb.run().unwrap();
+            prop_assert!(output.close_enough(&pb.reference().unwrap(), Approximation::VeryApproximate).is_ok())
+        }
     }
 
     /// Block-quantized GEMVs (n = 1), GEMMs (n > 8) and a tile taller than 64 rows, over
     /// several batches.
     #[test]
     fn mmm_ggml_block_quant_edges() -> TractResult<()> {
-        let formats: [&'static dyn BlockQuant; 2] = [&Q4_0, &Q8_0];
+        let formats: [&'static dyn BlockQuant; 3] = [&Q4_0, &Q8_0, &Q4_K];
         for format in formats {
             let k = format.block_len() * 3;
             for (b, m, n) in [(1, 1, 1), (2, 1, 37), (1, 9, 37), (1, 130, 128), (3, 17, 5)] {
