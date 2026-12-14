@@ -7,6 +7,8 @@ mod direct_spatial;
 mod im2col;
 mod lazy_im2col;
 mod q_sum_b;
+#[cfg(target_arch = "x86_64")]
+mod winograd;
 
 use crate::internal::*;
 use crate::ops::cnn::Deconv;
