@@ -504,7 +504,7 @@ impl Conv {
             !cfg!(any(target_arch = "x86", target_arch = "x86_64", target_vendor = "apple"))
                 && geo.patch.spec.strides.iter().all(|&s| s == 1)
                 && unpadded_planes_alias(
-                    &tract_linalg::cache::cache_info_for_tuning(),
+                    &tract_linalg::cache::cache_info(),
                     input_shape.c_stride() * x_fact.datum_type.size_of(),
                     self.input_channels() / self.group,
                 );

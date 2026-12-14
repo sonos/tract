@@ -8,14 +8,14 @@
 //! SDE `-future-ag` does.
 
 #[cfg(target_arch = "x86_64")]
-mod imp {
+pub(crate) mod imp {
     use std::arch::x86_64::{__cpuid_count, CpuidResult};
     use std::sync::OnceLock;
 
     /// `__cpuid_count` is an `unsafe fn` on the MSRV toolchain but safe on
     /// current stable.
     #[allow(unused_unsafe)]
-    pub(super) fn cpuid(leaf: u32, sub_leaf: u32) -> CpuidResult {
+    pub(crate) fn cpuid(leaf: u32, sub_leaf: u32) -> CpuidResult {
         unsafe { __cpuid_count(leaf, sub_leaf) }
     }
 
