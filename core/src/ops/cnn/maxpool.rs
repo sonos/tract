@@ -465,11 +465,9 @@ unsafe fn maxpool_2x2_f32(
             );
         }
         for oy in 0..oh {
-            let interior_y = simd_s1 && oy >= y0 && oy < y1;
-            for ox in 0..ow {
-                if interior_y && ox >= x0 && ox < x1 {
-                    continue;
-                }
+            let interior_y = simd_s1 && oy >= y0 && oy < y1 && x1 > x0;
+            let border = if interior_y { (0..x0).chain(x1..ow) } else { (0..ow).chain(0..0) };
+            for ox in border {
                 let mut m = f32::MIN;
                 for ky in 0..2 {
                     let iy = oy as isize * sh + ky - pt;
@@ -532,21 +530,8 @@ unsafe fn maxpool_2x2_s1_valid_f32(
                 }
             }
             #[cfg(target_arch = "x86_64")]
-            {
-                if is_x86_feature_detected!("avx") {
-                    use std::arch::x86_64::*;
-                    while ox + 8 <= ow {
-                        let a = _mm256_loadu_ps(row0.add(ox));
-                        let b = _mm256_loadu_ps(row0.add(ox + 1));
-                        let c = _mm256_loadu_ps(row1.add(ox));
-                        let d = _mm256_loadu_ps(row1.add(ox + 1));
-                        _mm256_storeu_ps(
-                            dst.add(ox),
-                            _mm256_max_ps(_mm256_max_ps(a, b), _mm256_max_ps(c, d)),
-                        );
-                        ox += 8;
-                    }
-                }
+            if is_x86_feature_detected!("avx") {
+                ox = maxpool_2x2_s1_row_avx(row0, row1, dst, ow);
             }
             while ox < ow {
                 let m = (*row0.add(ox))
@@ -558,6 +543,31 @@ unsafe fn maxpool_2x2_s1_valid_f32(
             }
         }
     }
+}
+
+/// The 8-wide stretch of a 2x2 stride-1 row, compiled for AVX so the intrinsics inline.
+/// Returns the first output point left to the caller.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+unsafe fn maxpool_2x2_s1_row_avx(
+    row0: *const f32,
+    row1: *const f32,
+    dst: *mut f32,
+    ow: usize,
+) -> usize {
+    use std::arch::x86_64::*;
+    let mut ox = 0;
+    unsafe {
+        while ox + 8 <= ow {
+            let a = _mm256_loadu_ps(row0.add(ox));
+            let b = _mm256_loadu_ps(row0.add(ox + 1));
+            let c = _mm256_loadu_ps(row1.add(ox));
+            let d = _mm256_loadu_ps(row1.add(ox + 1));
+            _mm256_storeu_ps(dst.add(ox), _mm256_max_ps(_mm256_max_ps(a, b), _mm256_max_ps(c, d)));
+            ox += 8;
+        }
+    }
+    ox
 }
 
 #[cfg(test)]
