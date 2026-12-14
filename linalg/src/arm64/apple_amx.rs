@@ -25,13 +25,28 @@ MMMExternKernel!(aarch64; apple_amx_mmm_f16_64x1<f16>(64, 1)@(128, 128) isa(Aarc
 /// The AMX tile is 32x32, and it only pays once both M and N fill one: below that the tile
 /// padding and the AMX dispatch cost more than the NEON kernel's whole call. The f16 side keeps
 /// a low-M NEON route on the same reasoning, at a threshold its own kernels' 16-row tile sets.
-/// The f16 NEON 16x8 kernel stays ahead of the AMX 64x32 tile below its 16-row tile, below the
-/// tile's 32 columns, and also on a short K once M fills the AMX tile: there the AMX dispatch
-/// is paid per tile while K gives it too little arithmetic to amortise it.
+/// The f16 NEON 16x8 kernel stays ahead of the AMX 64x32 tile below its 16-row tile, and on a
+/// short K once M fills the AMX tile: there the AMX dispatch is paid per tile while K gives it
+/// too little arithmetic to amortise it. Below the tile's 32 columns AMX pays its column padding
+/// back only with enough rows: from 64 rows on 24 columns or a long K, and from 256 rows unless N
+/// is exactly what the NEON 8-column tile fills and the product is small.
 fn f16_neon_ahead(query: &Query) -> bool {
-    query.m.is_some_and(|m| m <= 16)
-        || query.n.is_some_and(|n| n < 32)
-        || (query.m.is_some_and(|m| m >= 64) && query.k.is_some_and(|k| k <= 96))
+    let Some(m) = query.m else { return query.n.is_some_and(|n| n < 32) };
+    if m <= 16 {
+        return true;
+    }
+    match query.n {
+        Some(n) if n < 32 => {
+            let k = query.k.unwrap_or(0);
+            let amx = match m {
+                256.. => !(8..12).contains(&n) || m * k >= 512 * 1024,
+                64.. => n >= 24 || (n >= 12 && k >= 2048),
+                _ => false,
+            };
+            !amx
+        }
+        _ => m >= 64 && query.k.is_some_and(|k| k <= 96),
+    }
 }
 
 fn preferred(
@@ -81,5 +96,38 @@ inventory::submit! {
         name: "apple-amx",
         applies: |isa| isa.has(crate::isa::Isa::Aarch64AppleAmx),
         preferred,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn neon(m: usize, k: usize, n: usize) -> bool {
+        f16_neon_ahead(&Query::plain(DatumType::F16, Some(m), Some(k), Some(n)))
+    }
+
+    #[test]
+    fn f16_small_n_goes_to_amx_once_rows_pay_for_it() {
+        assert!(!neon(768, 2304, 4));
+        assert!(!neon(768, 2304, 8));
+        assert!(!neon(768, 2304, 24));
+        assert!(!neon(64, 512, 24));
+        assert!(!neon(256, 256, 16));
+    }
+
+    #[test]
+    fn f16_small_n_stays_on_neon_where_its_tile_fills() {
+        assert!(neon(16, 4096, 24));
+        assert!(neon(32, 2048, 24));
+        assert!(neon(64, 2048, 8));
+        assert!(neon(256, 256, 8));
+        assert!(neon(1690, 256, 8));
+    }
+
+    #[test]
+    fn f16_wide_n_keeps_the_short_k_rule() {
+        assert!(neon(128, 64, 64));
+        assert!(!neon(128, 128, 64));
     }
 }
