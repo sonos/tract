@@ -1,4 +1,4 @@
-//! `Q4_0` and ternary `Q2_0_T` matmul. B is K-inner. The shader dequants one
+//! `Q4_0`, `Q8_0` and ternary `Q2_0_T` matmul. B is K-inner. The shader dequants one
 //! block of 32 into f32 and accumulates there.
 //!
 //! The uploaded buffer is not the host interleave. Scale words come first, one
@@ -67,7 +67,7 @@ struct Params {
 }
 ";
 
-/// Uploaded `Q4_0` or `Q2_0_T` weight.
+/// Uploaded `Q4_0`, `Q8_0` or `Q2_0_T` weight.
 ///
 /// `inner` is the host fact. `group` is 4 when every in-row run of four blocks
 /// repeats one scale bit pattern, and 1 otherwise. The buffer is one scale word
@@ -102,9 +102,10 @@ impl WgpuBqFact {
 /// exhaustive list of the [`GpuWeightFormat`]s it has kernels for.
 pub(crate) fn bq_format(format: &dyn BlockQuant) -> Option<GpuWeightFormat> {
     match GpuWeightFormat::of_block_quant(format)? {
-        format @ (GpuWeightFormat::Q40 | GpuWeightFormat::Q20T) => Some(format),
-        GpuWeightFormat::Q80
-        | GpuWeightFormat::Q4K
+        format @ (GpuWeightFormat::Q40 | GpuWeightFormat::Q20T | GpuWeightFormat::Q80) => {
+            Some(format)
+        }
+        GpuWeightFormat::Q4K
         | GpuWeightFormat::Q5K
         | GpuWeightFormat::Q6K
         | GpuWeightFormat::F16
@@ -118,8 +119,8 @@ fn code_words(weight_format: GpuWeightFormat) -> u32 {
     match weight_format {
         GpuWeightFormat::Q40 => 4,
         GpuWeightFormat::Q20T => 2,
-        GpuWeightFormat::Q80
-        | GpuWeightFormat::Q4K
+        GpuWeightFormat::Q80 => 8,
+        GpuWeightFormat::Q4K
         | GpuWeightFormat::Q5K
         | GpuWeightFormat::Q6K
         | GpuWeightFormat::F16
@@ -147,7 +148,7 @@ fn packed_len(fact: &BlockQuantFact, group: u32) -> usize {
     total.div_ceil(group) * 4 + total * (block_bytes - 2)
 }
 
-/// Repacks host `Q4_0` / `Q2_0_T` bytes for the wgpu kernels.
+/// Repacks host `Q4_0` / `Q8_0` / `Q2_0_T` bytes for the wgpu kernels.
 ///
 /// `shape` is the weight, K last. Returns the device bytes and `group`.
 pub(crate) fn repack_weight(
@@ -155,7 +156,7 @@ pub(crate) fn repack_weight(
     format: &dyn BlockQuant,
     shape: &[usize],
 ) -> TractResult<(Vec<u8>, u32)> {
-    ensure!(bq_format(format).is_some(), "only Q4_0 and Q2_0_T are repacked");
+    ensure!(bq_format(format).is_some(), "only Q4_0, Q8_0 and Q2_0_T are repacked");
     let k = *shape.last().context("block-quant weight has no K")?;
     let block_len = format.block_len();
     ensure!(k.is_multiple_of(block_len), "K {k} is not a multiple of {block_len}");
@@ -232,7 +233,7 @@ fn unpack_bq(
     Ok(out)
 }
 
-/// `Q4_0` or `Q2_0_T` on this tensor, owned or viewed.
+/// `Q4_0`, `Q8_0` or `Q2_0_T` on this tensor, owned or viewed.
 pub(crate) fn is_block_quant_weight(b: &DeviceTensor) -> bool {
     bq_fact(b).is_some()
 }
@@ -307,7 +308,7 @@ fn logical_strides(strides: &[isize], transposed: bool) -> TractResult<(u32, u32
     }
 }
 
-/// Q4_0 (format 0) or Q2_0_T (format 1) times a plain f16/f32 activation.
+/// Q4_0, Q8_0 or Q2_0_T times a plain f16/f32 activation.
 /// The weight is the [`WgpuBqFact`] buffer: scale words, then code bytes.
 /// Workgroup is 8×8, K tiled by 32. Threads past M or N still hit both barriers.
 pub fn wgpu_bq_dispatch(
@@ -318,7 +319,7 @@ pub fn wgpu_bq_dispatch(
     extras: &[&DeviceTensor],
     output: &DeviceTensor,
 ) -> TractResult<()> {
-    let fact = bq_fact(b).context("block-quant matmul expects a Q4_0 or Q2_0_T weight")?;
+    let fact = bq_fact(b).context("block-quant matmul expects a Q4_0, Q8_0 or Q2_0_T weight")?;
     with_wgpu_queue(|q| {
         q.retain_tensor(a);
         q.retain_tensor(b);
@@ -409,7 +410,7 @@ pub fn wgpu_bq_dispatch(
         let code_off = u32_of(total_blocks.div_ceil(group as usize))?;
 
         let weight_format = bq_format(&*fact.inner.format)
-            .context("block-quant matmul expects a Q4_0 or Q2_0_T weight")?;
+            .context("block-quant matmul expects a Q4_0, Q8_0 or Q2_0_T weight")?;
         let a_off = u32_of(element_offset(a, 0))?;
         // A single row has no stride to align.
         let tiled = a_stride_k == 1
@@ -546,8 +547,10 @@ fn bq_tiled_module(
         GpuWeightFormat::Q20T => format!(
             "bitcast<vec4<f32>>(((vec4<u32>(select(w{j}_0, w{j}_1, c >= 4u) >> ((c & 3u) * 8u)) >> vec4<u32>(0u, 2u, 4u, 6u)) & vec4<u32>(3u)) | vec4<u32>(0x4b000000u)) - vec4<f32>(8388609.0)"
         ),
-        GpuWeightFormat::Q80
-        | GpuWeightFormat::Q4K
+        GpuWeightFormat::Q80 => format!(
+            "vec4<f32>(bitcast<vec4<i32>>(vec4<u32>(select(select(select(w{j}_0, w{j}_1, (c & 1u) == 1u), select(w{j}_2, w{j}_3, (c & 1u) == 1u), (c & 2u) == 2u), select(select(w{j}_4, w{j}_5, (c & 1u) == 1u), select(w{j}_6, w{j}_7, (c & 1u) == 1u), (c & 2u) == 2u), (c & 4u) == 4u)) << vec4<u32>(24u, 16u, 8u, 0u)) >> vec4<u32>(24u))"
+        ),
+        GpuWeightFormat::Q4K
         | GpuWeightFormat::Q5K
         | GpuWeightFormat::Q6K
         | GpuWeightFormat::F16
@@ -688,8 +691,10 @@ fn bq_gemv_module(
                     c / 4,
                     (c % 4) * 8
                 ),
-                GpuWeightFormat::Q80
-        | GpuWeightFormat::Q4K
+                GpuWeightFormat::Q80 => format!(
+                    "vec4<f32>(bitcast<vec4<i32>>(vec4<u32>(w{c}) << vec4<u32>(24u, 16u, 8u, 0u)) >> vec4<u32>(24u))"
+                ),
+                GpuWeightFormat::Q4K
         | GpuWeightFormat::Q5K
         | GpuWeightFormat::Q6K
         | GpuWeightFormat::F16
@@ -795,8 +800,11 @@ fn bq_module(
     let code = (byte >> ((inner & 3u) * 2u)) & 3u;
     return (f32(code) - 1.0) * scale;"
         }
-        GpuWeightFormat::Q80
-        | GpuWeightFormat::Q4K
+        GpuWeightFormat::Q80 => {
+            "    let byte = load_u8(code_byte + inner);
+    return f32(bitcast<i32>(byte << 24u) >> 24u) * scale;"
+        }
+        GpuWeightFormat::Q4K
         | GpuWeightFormat::Q5K
         | GpuWeightFormat::Q6K
         | GpuWeightFormat::F16
@@ -911,6 +919,7 @@ mod tests {
     use tract_core::tract_linalg::block_quant::BlockQuantStorage;
     use tract_core::tract_linalg::block_quant::Q2_0_T;
     use tract_core::tract_linalg::block_quant::Q4_0;
+    use tract_core::tract_linalg::block_quant::Q8_0;
     use tract_gpu::fact::DeviceFact;
     use tract_gpu::tensor::DeviceTensor;
     use tract_gpu::tensor::DeviceTensorExt;
@@ -995,6 +1004,8 @@ mod tests {
             (&Q4_0, 1, 288, 13, true, true),
             (&Q2_0_T, 1, 1152, 11, false, false),
             (&Q2_0_T, 2, 64, 7, true, false),
+            (&Q8_0, 1, 256, 19, false, true),
+            (&Q8_0, 3, 96, 9, true, false),
         ] {
             let dt = if f16_ { f16::datum_type() } else { f32::datum_type() };
             run_packed(format, &[m, k], &[n, k], dt, false, false, bias)
@@ -1011,6 +1022,7 @@ mod tests {
             (&Q4_0 as &dyn BlockQuant, 2048usize, 40usize, false),
             (&Q4_0, 288, 13, true),
             (&Q2_0_T, 1152, 11, false),
+            (&Q8_0, 512, 23, false),
         ] {
             let dt = if f16_ { f16::datum_type() } else { f32::datum_type() };
             crate::set_dispatch_capture(true);
@@ -1034,6 +1046,21 @@ mod tests {
     #[test]
     fn q4_0_transposed_activation_and_output() -> TractResult<()> {
         run_packed(&Q4_0, &[64, 13], &[17, 64], f32::datum_type(), true, true, true)
+    }
+
+    #[test]
+    fn q8_0_f32_partial_tile_with_bias() -> TractResult<()> {
+        run_packed(&Q8_0, &[13, 64], &[17, 64], f32::datum_type(), false, false, true)
+    }
+
+    #[test]
+    fn q8_0_f16_transposed_activation_and_output() -> TractResult<()> {
+        run_packed(&Q8_0, &[64, 13], &[17, 64], f16::datum_type(), true, true, false)
+    }
+
+    #[test]
+    fn q8_0_batched_broadcast_weight() -> TractResult<()> {
+        run_packed(&Q8_0, &[2, 13, 64], &[1, 17, 64], f32::datum_type(), false, false, false)
     }
 
     #[test]
@@ -1236,6 +1263,47 @@ mod tests {
         }
         ensure!(found, "no repacked weight");
         Ok(())
+    }
+
+    /// Q8_0 blocks from `i8` codes and one scale per block.
+    fn q8_0_blob(codes: &[i8], scales: &[f32]) -> Blob {
+        let bytes = codes
+            .chunks(32)
+            .zip(scales)
+            .flat_map(|(block, s)| {
+                f16::from_f32(*s).to_le_bytes().into_iter().chain(block.iter().map(|c| *c as u8))
+            })
+            .collect::<Vec<u8>>();
+        Blob::from_bytes(&bytes).unwrap()
+    }
+
+    #[test]
+    fn q8_0_extreme_codes() -> TractResult<()> {
+        let (n, k) = (6usize, 128usize);
+        let blocks = k / 32;
+        let codes: Vec<i8> = (0..n * k)
+            .map(|i| match i % 5 {
+                0 => -128,
+                1 => 127,
+                _ => (i % 251) as u8 as i8,
+            })
+            .collect();
+        let repeated = (0..n * blocks)
+            .map(|i| if i / blocks % 2 == 0 { 0.25 } else { -0.5 })
+            .collect::<Vec<_>>();
+        for m in [1, 5] {
+            let blob = q8_0_blob(&codes, &repeated);
+            run_prequantized(&Q8_0, blob, &[m, k], &[n, k], f32::datum_type(), 4)?;
+        }
+        let distinct = (0..n * blocks).map(|i| 0.01 * (i as f32 + 1.0)).collect::<Vec<_>>();
+        run_prequantized(
+            &Q8_0,
+            q8_0_blob(&codes, &distinct),
+            &[5, k],
+            &[n, k],
+            f16::datum_type(),
+            1,
+        )
     }
 
     fn run_prequantized(
