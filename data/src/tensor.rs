@@ -2041,6 +2041,10 @@ impl Tensor {
                     };
                 }
 
+                // `$round` maps the scaled value and the destination zero point to the
+                // destination: quantized destinations round *before* adding the zero
+                // point, as QuantizeLinear (and `q8_to_q8` above) do. Rounding after
+                // the addition flips exact ties when the zero point is odd.
                 macro_rules! q_via_f32 {
                     ($source:ty, $dest:ty, $round:expr) => {
                         if <$source>::datum_type().unquantized() == self.datum_type().unquantized()
@@ -2051,8 +2055,8 @@ impl Tensor {
                                 .zip(result.as_slice_mut_unchecked::<$dest>().iter_mut())
                                 .for_each(|(&s, d)| {
                                     let s_float = (s as f32 - s_zp as f32) * s_scale as f32;
-                                    let d_float = s_float as f32 / d_scale as f32 + d_zp as f32;
-                                    *d = $round(d_float);
+                                    let d_scaled = s_float as f32 / d_scale as f32;
+                                    *d = $round(d_scaled, d_zp as f32);
                                 });
                             return Ok(Cow::Owned(result));
                         }
@@ -2096,24 +2100,28 @@ impl Tensor {
                     q8_to_q8!(u8);
                 }
 
-                q_via_f32!(f32, i8, |f| round_ties_to_even(f).clamp_cast());
-                q_via_f32!(f32, u8, |f| round_ties_to_even(f).clamp_cast());
-                q_via_f32!(f32, i32, |f| round_ties_to_even(f).clamp_cast());
-                q_via_f32!(i8, f32, |f| f);
-                q_via_f32!(u8, f32, |f| f);
-                q_via_f32!(i32, f32, |f| f);
+                q_via_f32!(f32, i8, |f: f32, zp: f32| (round_ties_to_even(f) + zp).clamp_cast());
+                q_via_f32!(f32, u8, |f: f32, zp: f32| (round_ties_to_even(f) + zp).clamp_cast());
+                q_via_f32!(f32, i32, |f: f32, zp: f32| (round_ties_to_even(f) + zp).clamp_cast());
+                q_via_f32!(i8, f32, |f: f32, zp: f32| f + zp);
+                q_via_f32!(u8, f32, |f: f32, zp: f32| f + zp);
+                q_via_f32!(i32, f32, |f: f32, zp: f32| f + zp);
 
                 if dst_dt.is_quantized() && self.datum_type().is_quantized() {
-                    q_via_f32!(u8, i8, |f| round_ties_to_even(f).clamp_cast());
-                    q_via_f32!(i8, u8, |f| round_ties_to_even(f).clamp_cast());
-                    q_via_f32!(i32, u8, |f| round_ties_to_even(f).clamp_cast());
-                    q_via_f32!(i32, i8, |f| round_ties_to_even(f).clamp_cast());
-                    q_via_f32!(u8, i32, |f| round_ties_to_even(f).clamp_cast());
-                    q_via_f32!(i8, i32, |f| round_ties_to_even(f).clamp_cast());
+                    q_via_f32!(u8, i8, |f: f32, zp: f32| (round_ties_to_even(f) + zp).clamp_cast());
+                    q_via_f32!(i8, u8, |f: f32, zp: f32| (round_ties_to_even(f) + zp).clamp_cast());
+                    q_via_f32!(i32, u8, |f: f32, zp: f32| (round_ties_to_even(f) + zp)
+                        .clamp_cast());
+                    q_via_f32!(i32, i8, |f: f32, zp: f32| (round_ties_to_even(f) + zp)
+                        .clamp_cast());
+                    q_via_f32!(u8, i32, |f: f32, zp: f32| (round_ties_to_even(f) + zp)
+                        .clamp_cast());
+                    q_via_f32!(i8, i32, |f: f32, zp: f32| (round_ties_to_even(f) + zp)
+                        .clamp_cast());
 
                     // ensure cast to different scale offset work
-                    q_via_f32!(i8, i8, |f| round_ties_to_even(f).clamp_cast());
-                    q_via_f32!(u8, u8, |f| round_ties_to_even(f).clamp_cast());
+                    q_via_f32!(i8, i8, |f: f32, zp: f32| (round_ties_to_even(f) + zp).clamp_cast());
+                    q_via_f32!(u8, u8, |f: f32, zp: f32| (round_ties_to_even(f) + zp).clamp_cast());
                 }
 
                 q_n!(i8, i32);
@@ -2659,6 +2667,40 @@ mod tests {
     use litteral::tensor0;
     use proptest::collection::vec;
     use proptest::prelude::*;
+
+    fn qu8(zero_point: i32, scale: f32) -> DatumType {
+        DatumType::QU8(QParams::ZpScale { zero_point, scale })
+    }
+
+    fn qi8(zero_point: i32, scale: f32) -> DatumType {
+        DatumType::QI8(QParams::ZpScale { zero_point, scale })
+    }
+
+    // Quantizing casts round the scaled value before adding the zero point, as
+    // QuantizeLinear does: with an odd zero point, rounding after the addition
+    // flips exact ties.
+    #[test]
+    fn cast_f32_to_quantized_rounds_before_zero_point() {
+        let x = tensor1(&[0.5f32, 1.5, 2.5, -0.5, -1.5, 0.25, 300.0]);
+        let u = x.cast_to_dt(qu8(3, 1.0)).unwrap();
+        assert_eq!(
+            u.try_as_plain_ram().unwrap().as_slice::<u8>().unwrap(),
+            &[3u8, 5, 5, 3, 1, 3, 255]
+        );
+        let i = x.cast_to_dt(qi8(-1, 1.0)).unwrap();
+        assert_eq!(
+            i.try_as_plain_ram().unwrap().as_slice::<i8>().unwrap(),
+            &[-1i8, 1, 1, -1, -3, -1, 127]
+        );
+    }
+
+    #[test]
+    fn cast_quantized_to_quantized_rounds_before_zero_point() {
+        let mut x = tensor1(&[1u8, 3, 5]);
+        unsafe { x.set_datum_type(qu8(0, 1.0)) };
+        let y = x.cast_to_dt(qi8(-1, 2.0)).unwrap();
+        assert_eq!(y.try_as_plain_ram().unwrap().as_slice::<i8>().unwrap(), &[-1i8, 1, 1]);
+    }
 
     // Regression for sonos/tract#2390: from_raw must reject a content length that
     // does not match the declared shape rather than panicking in copy_from_slice.
