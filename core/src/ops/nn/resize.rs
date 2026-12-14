@@ -289,14 +289,41 @@ pub fn resample_axis(
     for (src, dst) in
         input.chunks_exact(len_in * inner).zip(output.chunks_exact_mut(len_out * inner))
     {
+        if inner == 1 {
+            for (x, dst) in dst.iter_mut().enumerate() {
+                *dst = if plan.extrapolated[x] {
+                    extrapolation_value
+                } else {
+                    let indices = &plan.indices[x * window..][..window];
+                    let weights = &plan.weights[x * window..][..window];
+                    let mut acc = 0.0f32;
+                    for (&i, &w) in indices.iter().zip(weights) {
+                        if w != 0.0 {
+                            acc += w * src[i];
+                        }
+                    }
+                    acc
+                };
+            }
+            continue;
+        }
         for (x, dst) in dst.chunks_exact_mut(inner).enumerate() {
             if plan.extrapolated[x] {
                 dst.fill(extrapolation_value);
                 continue;
             }
-            dst.fill(0.0);
             let indices = &plan.indices[x * window..][..window];
             let weights = &plan.weights[x * window..][..window];
+            let mut taps = indices.iter().zip(weights).filter(|(_, w)| **w != 0.0);
+            if let (Some((&i, &w)), Some((&j, &v)), None) = (taps.next(), taps.next(), taps.next())
+            {
+                let (a, b) = (&src[i * inner..][..inner], &src[j * inner..][..inner]);
+                for ((d, a), b) in dst.iter_mut().zip(a).zip(b) {
+                    *d = 0.0 + w * a + v * b;
+                }
+                continue;
+            }
+            dst.fill(0.0);
             for (&i, &w) in indices.iter().zip(weights) {
                 if w == 0.0 {
                     continue;
@@ -464,18 +491,21 @@ impl EvalOp for Resize {
         let input = inputs.remove(0).into_tensor();
         let input = input.cast_to::<f32>()?;
         let mut shape: TVec<usize> = input.shape().into();
-        let mut data: Vec<f32> = input.try_as_plain_ram()?.as_slice::<f32>()?.to_vec();
+        let source = input.try_as_plain_ram()?.as_slice::<f32>()?;
+        let mut data: Option<Vec<f32>> = None;
         for (axis, scale) in scales.into_iter().enumerate() {
             let (len_in, len_out) = (shape[axis], output_shape[axis]);
             if len_in == len_out && scale == 1.0 {
                 continue;
             }
             let plan = self.plan_axis(scale, len_in, len_out);
-            let mut resampled = vec![0f32; data.len() / len_in * len_out];
-            resample_axis(&data, &shape, axis, &plan, 0.0, &mut resampled);
-            data = resampled;
+            let src = data.as_deref().unwrap_or(source);
+            let mut resampled = vec![0f32; src.len() / len_in * len_out];
+            resample_axis(src, &shape, axis, &plan, 0.0, &mut resampled);
+            data = Some(resampled);
             shape[axis] = len_out;
         }
+        let data = data.unwrap_or_else(|| source.to_vec());
         let out = tract_ndarray::ArrayD::from_shape_vec(&*shape, data)?.into_tensor();
         let out =
             if out.datum_type() == input_dt { out } else { out.cast_to_dt(input_dt)?.into_owned() };
