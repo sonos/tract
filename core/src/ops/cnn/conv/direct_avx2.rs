@@ -7,13 +7,13 @@ use tract_linalg::isa::Isa;
 use tract_linalg::x86_64::direct_conv::DirectConv;
 
 crate::declare_knob!(
-    scopable TRACT_DISABLE_DIRECT_CONV,
+    prepare TRACT_DISABLE_DIRECT_CONV,
     bool,
     false,
     "Keep lazy im2col for the f32 convolutions the AVX2 direct convolution would compute from a padded copy of the input."
 );
 crate::declare_knob!(
-    scopable TRACT_DIRECT_CONV_STRIDED_MAX_CHANNELS,
+    prepare TRACT_DIRECT_CONV_STRIDED_MAX_CHANNELS,
     usize,
     64,
     "Most input channels of a stride-2 convolution computed by the AVX2 direct convolution; 0 keeps every stride-2 convolution on lazy im2col."
@@ -36,7 +36,9 @@ pub(super) fn try_wire(
         || tract_linalg::multithread::current_executor_threads() != 1
         || !isa.has(Isa::X86_64Avx2)
         || !isa.has(Isa::X86_64Fma)
-        || conv.q_params.is_some()
+        || conv.quantized
+        || conv.out_dt != DatumType::F32
+        || conv.compute_dt.is_some_and(|dt| dt != DatumType::F32)
         || conv.group != 1
         || conv.kernel_fmt != KernelFormat::OIHW
         || x.datum_type != DatumType::F32
