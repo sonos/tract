@@ -39,7 +39,9 @@ pub unsafe fn depthwise_w_f32(
 /// Any tap count at input stride `S`, with the count taken at runtime. Taps are the outer loop
 /// and up to 64 output points the inner one, so a long run gives the FMA unit sixteen
 /// independent chains, and each tap's broadcast is paid once per pass rather than once per
-/// vector. The rest of a run takes passes of 32, 16 and 4 points.
+/// vector. The rest of a run takes passes of 32 and 16 points, then one 16-point pass ending on the
+/// run's last reachable point and recomputing the points it shares with the pass before, then
+/// passes of 4.
 #[cfg(target_arch = "aarch64")]
 unsafe fn wide<const S: usize>(
     input: *const f32,
@@ -65,6 +67,10 @@ unsafe fn wide<const S: usize>(
         if i + 16 + spare <= len {
             pass::<S, 4>(input, output, taps, offsets, bias, i);
             i += 16;
+        }
+        if i + 4 + spare <= len && len >= 16 + spare {
+            pass::<S, 4>(input, output, taps, offsets, bias, len - 16 - spare);
+            i = len - spare;
         }
         while i + 4 + spare <= len {
             pass::<S, 1>(input, output, taps, offsets, bias, i);
@@ -277,49 +283,105 @@ pub unsafe fn depthwise_c_f32(
 ) {
     unsafe {
         use std::arch::aarch64::*;
-        for i in 0..len {
+        let mut i = 0usize;
+        while i + POSITIONS <= len {
             let iptr = input.offset(i as isize * in_stride);
             let optr = output.offset(i as isize * out_stride);
             let mut c = 0usize;
-            while c + 16 <= channels {
-                let mut acc0 = vld1q_f32(bias.add(c));
-                let mut acc1 = vld1q_f32(bias.add(c + 4));
-                let mut acc2 = vld1q_f32(bias.add(c + 8));
-                let mut acc3 = vld1q_f32(bias.add(c + 12));
+            while c + 8 <= channels {
+                let (b0, b1) = (vld1q_f32(bias.add(c)), vld1q_f32(bias.add(c + 4)));
+                let mut acc = [[b0, b1]; POSITIONS];
                 for (&kix, &off) in tap_indices.iter().zip(offsets) {
                     let kt = kernel.add(kix * k_stride + c);
+                    let (k0, k1) = (vld1q_f32(kt), vld1q_f32(kt.add(4)));
                     let xt = iptr.offset(off).add(c);
-                    acc0 = vfmaq_f32(acc0, vld1q_f32(xt), vld1q_f32(kt));
-                    acc1 = vfmaq_f32(acc1, vld1q_f32(xt.add(4)), vld1q_f32(kt.add(4)));
-                    acc2 = vfmaq_f32(acc2, vld1q_f32(xt.add(8)), vld1q_f32(kt.add(8)));
-                    acc3 = vfmaq_f32(acc3, vld1q_f32(xt.add(12)), vld1q_f32(kt.add(12)));
+                    for (p, a) in acc.iter_mut().enumerate() {
+                        let x = xt.offset(p as isize * in_stride);
+                        a[0] = vfmaq_f32(a[0], vld1q_f32(x), k0);
+                        a[1] = vfmaq_f32(a[1], vld1q_f32(x.add(4)), k1);
+                    }
                 }
-                vst1q_f32(optr.add(c), acc0);
-                vst1q_f32(optr.add(c + 4), acc1);
-                vst1q_f32(optr.add(c + 8), acc2);
-                vst1q_f32(optr.add(c + 12), acc3);
-                c += 16;
-            }
-            while c + 4 <= channels {
-                let mut acc = vld1q_f32(bias.add(c));
-                for (&kix, &off) in tap_indices.iter().zip(offsets) {
-                    acc = vfmaq_f32(
-                        acc,
-                        vld1q_f32(iptr.offset(off).add(c)),
-                        vld1q_f32(kernel.add(kix * k_stride + c)),
-                    );
+                for (p, a) in acc.iter().enumerate() {
+                    let o = optr.offset(p as isize * out_stride).add(c);
+                    vst1q_f32(o, a[0]);
+                    vst1q_f32(o.add(4), a[1]);
                 }
-                vst1q_f32(optr.add(c), acc);
-                c += 4;
+                c += 8;
             }
-            while c < channels {
-                let mut sum = *bias.add(c);
-                for (&kix, &off) in tap_indices.iter().zip(offsets) {
-                    sum += *kernel.add(kix * k_stride + c) * *iptr.offset(off).add(c);
-                }
-                *optr.add(c) = sum;
-                c += 1;
+            for p in 0..POSITIONS as isize {
+                let (iptr, optr) = (iptr.offset(p * in_stride), optr.offset(p * out_stride));
+                position(iptr, optr, kernel, tap_indices, offsets, bias, channels, k_stride, c);
             }
+            i += POSITIONS;
+        }
+        for i in i..len {
+            let iptr = input.offset(i as isize * in_stride);
+            let optr = output.offset(i as isize * out_stride);
+            position(iptr, optr, kernel, tap_indices, offsets, bias, channels, k_stride, 0);
+        }
+    }
+}
+
+/// Output positions [`depthwise_c_f32`] computes together, so one tap's kernel vectors serve all
+/// of them.
+#[cfg(target_arch = "aarch64")]
+const POSITIONS: usize = 4;
+
+/// One output position of [`depthwise_c_f32`], channels `from..channels`.
+#[cfg(target_arch = "aarch64")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn position(
+    iptr: *const f32,
+    optr: *mut f32,
+    kernel: *const f32,
+    tap_indices: &[usize],
+    offsets: &[isize],
+    bias: *const f32,
+    channels: usize,
+    k_stride: usize,
+    from: usize,
+) {
+    unsafe {
+        use std::arch::aarch64::*;
+        let mut c = from;
+        while c + 16 <= channels {
+            let mut acc0 = vld1q_f32(bias.add(c));
+            let mut acc1 = vld1q_f32(bias.add(c + 4));
+            let mut acc2 = vld1q_f32(bias.add(c + 8));
+            let mut acc3 = vld1q_f32(bias.add(c + 12));
+            for (&kix, &off) in tap_indices.iter().zip(offsets) {
+                let kt = kernel.add(kix * k_stride + c);
+                let xt = iptr.offset(off).add(c);
+                acc0 = vfmaq_f32(acc0, vld1q_f32(xt), vld1q_f32(kt));
+                acc1 = vfmaq_f32(acc1, vld1q_f32(xt.add(4)), vld1q_f32(kt.add(4)));
+                acc2 = vfmaq_f32(acc2, vld1q_f32(xt.add(8)), vld1q_f32(kt.add(8)));
+                acc3 = vfmaq_f32(acc3, vld1q_f32(xt.add(12)), vld1q_f32(kt.add(12)));
+            }
+            vst1q_f32(optr.add(c), acc0);
+            vst1q_f32(optr.add(c + 4), acc1);
+            vst1q_f32(optr.add(c + 8), acc2);
+            vst1q_f32(optr.add(c + 12), acc3);
+            c += 16;
+        }
+        while c + 4 <= channels {
+            let mut acc = vld1q_f32(bias.add(c));
+            for (&kix, &off) in tap_indices.iter().zip(offsets) {
+                acc = vfmaq_f32(
+                    acc,
+                    vld1q_f32(iptr.offset(off).add(c)),
+                    vld1q_f32(kernel.add(kix * k_stride + c)),
+                );
+            }
+            vst1q_f32(optr.add(c), acc);
+            c += 4;
+        }
+        while c < channels {
+            let mut sum = *bias.add(c);
+            for (&kix, &off) in tap_indices.iter().zip(offsets) {
+                sum += *kernel.add(kix * k_stride + c) * *iptr.offset(off).add(c);
+            }
+            *optr.add(c) = sum;
+            c += 1;
         }
     }
 }
@@ -386,7 +448,7 @@ mod tests {
     fn matches_reference() {
         for taps in [1usize, 2, 3, 4, 5, 6, 7, 9, 15, 16, 25, 49] {
             for in_stride in [1isize, 2, 3, 4] {
-                for len in [1usize, 3, 4, 7, 8, 9, 15, 16, 33, 65, 80, 113, 481] {
+                for len in [1usize, 3, 4, 7, 8, 9, 15, 16, 17, 19, 20, 33, 35, 65, 80, 113, 481] {
                     compare(taps, len, in_stride);
                 }
             }
@@ -456,7 +518,7 @@ mod tests {
     fn depthwise_c_matches_reference() {
         for taps in [1usize, 2, 3, 4, 5, 9] {
             for channels in [1usize, 3, 4, 7, 8, 15, 16, 17, 64] {
-                for len in [1usize, 5, 8] {
+                for len in [1usize, 4, 5, 8, 11] {
                     for s in [1isize, 2, 3] {
                         compare_c(taps, channels, 0..channels, len, s);
                     }
