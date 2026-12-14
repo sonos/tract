@@ -60,30 +60,22 @@ impl CacheInfo {
     }
 }
 
-/// Memoised cache geometry for the current machine. On AMD x86-64 Linux, CPUID
-/// fills cache levels missing from sysfs (for example, in restricted containers).
-/// Reported platform values take precedence. Cache tuning intentionally uses
-/// [`cache_info_for_tuning`] until CPUID-derived sizes are validated for scheduling.
+/// Memoised cache geometry for the current machine. Detected once on first call.
+///
+/// The OS report wins. On x86-64, a level the OS leaves unknown (a container
+/// without sysfs cache topology, Windows without `wmic`) is filled from the CPU's
+/// own CPUID cache descriptors, whatever the vendor.
 pub fn cache_info() -> CacheInfo {
-    let ci = cache_info_for_tuning();
-    #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-    if ci.l1_data == 0 || ci.l2 == 0 || ci.l3 == 0 {
-        static CACHE_WITH_FALLBACK: OnceLock<CacheInfo> = OnceLock::new();
-        return *CACHE_WITH_FALLBACK.get_or_init(|| {
-            let mut ci = ci;
-            fill_missing_caches(&mut ci, cpuid_cache_info());
-            ci
-        });
-    }
-    ci
-}
-
-/// Platform-reported cache geometry, without architectural fallbacks that can
-/// describe shared physical caches unavailable to a container at full capacity.
-#[doc(hidden)]
-pub fn cache_info_for_tuning() -> CacheInfo {
     static CACHE: OnceLock<CacheInfo> = OnceLock::new();
-    *CACHE.get_or_init(detect)
+    *CACHE.get_or_init(|| {
+        #[allow(unused_mut)]
+        let mut ci = detect();
+        #[cfg(target_arch = "x86_64")]
+        if ci.l1_data == 0 || ci.l2 == 0 || ci.l3 == 0 {
+            fill_missing_caches(&mut ci, cpuid::cache_info());
+        }
+        ci
+    })
 }
 
 /// Where the last-level cache used for the outer GEMM blocking tier comes from,
@@ -105,7 +97,7 @@ pub enum LlcKind {
 ///  1. `TRACT_LLC_BYTES` env override (e.g. `"8M"`, `"33554432"`) — for embedders
 ///     who know their SoC's LLC/SLC when the OS doesn't expose it. Marked
 ///     [`LlcKind::SystemLevel`] iff `TRACT_LLC_CONTENDED` is set, else `Dedicated`.
-///  2. platform-reported L3 ([`CacheInfo::l3`]) when it exceeds L2 — `Dedicated`.
+///  2. architecturally-detected L3 ([`CacheInfo::l3`]) when it exceeds L2 — `Dedicated`.
 ///  3. a System-Level Cache discovered via the Linux devicetree (`cache-level == 3`
 ///     with a `cache-size`, outside `/cpus`) — `SystemLevel`.
 ///
@@ -123,7 +115,7 @@ pub fn last_level_cache() -> Option<(usize, LlcKind)> {
     // magnitude slowdown), negligible elsewhere. Detect once, like `cache_info`.
     static LLC: OnceLock<Option<(usize, LlcKind)>> = OnceLock::new();
     *LLC.get_or_init(|| {
-        let ci = cache_info_for_tuning();
+        let ci = cache_info();
         let override_bytes = env_llc_override();
         // Lazy: the devicetree walk only runs when neither an env override nor an
         // architectural L3 (> L2) would already win below, so a normal-L3 part
@@ -346,7 +338,7 @@ fn detect() -> CacheInfo {
     ci
 }
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
+#[cfg(target_arch = "x86_64")]
 fn fill_missing_caches(ci: &mut CacheInfo, fallback: CacheInfo) {
     if ci.l1_data == 0 {
         ci.l1_data = fallback.l1_data;
@@ -361,72 +353,121 @@ fn fill_missing_caches(ci: &mut CacheInfo, fallback: CacheInfo) {
     }
 }
 
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn add_cpuid_cache(ci: &mut CacheInfo, eax: u32, ebx: u32, ecx: u32, smt: usize) {
-    let kind = eax & 0x1f;
-    if !matches!(kind, 1 | 3) {
-        return;
-    }
-    let level = (eax >> 5) & 7;
-    let ways = ((ebx >> 22) + 1) as usize;
-    let line = ((ebx & 0xfff) + 1) as usize;
-    let partitions = (((ebx >> 12) & 0x3ff) + 1) as usize;
-    let Some(bytes) = ways
-        .checked_mul(line)
-        .and_then(|b| b.checked_mul(partitions))
-        .and_then(|b| b.checked_mul((ecx as usize).saturating_add(1)))
-    else {
-        return;
-    };
-    match level {
-        1 if ci.l1_data == 0 => {
-            ci.l1_data = bytes;
-            ci.l1_data_ways = ways;
-        }
-        2 if ci.l2 == 0 => {
-            ci.l2 = bytes;
-            let logical_sharers = (((eax >> 14) & 0xfff) + 1) as usize;
-            ci.l2_sharers = logical_sharers.div_ceil(smt.max(1));
-        }
-        3 if ci.l3 == 0 => ci.l3 = bytes,
-        _ => {}
-    }
-}
+#[cfg(target_arch = "x86_64")]
+mod cpuid {
+    use super::CacheInfo;
+    use crate::ace::detect::imp::cpuid;
 
-/// Read architectural cache descriptors if a container does not expose sysfs cache topology.
-#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
-fn cpuid_cache_info() -> CacheInfo {
-    use std::arch::x86_64::__cpuid_count;
-    let vendor = __cpuid_count(0, 0);
-    if (vendor.ebx, vendor.edx, vendor.ecx) != (0x6874_7541, 0x6974_6e65, 0x444d_4163) {
-        return CacheInfo::default();
+    const TOPOEXT: u32 = 1 << 22;
+
+    /// Cache geometry of the calling core from whichever CPUID descriptors the CPU
+    /// implements, vendor-independent: the cache topology leaf `0x8000_001D`
+    /// (AMD, Hygon; gated on TOPOEXT), the deterministic cache parameters leaf `4`
+    /// (Intel, Zhaoxin, most hypervisors), then the legacy extended leaves
+    /// `0x8000_0005`/`0x8000_0006`. Earlier sources win per level; a level no leaf
+    /// describes stays 0.
+    pub(super) fn cache_info() -> CacheInfo {
+        let max_basic = cpuid(0, 0).eax;
+        let max_ext = cpuid(0x8000_0000, 0).eax;
+        let topoext = max_ext >= 0x8000_001d && cpuid(0x8000_0001, 0).ecx & TOPOEXT != 0;
+        let smt = threads_per_core(max_basic, max_ext, topoext);
+        let mut ci = CacheInfo::default();
+        if topoext {
+            add_descriptors(&mut ci, 0x8000_001d, smt);
+        }
+        if max_basic >= 4 {
+            add_descriptors(&mut ci, 4, smt);
+        }
+        if max_ext >= 0x8000_0006 {
+            add_legacy(&mut ci, cpuid(0x8000_0005, 0).ecx, cpuid(0x8000_0006, 0));
+        }
+        ci
     }
-    let basic = vendor.eax;
-    let extended = __cpuid_count(0x8000_0000, 0).eax;
-    let smt = [0x1f, 0x0b]
-        .into_iter()
-        .filter(|&leaf| basic >= leaf)
-        .find_map(|leaf| {
-            let r = __cpuid_count(leaf, 0);
-            let threads = (r.ebx & 0xffff) as usize;
-            (((r.ecx >> 8) & 0xff) == 1 && threads != 0).then_some(threads)
-        })
-        .or_else(|| {
-            (extended >= 0x8000_001e && (__cpuid_count(0x8000_0001, 0).ecx & (1 << 22)) != 0)
-                .then(|| (((__cpuid_count(0x8000_001e, 0).ebx >> 8) & 0xff) + 1) as usize)
-        })
-        .unwrap_or(1);
-    let mut ci = CacheInfo::default();
-    if extended >= 0x8000_001d && (__cpuid_count(0x8000_0001, 0).ecx & (1 << 22)) != 0 {
+
+    /// Logical processors per core, from the SMT level of the extended topology
+    /// leaves (`0x1F`, `0xB`), else AMD's `0x8000_001E`; 1 when nothing says.
+    fn threads_per_core(max_basic: u32, max_ext: u32, topoext: bool) -> usize {
+        [0x1f, 0x0b]
+            .into_iter()
+            .filter(|&leaf| max_basic >= leaf)
+            .find_map(|leaf| {
+                let r = cpuid(leaf, 0);
+                let threads = (r.ebx & 0xffff) as usize;
+                (((r.ecx >> 8) & 0xff) == 1 && threads != 0).then_some(threads)
+            })
+            .or_else(|| {
+                (topoext && max_ext >= 0x8000_001e)
+                    .then(|| (((cpuid(0x8000_001e, 0).ebx >> 8) & 0xff) + 1) as usize)
+            })
+            .unwrap_or(1)
+    }
+
+    fn add_descriptors(ci: &mut CacheInfo, leaf: u32, smt: usize) {
         for index in 0..16 {
-            let r = __cpuid_count(0x8000_001d, index);
+            let r = cpuid(leaf, index);
             if r.eax & 0x1f == 0 {
                 break;
             }
-            add_cpuid_cache(&mut ci, r.eax, r.ebx, r.ecx, smt);
+            add_descriptor(ci, r.eax, r.ebx, r.ecx, smt);
         }
     }
-    ci
+
+    /// Decodes one leaf-`4` / leaf-`0x8000_001D` descriptor (both share this layout)
+    /// into the first unknown matching level of `ci`. Instruction caches are skipped.
+    pub(super) fn add_descriptor(ci: &mut CacheInfo, eax: u32, ebx: u32, ecx: u32, smt: usize) {
+        let kind = eax & 0x1f;
+        if !matches!(kind, 1 | 3) {
+            return;
+        }
+        let level = (eax >> 5) & 7;
+        let ways = ((ebx >> 22) + 1) as usize;
+        let line = ((ebx & 0xfff) + 1) as usize;
+        let partitions = (((ebx >> 12) & 0x3ff) + 1) as usize;
+        let Some(bytes) = ways
+            .checked_mul(line)
+            .and_then(|b| b.checked_mul(partitions))
+            .and_then(|b| b.checked_mul((ecx as usize).saturating_add(1)))
+        else {
+            return;
+        };
+        match level {
+            1 if ci.l1_data == 0 => {
+                ci.l1_data = bytes;
+                ci.l1_data_ways = ways;
+            }
+            2 if ci.l2 == 0 => {
+                ci.l2 = bytes;
+                let logical_sharers = (((eax >> 14) & 0xfff) + 1) as usize;
+                ci.l2_sharers = logical_sharers.div_ceil(smt.max(1));
+            }
+            3 if ci.l3 == 0 => ci.l3 = bytes,
+            _ => {}
+        }
+    }
+
+    /// Decodes the legacy L1D (`0x8000_0005` ECX, AMD only) and L2/L3
+    /// (`0x8000_0006` ECX/EDX; Intel fills L2 only) size fields into unknown levels.
+    /// These leaves carry no sharing information, so `l2_sharers` stays unknown.
+    pub(super) fn add_legacy(
+        ci: &mut CacheInfo,
+        l1_ecx: u32,
+        l2_l3: std::arch::x86_64::CpuidResult,
+    ) {
+        let l1 = (l1_ecx >> 24) as usize * 1024;
+        if ci.l1_data == 0 && l1 != 0 {
+            ci.l1_data = l1;
+            let ways = (l1_ecx >> 16) & 0xff;
+            ci.l1_data_ways = if ways == 0xff { 0 } else { ways as usize };
+        }
+        let l2 = (l2_l3.ecx >> 16) as usize * 1024;
+        if ci.l2 == 0 && l2 != 0 {
+            ci.l2 = l2;
+        }
+        let l3 = (l2_l3.edx >> 18) as usize * 512 * 1024;
+        if ci.l3 == 0 && l3 != 0 {
+            ci.l3 = l3;
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -551,26 +592,84 @@ mod tests {
             assert!(ci.l2 <= ci.l3, "L2 {} > L3 {}", ci.l2, ci.l3);
         }
     }
-}
 
-#[cfg(all(test, target_arch = "x86_64", target_os = "linux"))]
-#[test]
-fn cpuid_cache_fallback_decodes_amd_geometry_without_overriding_sysfs() {
-    let mut fallback = CacheInfo::default();
-    add_cpuid_cache(&mut fallback, 0x4121, 0x01c0003f, 0x3f, 1);
-    add_cpuid_cache(&mut fallback, 0x4143, 0x01c0003f, 0x7ff, 1);
-    add_cpuid_cache(&mut fallback, 0x3c163, 0x03c0003f, 0x7fff, 1);
-    assert_eq!(fallback.l1_data, 32 << 10);
-    assert_eq!(fallback.l1_data_ways, 8);
-    assert_eq!(fallback.l2, 1 << 20);
-    assert_eq!(fallback.l2_sharers, 2);
-    assert_eq!(fallback.l3, 32 << 20);
-    let mut os = CacheInfo { l2: 512 << 10, l2_sharers: 1, ..CacheInfo::default() };
-    let sizing = os;
-    fill_missing_caches(&mut os, fallback);
-    assert_eq!(sizing.l1_data, 0);
-    assert_eq!(sizing.l3, 0);
-    assert_eq!(os.l2, 512 << 10);
-    assert_eq!(os.l2_sharers, 1);
-    assert_eq!(os.l3, 32 << 20);
+    #[cfg(target_arch = "x86_64")]
+    fn decode(descriptors: &[(u32, u32, u32)], smt: usize) -> CacheInfo {
+        let mut ci = CacheInfo::default();
+        for &(eax, ebx, ecx) in descriptors {
+            super::cpuid::add_descriptor(&mut ci, eax, ebx, ecx, smt);
+        }
+        ci
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn cpuid_leaf4_decodes_intel_geometry() {
+        let xeon = [
+            (0x0c00_0121, 0x02c0_003f, 0x3f),
+            (0x0c00_0122, 0x01c0_003f, 0x3f),
+            (0x0c00_0143, 0x03c0_003f, 0x7ff),
+            (0x0c00_c163, 0x04c0_003f, 0x33fff),
+        ];
+        let ci = decode(&xeon, 1);
+        assert_eq!(ci.l1_data, 48 << 10);
+        assert_eq!(ci.l1_data_ways, 12);
+        assert_eq!(ci.l2, 2 << 20);
+        assert_eq!(ci.l2_sharers, 1);
+        assert_eq!(ci.l3, 266240 << 10);
+        let hyperthreaded_l2 = decode(&[(0x4143, 0x03c0_003f, 0x7ff)], 2);
+        assert_eq!(hyperthreaded_l2.l2_sharers, 1);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn cpuid_8000001d_decodes_amd_geometry() {
+        let zen = [
+            (0x4121, 0x01c0_003f, 0x3f),
+            (0x4122, 0x01c0_003f, 0x3f),
+            (0x4143, 0x01c0_003f, 0x7ff),
+            (0x3c163, 0x03c0_003f, 0x7fff),
+        ];
+        let ci = decode(&zen, 2);
+        assert_eq!(ci.l1_data, 32 << 10);
+        assert_eq!(ci.l1_data_ways, 8);
+        assert_eq!(ci.l2, 1 << 20);
+        assert_eq!(ci.l2_sharers, 1);
+        assert_eq!(ci.l3, 32 << 20);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn cpuid_legacy_leaves_fill_only_unknown_levels() {
+        use std::arch::x86_64::CpuidResult;
+        let k10_l2_l3 = CpuidResult { eax: 0, ebx: 0, ecx: 512 << 16, edx: 12 << 18 };
+        let mut ci = CacheInfo::default();
+        super::cpuid::add_legacy(&mut ci, (64 << 24) | (2 << 16), k10_l2_l3);
+        assert_eq!((ci.l1_data, ci.l1_data_ways), (64 << 10, 2));
+        assert_eq!((ci.l2, ci.l2_sharers), (512 << 10, 0));
+        assert_eq!(ci.l3, 6 << 20);
+        let xeon_l2 = CpuidResult { eax: 0, ebx: 0, ecx: 0x0800_7040, edx: 0 };
+        let mut ci = decode(&[(0x0c00_0121, 0x02c0_003f, 0x3f)], 1);
+        super::cpuid::add_legacy(&mut ci, 0, xeon_l2);
+        assert_eq!((ci.l1_data, ci.l1_data_ways), (48 << 10, 12));
+        assert_eq!(ci.l2, 2 << 20);
+        assert_eq!(ci.l3, 0);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn cpuid_fallback_never_overrides_os_report() {
+        let cpuid = CacheInfo {
+            l1_data: 32 << 10,
+            l1_data_ways: 8,
+            l2: 1 << 20,
+            l3: 32 << 20,
+            l2_sharers: 2,
+        };
+        let mut os = CacheInfo { l2: 512 << 10, l2_sharers: 1, ..CacheInfo::default() };
+        super::fill_missing_caches(&mut os, cpuid);
+        assert_eq!((os.l1_data, os.l1_data_ways), (32 << 10, 8));
+        assert_eq!((os.l2, os.l2_sharers), (512 << 10, 1));
+        assert_eq!(os.l3, 32 << 20);
+    }
 }

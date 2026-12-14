@@ -91,7 +91,7 @@ crate::declare_knob!(
 /// round trip. Cores with less than 512 KiB of it, the in-order and cluster-shared-L2
 /// parts, run strided panel packs slower than one eager pass and never pack lazily.
 fn default_lazy_pack_min_bytes() -> usize {
-    let info = tract_linalg::cache::cache_info_for_tuning();
+    let info = tract_linalg::cache::cache_info();
     let share = info.l2 / info.l2_sharers.max(1);
     if share < 512 << 10 { usize::MAX } else { share }
 }
