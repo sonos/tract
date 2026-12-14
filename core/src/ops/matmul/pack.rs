@@ -84,7 +84,7 @@ crate::declare_knob!(
     prepare TRACT_LAZY_PACK_MIN_BYTES,
     usize,
     default_lazy_pack_min_bytes(),
-    "Runtime A operand bytes from which a matmul packs panel by panel inside the kernel loop rather than up front, read when the matmul is lowered. Defaults to one core's share of L2, or never when that share is under 512 KiB or unknown."
+    "Runtime A operand bytes from which a matmul packs panel by panel inside the kernel loop rather than up front, read when the matmul is lowered. Defaults to one core's share of L2 (an eighth of it on x86_64), or never when that share is under 512 KiB or unknown."
 );
 
 /// One core's share of L2, below which an eager pack stays in cache and costs no memory
@@ -93,7 +93,13 @@ crate::declare_knob!(
 fn default_lazy_pack_min_bytes() -> usize {
     let info = tract_linalg::cache::cache_info();
     let share = info.l2 / info.l2_sharers.max(1);
-    if share < 512 << 10 { usize::MAX } else { share }
+    if share < 512 << 10 {
+        usize::MAX
+    } else if cfg!(target_arch = "x86_64") {
+        share / 8
+    } else {
+        share
+    }
 }
 
 crate::declare_knob!(
