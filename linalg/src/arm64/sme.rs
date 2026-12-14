@@ -21,6 +21,11 @@ const CAN_FUSE: fn(&FusedSpec) -> bool = |f| {
 // / ShiftLeft) bit-exactly; only LeakyRelu is unsupported (kernel returns 1).
 const CAN_FUSE_I32: fn(&FusedSpec) -> bool = |f| !matches!(f, FusedSpec::LeakyRelu(_));
 
+#[cfg(tract_sme_f16f16)]
+mod f16f16;
+#[cfg(tract_sme_f16f16)]
+pub use f16f16::has_sme_f16f16;
+
 MMMExternKernel!(aarch64; sme_qmmm_i32_32x32<i32>(32,32)@(128,128) isa(Aarch64Sme2) can_fuse(CAN_FUSE_I32)
     packing[1] = i8i8 => |k| k.with_packing(crate::pack::PackedI8K4::new(32), crate::pack::PackedI8K4::new(32));
     store(i8));
@@ -52,7 +57,7 @@ unsafe fn streaming_vector_bytes() -> u64 {
 // fall back to the portable path. MUST only be called once FEAT_SME is known
 // present.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn sme_geometry_supported() -> bool {
+pub(super) fn sme_geometry_supported() -> bool {
     // SVL = 512 bits = 64 bytes.
     unsafe { streaming_vector_bytes() == 64 }
 }
