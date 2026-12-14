@@ -580,6 +580,8 @@
     ldp         x5, x6, [x0, #8]            // c base ptr, rsc
     ldp         x7, x8, [x0, #24]           // csc, item_size
 
+    cmp         x6, 2
+    beq         .store_m_contiguous
     cmp         x7, 2
     bne         .store_generic
     ands        x8, x5, 0x7f
@@ -603,6 +605,70 @@
     subs x3, x3, 1
     bne .loop_store_direct
 
+    b .non_linear_loop
+
+.store_m_contiguous:
+    sub         sp, sp, #640
+    add         x10, sp, #127
+    and         x10, x10, #0xffffffffffffff80
+
+    mov         x3, 0                       // first row of the group
+    .loop_store_m_group:
+        mov         x11, 0
+        .loop_stage_row:
+            add         x9, x3, x11
+            and         x12, x9, 0x1f
+            lsl         x12, x12, 1
+            lsr         x9, x9, 5
+            add         x12, x12, x9        // z reg is (row % 32) * 2 + (row / 32)
+            lsl         x2, x12, 56
+            add         x13, x10, x11, lsl #6
+            orr         x2, x2, x13
+            {{ amx("stz", 2) }}
+            add         x11, x11, 1
+            cmp         x11, 8
+        bne .loop_stage_row
+
+        add         x13, x5, x3, lsl #1     // c + row * 2
+        {% for j in range(0, 4) %}
+            {% for i in range(0, 8) %}
+                ldr q{{i}}, [x10, #{{i * 64 + j * 16}}]
+            {% endfor %}
+        trn1 v16.8h, v0.8h, v1.8h
+        trn2 v17.8h, v0.8h, v1.8h
+        trn1 v18.8h, v2.8h, v3.8h
+        trn2 v19.8h, v2.8h, v3.8h
+        trn1 v20.8h, v4.8h, v5.8h
+        trn2 v21.8h, v4.8h, v5.8h
+        trn1 v22.8h, v6.8h, v7.8h
+        trn2 v23.8h, v6.8h, v7.8h
+        trn1 v0.4s, v16.4s, v18.4s
+        trn2 v2.4s, v16.4s, v18.4s
+        trn1 v1.4s, v17.4s, v19.4s
+        trn2 v3.4s, v17.4s, v19.4s
+        trn1 v4.4s, v20.4s, v22.4s
+        trn2 v6.4s, v20.4s, v22.4s
+        trn1 v5.4s, v21.4s, v23.4s
+        trn2 v7.4s, v21.4s, v23.4s
+        trn1 v16.2d, v0.2d, v4.2d
+        trn2 v20.2d, v0.2d, v4.2d
+        trn1 v17.2d, v1.2d, v5.2d
+        trn2 v21.2d, v1.2d, v5.2d
+        trn1 v18.2d, v2.2d, v6.2d
+        trn2 v22.2d, v2.2d, v6.2d
+        trn1 v19.2d, v3.2d, v7.2d
+        trn2 v23.2d, v3.2d, v7.2d
+            {% for c in range(0, 8) %}
+                str q{{16 + c}}, [x13]
+                add x13, x13, x7
+            {% endfor %}
+        {% endfor %}
+
+        add         x3, x3, 8
+        cmp         x3, 64
+    bne .loop_store_m_group
+
+    add         sp, sp, #640
     b .non_linear_loop
 
 .store_generic:
