@@ -626,6 +626,9 @@ impl Conv {
     /// the 32-row SME tile for a short K, or at most half of it. Apple AMX also does:
     /// - on a channel-last output, which it stores by whole columns;
     /// - on several inputs, as the eager im2col they go through writes its panels faster;
+    /// - on a stride of 1 along the last axis, where its panels are copied by runs of points: under
+    ///   64 rows on all but the shortest K, and above on a long K, or a medium one over a small or
+    ///   a large map;
     /// - on small feature maps, where K pays for its dispatch, and on larger ones when `m` leaves
     ///   the SME tile partly empty.
     fn f16_accumulator_ahead(
@@ -648,6 +651,16 @@ impl Conv {
             return Ok(true);
         }
         let Some(n) = n.as_usize() else { return Ok(false) };
+        if self.pool_spec.strides().last() == Some(&1) {
+            let copied_runs_ahead = if m < 64 {
+                k >= 256 || n <= 200
+            } else {
+                k >= 1536 || (k >= 720 && n >= 1024) || (k >= 512 && n <= 64)
+            };
+            if copied_runs_ahead {
+                return Ok(true);
+            }
+        }
         if partial_tile && m < 64 {
             return Ok(n <= 300);
         }
@@ -2150,7 +2163,25 @@ mod test {
         check_f16(NCHW, 2, (64, 64, 1), (14, 14), (3, 3), 2, SameUpper, amx)?;
         check_f16(NCHW, 1, (64, 80, 1), (7, 7), (3, 3), 1, SameUpper, amx)?;
         check_f16(NCHW, 1, (16, 40, 1), (30, 30), (3, 3), 1, SameUpper, amx)?;
-        check_f16(NCHW, 1, (64, 40, 1), (14, 14), (3, 3), 1, SameUpper, amx)
+        check_f16(NCHW, 1, (64, 40, 1), (14, 14), (3, 3), 1, SameUpper, amx)?;
+        check_f16(NCHW, 1, (80, 64, 1), (40, 40), (3, 3), 1, SameUpper, amx)?;
+        check_f16(NCHW, 1, (176, 64, 1), (20, 20), (3, 3), 1, SameUpper, amx)
+    }
+
+    /// The copied runs of the AMX panels, of every length, with taps in and out of the input.
+    #[test]
+    fn f16_conv_by_copied_runs() -> TractResult<()> {
+        use crate::ops::cnn::PaddingSpec::SameUpper;
+        let has_amx = tract_linalg::isa::native().has(tract_linalg::isa::Isa::Aarch64AppleAmx);
+        let amx = has_amx.then_some("apple_amx_mmm_f16_64x32");
+        for pad in [Valid, SameUpper] {
+            for w in [5, 8, 9, 12, 19, 33, 37, 70] {
+                check_f16(NCHW, 1, (34, 32, 1), (16, w), (3, 3), 1, pad.clone(), amx)?;
+            }
+            check_f16(NCHW, 1, (68, 64, 2), (16, 37), (3, 3), 1, pad.clone(), amx)?;
+            check_f16(CHW, 1, (34, 32, 1), (16, 37), (3, 3), 1, pad.clone(), amx)?;
+        }
+        Ok(())
     }
 
     /// 1x1 NCHW is an einsum. When the SME 32x32 kernel runs it, the activation

@@ -624,6 +624,18 @@ impl MMMInputValue for LazyIm2colInput {
             self.half_pairs_panel(i, pairs.r, panel)?;
             return Ok(packed);
         }
+        let packer = self.k_major();
+        if self.tensor.datum_type() == f16::datum_type()
+            && packer.r == AMX_F16_NR
+            && self.k() >= MIN_RUNS_K
+            && self.point_step() == 1
+        {
+            let packed = buffer.context("Lazy im2col gathers into a scratch buffer")?;
+            let len = self.k() * packer.r;
+            let panel = unsafe { std::slice::from_raw_parts_mut(packed as *mut f16, len) };
+            self.k_major_panel(i, packer.r, panel)?;
+            return Ok(packed);
+        }
         Ok(dispatch_copy!(Self::do_panel(self.tensor.datum_type())(self, i, buffer)))
     }
 
@@ -650,6 +662,12 @@ impl MMMInputValue for LazyIm2colInput {
     }
 }
 
+/// The columns of the Apple AMX f16 tile, whose panels hold several runs of points.
+const AMX_F16_NR: usize = 32;
+
+/// The shortest K over which finding the runs of a K-major panel pays back.
+const MIN_RUNS_K: usize = 36;
+
 /// Output points read one [`LazyIm2colInput::point_step`] apart from `offset` on, in elements of
 /// the input, all with the same taps inside it. They fill the lanes of a panel from `lane` on.
 struct PointRun {
@@ -673,6 +691,7 @@ impl LazyIm2colInput {
     }
 
     /// The output points `n_range` as runs, in lane order.
+    #[inline(always)]
     fn point_runs(&self, n_range: Range<usize>) -> TVec<PointRun> {
         let im2col = &self.im2col;
         let step = self.point_step();
@@ -708,7 +727,43 @@ impl LazyIm2colInput {
         Ok(())
     }
 
+    /// Gathers panel `i` in the `r`-lane layout of [`PackedFormat`], `r` at most 32, from points
+    /// next to each other along the last spatial axis.
+    fn k_major_panel(&self, i: usize, r: usize, panel: &mut [f16]) -> TractResult<()> {
+        let input = self.tensor.try_as_plain_ram()?.as_slice::<f16>()?;
+        for run in self.point_runs(i * r..((i + 1) * r).min(self.mn())) {
+            match run.len {
+                32.. => self.copy_run::<32>(input, &run, r, panel),
+                16.. => self.copy_run::<16>(input, &run, r, panel),
+                8.. => self.copy_run::<8>(input, &run, r, panel),
+                4.. => self.copy_run::<4>(input, &run, r, panel),
+                2.. => self.copy_run::<2>(input, &run, r, panel),
+                _ => self.copy_run::<1>(input, &run, r, panel),
+            }
+        }
+        Ok(())
+    }
+
+    /// Copies the points of `run`, `W` to `2 * W` of them, over the whole K: the first `W`, then
+    /// the last `W`.
+    fn copy_run<const W: usize>(&self, input: &[f16], run: &PointRun, r: usize, panel: &mut [f16]) {
+        let last = run.len - W;
+        for (k, lanes) in panel.chunks_exact_mut(r).enumerate() {
+            let lanes = &mut lanes[run.lane..][..run.len];
+            let Some(start) = self.row_start(run, k) else {
+                lanes.fill(f16::ZERO);
+                continue;
+            };
+            let row = &input[start..][..run.len];
+            *lanes.first_chunk_mut::<W>().unwrap() = *row.first_chunk().unwrap();
+            if last > 0 {
+                *lanes.last_chunk_mut::<W>().unwrap() = *row.last_chunk().unwrap();
+            }
+        }
+    }
+
     /// Where row `k` of `run` starts in the input, `None` for a tap outside of it.
+    #[inline(always)]
     fn row_start(&self, run: &PointRun, k: usize) -> Option<usize> {
         let tap = k % self.im2col.taps;
         (run.mask == u64::MAX || (run.mask >> tap) & 1 != 0).then(|| {
