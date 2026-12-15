@@ -22,7 +22,10 @@ fn main() {
         let scale: Vec<f32> = (0..m).map(|_| 0.01 + rnd() * 0.01).collect();
         let bias: Vec<f32> = (0..m).map(|_| rnd() - 0.5).collect();
         let x: Vec<f32> = (0..k * n).map(|_| rnd() * 8.0 - 4.0).collect();
-        let gemm = DynQuantGemm::new(&w, m, k, scale, Some(bias)).unwrap();
+        let mut gemm = DynQuantGemm::new(&w, m, k, scale, Some(bias)).unwrap();
+        if std::env::var("DQ_OFFSET").is_ok() {
+            gemm = gemm.with_offset((0..m).map(|_| rnd() - 0.5).collect()).unwrap();
+        }
         let macs = (m * k * n) as f64;
         println!("m={m} k={k} n={n} kernel={}", gemm.kernel_name());
         for (name, ns) in gemm.time_phases(&x, n, iters).unwrap() {
