@@ -13,8 +13,8 @@ use std::sync::Mutex;
 crate::declare_knob!(
     global TRACT_BLOB_CACHE_BYTES,
     usize,
-    256 << 20,
-    "Bytes of freed large tensor buffers kept for reuse by a later allocation of the same layout, sparing the page faults of fresh memory on every run; 0 frees them at once."
+    0,
+    "Bytes of freed large tensor buffers kept for reuse by a later allocation of the same layout, sparing the page faults of fresh memory on every run at the cost of keeping that memory resident; 0, the default, frees them at once."
 );
 
 /// The smallest buffer kept by the freed-buffer cache: below it the allocator recycles memory
@@ -30,7 +30,7 @@ static FREE_BLOCKS: Mutex<FreeBlocks> =
     Mutex::new(FreeBlocks { blocks: VecDeque::new(), bytes: 0 });
 
 fn take_cached(layout: Layout) -> Option<*mut u8> {
-    if layout.size() < MIN_CACHED_BLOB_BYTES {
+    if layout.size() < MIN_CACHED_BLOB_BYTES || TRACT_BLOB_CACHE_BYTES.get() == 0 {
         return None;
     }
     let mut free = FREE_BLOCKS.lock().ok()?;
