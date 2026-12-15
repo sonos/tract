@@ -174,6 +174,39 @@ pub fn set_threading_element_threshold(elements: usize) {
     THREADING_ELEMENT_THRESHOLD.store(elements, Ordering::Relaxed);
 }
 
+/// Split `0..n` into at most `groups` contiguous ranges of near-equal length and
+/// run `f` on each, across the executor installed by [`multithread_tract_scope`].
+/// Runs `f(0..n)` inline when the executor is single-threaded, or when there would
+/// be fewer than two ranges. Ranges are disjoint and cover `0..n`; their order of
+/// execution is unspecified. The first error returned is the one reported.
+pub fn par_ranges(
+    n: usize,
+    groups: usize,
+    f: impl Fn(std::ops::Range<usize>) -> TractResult<()> + Sync + Send,
+) -> TractResult<()> {
+    #[cfg(feature = "multithread-mm")]
+    {
+        use rayon::prelude::*;
+        let groups = groups.min(n);
+        if groups >= 2 {
+            let len = n.div_ceil(groups);
+            let groups = n.div_ceil(len);
+            let run =
+                || (0..groups).into_par_iter().try_for_each(|g| f(g * len..((g + 1) * len).min(n)));
+            match current_tract_executor() {
+                Executor::MultiThread(pool) if pool.current_num_threads() > 1 => {
+                    return pool.install(run);
+                }
+                Executor::RayonGlobal => return run(),
+                _ => (),
+            }
+        }
+    }
+    #[cfg(not(feature = "multithread-mm"))]
+    let _ = groups;
+    f(0..n)
+}
+
 /// Process `out` in parallel over its outer (row) axis, dispatching across the
 /// executor installed by [`multithread_tract_scope`]. Falls back to a single
 /// inline `f(0, out)` when the executor is single-threaded (including a
