@@ -829,6 +829,77 @@ impl Conv {
         Ok(model.wire_node(name, op, &[x, kernel[0], bias])?[0])
     }
 
+    /// The Winograd F(2,3) form of this convolution, in f16 transforms and f16 products, when it
+    /// is f16 with an f16 or unspecified compute type, NCHW, group 1, batch 1, 3x3,
+    /// unit stride and dilation, symmetric padding, with constant kernel and bias, enough channels
+    /// and output points for the transforms to pay, and an f16 matrix kernel on this host.
+    fn winograd_f16(
+        &self,
+        model: &TypedModel,
+        node: &TypedNode,
+    ) -> TractResult<Option<super::WinogradF16Conv>> {
+        let input_fact = model.outlet_fact(node.inputs[0])?;
+        let spec = &self.pool_spec;
+        if self.quantized
+            || self.group != 1
+            || input_fact.datum_type != f16::datum_type()
+            || self.out_dt != f16::datum_type()
+            || self.compute_dt.is_some_and(|dt| dt != f16::datum_type())
+            || !matches!(spec.data_format, DataFormat::NCHW | DataFormat::CHW)
+            || spec.kernel_shape.as_slice() != [3, 3]
+            || spec.strides().as_ref() != [1, 1]
+            || spec.dilations().as_ref() != [1, 1]
+            || TRACT_DISABLE_WINOGRAD_F16.get()
+        {
+            return Ok(None);
+        }
+        let Some(shape) = input_fact.shape.as_concrete() else { return Ok(None) };
+        let (ci, co) = (self.input_channels(), self.output_channels());
+        let data = spec.data_format.shape(shape)?;
+        let pads = spec.computed_padding(data.hw_dims());
+        if data.n().is_some_and(|n| *n != 1)
+            || pads.iter().any(|p| p.pad_before != p.pad_after || p.pad_before > 2)
+            || ci * co < MIN_WINOGRAD_CHANNEL_PRODUCT
+            || data.hw_dims().iter().product::<usize>() < MIN_WINOGRAD_POINTS
+        {
+            return Ok(None);
+        }
+        let geo = tract_linalg::winograd_f16::Geometry {
+            in_h: data.hw_dims()[0],
+            in_w: data.hw_dims()[1],
+            pad_h: pads[0].pad_before,
+            pad_w: pads[1].pad_before,
+            out_h: pads[0].convoluted,
+            out_w: pads[1].convoluted,
+        };
+        if !tract_linalg::winograd_f16::WinogradF16Conv::supported((ci, co), &geo) {
+            return Ok(None);
+        }
+        let konst = |ix: usize| model.outlet_fact(node.inputs[ix]).map(|f| f.konst.clone());
+        let (Some(kernel), Some(bias)) = (konst(1)?, konst(2)?) else { return Ok(None) };
+        let kernel = kernel.cast_to::<f32>()?;
+        let kernel = kernel.to_plain_array_view::<f32>()?;
+        let kernel = match self.kernel_fmt {
+            KernelFormat::OIHW => kernel,
+            KernelFormat::HWIO => kernel.permuted_axes(vec![3, 2, 0, 1]),
+            KernelFormat::OHWI => kernel.permuted_axes(vec![0, 3, 1, 2]),
+        };
+        let kernel: Vec<f32> = kernel.iter().copied().collect();
+        let bias = bias.cast_to::<f32>()?;
+        let bias = bias.try_as_plain_ram()?.as_slice::<f32>()?;
+        if bias.len() != co {
+            return Ok(None);
+        }
+        let plan = tract_linalg::winograd_f16::WinogradF16Conv::new(
+            &kernel,
+            bias,
+            (ci, co),
+            geo,
+            WINOGRAD_BLOCK_BYTES,
+        )?;
+        Ok(Some(super::WinogradF16Conv { plan: Arc::new(plan), geo, co }))
+    }
+
     /// Eligibility for the direct register-blocked conv (see `blocked.rs`):
     /// f32 NCHW, kernel width 1 (extent on H only), unit stride/dilation on the
     /// contiguous W axis, grouped with a *small* number of out-channels per group
@@ -1457,6 +1528,13 @@ impl TypedOp for Conv {
                 patch.shunt_outside(model, node.id.into(), wire[0])?;
                 patch.obliterate(node.id)?;
                 Ok(Some(patch))
+            } else if let Some(op) = self.winograd_f16(model, node)? {
+                let mut patch = TypedModelPatch::new("winograd-f16");
+                let input = patch.tap_model(model, node.inputs[0])?;
+                let wire = patch.wire_node(&node.name, op, &[input])?[0];
+                patch.shunt_outside(model, OutletId::new(node.id, 0), wire)?;
+                patch.obliterate(node.id)?;
+                Ok(Some(patch))
             } else if let Some(op) = self.try_blocked_conv(input_fact) {
                 // Direct register-blocked conv for the small-ocg NCHW kw=1 class;
                 // beats lazy im2col by avoiding the gather + wasted M-tile matmul.
@@ -1601,6 +1679,24 @@ const MAX_DIRECT_SPATIAL_K: usize = 64;
 /// The widest stride along W a direct spatial convolution takes: past it, `conv_w4` gathers or
 /// reads its inputs one point at a time, where im2col packs each input once.
 const MAX_DIRECT_SPATIAL_W_STRIDE: usize = 2;
+
+/// Smallest `input channels x output channels` for which Winograd's input and output transforms
+/// cost less than the multiplications they save.
+const MIN_WINOGRAD_CHANNEL_PRODUCT: usize = 1024;
+
+/// Fewest input points a Winograd convolution takes.
+const MIN_WINOGRAD_POINTS: usize = 4096;
+
+/// Working set, in bytes, of one block of tile rows of a Winograd convolution: the transformed
+/// input and the products.
+const WINOGRAD_BLOCK_BYTES: usize = 512 << 10;
+
+crate::declare_knob!(
+    prepare TRACT_DISABLE_WINOGRAD_F16,
+    bool,
+    false,
+    "Disable the Winograd F(2,3) f16 convolution, falling back to im2col and a matrix product."
+);
 
 crate::declare_knob!(
     prepare TRACT_DISABLE_DIRECT_SPATIAL,
