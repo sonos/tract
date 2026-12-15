@@ -1,0 +1,11 @@
+version 1.0;
+
+# Exercises the row-parallel Downsample path: strided slices on the two inner
+# axes of a channel-first tensor, one with a non-zero start. runme.sh asserts the
+# threaded output is bit-identical to the same-platform single-threaded run.
+graph parallel_downsample(input) -> (output, odd)
+{
+    input = external<scalar>(shape = [2, 64, 31, 30]);
+    output = slice(input, axes = [2, 3], begin = [0, 0], end = [31, 30], stride = [2, 2]);
+    odd = slice(input, axes = [2], begin = [1], end = [31], stride = [3]);
+}
