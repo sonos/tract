@@ -390,7 +390,7 @@ mod tests {
     }
 
     /// f16 matmuls from 32 columns run on the f16 packing of the SME tile, narrower ones stay off
-    /// it.
+    /// it, down to 12 columns where there is no Apple AMX to take them.
     #[test]
     fn sme_f16_from_32_columns() -> TractResult<()> {
         use crate::mmm::Query;
@@ -399,7 +399,8 @@ mod tests {
             return Ok(());
         }
         let dispatch = crate::MmmDispatch::native();
-        for n in [1usize, 8, 31, 32, 512] {
+        let from = if crate::isa::native().has(crate::isa::Isa::Aarch64AppleAmx) { 32 } else { 12 };
+        for n in [1usize, 8, 11, 12, 31, 32, 512] {
             let query = Query {
                 weight: DatumType::F16.into(),
                 activation: DatumType::F16,
@@ -412,7 +413,7 @@ mod tests {
             };
             let (mmm, packing, _) = dispatch.pick(&query).context("no f16 kernel")?;
             let on_sme = (mmm.name(), packing) == (sme_mmm_f32_32x32.name.as_str(), 3);
-            assert_eq!(on_sme, n >= 32, "n={n} picked {}", mmm.name());
+            assert_eq!(on_sme, n >= from, "n={n} picked {}", mmm.name());
         }
         Ok(())
     }
