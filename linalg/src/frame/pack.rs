@@ -954,6 +954,23 @@ unsafe fn transpose_4x4<T: Copy>(src: *const T, src_stride: isize, dst: *mut T, 
     }
 }
 
+/// Hint the processor to fetch the cache line holding `ptr` into L1 data cache.
+///
+/// Prefetch is a non-faulting hint on aarch64 and a no-op on other targets.
+#[inline]
+pub fn prefetch_l1(ptr: *const u8) {
+    #[cfg(target_arch = "aarch64")]
+    unsafe {
+        std::arch::asm!(
+            "prfm pldl1keep, [{ptr}]",
+            ptr = in(reg) ptr,
+            options(readonly, nostack, preserves_flags),
+        );
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    let _ = ptr;
+}
+
 /// The eight even-indexed of the sixteen 16-bit values at `src`: `[src[0], src[2], .., src[14]]`.
 /// One `ld2` on aarch64.
 ///

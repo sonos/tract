@@ -1921,6 +1921,17 @@ mod test {
         Ok(())
     }
 
+    /// A stride-2 f16 conv with a 3x3 kernel gathers 16-bit panels at a 4-byte point step,
+    /// exercising the strided gather and its border panels.
+    #[test]
+    fn lazy_im2col_stride_two_f16_gather() -> TractResult<()> {
+        use crate::ops::cnn::PaddingSpec::*;
+        let pad1 = || Explicit(tvec![1, 1], tvec![1, 1]);
+        check_padded_lazy(true, true, (16, 40, 96), 16, (3, 3), pad1(), 2, 1, 1)?;
+        check_padded_lazy(true, true, (16, 33, 97), 8, (3, 3), pad1(), 2, 1, 1)?;
+        Ok(())
+    }
+
     #[test]
     fn unpadded_planes_alias_thresholds() {
         use tract_linalg::cache::CacheInfo;
