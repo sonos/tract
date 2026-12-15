@@ -14,7 +14,7 @@ thread_local! {
 /// The input is a batch of `k x n` matrices whose `k` axis is `k_axis`. When `k_axis` is the last
 /// axis the matrices are the last two axes read as `n x k`, and the leading axes are batches;
 /// otherwise every axis after `k_axis` is flattened into `n` and the leading axes are batches. Each
-/// matrix is quantised to i8 with its own symmetric per-tensor scale, multiplied by the per-row
+/// matrix is quantised to i8 with an asymmetric scale and zero point per column, multiplied by the per-row
 /// quantised weights held in `gemm` and dequantised, with the bias, into an f32 output of the
 /// input's shape with the `k` axis replaced by the weights' row count.
 #[derive(Clone, Debug)]
