@@ -34,6 +34,20 @@ pub trait DynQuantElem: Copy {
         }
     }
 
+    /// Per-column minima and maxima of eight columns starting at `first`, over `k` rows `row_stride` apart.
+    fn panel_min_max_8(
+        x: &[Self],
+        row_stride: usize,
+        first: usize,
+        k: usize,
+    ) -> ([f32; 8], [f32; 8]) {
+        let (mut lo, mut hi) = ([f32::INFINITY; 8], [f32::NEG_INFINITY; 8]);
+        for r in 0..k {
+            Self::min_max_rows(&x[r * row_stride + first..][..8], &mut lo, &mut hi);
+        }
+        (lo, hi)
+    }
+
     /// Smallest and largest value of `xs`.
     fn min_max_slice(xs: &[Self]) -> (f32, f32) {
         let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
@@ -58,6 +72,16 @@ pub trait DynQuantElem: Copy {
         let tmp = &mut tmp[..dst.len()];
         dequantize_f32(tmp, src, row, cols);
         Self::from_f32_slice(tmp, dst);
+    }
+
+    /// `dst[i] = dequantize(src[i])` for rows `from..` of one output column.
+    fn dequantize_col(src: &[i32], dst: &mut [Self], rows: Rows, from: usize, col: ColTerms) {
+        let mut tmp = [0f32; MAX_BLOCK];
+        for (off, (src, dst)) in src.chunks(MAX_BLOCK).zip(dst.chunks_mut(MAX_BLOCK)).enumerate() {
+            let tmp = &mut tmp[..dst.len()];
+            dequantize_f32_col(tmp, src, rows, from + off * MAX_BLOCK, col);
+            Self::from_f32_slice(tmp, dst);
+        }
     }
 
     /// `dst[i] = quantize(src[i])`, for slices of equal length.
@@ -94,6 +118,20 @@ impl DynQuantElem for f32 {
 
     fn dequantize_row(src: &[i32], dst: &mut [Self], row: RowParams, cols: Cols) {
         dequantize_f32(dst, src, row, cols)
+    }
+
+    fn dequantize_col(src: &[i32], dst: &mut [Self], rows: Rows, from: usize, col: ColTerms) {
+        dequantize_f32_col(dst, src, rows, from, col)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn panel_min_max_8(
+        x: &[Self],
+        row_stride: usize,
+        first: usize,
+        k: usize,
+    ) -> ([f32; 8], [f32; 8]) {
+        neon::panel_min_max_8(x, row_stride, first, k)
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -156,6 +194,34 @@ mod neon {
         out
     }
 
+    pub fn panel_min_max_8(
+        x: &[f32],
+        row_stride: usize,
+        first: usize,
+        k: usize,
+    ) -> ([f32; 8], [f32; 8]) {
+        let (mut lo, mut hi) = ([0f32; 8], [0f32; 8]);
+        assert!(k == 0 || (k - 1) * row_stride + first + 8 <= x.len());
+        unsafe {
+            let (mut lo0, mut lo1) = (vdupq_n_f32(f32::INFINITY), vdupq_n_f32(f32::INFINITY));
+            let (mut hi0, mut hi1) =
+                (vdupq_n_f32(f32::NEG_INFINITY), vdupq_n_f32(f32::NEG_INFINITY));
+            for r in 0..k {
+                let p = x.as_ptr().add(r * row_stride + first);
+                let (a, b) = (vld1q_f32(p), vld1q_f32(p.add(4)));
+                lo0 = vminq_f32(lo0, a);
+                lo1 = vminq_f32(lo1, b);
+                hi0 = vmaxq_f32(hi0, a);
+                hi1 = vmaxq_f32(hi1, b);
+            }
+            vst1q_f32(lo.as_mut_ptr(), lo0);
+            vst1q_f32(lo.as_mut_ptr().add(4), lo1);
+            vst1q_f32(hi.as_mut_ptr(), hi0);
+            vst1q_f32(hi.as_mut_ptr().add(4), hi1);
+        }
+        (lo, hi)
+    }
+
     /// Per-column sums of an 8-column K4 panel: 32 bytes per k block, column `c` at `4 * c..4 * c + 4`.
     pub fn panel_sums_8(panel: &[u8]) -> [i32; 8] {
         let mut out = [0i32; 8];
@@ -211,6 +277,16 @@ impl DynQuantElem for f16 {
     #[cfg(target_arch = "aarch64")]
     fn min_max_slice(xs: &[Self]) -> (f32, f32) {
         neon_f16::min_max_slice(xs)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn panel_min_max_8(
+        x: &[Self],
+        row_stride: usize,
+        first: usize,
+        k: usize,
+    ) -> ([f32; 8], [f32; 8]) {
+        neon_f16::panel_min_max_8(x, row_stride, first, k)
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -346,6 +422,33 @@ mod neon_f16 {
         }
     }
 
+    pub fn panel_min_max_8(
+        x: &[f16],
+        row_stride: usize,
+        first: usize,
+        k: usize,
+    ) -> ([f32; 8], [f32; 8]) {
+        let (mut lo, mut hi) = ([0f32; 8], [0f32; 8]);
+        unsafe {
+            let (mut lo0, mut lo1) = (vdupq_n_f32(f32::INFINITY), vdupq_n_f32(f32::INFINITY));
+            let (mut hi0, mut hi1) =
+                (vdupq_n_f32(f32::NEG_INFINITY), vdupq_n_f32(f32::NEG_INFINITY));
+            for r in 0..k {
+                let row: &[f16; 8] = x[r * row_stride + first..][..8].try_into().unwrap();
+                let (a, b) = widen(load_8(row));
+                lo0 = vminq_f32(lo0, a);
+                lo1 = vminq_f32(lo1, b);
+                hi0 = vmaxq_f32(hi0, a);
+                hi1 = vmaxq_f32(hi1, b);
+            }
+            vst1q_f32(lo.as_mut_ptr(), lo0);
+            vst1q_f32(lo.as_mut_ptr().add(4), lo1);
+            vst1q_f32(hi.as_mut_ptr(), hi0);
+            vst1q_f32(hi.as_mut_ptr().add(4), hi1);
+        }
+        (lo, hi)
+    }
+
     pub fn min_max_slice(xs: &[f16]) -> (f32, f32) {
         let (chunks, remainder) = xs.as_chunks::<8>();
         let (mut lo, mut hi) =
@@ -447,63 +550,65 @@ struct ColParams {
 }
 
 impl ColParams {
-    fn measure<T: DynQuantElem>(
+    fn begin(&mut self, len: usize) {
+        for v in [&mut self.qs, &mut self.zp, &mut self.sx, &mut self.c1, &mut self.c2] {
+            v.clear();
+            v.resize(len, 0.0);
+        }
+    }
+
+    fn set_range(&mut self, j: usize, mut lo: f32, mut hi: f32) {
+        if hi == lo {
+            (lo, hi) = (lo.min(0.0), hi.max(0.0));
+        }
+        if hi > lo {
+            let qs = 255.0 / (hi - lo);
+            self.qs[j] = qs;
+            self.zp[j] = (-lo * qs).round() - 128.0;
+            self.sx[j] = (hi - lo) / 255.0;
+            self.c2[j] = self.sx[j] * self.zp[j];
+        }
+    }
+
+    /// Ranges of the columns `n0 + j0..n0 + j1` of `x`, stored from index `c0 + j0`.
+    #[allow(clippy::too_many_arguments)]
+    fn measure_cols<T: DynQuantElem>(
         &mut self,
         x: &[T],
         layout: MatrixLayout,
         k: usize,
         n0: usize,
-        nc: usize,
+        c0: usize,
+        j0: usize,
+        j1: usize,
     ) {
+        let nc = j1 - j0;
         self.lo.clear();
         self.lo.resize(nc, f32::INFINITY);
         self.hi.clear();
         self.hi.resize(nc, f32::NEG_INFINITY);
         if layout.col_stride == 1 {
             for r in 0..k {
-                T::min_max_rows(&x[r * layout.row_stride + n0..][..nc], &mut self.lo, &mut self.hi);
+                let row = &x[r * layout.row_stride + n0 + j0..][..nc];
+                T::min_max_rows(row, &mut self.lo, &mut self.hi);
             }
         } else if layout.row_stride == 1 {
             for j in 0..nc {
                 (self.lo[j], self.hi[j]) =
-                    T::min_max_slice(&x[(n0 + j) * layout.col_stride..][..k]);
+                    T::min_max_slice(&x[(n0 + j0 + j) * layout.col_stride..][..k]);
             }
         } else {
             for r in 0..k {
                 for j in 0..nc {
-                    let v = x[r * layout.row_stride + (n0 + j) * layout.col_stride].to_f32();
+                    let v = x[r * layout.row_stride + (n0 + j0 + j) * layout.col_stride].to_f32();
                     self.lo[j] = self.lo[j].min(v);
                     self.hi[j] = self.hi[j].max(v);
                 }
             }
         }
-        self.derive(nc);
-    }
-
-    fn derive(&mut self, nc: usize) {
-        self.qs.clear();
-        self.zp.clear();
-        self.sx.clear();
         for j in 0..nc {
-            let (mut lo, mut hi) = (self.lo[j], self.hi[j]);
-            if hi == lo {
-                (lo, hi) = (lo.min(0.0), hi.max(0.0));
-            }
-            if hi > lo {
-                let qs = 255.0 / (hi - lo);
-                self.qs.push(qs);
-                self.zp.push((-lo * qs).round() - 128.0);
-                self.sx.push((hi - lo) / 255.0);
-            } else {
-                self.qs.push(0.0);
-                self.zp.push(0.0);
-                self.sx.push(0.0);
-            }
+            self.set_range(c0 + j0 + j, self.lo[j], self.hi[j]);
         }
-        self.c1.clear();
-        self.c1.resize(nc, 0.0);
-        self.c2.clear();
-        self.c2.extend(self.sx.iter().zip(&self.zp).map(|(s, z)| s * z));
     }
 
     fn set_sums(&mut self, sums: &[f32], k: usize) {
@@ -525,6 +630,14 @@ pub struct Cols<'a> {
     c2: &'a [f32],
 }
 
+/// Dequantisation terms of one output column.
+#[derive(Clone, Copy)]
+pub struct ColTerms {
+    sx: f32,
+    c1: f32,
+    c2: f32,
+}
+
 /// Per-row dequantisation terms of one output row.
 #[derive(Clone, Copy)]
 pub struct RowParams {
@@ -535,7 +648,7 @@ pub struct RowParams {
 }
 
 #[derive(Clone, Copy)]
-struct Rows<'a> {
+pub struct Rows<'a> {
     scale: &'a [f32],
     offset: &'a [f32],
     zero_term: &'a [f32],
@@ -704,7 +817,7 @@ impl DynQuantGemm {
         let store_spec = unsafe { self.mmm.c_from_data_and_strides(4, 1, tile_stride as isize) };
         for n0 in (0..n).step_by(block) {
             let nc = block.min(n - n0);
-            scratch.cols.measure(x, x_layout, k, n0, nc);
+            scratch.cols.begin(nc);
             let boxed;
             let b: &dyn MMMInputValue = if let Some(fmt) = &k4 {
                 let fits = scratch.packed.as_ref().is_some_and(|p| {
@@ -716,13 +829,14 @@ impl DynQuantGemm {
                     scratch.packed = Some(empty_packed(fmt, k, block));
                 }
                 let packed = scratch.packed.as_mut().unwrap();
-                pack_k4(packed, fmt, x, x_layout, n0, nc, k, &scratch.cols.qs, &scratch.cols.zp)?;
+                pack_k4(packed, fmt, x, x_layout, n0, nc, k, &mut scratch.cols, 0)?;
                 if self.has_offset {
                     column_sums_k4(packed, fmt.r, nc, &mut scratch.col_sum);
                     scratch.cols.set_sums(&scratch.col_sum, k);
                 }
                 packed
             } else {
+                scratch.cols.measure_cols(x, x_layout, k, n0, 0, 0, nc);
                 scratch.quantized.clear();
                 scratch.quantized.resize(k * nc, 0);
                 for kk in 0..k {
@@ -822,14 +936,7 @@ impl DynQuantGemm {
         };
         let mut out = vec![];
         let mut cols = ColParams::default();
-        out.push((
-            "column ranges".to_string(),
-            mean(&mut || {
-                cols.measure(x, layout, k, 0, n);
-                std::hint::black_box(&cols.qs);
-                Ok(())
-            })?,
-        ));
+        cols.begin(n);
         let packings = &self.mmm.packings()[self.packing];
         let fmt = packings.0.downcast_ref::<PackedI8K4>().context("kernel does not take K4")?;
         let nr = self.mmm.mr();
@@ -839,14 +946,14 @@ impl DynQuantGemm {
         for n0 in (0..n).step_by(block) {
             let nc = block.min(n - n0);
             let mut packed = empty_packed(fmt, k, block);
-            pack_k4(&mut packed, fmt, x, layout, n0, nc, k, &cols.qs[n0..], &cols.zp[n0..])?;
+            pack_k4(&mut packed, fmt, x, layout, n0, nc, k, &mut cols, n0)?;
             blocks.push((n0, nc, packed));
         }
         out.push((
-            "quantise+pack".to_string(),
+            "range+quantise+pack".to_string(),
             mean(&mut || {
                 for (n0, nc, packed) in blocks.iter_mut() {
-                    pack_k4(packed, fmt, x, layout, *n0, *nc, k, &cols.qs[*n0..], &cols.zp[*n0..])?;
+                    pack_k4(packed, fmt, x, layout, *n0, *nc, k, &mut cols, *n0)?;
                 }
                 Ok(())
             })?,
@@ -892,6 +999,14 @@ impl DynQuantGemm {
             "whole run".to_string(),
             mean(&mut || self.run(&mut scratch, x, layout, n, &mut y, layout))?,
         ));
+        let (xt, yt) = (
+            MatrixLayout { row_stride: 1, col_stride: k },
+            MatrixLayout { row_stride: 1, col_stride: m },
+        );
+        out.push((
+            "whole run (columns contiguous in and out)".to_string(),
+            mean(&mut || self.run(&mut scratch, x, xt, n, &mut y, yt))?,
+        ));
         let q: Vec<i8> =
             (0..k * n).map(|i| quantize(x[i], cols.qs[i % n], cols.zp[i % n])).collect();
         let b_tensor = Tensor::from_shape(&[k, n], &q)?;
@@ -925,10 +1040,25 @@ impl DynQuantGemm {
 
 #[inline(always)]
 fn dequantize_f32(dst: &mut [f32], src: &[i32], row: RowParams, cols: Cols) {
-    for j in 0..dst.len().min(src.len()) {
-        dst[j] = src[j] as f32 * (row.scale * cols.sx[j])
-            + (row.offset * cols.c1[j] - row.zero_term * cols.c2[j])
+    let n = dst.len();
+    let (src, sx, c1, c2) = (&src[..n], &cols.sx[..n], &cols.c1[..n], &cols.c2[..n]);
+    for j in 0..n {
+        dst[j] = src[j] as f32 * (row.scale * sx[j])
+            + (row.offset * c1[j] - row.zero_term * c2[j])
             + row.bias;
+    }
+}
+
+#[inline(always)]
+fn dequantize_f32_col(dst: &mut [f32], src: &[i32], rows: Rows, from: usize, col: ColTerms) {
+    let n = dst.len();
+    let (scale, offset) = (&rows.scale[from..][..n], &rows.offset[from..][..n]);
+    let (zero_term, bias) = (&rows.zero_term[from..][..n], &rows.bias[from..][..n]);
+    let src = &src[..n];
+    for i in 0..n {
+        dst[i] = src[i] as f32 * (scale[i] * col.sx)
+            + (offset[i] * col.c1 - zero_term[i] * col.c2)
+            + bias[i];
     }
 }
 
@@ -974,8 +1104,8 @@ fn empty_packed(fmt: &PackedI8K4, k: usize, block: usize) -> EagerPackedInput {
     }
 }
 
-/// Quantises columns `n0..n0 + nc` of `x` into `packed`; `qs` and `zp` hold the parameters of
-/// those columns, first one at index 0.
+/// Measures and quantises columns `n0..n0 + nc` of `x` into `packed`; their parameters are
+/// stored in `cols` from index `c0`, which must be sized for them.
 #[allow(clippy::too_many_arguments)]
 fn pack_k4<T: DynQuantElem>(
     packed: &mut EagerPackedInput,
@@ -985,8 +1115,8 @@ fn pack_k4<T: DynQuantElem>(
     n0: usize,
     nc: usize,
     k: usize,
-    qs: &[f32],
-    zp: &[f32],
+    cols: &mut ColParams,
+    c0: usize,
 ) -> TractResult<()> {
     let r = fmt.r;
     let panel_bytes = packed.panel_bytes;
@@ -998,20 +1128,28 @@ fn pack_k4<T: DynQuantElem>(
     out[..used].fill(0);
     let row_pass = r == 8 && layout.col_stride == 1 && layout.row_stride != 1;
     if row_pass {
-        for kb in 0..k / 4 {
-            for p in 0..nc / 8 {
-                let first = n0 + p * 8;
+        for p in 0..nc / 8 {
+            let first = n0 + p * 8;
+            let (lo, hi) = T::panel_min_max_8(x, layout.row_stride, first, k);
+            for j in 0..8 {
+                cols.set_range(c0 + p * 8 + j, lo[j], hi[j]);
+            }
+            let inv: &[f32; 8] = cols.qs[c0 + p * 8..][..8].try_into().unwrap();
+            let zero: &[f32; 8] = cols.zp[c0 + p * 8..][..8].try_into().unwrap();
+            for kb in 0..k / 4 {
                 let row = |kr: usize| -> &[T; 8] {
                     x[(kb * 4 + kr) * layout.row_stride + first..][..8].try_into().unwrap()
                 };
                 let dst: &mut [i8; 32] =
                     (&mut out[p * panel_bytes + kb * 32..][..32]).try_into().unwrap();
-                let inv: &[f32; 8] = qs[p * 8..][..8].try_into().unwrap();
-                let zero: &[f32; 8] = zp[p * 8..][..8].try_into().unwrap();
                 T::quantize_4x8([row(0), row(1), row(2), row(3)], inv, zero, dst);
             }
         }
+        cols.measure_cols(x, layout, k, n0, c0, nc / 8 * 8, nc);
+    } else {
+        cols.measure_cols(x, layout, k, n0, c0, 0, nc);
     }
+    let (qs, zp) = (&cols.qs[c0..], &cols.zp[c0..]);
     for (p, panel) in out[..used].chunks_exact_mut(panel_bytes).enumerate() {
         let cols = r.min(nc - p * r);
         let first = (n0 + p * r) * layout.col_stride;
@@ -1081,9 +1219,8 @@ fn dequantize<T: DynQuantElem>(
     if layout.row_stride == 1 {
         for j in 0..nc {
             let dst = &mut y[(n0 + j) * layout.col_stride..][..m];
-            for (mi, (d, &s)) in dst.iter_mut().zip(&tmp[j * m..][..m]).enumerate() {
-                *d = T::from_f32(rows.at(cols, mi, j, s));
-            }
+            let col = ColTerms { sx: cols.sx[j], c1: cols.c1[j], c2: cols.c2[j] };
+            T::dequantize_col(&tmp[j * m..][..m], dst, rows, 0, col);
         }
     } else if layout.col_stride == 1 {
         let (m4, nc4) = (m / 4 * 4, nc / 4 * 4);
@@ -1236,17 +1373,21 @@ mod test {
                 .map(|i| f16::from_f32(((i * 53 + 7) % 201) as f32 / 40.0 - 2.5))
                 .collect();
             let xf: Vec<f32> = x.iter().map(|v| v.to_f32()).collect();
-            let layout = MatrixLayout { row_stride: n, col_stride: 1 };
             let gemm = DynQuantGemm::new(&w, m, k, scale, Some(bias))
                 .unwrap()
                 .with_offset(offset)
                 .unwrap();
-            let mut want = vec![0f32; m * n];
-            gemm.run(&mut DynQuantScratch::default(), &xf, layout, n, &mut want, layout).unwrap();
-            let mut got = vec![f16::ZERO; m * n];
-            gemm.run(&mut DynQuantScratch::default(), &x, layout, n, &mut got, layout).unwrap();
-            for (g, w) in got.iter().zip(&want) {
-                assert!((g.to_f32() - w).abs() <= 2e-3 * w.abs().max(1.0), "{g} != {w}");
+            let rm = |c| MatrixLayout { row_stride: c, col_stride: 1 };
+            let cm = |r| MatrixLayout { row_stride: 1, col_stride: r };
+            for (xl, yl) in [(rm(n), rm(n)), (cm(k), cm(m)), (cm(k), rm(n)), (rm(n), cm(m))] {
+                let mut want = vec![0f32; m * n];
+                let mut scratch = DynQuantScratch::default();
+                gemm.run(&mut scratch, &xf, xl, n, &mut want, yl).unwrap();
+                let mut got = vec![f16::ZERO; m * n];
+                gemm.run(&mut scratch, &x, xl, n, &mut got, yl).unwrap();
+                for (g, w) in got.iter().zip(&want) {
+                    assert!((g.to_f32() - w).abs() <= 2e-3 * w.abs().max(1.0), "{g} != {w}");
+                }
             }
         }
     }
