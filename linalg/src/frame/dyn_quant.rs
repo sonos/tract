@@ -1,6 +1,8 @@
 //! Dynamic-quantised linear layer: `y = (Wq · quant(x)) * (w_scale * x_scale) + bias`.
 //!
-//! `Wq` is a per-row symmetric i8 matrix prepared once. `x` is a float matrix quantised on the fly,
+//! `Wq` is a per-row i8 matrix prepared once, read as `w = scale * q` or, with a per-row offset
+//! (see [`DynQuantGemm::with_offset`]), as `w = scale * q + offset`; the offset term is the row
+//! offset times the sum of each quantised activation column. `x` is a float matrix quantised on the fly,
 //! symmetric per tensor (`x_scale = max|x| / 127`). The matmul runs on an i8 kernel selected from the
 //! platform, a block of `x` columns at a time: each block is quantised and packed into a small
 //! reusable buffer, multiplied into an i32 tile buffer that stays in cache, and dequantised with the
@@ -129,6 +131,7 @@ pub struct DynQuantGemm {
     weights: Box<dyn MMMInputValue>,
     weights_as_b: Option<Box<dyn MMMInputValue>>,
     scale: Vec<f32>,
+    offset: Option<Vec<f32>>,
     bias: Option<Vec<f32>>,
     m: usize,
     k: usize,
@@ -145,6 +148,8 @@ impl std::fmt::Debug for DynQuantGemm {
 pub struct DynQuantScratch {
     tmp: Vec<i32>,
     row_scale: Vec<f32>,
+    row_offset: Vec<f32>,
+    col_sum: Vec<f32>,
     space: Option<Box<dyn ScratchSpace>>,
     packed: Option<EagerPackedInput>,
     quantized: Vec<i8>,
@@ -225,7 +230,14 @@ impl DynQuantGemm {
             };
         let weights_as_b =
             if symmetric { Some(fmt_b.prepare_one(&weights_tensor, 1, 0)?) } else { None };
-        Ok(DynQuantGemm { mmm, packing, weights, weights_as_b, scale, bias, m, k })
+        Ok(DynQuantGemm { mmm, packing, weights, weights_as_b, scale, offset: None, bias, m, k })
+    }
+
+    /// Makes row `i` of the weights `scale[i] * q + offset[i]`.
+    pub fn with_offset(mut self, offset: Vec<f32>) -> TractResult<DynQuantGemm> {
+        ensure!(offset.len() == self.m, "{} offsets for {} rows", offset.len(), self.m);
+        self.offset = Some(offset);
+        Ok(self)
     }
 
     /// Names of the kernels the platform can run an i8 product with.
@@ -384,6 +396,7 @@ impl DynQuantGemm {
                         &tmp,
                         block,
                         &row_scale,
+                        None,
                         self.bias.as_deref(),
                         &mut y,
                         layout,
@@ -446,6 +459,10 @@ impl DynQuantGemm {
         let inv_scale = if amax > 0.0 { 127.0 / amax } else { 0.0 };
         scratch.row_scale.clear();
         scratch.row_scale.extend(self.scale.iter().map(|s| s * x_scale));
+        scratch.row_offset.clear();
+        if let Some(offset) = &self.offset {
+            scratch.row_offset.extend(offset.iter().map(|o| o * x_scale));
+        }
 
         let swap = self.weights_as_b.is_some() && y_layout.col_stride == 1;
         let nr = if swap { self.mmm.mr() } else { self.mmm.nr() };
@@ -481,6 +498,9 @@ impl DynQuantGemm {
                 }
                 let packed = scratch.packed.as_mut().unwrap();
                 pack_k4(packed, fmt, x, x_layout, n0_in_x, nc, k, inv_scale)?;
+                if self.offset.is_some() {
+                    column_sums_k4(packed, fmt.r, nc, &mut scratch.col_sum);
+                }
                 packed
             } else {
                 scratch.quantized.clear();
@@ -491,6 +511,15 @@ impl DynQuantGemm {
                             x[kk * x_layout.row_stride + (n0_in_x + j) * x_layout.col_stride],
                             inv_scale,
                         );
+                    }
+                }
+                if self.offset.is_some() {
+                    scratch.col_sum.clear();
+                    scratch.col_sum.resize(nc, 0.0);
+                    for row in scratch.quantized.chunks_exact(nc) {
+                        for (s, &q) in scratch.col_sum.iter_mut().zip(row) {
+                            *s += q as f32;
+                        }
                     }
                 }
                 let t = Tensor::from_shape(&[k, nc], &scratch.quantized)?;
@@ -526,11 +555,16 @@ impl DynQuantGemm {
                     &uops,
                 )?
             };
+            let correction = self
+                .offset
+                .is_some()
+                .then_some(Correction { row: &scratch.row_offset, col: &scratch.col_sum });
             if swap {
                 dequantize_rows(
                     &scratch.tmp,
                     block,
                     &scratch.row_scale,
+                    correction,
                     self.bias.as_deref(),
                     y,
                     y_layout,
@@ -543,6 +577,7 @@ impl DynQuantGemm {
             dequantize(
                 &scratch.tmp[..nc * m],
                 &scratch.row_scale,
+                correction,
                 self.bias.as_deref(),
                 y,
                 y_layout,
@@ -553,6 +588,38 @@ impl DynQuantGemm {
         }
         *T::gather_buffer(scratch) = gathered;
         Ok(())
+    }
+}
+
+/// Per-row offsets (already times the activation scale) and per-column sums of the quantised
+/// activations; adds `row[i] * col[j]` to output `(i, j)`.
+#[derive(Clone, Copy)]
+struct Correction<'a> {
+    row: &'a [f32],
+    col: &'a [f32],
+}
+
+#[inline(always)]
+fn correct(c: Option<Correction>, mi: usize, j: usize) -> f32 {
+    c.map_or(0.0, |c| c.row[mi] * c.col[j])
+}
+
+fn column_sums_k4(packed: &EagerPackedInput, r: usize, nc: usize, sums: &mut Vec<f32>) {
+    sums.clear();
+    sums.resize(nc.div_ceil(r) * r, 0.0);
+    for (panel, sums) in
+        packed.packed.chunks_exact(packed.panel_bytes).zip(sums.chunks_exact_mut(r))
+    {
+        let mut acc = [0i32; 64];
+        let acc = &mut acc[..r];
+        for group in panel.chunks_exact(r * 4) {
+            for (a, quad) in acc.iter_mut().zip(group.chunks_exact(4)) {
+                *a += quad.iter().map(|&b| b as i8 as i32).sum::<i32>();
+            }
+        }
+        for (s, a) in sums.iter_mut().zip(acc) {
+            *s = *a as f32;
+        }
     }
 }
 
@@ -681,6 +748,7 @@ fn dequantize_rows<T: DynQuantElem>(
     tmp: &[i32],
     tmp_stride: usize,
     row_scale: &[f32],
+    correction: Option<Correction>,
     bias: Option<&[f32]>,
     y: &mut [T],
     layout: MatrixLayout,
@@ -691,8 +759,8 @@ fn dequantize_rows<T: DynQuantElem>(
     for mi in 0..m {
         let (sc, bi) = (row_scale[mi], bias.map_or(0.0, |b| b[mi]));
         let dst = &mut y[mi * layout.row_stride + n0..][..nc];
-        for (d, &s) in dst.iter_mut().zip(&tmp[mi * tmp_stride..][..nc]) {
-            *d = T::from_f32(s as f32 * sc + bi);
+        for (j, (d, &s)) in dst.iter_mut().zip(&tmp[mi * tmp_stride..][..nc]).enumerate() {
+            *d = T::from_f32(s as f32 * sc + bi + correct(correction, mi, j));
         }
     }
 }
@@ -701,6 +769,7 @@ fn dequantize_rows<T: DynQuantElem>(
 fn dequantize<T: DynQuantElem>(
     tmp: &[i32],
     row_scale: &[f32],
+    correction: Option<Correction>,
     bias: Option<&[f32]>,
     y: &mut [T],
     layout: MatrixLayout,
@@ -713,17 +782,22 @@ fn dequantize<T: DynQuantElem>(
         for j in 0..nc {
             let dst = &mut y[(n0 + j) * layout.col_stride..][..m];
             let src = &tmp[j * m..][..m];
-            match bias {
-                Some(bias) => {
+            match (bias, correction) {
+                (Some(bias), None) => {
                     for ((d, &s), (&sc, &bi)) in
                         dst.iter_mut().zip(src).zip(row_scale.iter().zip(bias))
                     {
                         *d = T::from_f32(s as f32 * sc + bi);
                     }
                 }
-                None => {
+                (None, None) => {
                     for ((d, &s), &sc) in dst.iter_mut().zip(src).zip(row_scale) {
                         *d = T::from_f32(s as f32 * sc);
+                    }
+                }
+                (_, Some(c)) => {
+                    for (mi, (d, &s)) in dst.iter_mut().zip(src).enumerate() {
+                        *d = T::from_f32(s as f32 * row_scale[mi] + b(mi) + c.row[mi] * c.col[j]);
                     }
                 }
             }
@@ -738,7 +812,8 @@ fn dequantize<T: DynQuantElem>(
                 for dj in 0..4 {
                     let s = &tmp[(j + dj) * m + mi..][..4];
                     for dm in 0..4 {
-                        t[dm][dj] = s[dm] as f32 * sc[dm] + bi[dm];
+                        t[dm][dj] =
+                            s[dm] as f32 * sc[dm] + bi[dm] + correct(correction, mi + dm, j + dj);
                     }
                 }
                 for (dm, row) in t.iter().enumerate() {
@@ -754,14 +829,16 @@ fn dequantize<T: DynQuantElem>(
             let (sc, bi) = (row_scale[mi], b(mi));
             let from = if mi < m4 { nc4 } else { 0 };
             for j in from..nc {
-                y[mi * layout.row_stride + n0 + j] = T::from_f32(tmp[j * m + mi] as f32 * sc + bi);
+                y[mi * layout.row_stride + n0 + j] =
+                    T::from_f32(tmp[j * m + mi] as f32 * sc + bi + correct(correction, mi, j));
             }
         }
     } else {
         for mi in 0..m {
             for j in 0..nc {
-                y[mi * layout.row_stride + (n0 + j) * layout.col_stride] =
-                    T::from_f32(tmp[j * m + mi] as f32 * row_scale[mi] + b(mi));
+                y[mi * layout.row_stride + (n0 + j) * layout.col_stride] = T::from_f32(
+                    tmp[j * m + mi] as f32 * row_scale[mi] + b(mi) + correct(correction, mi, j),
+                );
             }
         }
     }
@@ -774,6 +851,7 @@ mod test {
     fn reference(
         w: &[i8],
         scale: &[f32],
+        offset: Option<&[f32]>,
         bias: &[f32],
         x: &[f32],
         xl: MatrixLayout,
@@ -789,19 +867,24 @@ mod test {
         let mut y = vec![0f32; m * n];
         for mi in 0..m {
             for c in 0..n {
-                let acc: i32 = (0..k)
-                    .map(|r| {
-                        w[mi * k + r] as i32
-                            * quantize(x[r * xl.row_stride + c * xl.col_stride], inv) as i32
-                    })
-                    .sum();
-                y[mi * n + c] = acc as f32 * scale[mi] * (amax / 127.0) + bias[mi];
+                let q = |r: usize| quantize(x[r * xl.row_stride + c * xl.col_stride], inv) as i32;
+                let acc: i32 = (0..k).map(|r| w[mi * k + r] as i32 * q(r)).sum();
+                let sum: i32 = (0..k).map(q).sum();
+                let off = offset.map_or(0.0, |o| o[mi] * sum as f32);
+                y[mi * n + c] = (acc as f32 * scale[mi] + off) * (amax / 127.0) + bias[mi];
             }
         }
         y
     }
 
-    fn check(m: usize, k: usize, n: usize, x_transposed: bool, y_transposed: bool) {
+    fn check(
+        m: usize,
+        k: usize,
+        n: usize,
+        x_transposed: bool,
+        y_transposed: bool,
+        with_offset: bool,
+    ) {
         let w: Vec<i8> = (0..m * k).map(|i| ((i * 37 + 11) % 255) as i32 as i8 / 2).collect();
         let scale: Vec<f32> = (0..m).map(|i| 0.01 + i as f32 * 0.001).collect();
         let bias: Vec<f32> = (0..m).map(|i| i as f32 * 0.1 - 1.0).collect();
@@ -816,9 +899,11 @@ mod test {
         } else {
             MatrixLayout { row_stride: n, col_stride: 1 }
         };
-        let expected = reference(&w, &scale, &bias, &x, xl, m, k, n);
+        let offset: Vec<f32> = (0..m).map(|i| 0.3 - i as f32 * 0.02).collect();
+        let expected =
+            reference(&w, &scale, with_offset.then_some(&offset[..]), &bias, &x, xl, m, k, n);
         for kernel in DynQuantGemm::kernel_names() {
-            let gemm = DynQuantGemm::with_kernel(
+            let mut gemm = DynQuantGemm::with_kernel(
                 &w,
                 m,
                 k,
@@ -827,6 +912,9 @@ mod test {
                 Some(&kernel),
             )
             .unwrap();
+            if with_offset {
+                gemm = gemm.with_offset(offset.clone()).unwrap();
+            }
             let mut y = vec![0f32; m * n];
             gemm.run(&mut DynQuantScratch::default(), &x, xl, n, &mut y, yl).unwrap();
             compare(&y, &expected, yl, m, n, k, &kernel);
@@ -860,7 +948,8 @@ mod test {
         for (m, k, n) in [(1, 1, 1), (8, 4, 8), (13, 7, 19), (96, 48, 300), (40, 160, 1)] {
             for xt in [false, true] {
                 for yt in [false, true] {
-                    check(m, k, n, xt, yt);
+                    check(m, k, n, xt, yt, false);
+                    check(m, k, n, xt, yt, true);
                 }
             }
         }
