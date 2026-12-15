@@ -267,6 +267,10 @@ impl OptMaxPool {
         input: &Tensor,
         geo: &ConcretePoolGeometry,
     ) -> TractResult<Option<Tensor>> {
+        #[cfg(target_arch = "aarch64")]
+        if let Some(out) = self.try_2x2_s1_f16_nchw(input, geo)? {
+            return Ok(Some(out));
+        }
         let input_plain = input.try_as_plain_ram()?;
         let keys: Vec<i16> =
             input_plain.as_slice::<f16>()?.iter().map(|x| f16_to_key(*x)).collect();
@@ -278,6 +282,57 @@ impl OptMaxPool {
         let values: Vec<f16> =
             keys_plain.as_slice::<i16>()?.iter().map(|k| key_to_f16(*k)).collect();
         Ok(Some(Tensor::from_shape(keys.shape(), &values)?))
+    }
+
+    /// Unpadded 2x2 stride-1 NCHW f16 pool over contiguous planes. Keys are made and folded one
+    /// input row at a time in NEON registers, with two key rows and one vertical-max row as
+    /// scratch, so no full-image key copies are allocated.
+    #[cfg(target_arch = "aarch64")]
+    fn try_2x2_s1_f16_nchw(
+        &self,
+        input: &Tensor,
+        geo: &ConcretePoolGeometry,
+    ) -> TractResult<Option<Tensor>> {
+        let patch = &geo.patch;
+        let ish = &geo.input_shape;
+        let osh = &geo.output_shape;
+        if self.pool_spec.data_format != crate::ops::nn::DataFormat::NCHW
+            || patch.rank() != 2
+            || patch.spec.kernel_shape[..] != [2, 2]
+            || patch.spec.strides[..] != [1, 1]
+            || patch.spec.dilations[..] != [1, 1]
+            || patch.pad_before[..] != [0, 0]
+            || patch.pad_after[..] != [0, 0]
+        {
+            return Ok(None);
+        }
+        let (h, w) = (ish.hw_dims()[0], ish.hw_dims()[1]);
+        let (oh, ow) = (patch.output_shape[0], patch.output_shape[1]);
+        let (n, c) = (*ish.n().unwrap_or(&1), *ish.c());
+        if h < 2
+            || w < 9
+            || oh != h - 1
+            || ow != w - 1
+            || *ish.w_stride() != 1
+            || *ish.h_stride() != w
+            || *ish.c_stride() != h * w
+            || *osh.w_stride() != 1
+            || *osh.h_stride() != ow
+            || *osh.c_stride() != oh * ow
+            || (n > 1
+                && (*ish.n_stride().unwrap_or(&0) != c * h * w
+                    || *osh.n_stride().unwrap_or(&0) != c * oh * ow))
+        {
+            return Ok(None);
+        }
+        let src = input.try_as_plain_ram()?;
+        let src = src.as_slice::<f16>()?;
+        let mut output = unsafe { Tensor::uninitialized_dt(input.datum_type(), &osh.shape)? };
+        let dst = unsafe { output.as_slice_mut_unchecked::<f16>() };
+        unsafe {
+            maxpool_2x2_s1_f16_nchw(src.as_ptr(), dst.as_mut_ptr(), h, w, oh, ow, n * c);
+        }
+        Ok(Some(output))
     }
 
     /// Any 2D pool, walked one output row at a time over images of contiguous pixels: a
@@ -417,6 +472,124 @@ fn key_to_f16(key: i16) -> f16 {
 fn fold_max<'a, T: Copy + PartialOrd + 'a>(row: &mut [T], taps: impl Iterator<Item = &'a T>) {
     for (o, &v) in row.iter_mut().zip(taps) {
         *o = if *o < v { v } else { *o };
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn f16_bits_to_key(bits: std::arch::aarch64::uint16x8_t) -> std::arch::aarch64::int16x8_t {
+    use std::arch::aarch64::*;
+    unsafe {
+        let abs = vandq_u16(bits, vdupq_n_u16(0x7fff));
+        let is_nan = vcgtq_u16(abs, vdupq_n_u16(0x7c00));
+        let neg = vceqq_u16(vandq_u16(bits, vdupq_n_u16(0x8000)), vdupq_n_u16(0x8000));
+        let key = veorq_u16(bits, vandq_u16(neg, vdupq_n_u16(0x7fff)));
+        let key = vbslq_u16(is_nan, vdupq_n_u16(0x8400), key);
+        std::mem::transmute(key)
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn key_to_f16_bits(key: std::arch::aarch64::int16x8_t) -> std::arch::aarch64::uint16x8_t {
+    use std::arch::aarch64::*;
+    unsafe {
+        let bits: uint16x8_t = std::mem::transmute(key);
+        let neg = vceqq_u16(vandq_u16(bits, vdupq_n_u16(0x8000)), vdupq_n_u16(0x8000));
+        veorq_u16(bits, vandq_u16(neg, vdupq_n_u16(0x7fff)))
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn f16_row_keys(src: *const f16, dst: *mut i16, w: usize) {
+    use std::arch::aarch64::*;
+    unsafe {
+        let mut x = 0;
+        while x + 8 <= w {
+            let bits = vld1q_u16(src.add(x) as *const u16);
+            vst1q_s16(dst.add(x), f16_bits_to_key(bits));
+            x += 8;
+        }
+        if x < w {
+            let at = w - 8;
+            let bits = vld1q_u16(src.add(at) as *const u16);
+            vst1q_s16(dst.add(at), f16_bits_to_key(bits));
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn max_key_rows(a: *const i16, b: *const i16, dst: *mut i16, w: usize) {
+    use std::arch::aarch64::*;
+    unsafe {
+        let mut x = 0;
+        while x + 8 <= w {
+            let v = vmaxq_s16(vld1q_s16(a.add(x)), vld1q_s16(b.add(x)));
+            vst1q_s16(dst.add(x), v);
+            x += 8;
+        }
+        if x < w {
+            let at = w - 8;
+            let v = vmaxq_s16(vld1q_s16(a.add(at)), vld1q_s16(b.add(at)));
+            vst1q_s16(dst.add(at), v);
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn max_key_pairs_f16(v: *const i16, dst: *mut f16, ow: usize) {
+    use std::arch::aarch64::*;
+    unsafe {
+        let mut x = 0;
+        while x + 8 <= ow {
+            let m = vmaxq_s16(vld1q_s16(v.add(x)), vld1q_s16(v.add(x + 1)));
+            vst1q_u16(dst.add(x) as *mut u16, key_to_f16_bits(m));
+            x += 8;
+        }
+        if x < ow {
+            let at = ow - 8;
+            let m = vmaxq_s16(vld1q_s16(v.add(at)), vld1q_s16(v.add(at + 1)));
+            vst1q_u16(dst.add(at) as *mut u16, key_to_f16_bits(m));
+        }
+    }
+}
+
+/// 2x2 stride-1 valid max pool of `planes` contiguous NCHW f16 planes. Each input row is
+/// turned into order-preserving keys once, vertically maxed against the row before, then
+/// horizontally against its neighbour one lane over, so the work is a single pass over the
+/// input and output.
+///
+/// # Safety
+/// `input` holds `planes * h * w` f16 values and `output` has room for `planes * (h - 1) * (w - 1)`
+/// values; both slices must not overlap.
+#[cfg(target_arch = "aarch64")]
+unsafe fn maxpool_2x2_s1_f16_nchw(
+    input: *const f16,
+    output: *mut f16,
+    h: usize,
+    w: usize,
+    oh: usize,
+    ow: usize,
+    planes: usize,
+) {
+    unsafe {
+        let mut row_a = vec![0i16; w];
+        let mut row_b = vec![0i16; w];
+        let mut vrow = vec![0i16; w];
+        for p in 0..planes {
+            let src = input.add(p * h * w);
+            let dst = output.add(p * oh * ow);
+            f16_row_keys(src, row_a.as_mut_ptr(), w);
+            for y in 0..oh {
+                f16_row_keys(src.add((y + 1) * w), row_b.as_mut_ptr(), w);
+                max_key_rows(row_a.as_ptr(), row_b.as_ptr(), vrow.as_mut_ptr(), w);
+                max_key_pairs_f16(vrow.as_ptr(), dst.add(y * ow), ow);
+                std::mem::swap(&mut row_a, &mut row_b);
+            }
+        }
     }
 }
 
@@ -653,6 +826,7 @@ mod tests {
         let cases = [
             (tvec![5usize, 5], PaddingSpec::SameUpper, tvec![1usize, 1]),
             (tvec![2, 2], PaddingSpec::Valid, tvec![2, 2]),
+            (tvec![2, 2], PaddingSpec::Valid, tvec![1, 1]),
             (tvec![5, 3], PaddingSpec::Valid, tvec![2, 3]),
             (tvec![7, 4], PaddingSpec::SameLower, tvec![1, 2]),
             (tvec![3, 5], PaddingSpec::SameUpper, tvec![3, 1]),
