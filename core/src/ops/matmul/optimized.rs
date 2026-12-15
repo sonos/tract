@@ -9,6 +9,8 @@ use tract_linalg::mmm::{
     AsInputValue, EagerPackedInput, FusedSpec, MMMInputValue, MatMatMul, OutputStore,
     OutputStoreSpec, PackedMatrixStorage, PanelExtractInput, PanelExtractor,
 };
+use tract_linalg::multithread::Executor;
+use tract_linalg::multithread::multithread_tract_scope;
 use tract_linalg::pack::PackedFormat;
 use tract_linalg::{BinOp, Scaler};
 use tract_smallvec::ToSmallVec;
@@ -494,6 +496,38 @@ impl EvalOp for OptMatMul {
 }
 
 impl OptMatMul {
+    /// How many groups to split the `n_items` matmuls of a batched evaluation
+    /// into, each group running its items one after the other on one thread; or
+    /// `None` to run them in turn, each threaded on its own. Splits when the
+    /// executor has several threads, the batch as a whole clears the matmul
+    /// threading gate, and either one item alone would not clear it or there are
+    /// at least as many items as threads.
+    fn batch_groups(
+        &self,
+        ctx: &EvalContext,
+        mmm: &dyn MatMatMul,
+        m: usize,
+        n: usize,
+        n_items: usize,
+    ) -> Option<usize> {
+        let threads = tract_linalg::multithread::current_executor_threads();
+        if threads < 2 || n_items < 2 {
+            return None;
+        }
+        let k = self.micro_ops.iter().find_map(|o| match o {
+            ProtoFusedSpec::AddMatMul { geo, .. } => geo.k.eval_to_i64(ctx.symbols).ok(),
+            _ => None,
+        })? as usize;
+        let panels = m.divceil(mmm.mr()) * n.divceil(mmm.nr());
+        let macs = if n == 1 { m * k } else { m * n * k / 4 };
+        let panel_gate = tract_linalg::multithread::current_threading_panel_threshold();
+        let mac_gate = tract_linalg::multithread::current_threading_mac_threshold();
+        let item_threads = panels >= panel_gate || macs >= mac_gate;
+        let batch_threads = panels.saturating_mul(n_items) >= panel_gate
+            || macs.saturating_mul(n_items) >= mac_gate;
+        (batch_threads && (!item_threads || n_items >= threads)).then(|| threads.min(n_items))
+    }
+
     fn eval_with_scratch(
         &self,
         ctx: &EvalContext,
@@ -552,6 +586,29 @@ impl OptMatMul {
                 }
                 if let Some(ax) = self.c_n_axis {
                     looping_shape[ax] = 1;
+                }
+                let n_items = looping_shape.iter().product::<usize>();
+                if let Some(groups) = self.batch_groups(ctx, mmm, m, n, n_items) {
+                    let items: Vec<TVec<FusedSpec>> = indices(&*looping_shape)
+                        .into_iter()
+                        .map(|c_coords| {
+                            self.micro_ops
+                                .iter()
+                                .map(|o| o.resolve(&inputs, c_coords.slice(), &mut c, mmm, mode))
+                                .collect()
+                        })
+                        .collect();
+                    tract_linalg::multithread::par_ranges(items.len(), groups, |range| {
+                        let mut scratch = mmm.allocate_scratch_space();
+                        multithread_tract_scope(Executor::SingleThread, || {
+                            for uops in &items[range] {
+                                mmm.run_with_scratch_space(m, n, scratch.as_mut(), uops)
+                                    .context("In mmm.run_with_scratch_space")?;
+                            }
+                            Ok(())
+                        })
+                    })?;
+                    return Ok(tvec!(c.into_tvalue()));
                 }
                 for c_coords in indices(&*looping_shape) {
                     for ix in 0..self.micro_ops.len() {
