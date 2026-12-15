@@ -1,6 +1,6 @@
 use crate::model::ParsingContext;
 use crate::pb::NodeProto;
-use tract_core::ops::array::TypedConcat;
+use tract_core::ops::array::{MultiBroadcastTo, Trilu, TypedConcat};
 use tract_core::ops::change_axes::AxisOp;
 use tract_core::ops::math::add;
 use tract_hir::internal::*;
@@ -226,13 +226,15 @@ impl Expansion for AttentionOp {
 
         // Query positions follow the cached keys when using the internal KV cache.
         let (causal_mask, sdpa_is_causal) = if self.is_causal {
-            let q_seq = model.outlet_fact(q4)?.shape[2].to_usize().ok();
-            let kv_seq = model.outlet_fact(k_for_attn)?.shape[2].to_usize().ok();
+            let q_seq = model.outlet_fact(q4)?.shape[2].clone();
+            let kv_seq = model.outlet_fact(k_for_attn)?.shape[2].clone();
             let past_len = match self.past_key_input_idx() {
-                Some(idx) => model.outlet_fact(inputs[idx])?.shape[2].to_usize().ok(),
-                None => Some(0),
+                Some(idx) => model.outlet_fact(inputs[idx])?.shape[2].clone(),
+                None => 0.to_dim(),
             };
-            if let (Some(qs), Some(ks), Some(offset)) = (q_seq, kv_seq, past_len) {
+            if let (Ok(qs), Ok(ks), Ok(offset)) =
+                (q_seq.to_usize(), kv_seq.to_usize(), past_len.to_usize())
+            {
                 let arr = tract_ndarray::Array2::<f32>::from_shape_fn((qs, ks), |(i, j)| {
                     if j <= i + offset { 0.0f32 } else { f32::NEG_INFINITY }
                 });
@@ -247,6 +249,29 @@ impl Expansion for AttentionOp {
                     )?[0];
                 }
                 (Some(m), false)
+            } else if explicit_mask.is_none() && q_seq != model.outlet_fact(k4)?.shape[2] {
+                // SDPA aligns the last query with the last key. ONNX offsets only by cached keys.
+                let blocked =
+                    model.add_const(format!("{prefix}.blocked"), tensor0(f32::NEG_INFINITY))?;
+                let shape = tvec![1.to_dim(), 1.to_dim(), q_seq, kv_seq];
+                let full = model.wire_node(
+                    format!("{prefix}.full_mask"),
+                    MultiBroadcastTo::new(shape.into()),
+                    &[blocked],
+                )?[0];
+                let diagonal =
+                    model.add_const(format!("{prefix}.diagonal"), tensor0(past_len + 1))?;
+                let k = model.wire_node(
+                    format!("{prefix}.diagonal_i64"),
+                    tract_core::ops::cast::cast(DatumType::I64),
+                    &[diagonal],
+                )?[0];
+                let mask = model.wire_node(
+                    format!("{prefix}.causal_mask"),
+                    Trilu { upper: true },
+                    &[full, k],
+                )?[0];
+                (Some(mask), false)
             } else {
                 (None, true)
             }
