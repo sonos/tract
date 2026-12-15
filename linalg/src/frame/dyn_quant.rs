@@ -13,12 +13,12 @@ use std::sync::Arc;
 
 use tract_data::internal::*;
 
-use crate::WeightType;
 use crate::mmm::{
     AsInputValue, EagerPackedInput, FusedSpec, MMMInputValue, MatMatMul, MmmDispatch,
     PackedExoticFact, Query, ScratchSpace,
 };
 use crate::pack::PackedI8K4;
+use crate::WeightType;
 
 /// A float type [`DynQuantGemm::run`] reads activations from and writes results to.
 pub trait DynQuantElem: Copy {
@@ -32,6 +32,35 @@ pub trait DynQuantElem: Copy {
             *l = if v < *l { v } else { *l };
             *h = if v > *h { v } else { *h };
         }
+    }
+
+    /// Per-column minima and maxima of `k` rows `row_stride` apart, starting at `first`.
+    fn measure_rows(
+        x: &[Self],
+        row_stride: usize,
+        first: usize,
+        k: usize,
+        lo: &mut [f32],
+        hi: &mut [f32],
+    ) {
+        for r in 0..k {
+            Self::min_max_rows(&x[r * row_stride + first..][..lo.len()], lo, hi);
+        }
+    }
+
+    /// Dequantises a block into a row-major output (`y[mi * row_stride + n0 + j]`).
+    #[allow(clippy::too_many_arguments)]
+    fn dequantize_row_major(
+        tmp: &[i32],
+        rows: Rows,
+        cols: Cols,
+        y: &mut [Self],
+        row_stride: usize,
+        n0: usize,
+        nc: usize,
+        m: usize,
+    ) {
+        dequantize_row_major_scalar(tmp, rows, cols, y, row_stride, n0, nc, m)
     }
 
     /// Per-column minima and maxima of eight columns starting at `first`, over `k` rows `row_stride` apart.
@@ -116,12 +145,69 @@ impl DynQuantElem for f32 {
         v
     }
 
+    #[cfg(not(target_arch = "aarch64"))]
     fn dequantize_row(src: &[i32], dst: &mut [Self], row: RowParams, cols: Cols) {
         dequantize_f32(dst, src, row, cols)
     }
 
     fn dequantize_col(src: &[i32], dst: &mut [Self], rows: Rows, from: usize, col: ColTerms) {
         dequantize_f32_col(dst, src, rows, from, col)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn dequantize_row(src: &[i32], dst: &mut [Self], row: RowParams, cols: Cols) {
+        neon::dequantize_row(src, dst, row, cols)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn min_max_rows(row: &[Self], lo: &mut [f32], hi: &mut [f32]) {
+        neon::min_max_rows(row, lo, hi)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn measure_rows(
+        x: &[Self],
+        row_stride: usize,
+        first: usize,
+        k: usize,
+        lo: &mut [f32],
+        hi: &mut [f32],
+    ) {
+        neon::measure_rows(x, row_stride, first, k, lo, hi)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn dequantize_row_major(
+        tmp: &[i32],
+        rows: Rows,
+        cols: Cols,
+        y: &mut [Self],
+        row_stride: usize,
+        n0: usize,
+        nc: usize,
+        m: usize,
+    ) {
+        let nc8 = nc / 8 * 8;
+        let m4 = m / 4 * 4;
+        neon::dequantize_row_major(
+            tmp,
+            rows.scale,
+            rows.offset,
+            rows.zero_term,
+            rows.bias,
+            cols.sx,
+            cols.c1,
+            cols.c2,
+            y,
+            row_stride,
+            n0,
+            nc8,
+            m,
+            m4,
+        );
+        if nc8 < nc || m4 < m {
+            dequantize_row_major_tail(tmp, rows, cols, y, row_stride, n0, nc, m, m4, nc8);
+        }
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -192,6 +278,227 @@ mod neon {
             vst1_s8(out.as_mut_ptr(), quantize_8_vec(src, (inv, inv), (zero, zero)))
         };
         out
+    }
+
+    pub fn min_max_rows(row: &[f32], lo: &mut [f32], hi: &mut [f32]) {
+        let (row8, tail) = row.as_chunks::<8>();
+        let (lo8, lo_tail) = lo.as_chunks_mut::<8>();
+        let (hi8, hi_tail) = hi.as_chunks_mut::<8>();
+        for ((r, l), h) in row8.iter().zip(lo8).zip(hi8) {
+            unsafe {
+                let (a, b) = (vld1q_f32(r.as_ptr()), vld1q_f32(r.as_ptr().add(4)));
+                vst1q_f32(l.as_mut_ptr(), vminq_f32(vld1q_f32(l.as_ptr()), a));
+                vst1q_f32(l.as_mut_ptr().add(4), vminq_f32(vld1q_f32(l.as_ptr().add(4)), b));
+                vst1q_f32(h.as_mut_ptr(), vmaxq_f32(vld1q_f32(h.as_ptr()), a));
+                vst1q_f32(h.as_mut_ptr().add(4), vmaxq_f32(vld1q_f32(h.as_ptr().add(4)), b));
+            }
+        }
+        for ((&v, l), h) in tail.iter().zip(lo_tail).zip(hi_tail) {
+            *l = l.min(v);
+            *h = h.max(v);
+        }
+    }
+
+    pub fn measure_rows(
+        x: &[f32],
+        row_stride: usize,
+        first: usize,
+        k: usize,
+        lo: &mut [f32],
+        hi: &mut [f32],
+    ) {
+        let n = lo.len();
+        assert!(k == 0 || (k - 1) * row_stride + first + n <= x.len());
+        let mut j = 0;
+        while j + 16 <= n {
+            unsafe {
+                let (mut l0, mut l1) = (vdupq_n_f32(f32::INFINITY), vdupq_n_f32(f32::INFINITY));
+                let (mut l2, mut l3) = (vdupq_n_f32(f32::INFINITY), vdupq_n_f32(f32::INFINITY));
+                let (mut h0, mut h1) =
+                    (vdupq_n_f32(f32::NEG_INFINITY), vdupq_n_f32(f32::NEG_INFINITY));
+                let (mut h2, mut h3) =
+                    (vdupq_n_f32(f32::NEG_INFINITY), vdupq_n_f32(f32::NEG_INFINITY));
+                for r in 0..k {
+                    let p = x.as_ptr().add(r * row_stride + first + j);
+                    let (a, b) = (vld1q_f32(p), vld1q_f32(p.add(4)));
+                    let (c, d) = (vld1q_f32(p.add(8)), vld1q_f32(p.add(12)));
+                    l0 = vminq_f32(l0, a);
+                    l1 = vminq_f32(l1, b);
+                    l2 = vminq_f32(l2, c);
+                    l3 = vminq_f32(l3, d);
+                    h0 = vmaxq_f32(h0, a);
+                    h1 = vmaxq_f32(h1, b);
+                    h2 = vmaxq_f32(h2, c);
+                    h3 = vmaxq_f32(h3, d);
+                }
+                vst1q_f32(lo.as_mut_ptr().add(j), l0);
+                vst1q_f32(lo.as_mut_ptr().add(j + 4), l1);
+                vst1q_f32(lo.as_mut_ptr().add(j + 8), l2);
+                vst1q_f32(lo.as_mut_ptr().add(j + 12), l3);
+                vst1q_f32(hi.as_mut_ptr().add(j), h0);
+                vst1q_f32(hi.as_mut_ptr().add(j + 4), h1);
+                vst1q_f32(hi.as_mut_ptr().add(j + 8), h2);
+                vst1q_f32(hi.as_mut_ptr().add(j + 12), h3);
+            }
+            j += 16;
+        }
+        while j + 8 <= n {
+            let (l, h) = panel_min_max_8(x, row_stride, first + j, k);
+            lo[j..j + 8].copy_from_slice(&l);
+            hi[j..j + 8].copy_from_slice(&h);
+            j += 8;
+        }
+        for r in 0..k {
+            min_max_rows(&x[r * row_stride + first + j..][..n - j], &mut lo[j..], &mut hi[j..]);
+        }
+    }
+
+    pub fn dequantize_row(src: &[i32], dst: &mut [f32], row: super::RowParams, cols: super::Cols) {
+        let n = dst.len().min(src.len());
+        let (src, dst, sx, c1, c2) =
+            (&src[..n], &mut dst[..n], &cols.sx[..n], &cols.c1[..n], &cols.c2[..n]);
+        let mut j = 0;
+        unsafe {
+            let bias = vdupq_n_f32(row.bias);
+            while j + 4 <= n {
+                let f = vcvtq_f32_s32(vld1q_s32(src.as_ptr().add(j)));
+                let a = vmulq_n_f32(vld1q_f32(sx.as_ptr().add(j)), row.scale);
+                let b = vaddq_f32(
+                    vsubq_f32(
+                        vmulq_n_f32(vld1q_f32(c1.as_ptr().add(j)), row.offset),
+                        vmulq_n_f32(vld1q_f32(c2.as_ptr().add(j)), row.zero_term),
+                    ),
+                    bias,
+                );
+                vst1q_f32(dst.as_mut_ptr().add(j), vfmaq_f32(b, f, a));
+                j += 4;
+            }
+        }
+        for j in j..n {
+            dst[j] = src[j] as f32 * (row.scale * sx[j])
+                + (row.offset * c1[j] - row.zero_term * c2[j])
+                + row.bias;
+        }
+    }
+
+    #[inline(always)]
+    pub(super) unsafe fn transpose_4x4(
+        v0: int32x4_t,
+        v1: int32x4_t,
+        v2: int32x4_t,
+        v3: int32x4_t,
+    ) -> (int32x4_t, int32x4_t, int32x4_t, int32x4_t) {
+        unsafe {
+            let t0 = vtrn1q_s32(v0, v1);
+            let t1 = vtrn2q_s32(v0, v1);
+            let t2 = vtrn1q_s32(v2, v3);
+            let t3 = vtrn2q_s32(v2, v3);
+            (
+                vreinterpretq_s32_s64(vtrn1q_s64(
+                    vreinterpretq_s64_s32(t0),
+                    vreinterpretq_s64_s32(t2),
+                )),
+                vreinterpretq_s32_s64(vtrn1q_s64(
+                    vreinterpretq_s64_s32(t1),
+                    vreinterpretq_s64_s32(t3),
+                )),
+                vreinterpretq_s32_s64(vtrn2q_s64(
+                    vreinterpretq_s64_s32(t0),
+                    vreinterpretq_s64_s32(t2),
+                )),
+                vreinterpretq_s32_s64(vtrn2q_s64(
+                    vreinterpretq_s64_s32(t1),
+                    vreinterpretq_s64_s32(t3),
+                )),
+            )
+        }
+    }
+
+    #[inline(always)]
+    pub(super) unsafe fn dequant_4(
+        src: int32x4_t,
+        sx: float32x4_t,
+        c1: float32x4_t,
+        c2: float32x4_t,
+        scale: f32,
+        offset: f32,
+        zero_term: f32,
+        bias: f32,
+    ) -> float32x4_t {
+        unsafe {
+            let f = vcvtq_f32_s32(src);
+            let a = vmulq_n_f32(sx, scale);
+            let b = vaddq_f32(
+                vsubq_f32(vmulq_n_f32(c1, offset), vmulq_n_f32(c2, zero_term)),
+                vdupq_n_f32(bias),
+            );
+            vfmaq_f32(b, f, a)
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn dequantize_row_major(
+        tmp: &[i32],
+        scale: &[f32],
+        offset: &[f32],
+        zero_term: &[f32],
+        bias: &[f32],
+        sx: &[f32],
+        c1: &[f32],
+        c2: &[f32],
+        y: &mut [f32],
+        row_stride: usize,
+        n0: usize,
+        nc8: usize,
+        m: usize,
+        m4: usize,
+    ) {
+        for mi in (0..m4).step_by(4) {
+            for j in (0..nc8).step_by(8) {
+                unsafe {
+                    let mut t = [vdupq_n_s32(0); 8];
+                    for dj in 0..8 {
+                        t[dj] = vld1q_s32(tmp.as_ptr().add((j + dj) * m + mi));
+                    }
+                    let (lo0, lo1, lo2, lo3) = transpose_4x4(t[0], t[1], t[2], t[3]);
+                    let (hi0, hi1, hi2, hi3) = transpose_4x4(t[4], t[5], t[6], t[7]);
+                    let sx_lo = vld1q_f32(sx.as_ptr().add(j));
+                    let sx_hi = vld1q_f32(sx.as_ptr().add(j + 4));
+                    let c1_lo = vld1q_f32(c1.as_ptr().add(j));
+                    let c1_hi = vld1q_f32(c1.as_ptr().add(j + 4));
+                    let c2_lo = vld1q_f32(c2.as_ptr().add(j));
+                    let c2_hi = vld1q_f32(c2.as_ptr().add(j + 4));
+                    for (r, (lo, hi)) in
+                        [(lo0, hi0), (lo1, hi1), (lo2, hi2), (lo3, hi3)].into_iter().enumerate()
+                    {
+                        let mr = mi + r;
+                        let out_lo = dequant_4(
+                            lo,
+                            sx_lo,
+                            c1_lo,
+                            c2_lo,
+                            scale[mr],
+                            offset[mr],
+                            zero_term[mr],
+                            bias[mr],
+                        );
+                        let out_hi = dequant_4(
+                            hi,
+                            sx_hi,
+                            c1_hi,
+                            c2_hi,
+                            scale[mr],
+                            offset[mr],
+                            zero_term[mr],
+                            bias[mr],
+                        );
+                        let dst = y.as_mut_ptr().add(mr * row_stride + n0 + j);
+                        vst1q_f32(dst, out_lo);
+                        vst1q_f32(dst.add(4), out_hi);
+                    }
+                }
+            }
+        }
     }
 
     pub fn panel_min_max_8(
@@ -270,6 +577,11 @@ impl DynQuantElem for f16 {
     }
 
     #[cfg(target_arch = "aarch64")]
+    fn dequantize_row(src: &[i32], dst: &mut [Self], row: RowParams, cols: Cols) {
+        neon_f16::dequantize_row(src, dst, row, cols)
+    }
+
+    #[cfg(target_arch = "aarch64")]
     fn min_max_rows(row: &[Self], lo: &mut [f32], hi: &mut [f32]) {
         neon_f16::min_max_rows(row, lo, hi)
     }
@@ -277,6 +589,52 @@ impl DynQuantElem for f16 {
     #[cfg(target_arch = "aarch64")]
     fn min_max_slice(xs: &[Self]) -> (f32, f32) {
         neon_f16::min_max_slice(xs)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn measure_rows(
+        x: &[Self],
+        row_stride: usize,
+        first: usize,
+        k: usize,
+        lo: &mut [f32],
+        hi: &mut [f32],
+    ) {
+        neon_f16::measure_rows(x, row_stride, first, k, lo, hi)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn dequantize_row_major(
+        tmp: &[i32],
+        rows: Rows,
+        cols: Cols,
+        y: &mut [Self],
+        row_stride: usize,
+        n0: usize,
+        nc: usize,
+        m: usize,
+    ) {
+        let nc8 = nc / 8 * 8;
+        let m4 = m / 4 * 4;
+        neon_f16::dequantize_row_major(
+            tmp,
+            rows.scale,
+            rows.offset,
+            rows.zero_term,
+            rows.bias,
+            cols.sx,
+            cols.c1,
+            cols.c2,
+            y,
+            row_stride,
+            n0,
+            nc8,
+            m,
+            m4,
+        );
+        if nc8 < nc || m4 < m {
+            dequantize_row_major_tail(tmp, rows, cols, y, row_stride, n0, nc, m, m4, nc8);
+        }
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -422,6 +780,64 @@ mod neon_f16 {
         }
     }
 
+    pub fn measure_rows(
+        x: &[f16],
+        row_stride: usize,
+        first: usize,
+        k: usize,
+        lo: &mut [f32],
+        hi: &mut [f32],
+    ) {
+        let n = lo.len();
+        assert!(k == 0 || (k - 1) * row_stride + first + n <= x.len());
+        let mut j = 0;
+        while j + 16 <= n {
+            unsafe {
+                let (mut l0, mut l1) = (vdupq_n_f32(f32::INFINITY), vdupq_n_f32(f32::INFINITY));
+                let (mut l2, mut l3) = (vdupq_n_f32(f32::INFINITY), vdupq_n_f32(f32::INFINITY));
+                let (mut h0, mut h1) =
+                    (vdupq_n_f32(f32::NEG_INFINITY), vdupq_n_f32(f32::NEG_INFINITY));
+                let (mut h2, mut h3) =
+                    (vdupq_n_f32(f32::NEG_INFINITY), vdupq_n_f32(f32::NEG_INFINITY));
+                for r in 0..k {
+                    let p = x.as_ptr().add(r * row_stride + first + j);
+                    let row0: &[f16; 8] = std::slice::from_raw_parts(p, 8).try_into().unwrap();
+                    let row1: &[f16; 8] =
+                        std::slice::from_raw_parts(p.add(8), 8).try_into().unwrap();
+                    let (a0, a1) = widen(load_8(row0));
+                    let (b0, b1) = widen(load_8(row1));
+                    l0 = vminq_f32(l0, a0);
+                    l1 = vminq_f32(l1, a1);
+                    l2 = vminq_f32(l2, b0);
+                    l3 = vminq_f32(l3, b1);
+                    h0 = vmaxq_f32(h0, a0);
+                    h1 = vmaxq_f32(h1, a1);
+                    h2 = vmaxq_f32(h2, b0);
+                    h3 = vmaxq_f32(h3, b1);
+                }
+                vst1q_f32(lo.as_mut_ptr().add(j), l0);
+                vst1q_f32(lo.as_mut_ptr().add(j + 4), l1);
+                vst1q_f32(lo.as_mut_ptr().add(j + 8), l2);
+                vst1q_f32(lo.as_mut_ptr().add(j + 12), l3);
+                vst1q_f32(hi.as_mut_ptr().add(j), h0);
+                vst1q_f32(hi.as_mut_ptr().add(j + 4), h1);
+                vst1q_f32(hi.as_mut_ptr().add(j + 8), h2);
+                vst1q_f32(hi.as_mut_ptr().add(j + 12), h3);
+            }
+            j += 16;
+        }
+        while j + 8 <= n {
+            let (l, h) = panel_min_max_8(x, row_stride, first + j, k);
+            lo[j..j + 8].copy_from_slice(&l);
+            hi[j..j + 8].copy_from_slice(&h);
+            j += 8;
+        }
+        for r in 0..k {
+            let row = &x[r * row_stride + first + j..][..n - j];
+            min_max_rows(row, &mut lo[j..], &mut hi[j..]);
+        }
+    }
+
     pub fn panel_min_max_8(
         x: &[f16],
         row_stride: usize,
@@ -480,6 +896,111 @@ mod neon_f16 {
         }
         for (d, &v) in dst_tail.iter_mut().zip(tail) {
             *d = f16::from_f32(v);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn dequantize_row(src: &[i32], dst: &mut [f16], row: super::RowParams, cols: super::Cols) {
+        let n = dst.len().min(src.len());
+        let (src, dst, sx, c1, c2) =
+            (&src[..n], &mut dst[..n], &cols.sx[..n], &cols.c1[..n], &cols.c2[..n]);
+        let mut j = 0;
+        unsafe {
+            while j + 8 <= n {
+                let lo = super::neon::dequant_4(
+                    vld1q_s32(src.as_ptr().add(j)),
+                    vld1q_f32(sx.as_ptr().add(j)),
+                    vld1q_f32(c1.as_ptr().add(j)),
+                    vld1q_f32(c2.as_ptr().add(j)),
+                    row.scale,
+                    row.offset,
+                    row.zero_term,
+                    row.bias,
+                );
+                let hi = super::neon::dequant_4(
+                    vld1q_s32(src.as_ptr().add(j + 4)),
+                    vld1q_f32(sx.as_ptr().add(j + 4)),
+                    vld1q_f32(c1.as_ptr().add(j + 4)),
+                    vld1q_f32(c2.as_ptr().add(j + 4)),
+                    row.scale,
+                    row.offset,
+                    row.zero_term,
+                    row.bias,
+                );
+                vst1q_u16(dst.as_mut_ptr().add(j) as *mut u16, narrow(lo, hi));
+                j += 8;
+            }
+        }
+        for j in j..n {
+            dst[j] = f16::from_f32(
+                src[j] as f32 * (row.scale * sx[j])
+                    + (row.offset * c1[j] - row.zero_term * c2[j])
+                    + row.bias,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn dequantize_row_major(
+        tmp: &[i32],
+        scale: &[f32],
+        offset: &[f32],
+        zero_term: &[f32],
+        bias: &[f32],
+        sx: &[f32],
+        c1: &[f32],
+        c2: &[f32],
+        y: &mut [f16],
+        row_stride: usize,
+        n0: usize,
+        nc8: usize,
+        m: usize,
+        m4: usize,
+    ) {
+        for mi in (0..m4).step_by(4) {
+            for j in (0..nc8).step_by(8) {
+                unsafe {
+                    let mut t = [vdupq_n_s32(0); 8];
+                    for dj in 0..8 {
+                        t[dj] = vld1q_s32(tmp.as_ptr().add((j + dj) * m + mi));
+                    }
+                    let (lo0, lo1, lo2, lo3) = super::neon::transpose_4x4(t[0], t[1], t[2], t[3]);
+                    let (hi0, hi1, hi2, hi3) = super::neon::transpose_4x4(t[4], t[5], t[6], t[7]);
+                    let sx_lo = vld1q_f32(sx.as_ptr().add(j));
+                    let sx_hi = vld1q_f32(sx.as_ptr().add(j + 4));
+                    let c1_lo = vld1q_f32(c1.as_ptr().add(j));
+                    let c1_hi = vld1q_f32(c1.as_ptr().add(j + 4));
+                    let c2_lo = vld1q_f32(c2.as_ptr().add(j));
+                    let c2_hi = vld1q_f32(c2.as_ptr().add(j + 4));
+                    for (r, (lo, hi)) in
+                        [(lo0, hi0), (lo1, hi1), (lo2, hi2), (lo3, hi3)].into_iter().enumerate()
+                    {
+                        let mr = mi + r;
+                        let out_lo = super::neon::dequant_4(
+                            lo,
+                            sx_lo,
+                            c1_lo,
+                            c2_lo,
+                            scale[mr],
+                            offset[mr],
+                            zero_term[mr],
+                            bias[mr],
+                        );
+                        let out_hi = super::neon::dequant_4(
+                            hi,
+                            sx_hi,
+                            c1_hi,
+                            c2_hi,
+                            scale[mr],
+                            offset[mr],
+                            zero_term[mr],
+                            bias[mr],
+                        );
+                        let dst = y.as_mut_ptr().add(mr * row_stride + n0 + j);
+                        vst1q_u16(dst as *mut u16, narrow(out_lo, out_hi));
+                    }
+                }
+            }
         }
     }
 }
@@ -588,10 +1109,7 @@ impl ColParams {
         self.hi.clear();
         self.hi.resize(nc, f32::NEG_INFINITY);
         if layout.col_stride == 1 {
-            for r in 0..k {
-                let row = &x[r * layout.row_stride + n0 + j0..][..nc];
-                T::min_max_rows(row, &mut self.lo, &mut self.hi);
-            }
+            T::measure_rows(x, layout.row_stride, n0 + j0, k, &mut self.lo, &mut self.hi);
         } else if layout.row_stride == 1 {
             for j in 0..nc {
                 (self.lo[j], self.hi[j]) =
@@ -1062,6 +1580,45 @@ fn dequantize_f32_col(dst: &mut [f32], src: &[i32], rows: Rows, from: usize, col
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn dequantize_row_major_scalar<T: DynQuantElem>(
+    tmp: &[i32],
+    rows: Rows,
+    cols: Cols,
+    y: &mut [T],
+    row_stride: usize,
+    n0: usize,
+    nc: usize,
+    m: usize,
+) {
+    for mi in 0..m {
+        for j in 0..nc {
+            y[mi * row_stride + n0 + j] = T::from_f32(rows.at(cols, mi, j, tmp[j * m + mi]));
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dequantize_row_major_tail<T: DynQuantElem>(
+    tmp: &[i32],
+    rows: Rows,
+    cols: Cols,
+    y: &mut [T],
+    row_stride: usize,
+    n0: usize,
+    nc: usize,
+    m: usize,
+    m4: usize,
+    nc8: usize,
+) {
+    for mi in 0..m {
+        let from = if mi < m4 { nc8 } else { 0 };
+        for j in from..nc {
+            y[mi * row_stride + n0 + j] = T::from_f32(rows.at(cols, mi, j, tmp[j * m + mi]));
+        }
+    }
+}
+
 fn column_sums_k4(packed: &EagerPackedInput, r: usize, nc: usize, sums: &mut Vec<f32>) {
     sums.clear();
     sums.resize(nc.div_ceil(r) * r, 0.0);
@@ -1128,15 +1685,12 @@ fn pack_k4<T: DynQuantElem>(
     out[..used].fill(0);
     let row_pass = r == 8 && layout.col_stride == 1 && layout.row_stride != 1;
     if row_pass {
-        for p in 0..nc / 8 {
-            let first = n0 + p * 8;
-            let (lo, hi) = T::panel_min_max_8(x, layout.row_stride, first, k);
-            for j in 0..8 {
-                cols.set_range(c0 + p * 8 + j, lo[j], hi[j]);
-            }
-            let inv: &[f32; 8] = cols.qs[c0 + p * 8..][..8].try_into().unwrap();
-            let zero: &[f32; 8] = cols.zp[c0 + p * 8..][..8].try_into().unwrap();
-            for kb in 0..k / 4 {
+        cols.measure_cols(x, layout, k, n0, c0, 0, nc);
+        for kb in 0..k / 4 {
+            for p in 0..nc / 8 {
+                let first = n0 + p * 8;
+                let inv: &[f32; 8] = cols.qs[c0 + p * 8..][..8].try_into().unwrap();
+                let zero: &[f32; 8] = cols.zp[c0 + p * 8..][..8].try_into().unwrap();
                 let row = |kr: usize| -> &[T; 8] {
                     x[(kb * 4 + kr) * layout.row_stride + first..][..8].try_into().unwrap()
                 };
@@ -1145,7 +1699,6 @@ fn pack_k4<T: DynQuantElem>(
                 T::quantize_4x8([row(0), row(1), row(2), row(3)], inv, zero, dst);
             }
         }
-        cols.measure_cols(x, layout, k, n0, c0, nc / 8 * 8, nc);
     } else {
         cols.measure_cols(x, layout, k, n0, c0, 0, nc);
     }
@@ -1223,32 +1776,7 @@ fn dequantize<T: DynQuantElem>(
             T::dequantize_col(&tmp[j * m..][..m], dst, rows, 0, col);
         }
     } else if layout.col_stride == 1 {
-        let (m4, nc4) = (m / 4 * 4, nc / 4 * 4);
-        for mi in (0..m4).step_by(4) {
-            for j in (0..nc4).step_by(4) {
-                let mut t = [[0f32; 4]; 4];
-                for dj in 0..4 {
-                    let s = &tmp[(j + dj) * m + mi..][..4];
-                    for dm in 0..4 {
-                        t[dm][dj] = rows.at(cols, mi + dm, j + dj, s[dm]);
-                    }
-                }
-                for (dm, row) in t.iter().enumerate() {
-                    for (d, &v) in
-                        y[(mi + dm) * layout.row_stride + n0 + j..][..4].iter_mut().zip(row)
-                    {
-                        *d = T::from_f32(v);
-                    }
-                }
-            }
-        }
-        for mi in 0..m {
-            let from = if mi < m4 { nc4 } else { 0 };
-            for j in from..nc {
-                y[mi * layout.row_stride + n0 + j] =
-                    T::from_f32(rows.at(cols, mi, j, tmp[j * m + mi]));
-            }
-        }
+        T::dequantize_row_major(tmp, rows, cols, y, layout.row_stride, n0, nc, m);
     } else {
         for mi in 0..m {
             for j in 0..nc {
