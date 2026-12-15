@@ -60,6 +60,7 @@ pub mod generic;
 pub mod knobs;
 pub mod multithread;
 pub mod topology;
+pub mod winograd_f16;
 pub use frame::weights::WeightType;
 pub use generic::{ScaleShiftAndRound, Scaler};
 use tract_data::internal::{TensorView, TensorViewMut};
