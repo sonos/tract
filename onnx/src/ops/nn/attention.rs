@@ -121,9 +121,22 @@ impl Expansion for AttentionOp {
         check_input_arity(inputs, n_in)?;
         check_output_arity(outputs, n_out)?;
         s.equals(&inputs[0].datum_type, &outputs[0].datum_type)?;
-        // Output Y has same rank and same batch/seq dims as Q; head dim may differ in
-        // diff-head-sizes attention (V head dim != Q head dim), so we only propagate rank.
         s.equals(&inputs[0].rank, &outputs[0].rank)?;
+        s.given(&inputs[0].rank, move |s, rank| {
+            ensure!(rank == 3 || rank == 4, "Attention expects rank 3 or 4");
+            for axis in 0..rank as usize - 1 {
+                s.equals(&outputs[0].shape[axis], &inputs[0].shape[axis])?;
+            }
+            if rank == 4 {
+                s.equals(&outputs[0].shape[3], &inputs[2].shape[3])?;
+            } else {
+                let q = self.q_num_heads.context("q_num_heads required for 3D Attention")?;
+                let kv = self.kv_num_heads.context("kv_num_heads required for 3D Attention")?;
+                ensure!(kv > 0 && q > 0 && q % kv == 0, "Invalid Attention head counts");
+                s.equals(&outputs[0].shape[2], (q / kv) as i64 * inputs[2].shape[2].bex())?;
+            }
+            Ok(())
+        })?;
         if self.have_present_key {
             s.equals(&inputs[0].datum_type, &outputs[1].datum_type)?;
         }
