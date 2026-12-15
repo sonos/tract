@@ -174,6 +174,96 @@ pub fn set_threading_element_threshold(elements: usize) {
     THREADING_ELEMENT_THRESHOLD.store(elements, Ordering::Relaxed);
 }
 
+/// Cost of one unit of a parallel loop, in the terms of ONNX Runtime's
+/// `TensorOpCost` (Eigen's `TensorCostModel`): bytes it reads, bytes it writes
+/// and the cycles it computes for.
+///
+/// Read by the element-parallel splitters when [`crate::knobs::TRACT_LOOP_COST_MODEL`]
+/// is on; [`cost_model_block`] turns a loop's unit count and unit cost into a
+/// go/no-go and a block size.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct LoopCost {
+    pub bytes_loaded: f64,
+    pub bytes_stored: f64,
+    pub compute_cycles: f64,
+}
+
+impl LoopCost {
+    /// Cycles one unit is charged, Eigen-style: 11/64 of a cycle per byte
+    /// moved, plus its compute cycles.
+    pub fn cycles(&self) -> f64 {
+        const CYCLES_PER_BYTE: f64 = 11.0 / 64.0;
+        (self.bytes_loaded + self.bytes_stored) * CYCLES_PER_BYTE + self.compute_cycles
+    }
+}
+
+/// [`crate::knobs::TRACT_LOOP_COST_MODEL`], resolved once: the splitters read it
+/// on every element-parallel op, ahead of the gate it chooses.
+pub fn loop_cost_model() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| crate::knobs::TRACT_LOOP_COST_MODEL.get())
+}
+
+/// [`crate::knobs::TRACT_LOOP_STARTUP_CYCLES`], resolved once: the fixed price
+/// of a parallel launch, Eigen's `kStartupCycles` by default.
+fn loop_startup_cycles() -> f64 {
+    static CYCLES: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    *CYCLES.get_or_init(|| crate::knobs::TRACT_LOOP_STARTUP_CYCLES.get() as f64)
+}
+/// Eigen's `kPerThreadCycles`: work one more thread must bring to pay for itself.
+const LOOP_PER_THREAD_CYCLES: f64 = 100_000.0;
+/// Eigen's `kTaskSize`: the smallest block worth scheduling, in cycles.
+const LOOP_TASK_CYCLES: f64 = 40_000.0;
+/// ONNX Runtime's `max_oversharding_factor`: at most this many blocks per thread.
+const LOOP_MAX_OVERSHARDING: usize = 4;
+
+/// Block size, in units, for a loop of `n` units of `cost` each over `dop`
+/// threads, or `None` when it should run inline on the caller.
+///
+/// ONNX Runtime's `ThreadPool::ParallelFor`: the loop stays inline when Eigen's
+/// `TensorCostModel::numThreads` grants it a single thread (under about
+/// 2.1 launches' worth of work in total, see [`crate::knobs::TRACT_LOOP_STARTUP_CYCLES`]). Otherwise
+/// `CalculateParallelForBlock` picks the block: large enough to carry
+/// `LOOP_TASK_CYCLES`, small enough for `LOOP_MAX_OVERSHARDING` blocks per thread,
+/// then coarsened up to twice that while the blocks still spread as evenly over
+/// the threads. A loop whose block covers all of it runs inline too.
+///
+/// Blocks are rounded up to multiples of `align` (at least one), as callers that
+/// split on vector boundaries need; ORT's `block_align` hook.
+pub fn cost_model_block(n: usize, cost: LoopCost, dop: usize, align: usize) -> Option<usize> {
+    if n < 2 || dop < 2 {
+        return None;
+    }
+    let unit = cost.cycles().max(f64::MIN_POSITIVE);
+    let total = n as f64 * unit;
+    let threads = ((total - loop_startup_cycles()) / LOOP_PER_THREAD_CYCLES + 0.9).max(1.0);
+    if (threads as usize).min(dop) < 2 {
+        return None;
+    }
+    let align = align.max(1);
+    let aligned = |b: usize| b.next_multiple_of(align).min(n);
+    let efficiency = |blocks: usize| blocks as f64 / (blocks.div_ceil(dop) * dop) as f64;
+    let by_task = (LOOP_TASK_CYCLES / unit).min(n as f64) as usize;
+    let mut block = aligned(n.div_ceil(LOOP_MAX_OVERSHARDING * dop).max(by_task).max(1));
+    let max_block = (2 * block).min(n);
+    let mut best = efficiency(n.div_ceil(block));
+    let mut prev_count = n.div_ceil(block);
+    while best < 1.0 && prev_count > 1 {
+        let coarser = aligned(n.div_ceil(prev_count - 1));
+        if coarser > max_block {
+            break;
+        }
+        let count = n.div_ceil(coarser);
+        prev_count = count;
+        let eff = efficiency(count);
+        if eff + 0.01 >= best {
+            block = coarser;
+            best = best.max(eff);
+        }
+    }
+    (block < n).then_some(block)
+}
+
 /// Process `out` in parallel over its outer (row) axis, dispatching across the
 /// executor installed by [`multithread_tract_scope`]. Falls back to a single
 /// inline `f(0, out)` when the executor is single-threaded (including a
@@ -202,10 +292,32 @@ pub fn set_threading_element_threshold(elements: usize) {
 /// the split gives every thread a chunk, since the launch is already paid and an
 /// idle core is the larger loss on slow cores, and grows with the work up to
 /// `4 * threads` for load balance.
+///
+/// Under [`crate::knobs::TRACT_LOOP_COST_MODEL`] the split is
+/// [`par_chunks_mut_with_cost`]'s, at one compute cycle per element.
 pub fn par_chunks_mut<T: Send>(
     out: &mut [T],
     row_len: usize,
     total_elems: usize,
+    f: impl Fn(usize, &mut [T]) -> TractResult<()> + Sync + Send,
+) -> TractResult<()> {
+    par_chunks_mut_with_cost(out, row_len, total_elems, 1.0, f)
+}
+
+/// [`par_chunks_mut`] for a loop that spends `cycles_per_elem` compute cycles on
+/// each of its `total_elems` input elements.
+///
+/// The cost is only read under [`crate::knobs::TRACT_LOOP_COST_MODEL`]: a row
+/// is then charged its share of `total_elems` read and its `row_len` elements
+/// written, at `size_of::<T>()` bytes each, plus its share of the compute, and
+/// [`cost_model_block`] decides how many rows go to a block, or that the loop
+/// runs inline. Without the knob the element-count threshold decides, whatever
+/// the cost.
+pub fn par_chunks_mut_with_cost<T: Send>(
+    out: &mut [T],
+    row_len: usize,
+    total_elems: usize,
+    cycles_per_elem: f64,
     f: impl Fn(usize, &mut [T]) -> TractResult<()> + Sync + Send,
 ) -> TractResult<()> {
     #[cfg(feature = "multithread-mm")]
@@ -213,20 +325,38 @@ pub fn par_chunks_mut<T: Send>(
         use rayon::prelude::*;
         debug_assert!(row_len >= 1 && out.len() % row_len == 0);
         let n_rows = out.len() / row_len;
-        // Checked before the executor lock. Hundreds of nodes sit under the threshold.
-        let threshold = current_threading_element_threshold();
-        if n_rows < 2 || (threshold > 0 && total_elems / threshold < 2) {
+        if n_rows < 2 {
             return f(0, out);
         }
-        let threads = current_executor_threads().max(1);
-        let n_chunks = total_elems.checked_div(threshold).map_or_else(
-            || n_rows.min(threads),
-            |work| work.max(threads).min(4 * threads).min(n_rows),
-        );
-        if n_chunks < 2 {
-            return f(0, out);
-        }
-        let chunk_rows = n_rows.div_ceil(n_chunks);
+        let chunk_rows = if loop_cost_model() {
+            let threads = current_executor_threads();
+            let per_row = (total_elems / n_rows) as f64;
+            let item = std::mem::size_of::<T>() as f64;
+            let cost = LoopCost {
+                bytes_loaded: per_row * item,
+                bytes_stored: row_len as f64 * item,
+                compute_cycles: per_row * cycles_per_elem,
+            };
+            match cost_model_block(n_rows, cost, threads, 1) {
+                Some(rows) => rows,
+                None => return f(0, out),
+            }
+        } else {
+            // Checked before the executor lock. Hundreds of nodes sit under the threshold.
+            let threshold = current_threading_element_threshold();
+            if threshold > 0 && total_elems / threshold < 2 {
+                return f(0, out);
+            }
+            let threads = current_executor_threads().max(1);
+            let n_chunks = total_elems.checked_div(threshold).map_or_else(
+                || n_rows.min(threads),
+                |work| work.max(threads).min(4 * threads).min(n_rows),
+            );
+            if n_chunks < 2 {
+                return f(0, out);
+            }
+            n_rows.div_ceil(n_chunks)
+        };
         let run = |out: &mut [T]| -> TractResult<()> {
             out.par_chunks_mut(chunk_rows * row_len)
                 .enumerate()
@@ -243,7 +373,7 @@ pub fn par_chunks_mut<T: Send>(
     }
     #[cfg(not(feature = "multithread-mm"))]
     {
-        let _ = (row_len, total_elems);
+        let _ = (row_len, total_elems, cycles_per_elem);
         f(0, out)
     }
 }
@@ -334,21 +464,36 @@ pub fn par_bin(
         // Threshold first: reading the executor takes a global lock, and a graph
         // has hundreds of these nodes sitting below the threshold.
         let threshold = current_threading_element_threshold();
+        let cost = LoopCost {
+            bytes_loaded: (a_item + if share == BShare::Lockstep { b_item } else { 0 }) as f64,
+            bytes_stored: a_item as f64,
+            compute_cycles: 1.0,
+        };
+        let cost_model = loop_cost_model();
         // Two full thresholds, or the launch is larger than the work. The old
         // `4 * threads` split did that to every tensor that merely cleared one.
-        if threshold == 0 || a.len() / threshold >= 2 {
+        let launch = if cost_model {
+            a.len() as f64 * cost.cycles() >= 2.0 * loop_startup_cycles()
+        } else {
+            threshold == 0 || a.len() / threshold >= 2
+        };
+        if launch {
             let executor = current_tract_executor();
             let nth = match &executor {
                 Executor::MultiThread(pool) => pool.current_num_threads(),
                 Executor::RayonGlobal => rayon::current_num_threads(),
                 Executor::SingleThread => 1,
             };
-            if nth > 1 {
+            let chunk = if !cost_model {
                 // Every thread gets a block once launched; more with the work, up to `4 * nth`.
                 let by_work =
                     a.len().checked_div(threshold).map_or(nth, |w| w.max(nth).min(4 * nth));
                 let per_block = by_work.div_ceil(n_blocks).max(1);
-                let chunk = period.div_ceil(per_block).next_multiple_of(vector_size()).min(period);
+                Some(period.div_ceil(per_block).next_multiple_of(vector_size()).min(period))
+            } else {
+                cost_model_block(a.len(), cost, nth, vector_size()).map(|b| b.min(period))
+            };
+            if let Some(chunk) = chunk.filter(|_| nth > 1) {
                 let per_block = period.div_ceil(chunk);
                 if n_blocks * per_block > 1 {
                     a.try_as_plain_ram_mut()?;
@@ -384,11 +529,31 @@ pub struct BinChainStep<'a> {
     pub share: BShare,
 }
 
-fn chain_workers(len: usize) -> usize {
+/// Cost of one element of `a` through a [`par_bin_chain`] of `steps`: `a` is
+/// read and written once, each step reads its `b` and computes for a cycle.
+fn chain_cost(steps: &[BinChainStep], a_item: usize) -> LoopCost {
+    LoopCost {
+        bytes_loaded: (a_item
+            + steps
+                .iter()
+                .filter(|s| s.share == BShare::Lockstep)
+                .map(|s| s.b.datum_type().size_of())
+                .sum::<usize>()) as f64,
+        bytes_stored: a_item as f64,
+        compute_cycles: steps.len() as f64,
+    }
+}
+
+fn chain_workers(len: usize, cost: LoopCost) -> usize {
     #[cfg(feature = "multithread-mm")]
     {
         // Threshold first: reading the executor takes a global lock.
-        if len < current_threading_element_threshold() {
+        let small = if loop_cost_model() {
+            (len as f64) * cost.cycles() < 2.0 * loop_startup_cycles()
+        } else {
+            len < current_threading_element_threshold()
+        };
+        if small {
             return 1;
         }
         match current_tract_executor() {
@@ -399,7 +564,7 @@ fn chain_workers(len: usize) -> usize {
     }
     #[cfg(not(feature = "multithread-mm"))]
     {
-        let _ = len;
+        let _ = (len, cost);
         1
     }
 }
@@ -449,7 +614,8 @@ pub fn par_bin_chain(steps: &[BinChainStep], a: &mut Tensor) -> TractResult<()> 
             ),
         }
     }
-    let workers = chain_workers(a_len);
+    let cost = chain_cost(steps, a_item);
+    let workers = chain_workers(a_len, cost);
     let max_chunk = if workers > 1 { CHAIN_CHUNK.min(a_len / (4 * workers)) } else { CHAIN_CHUNK }
         .max(4 * vector_size());
     // A short Lockstep period (a per-channel operand over channel-last data)
@@ -542,15 +708,24 @@ pub fn par_bin_chain(steps: &[BinChainStep], a: &mut Tensor) -> TractResult<()> 
     {
         use rayon::prelude::*;
         let n_chunks = a_len / chunk;
-        if a_len >= current_threading_element_threshold() && n_chunks > 1 {
+        if workers > 1 && n_chunks > 1 {
             let executor = current_tract_executor();
             let nth = match &executor {
                 Executor::MultiThread(pool) => pool.current_num_threads(),
                 Executor::RayonGlobal => rayon::current_num_threads(),
                 Executor::SingleThread => 1,
             };
-            if nth > 1 {
-                let per_worker = n_chunks.div_ceil(nth);
+            let per_worker = if loop_cost_model() {
+                let per_chunk = LoopCost {
+                    bytes_loaded: cost.bytes_loaded * chunk as f64,
+                    bytes_stored: cost.bytes_stored * chunk as f64,
+                    compute_cycles: cost.compute_cycles * chunk as f64,
+                };
+                cost_model_block(n_chunks, per_chunk, nth, 1)
+            } else {
+                Some(n_chunks.div_ceil(nth))
+            };
+            if let Some(per_worker) = per_worker.filter(|_| nth > 1) {
                 let run = |a_bytes: &mut [u8]| {
                     a_bytes.par_chunks_mut(per_worker * chunk_bytes).enumerate().try_for_each(
                         |(w, worker)| {
@@ -770,5 +945,48 @@ mod chunk_tests {
         assert_eq!(calls.load(Ordering::Relaxed), 8);
         assert_eq!(seen.load(Ordering::Relaxed), len);
         assert!(data.iter().all(|b| *b == 1));
+    }
+}
+
+#[cfg(test)]
+mod cost_model_tests {
+    use super::{LoopCost, cost_model_block};
+
+    fn cycles(c: f64) -> LoopCost {
+        LoopCost { compute_cycles: c, ..LoopCost::default() }
+    }
+
+    /// Under about 2.1 launches' worth of cycles, Eigen grants one thread.
+    #[test]
+    fn small_loop_stays_inline() {
+        assert_eq!(cost_model_block(200_000, cycles(1.0), 4, 1), None);
+        assert!(cost_model_block(220_000, cycles(1.0), 4, 1).is_some());
+        assert_eq!(cost_model_block(1 << 20, cycles(1.0), 1, 1), None);
+    }
+
+    /// A costlier unit launches on fewer units.
+    #[test]
+    fn cost_moves_the_gate() {
+        assert_eq!(cost_model_block(30_000, cycles(1.0), 4, 1), None);
+        assert!(cost_model_block(30_000, cycles(10.0), 4, 1).is_some());
+    }
+
+    /// Blocks carry at least a task's worth of cycles, at most `4 * dop` of
+    /// them cover the loop, and the split never leaves a thread short a block.
+    #[test]
+    fn block_bounds() {
+        let n = 1 << 20;
+        let block = cost_model_block(n, cycles(1.0), 4, 1).unwrap();
+        assert!(block >= 40_000);
+        assert!(n.div_ceil(block) <= 16);
+        assert_eq!(n.div_ceil(block) % 4, 0);
+        let block = cost_model_block(n, cycles(1000.0), 4, 1).unwrap();
+        assert_eq!(n.div_ceil(block), 16);
+    }
+
+    #[test]
+    fn block_is_aligned() {
+        let block = cost_model_block(1_000_003, cycles(1.0), 3, 16).unwrap();
+        assert_eq!(block % 16, 0);
     }
 }
