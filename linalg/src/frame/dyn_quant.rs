@@ -53,6 +53,20 @@ pub trait DynQuantElem: Copy {
         }
     }
 
+    /// `dst[i] = src[i] * scale + bias + offset * col[i]` (the last term when given).
+    fn dequantize_row(
+        src: &[i32],
+        dst: &mut [Self],
+        scale: f32,
+        bias: f32,
+        correction: Option<(f32, &[f32])>,
+    ) {
+        let mut row = [0f32; MAX_BLOCK];
+        let row = &mut row[..dst.len()];
+        dequantize_f32(row, src, scale, bias, correction);
+        Self::from_f32_slice(row, dst);
+    }
+
     /// `dst[i] = quantize(src[i])`, for slices of equal length.
     fn quantize_into(src: &[Self], inv_scale: f32, dst: &mut [i8]) {
         for (d, &v) in dst.iter_mut().zip(src) {
@@ -81,6 +95,16 @@ impl DynQuantElem for f32 {
     }
     fn gather_buffer(scratch: &mut DynQuantScratch) -> &mut Vec<Self> {
         &mut scratch.gathered_f32
+    }
+
+    fn dequantize_row(
+        src: &[i32],
+        dst: &mut [Self],
+        scale: f32,
+        bias: f32,
+        correction: Option<(f32, &[f32])>,
+    ) {
+        dequantize_f32(dst, src, scale, bias, correction)
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -119,6 +143,22 @@ mod neon {
     pub fn quantize_8(src: &[f32; 8], inv_scale: f32) -> [i8; 8] {
         let mut out = [0i8; 8];
         unsafe { vst1_s8(out.as_mut_ptr(), quantize_8_vec(src, inv_scale)) };
+        out
+    }
+
+    /// Per-column sums of an 8-column K4 panel: 32 bytes per k block, column `c` at `4 * c..4 * c + 4`.
+    pub fn panel_sums_8(panel: &[u8]) -> [i32; 8] {
+        let mut out = [0i32; 8];
+        unsafe {
+            let (mut lo, mut hi) = (vdupq_n_s32(0), vdupq_n_s32(0));
+            for block in panel.as_chunks::<32>().0 {
+                let p = block.as_ptr() as *const i8;
+                lo = vpadalq_s16(lo, vpaddlq_s8(vld1q_s8(p)));
+                hi = vpadalq_s16(hi, vpaddlq_s8(vld1q_s8(p.add(16))));
+            }
+            vst1q_s32(out.as_mut_ptr(), lo);
+            vst1q_s32(out.as_mut_ptr().add(4), hi);
+        }
         out
     }
 
@@ -757,6 +797,28 @@ struct Correction<'a> {
 }
 
 #[inline(always)]
+fn dequantize_f32(
+    dst: &mut [f32],
+    src: &[i32],
+    scale: f32,
+    bias: f32,
+    correction: Option<(f32, &[f32])>,
+) {
+    match correction {
+        None => {
+            for (d, &s) in dst.iter_mut().zip(src) {
+                *d = s as f32 * scale + bias;
+            }
+        }
+        Some((offset, col)) => {
+            for ((d, &s), &c) in dst.iter_mut().zip(src).zip(col) {
+                *d = s as f32 * scale + bias + offset * c;
+            }
+        }
+    }
+}
+
+#[inline(always)]
 fn correct(c: Option<Correction>, mi: usize, j: usize) -> f32 {
     c.map_or(0.0, |c| c.row[mi] * c.col[j])
 }
@@ -769,6 +831,12 @@ fn column_sums_k4(packed: &EagerPackedInput, r: usize, nc: usize, sums: &mut Vec
     {
         let mut acc = [0i32; 64];
         let acc = &mut acc[..r];
+        #[cfg(target_arch = "aarch64")]
+        if r == 8 {
+            acc.copy_from_slice(&neon::panel_sums_8(panel));
+        }
+        #[cfg(target_arch = "aarch64")]
+        let panel = if r == 8 { &panel[..0] } else { panel };
         for group in panel.chunks_exact(r * 4) {
             for (a, quad) in acc.iter_mut().zip(group.chunks_exact(4)) {
                 *a += quad.iter().map(|&b| b as i8 as i32).sum::<i32>();
@@ -894,25 +962,15 @@ fn dequantize_rows<T: DynQuantElem>(
     nc: usize,
     m: usize,
 ) {
-    let mut row = [0f32; MAX_BLOCK];
-    let row = &mut row[..nc];
     for mi in 0..m {
         let (sc, bi) = (row_scale[mi], bias.map_or(0.0, |b| b[mi]));
-        let src = &tmp[mi * tmp_stride..][..nc];
-        match correction {
-            None => {
-                for (r, &s) in row.iter_mut().zip(src) {
-                    *r = s as f32 * sc + bi;
-                }
-            }
-            Some(c) => {
-                let off = c.row[mi];
-                for ((r, &s), &col) in row.iter_mut().zip(src).zip(c.col) {
-                    *r = s as f32 * sc + bi + off * col;
-                }
-            }
-        }
-        T::from_f32_slice(row, &mut y[mi * layout.row_stride + n0..][..nc]);
+        T::dequantize_row(
+            &tmp[mi * tmp_stride..][..nc],
+            &mut y[mi * layout.row_stride + n0..][..nc],
+            sc,
+            bi,
+            correction.map(|c| (c.row[mi], c.col)),
+        );
     }
 }
 
