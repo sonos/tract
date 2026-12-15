@@ -171,6 +171,19 @@ routine_ew_via_f32!(aarch64;
     boost(crate::isa::NEVER_PREFERRED)
 );
 
+// f32-roundtrip f16 GELU for arm64 cores without FEAT_FP16.
+routine_ew_via_f32!(aarch64;
+    arm64simd_gelu_f16_4n,
+    4,
+    4,
+    CHUNK,
+    16,
+    cvt_f16_to_f32,
+    cvt_f32_to_f16,
+    super::arm64simd_gelu_f32_4n_fused,
+    func(Gelu)
+);
+
 /// Every f16 bit pattern mapped through the NEON f32 SiLU kernel and rounded
 /// back, so the activation is one load per element.
 ///

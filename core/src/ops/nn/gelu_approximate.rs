@@ -7,8 +7,6 @@ use crate::ops::math::PowConst;
 use crate::ops::math::Square;
 
 use tract_data::half::f16;
-use tract_linalg::half_slice::f16_to_f32;
-use tract_linalg::half_slice::f32_to_f16;
 use tract_linalg::routines::Func;
 
 fn gelu_approx_f32(x: f32, pow: i32) -> f32 {
@@ -22,17 +20,10 @@ element_wise!(gelu_approximate, GeluApproximate { fast_impl: bool },
             xs.iter_mut().for_each(|x| {
                 *x = f16::from_f32(gelu_approx_f32(x.to_f32(), 2));
             });
-            return Ok(());
+            Ok(())
+        } else {
+            Func::Gelu.ew_f16()?.run(xs)
         }
-        let kernel = Func::Gelu.ew_f32()?;
-        let mut wide = [0f32; 1024];
-        for chunk in xs.chunks_mut(wide.len()) {
-            let wide = &mut wide[..chunk.len()];
-            f16_to_f32(chunk, wide);
-            kernel.run(wide)?;
-            f32_to_f16(wide, chunk);
-        }
-        Ok(())
     },
     [f32] => |op, xs| {
         if op.fast_impl {
