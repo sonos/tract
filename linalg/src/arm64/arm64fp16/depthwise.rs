@@ -133,6 +133,86 @@ unsafe fn strided<const S: usize>(
     }
 }
 
+/// A 3x3 stride-2 depthwise convolution of an f16 plane that was copied into a zero-padded
+/// buffer, 32 output columns per pass. Each input row is loaded once per pass as pairs, the
+/// three horizontal taps are the even, odd and shifted-even lanes, and four output rows share
+/// nothing so callers use the plane kernel once. Returns `false`, having written nothing, for a
+/// width under 32 or any tap count other than 9.
+///
+/// # Safety
+/// `input` starts at the top-left of the padded plane and must be readable for `rows` rows of
+/// `width` outputs at stride 2 plus two kernel rows, each `in_stride` elements apart; `output`
+/// receives `rows * width` f16 values and does not overlap the input.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "fp16")]
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn depthwise_s2_3x3_f16(
+    input: *const f16,
+    output: *mut f16,
+    taps: &[f16],
+    bias: f16,
+    width: usize,
+    rows: usize,
+    in_stride: isize,
+) -> bool {
+    if width < 32 || taps.len() != 9 {
+        return false;
+    }
+    unsafe {
+        use std::arch::aarch64::*;
+        let biasv = vdupq_n_u16(bias.to_bits());
+        let mut k = [biasv; 9];
+        for (kt, &tap) in k.iter_mut().zip(taps) {
+            *kt = vdupq_n_u16(tap.to_bits());
+        }
+        let out_stride = width as isize;
+        for y in 0..rows as isize {
+            let p0 = input.offset(2 * y * in_stride);
+            let row_ptrs = [p0, p0.offset(in_stride), p0.offset(2 * in_stride)];
+            let dst_row = output.offset(y * out_stride);
+            let mut x = 0usize;
+            loop {
+                let mut acc = [biasv; 4];
+                for ky in 0..3 {
+                    let p = row_ptrs[ky].add(2 * x) as *const u16;
+                    let mut e = [biasv; 4];
+                    let mut o = [biasv; 4];
+                    for j in 0..4 {
+                        let v = vld2q_u16(p.add(16 * j));
+                        e[j] = v.0;
+                        o[j] = v.1;
+                    }
+                    let next = vdupq_n_u16(*p.add(64));
+                    let sh = [
+                        vextq_u16(e[0], e[1], 1),
+                        vextq_u16(e[1], e[2], 1),
+                        vextq_u16(e[2], e[3], 1),
+                        vextq_u16(e[3], next, 1),
+                    ];
+                    let (k0, k1, k2) = (k[3 * ky], k[3 * ky + 1], k[3 * ky + 2]);
+                    for j in 0..4 {
+                        acc[j] = fma(acc[j], e[j], k0);
+                        acc[j] = fma(acc[j], o[j], k1);
+                        acc[j] = fma(acc[j], sh[j], k2);
+                    }
+                }
+                for j in 0..4 {
+                    vst1q_u16(dst_row.add(x + 8 * j) as *mut u16, acc[j]);
+                }
+                if x + 32 >= width {
+                    break;
+                }
+                x = (x + 32).min(width - 32);
+            }
+        }
+    }
+    true
+}
+
+bail_stub!(aarch64; pub unsafe fn depthwise_s2_3x3_f16(
+    *const f16, *mut f16, &[f16], f16, usize, usize, isize
+) -> bool);
+
 /// Output columns [`depthwise_rows_f16`] computes per pass.
 #[cfg(target_arch = "aarch64")]
 pub const ROWS_PASS_WIDTH: usize = 32;
@@ -467,6 +547,56 @@ mod tests {
                 (g.to_f32() - want).abs() <= tol,
                 "taps={taps} len={len} stride={in_stride} at {i}: got {g}, want {want}"
             );
+        }
+    }
+
+    #[test]
+    fn s2_3x3_matches_reference() {
+        if !crate::arm64::has_fp16() {
+            return;
+        }
+        let k: Vec<f16> = (0..9).map(|t| h((t as f32 * 0.7 + 0.3).sin())).collect();
+        for width in [32usize, 33, 40, 64, 65, 72, 113] {
+            for rows in [1usize, 2, 5] {
+                let stride = 2 * width + 1;
+                let height = 2 * rows + 1;
+                let padded: Vec<f16> = (0..stride * height)
+                    .map(|i| h(((i * 37 % 101) as f32 - 50.0) * 0.03125))
+                    .collect();
+                let bias = h(0.125);
+                let mut got = vec![f16::ZERO; width * rows];
+                let done = unsafe {
+                    depthwise_s2_3x3_f16(
+                        padded.as_ptr(),
+                        got.as_mut_ptr(),
+                        &k,
+                        bias,
+                        width,
+                        rows,
+                        stride as isize,
+                    )
+                };
+                assert!(done);
+                for y in 0..rows {
+                    for x in 0..width {
+                        let (mut want, mut abs) = (bias.to_f32(), bias.to_f32().abs());
+                        for ky in 0..3 {
+                            for kx in 0..3 {
+                                let t = k[3 * ky + kx].to_f32()
+                                    * padded[(2 * y + ky) * stride + 2 * x + kx].to_f32();
+                                want += t;
+                                abs += t.abs();
+                            }
+                        }
+                        let tol = abs * 4e-3 + 1e-3;
+                        let g = got[y * width + x].to_f32();
+                        assert!(
+                            (g - want).abs() <= tol,
+                            "width={width} rows={rows} at {y},{x}: got {g}, want {want}"
+                        );
+                    }
+                }
+            }
         }
     }
 
