@@ -23,11 +23,20 @@
 //!
 //! A knob is the lowest, deployer-facing layer of configuration; it is not a
 //! substitute for settings that must travel with a model.
+//!
+//! [`Knob::get`] is cheap enough for a hot path: each thread keeps the
+//! process-wide value it last resolved, and resolves again only after a setter
+//! of this module ran or while a [`KnobScope`] sets the knob. The environment
+//! is therefore read when a thread first needs a value and after such a
+//! change: changing the process environment later is not seen.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::thread::LocalKey;
 
 use anyhow::bail;
 use parking_lot::RwLock;
@@ -111,6 +120,27 @@ static APP_GLOBALS: RwLock<Option<HashMap<&'static str, String>>> = RwLock::new(
 
 thread_local! {
     static SCOPE: RefCell<Option<KnobScope>> = const { RefCell::new(None) };
+}
+
+/// Counts the changes to the process-wide sources, so a thread's cached value
+/// can tell it is stale. Bumped after the change is visible.
+static GENERATION: AtomicU64 = AtomicU64::new(1);
+
+fn changed() {
+    GENERATION.fetch_add(1, Ordering::Release);
+}
+
+/// A thread's cached resolution of one knob, with the [`GENERATION`] it was
+/// resolved at. Declared by [`declare_knob!`] next to its knob.
+#[doc(hidden)]
+pub type KnobCache<T> = RefCell<Option<(u64, T)>>;
+
+fn scope_sets(name: &str) -> bool {
+    SCOPE
+        .try_with(|s| {
+            s.borrow().as_ref().is_some_and(|s| !s.0.is_empty() && s.0.contains_key(name))
+        })
+        .unwrap_or(false)
 }
 
 fn with_override<R>(name: &str, f: impl FnOnce(Option<&String>) -> R) -> R {
@@ -250,14 +280,17 @@ fn install_global(
     owner: &str,
 ) -> TractResult<()> {
     let info = checked(name, value)?;
-    let mut globals = globals.write();
-    let globals = globals.get_or_insert_with(HashMap::new);
-    if let Some(previous) = globals.get(info.name)
-        && previous != value
     {
-        bail!("Knob {name} already set to {previous:?} by {owner}, refusing {value:?}");
+        let mut globals = globals.write();
+        let globals = globals.get_or_insert_with(HashMap::new);
+        if let Some(previous) = globals.get(info.name)
+            && previous != value
+        {
+            bail!("Knob {name} already set to {previous:?} by {owner}, refusing {value:?}");
+        }
+        globals.insert(info.name, value.to_string());
     }
-    globals.insert(info.name, value.to_string());
+    changed();
     Ok(())
 }
 
@@ -292,11 +325,17 @@ pub struct Knob<T: KnobValue> {
     pub name: &'static str,
     pub doc: &'static str,
     default: fn() -> T,
+    cache: &'static LocalKey<KnobCache<T>>,
 }
 
 impl<T: KnobValue> Knob<T> {
-    pub const fn new(name: &'static str, default: fn() -> T, doc: &'static str) -> Self {
-        Knob { name, doc, default }
+    pub const fn new(
+        name: &'static str,
+        default: fn() -> T,
+        doc: &'static str,
+        cache: &'static LocalKey<KnobCache<T>>,
+    ) -> Self {
+        Knob { name, doc, default, cache }
     }
 
     /// The compiled-in default, ignoring override and environment.
@@ -306,9 +345,28 @@ impl<T: KnobValue> Knob<T> {
 
     /// Resolve the current value: programmatic override, then the thread's
     /// [`KnobScope`], then environment, then config globals, then application
-    /// globals, then default.
+    /// globals, then default. Outside a scope setting this knob, a thread
+    /// reuses its last resolution until a setter of this module runs.
     pub fn get(&self) -> T {
-        self.resolve().0
+        let generation = GENERATION.load(Ordering::Acquire);
+        if scope_sets(self.name) {
+            return self.resolve().0;
+        }
+        self.cache
+            .try_with(|cache| {
+                let mut cache = cache.try_borrow_mut().ok()?;
+                if let Some((resolved_at, value)) = &*cache
+                    && *resolved_at == generation
+                {
+                    return Some(value.clone());
+                }
+                let value = self.resolve().0;
+                *cache = Some((generation, value.clone()));
+                Some(value)
+            })
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| self.resolve().0)
     }
 
     /// Where [`get`](Self::get) takes the current value from.
@@ -342,6 +400,7 @@ impl<T: KnobValue> Knob<T> {
     /// where possible; this is global mutable state.
     pub fn set(&self, value: T) {
         OVERRIDES.write().get_or_insert_with(HashMap::new).insert(self.name, value.render_knob());
+        changed();
     }
 
     /// Drop the programmatic override, reverting to environment/default.
@@ -349,6 +408,7 @@ impl<T: KnobValue> Knob<T> {
         if let Some(m) = OVERRIDES.write().as_mut() {
             m.remove(self.name);
         }
+        changed();
     }
 }
 
@@ -400,6 +460,7 @@ pub fn set_str(name: &str, value: &str) -> bool {
     match all().into_iter().find(|k| k.name == name) {
         Some(info) => {
             OVERRIDES.write().get_or_insert_with(HashMap::new).insert(info.name, value.to_string());
+            changed();
             true
         }
         None => false,
@@ -413,6 +474,7 @@ pub fn clear_str(name: &str) -> bool {
             if let Some(m) = OVERRIDES.write().as_mut() {
                 m.remove(info.name);
             }
+            changed();
             true
         }
         None => false,
@@ -480,7 +542,13 @@ macro_rules! declare_knob {
     (@ $ident:ident, $ty:ty, $default:expr, $doc:literal, $reach:ident) => {
         #[doc = $doc]
         pub static $ident: $crate::knobs::Knob<$ty> =
-            $crate::knobs::Knob::new(stringify!($ident), || $default, $doc);
+            $crate::knobs::Knob::new(stringify!($ident), || $default, $doc, {
+                ::std::thread_local! {
+                    static CACHE: $crate::knobs::KnobCache<$ty> =
+                        const { ::std::cell::RefCell::new(None) };
+                }
+                &CACHE
+            });
 
         $crate::knobs::inventory::submit! {
             $crate::knobs::KnobInfo {
@@ -511,6 +579,8 @@ mod tests {
     declare_knob!(global TRACT_TEST_KNOB_APP_FIRST, usize, 7, "Test global knob, app then config.");
     declare_knob!(global TRACT_TEST_KNOB_CONFIG_FIRST, usize, 7, "Test global knob, config then app.");
     declare_knob!(global TRACT_TEST_KNOB_FOR_TESTS, usize, 7, "Test global knob, set by a test scope.");
+    declare_knob!(global TRACT_TEST_KNOB_CACHED, usize, 7, "Test global knob, set while cached.");
+    declare_knob!(prepare TRACT_TEST_KNOB_SCOPE_CACHED, usize, 7, "Test prepare knob, cached first.");
 
     #[test]
     fn scope_applies_inside_enter_only() {
@@ -618,6 +688,32 @@ mod tests {
         let names: Vec<_> = all().iter().map(|k| k.name).collect();
         assert!(names.contains(&"TRACT_TEST_KNOB_BOOL"));
         assert!(names.contains(&"TRACT_TEST_KNOB_INT"));
+    }
+
+    #[test]
+    fn change_reaches_a_thread_holding_a_cached_value() {
+        use std::sync::mpsc::channel;
+        let (to_reader, reader_rx) = channel::<()>();
+        let (to_main, main_rx) = channel();
+        let reader = std::thread::spawn(move || {
+            to_main.send(TRACT_TEST_KNOB_CACHED.get()).unwrap();
+            reader_rx.recv().unwrap();
+            TRACT_TEST_KNOB_CACHED.get()
+        });
+        assert_eq!(main_rx.recv().unwrap(), 7);
+        TRACT_TEST_KNOB_CACHED.set(8);
+        to_reader.send(()).unwrap();
+        assert_eq!(reader.join().unwrap(), 8);
+        TRACT_TEST_KNOB_CACHED.clear();
+        assert_eq!(TRACT_TEST_KNOB_CACHED.get(), 7);
+    }
+
+    #[test]
+    fn scope_wins_over_a_cached_value() {
+        assert_eq!(TRACT_TEST_KNOB_SCOPE_CACHED.get(), 7);
+        let scope = KnobScope::new([("TRACT_TEST_KNOB_SCOPE_CACHED", "3")]).unwrap();
+        assert_eq!(scope.enter(|| TRACT_TEST_KNOB_SCOPE_CACHED.get()), 3);
+        assert_eq!(TRACT_TEST_KNOB_SCOPE_CACHED.get(), 7);
     }
 
     #[test]
