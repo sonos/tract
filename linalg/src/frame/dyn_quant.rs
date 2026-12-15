@@ -217,6 +217,150 @@ impl DynQuantGemm {
         self.run_source(scratch, amax, n, Source::Gather(fill), y, y_layout)
     }
 
+    /// Mean nanoseconds per call of each phase of [`Self::run`] on a `k x n` activation matrix
+    /// laid out with `n` contiguous, outputting `m x n` with `n` contiguous, plus a full-width
+    /// product of the same operands on the platform kernel for reference.
+    pub fn time_phases(
+        &self,
+        x: &[f32],
+        n: usize,
+        iters: usize,
+    ) -> TractResult<Vec<(String, f64)>> {
+        use std::time::Instant;
+        let (m, k) = (self.m, self.k);
+        ensure!(x.len() == k * n, "x must hold k*n items");
+        let layout = MatrixLayout { row_stride: n, col_stride: 1 };
+        let mut y = vec![0f32; m * n];
+        let mut scratch = DynQuantScratch::default();
+        let mean = |f: &mut dyn FnMut() -> TractResult<()>| -> TractResult<f64> {
+            f()?;
+            let t = Instant::now();
+            for _ in 0..iters {
+                f()?;
+            }
+            Ok(t.elapsed().as_nanos() as f64 / iters as f64)
+        };
+        let mut out = vec![];
+        let mut amax = 0f32;
+        out.push((
+            "max_abs".to_string(),
+            mean(&mut || {
+                amax = std::hint::black_box(max_abs(x, layout, k, n));
+                Ok(())
+            })?,
+        ));
+        let inv_scale = 127.0 / amax;
+        let mut q = vec![0i8; k * n];
+        out.push((
+            "quantise only".to_string(),
+            mean(&mut || {
+                for (d, &v) in q.iter_mut().zip(x) {
+                    *d = quantize(v, inv_scale);
+                }
+                std::hint::black_box(&q);
+                Ok(())
+            })?,
+        ));
+        let packings = &self.mmm.packings()[self.packing];
+        let fmt = packings.0.downcast_ref::<PackedI8K4>().context("kernel does not take K4")?;
+        let nr = self.mmm.mr();
+        let block = ((TMP_BYTES / (4 * m.max(1))).clamp(nr, MAX_BLOCK) / nr * nr).max(nr);
+        let weights_b = self.weights_as_b.as_deref().context("kernel is not symmetric")?;
+        let mut blocks = vec![];
+        for n0 in (0..n).step_by(block) {
+            let nc = block.min(n - n0);
+            let mut packed = empty_packed(fmt, k, block);
+            pack_k4(&mut packed, fmt, x, layout, n0, nc, k, inv_scale)?;
+            blocks.push((n0, nc, packed));
+        }
+        out.push((
+            "quantise+pack".to_string(),
+            mean(&mut || {
+                for (n0, nc, packed) in blocks.iter_mut() {
+                    pack_k4(packed, fmt, x, layout, *n0, *nc, k, inv_scale)?;
+                }
+                Ok(())
+            })?,
+        ));
+        let mut tmp = vec![0i32; block * m];
+        let mut space = unsafe { self.mmm.allocate_scratch_space() };
+        let store_spec = unsafe { self.mmm.c_from_data_and_strides(4, 1, block as isize) };
+        out.push((
+            "kernel loop (blocked)".to_string(),
+            mean(&mut || {
+                for (_, nc, packed) in blocks.iter() {
+                    let bytes = unsafe {
+                        std::slice::from_raw_parts_mut(tmp.as_mut_ptr() as *mut u8, block * m * 4)
+                    };
+                    let (shape, strides) = ([m, *nc], [block as isize, 1]);
+                    let mut view =
+                        TensorViewMut::from_pod_bytes(DatumType::I32, bytes, &shape, &strides)?;
+                    let store = unsafe { store_spec.wrap(&mut view) };
+                    let uops = [
+                        FusedSpec::AddMatMul {
+                            a: AsInputValue::Borrowed(packed),
+                            b: AsInputValue::Borrowed(weights_b),
+                            packing: self.packing,
+                        },
+                        FusedSpec::Store(store),
+                    ];
+                    unsafe { self.mmm.run_with_scratch_space(*nc, m, &mut *space, &uops)? };
+                }
+                Ok(())
+            })?,
+        ));
+        let row_scale: Vec<f32> = self.scale.iter().map(|s| s * amax / 127.0).collect();
+        out.push((
+            "dequantise (blocked)".to_string(),
+            mean(&mut || {
+                for (n0, nc, _) in blocks.iter() {
+                    dequantize_rows(
+                        &tmp,
+                        block,
+                        &row_scale,
+                        self.bias.as_deref(),
+                        &mut y,
+                        layout,
+                        *n0,
+                        *nc,
+                        m,
+                    );
+                }
+                Ok(())
+            })?,
+        ));
+        out.push((
+            "whole run".to_string(),
+            mean(&mut || self.run(&mut scratch, x, layout, n, &mut y, layout))?,
+        ));
+        let b_tensor = Tensor::from_shape(&[k, n], &q)?;
+        let b_full = packings.1.prepare_one(&b_tensor, 0, 1)?;
+        let stock_store = unsafe { self.mmm.c_from_data_and_strides(4, n as isize, 1) };
+        let mut c = vec![0i32; m * n];
+        out.push((
+            "stock-style kernel (weights left, full n, [m][n] i32)".to_string(),
+            mean(&mut || {
+                let bytes =
+                    unsafe { std::slice::from_raw_parts_mut(c.as_mut_ptr() as *mut u8, m * n * 4) };
+                let (shape, strides) = ([m, n], [n as isize, 1]);
+                let mut view =
+                    TensorViewMut::from_pod_bytes(DatumType::I32, bytes, &shape, &strides)?;
+                let store = unsafe { stock_store.wrap(&mut view) };
+                let uops = [
+                    FusedSpec::AddMatMul {
+                        a: AsInputValue::Borrowed(&*self.weights),
+                        b: AsInputValue::Borrowed(&*b_full),
+                        packing: self.packing,
+                    },
+                    FusedSpec::Store(store),
+                ];
+                unsafe { self.mmm.run_with_scratch_space(m, n, &mut *space, &uops)? };
+                Ok(())
+            })?,
+        ));
+        Ok(out)
+    }
+
     fn run_source<T: DynQuantElem>(
         &self,
         scratch: &mut DynQuantScratch,
