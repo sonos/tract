@@ -1,8 +1,11 @@
 use crate::model::ParsingContext;
 use crate::pb::NodeProto;
 use tract_core::ops::array::TypedConcat;
+use tract_core::ops::cast::cast;
 use tract_core::ops::change_axes::AxisOp;
-use tract_core::ops::math::add;
+use tract_core::ops::logic::Iff;
+use tract_core::ops::math::{add, is_inf};
+use tract_core::ops::nn::{Reduce, Reducer};
 use tract_hir::internal::*;
 use tract_hir::ops::logic::wire_with_rank_broadcast;
 use tract_transformers::ops::sdpa::Sdpa;
@@ -219,7 +222,14 @@ impl Expansion for AttentionOp {
                 m = model.wire_node(format!("{prefix}.mask_add_axis_{i}"), AxisOp::Add(0), &[m])?
                     [0];
             }
-            Some(m)
+            let bias = if model.outlet_fact(m)?.datum_type == DatumType::Bool {
+                let keep = model.add_const(format!("{prefix}.keep"), tensor0(0f32))?;
+                let drop = model.add_const(format!("{prefix}.drop"), tensor0(f32::NEG_INFINITY))?;
+                wire_with_rank_broadcast(format!("{prefix}.bias"), model, Iff, &[m, keep, drop])?[0]
+            } else {
+                model.wire_node(format!("{prefix}.bias"), cast(acc_dt), &[m])?[0]
+            };
+            Some(bias)
         } else {
             None
         };
@@ -279,6 +289,24 @@ impl Expansion for AttentionOp {
             is_causal: sdpa_is_causal,
         };
         let y4 = model.wire_node(format!("{prefix}.sdpa"), sdpa, &sdpa_inputs)?[0];
+
+        // ONNX defines a zero output for queries whose combined bias blocks every key.
+        let y4 = if let (Some(_), Some(bias)) = (explicit_mask, mask) {
+            let blocked =
+                model.wire_node(format!("{prefix}.blocked"), is_inf(false, true), &[bias])?;
+            let flags =
+                model.wire_node(format!("{prefix}.flags"), cast(DatumType::U8), &blocked)?;
+            let all = model.wire_node(
+                format!("{prefix}.all_blocked"),
+                Reduce { axes: tvec![3], reducer: Reducer::Min },
+                &flags,
+            )?;
+            let empty = model.wire_node(format!("{prefix}.empty"), cast(DatumType::Bool), &all)?[0];
+            let zero = model.add_const(format!("{prefix}.zero"), Tensor::zero_scalar_dt(dt)?)?;
+            wire_with_rank_broadcast(format!("{prefix}.masked"), model, Iff, &[empty, zero, y4])?[0]
+        } else {
+            y4
+        };
 
         // For 3D output: Move(1,2) then merge head dims back.
         // Output shape is (B, S, q_heads * v_head_dim) — note: v_head_dim may differ from
