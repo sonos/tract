@@ -25,6 +25,34 @@ pub trait DynQuantElem: Copy {
     fn from_f32(v: f32) -> Self;
     fn gather_buffer(scratch: &mut DynQuantScratch) -> &mut Vec<Self>;
 
+    /// Largest absolute value of `xs`.
+    fn max_abs_slice(xs: &[Self]) -> f32 {
+        let mut lanes = [0f32; 16];
+        let (chunks, remainder) = xs.as_chunks::<16>();
+        for c in chunks {
+            for (l, &v) in lanes.iter_mut().zip(c) {
+                let v = v.to_f32().abs();
+                *l = if v > *l { v } else { *l };
+            }
+        }
+        let mut max = 0f32;
+        for &v in &lanes {
+            max = if v > max { v } else { max };
+        }
+        for &v in remainder {
+            let v = v.to_f32().abs();
+            max = if v > max { v } else { max };
+        }
+        max
+    }
+
+    /// `dst[i] = src[i]`, for slices of equal length.
+    fn from_f32_slice(src: &[f32], dst: &mut [Self]) {
+        for (d, &v) in dst.iter_mut().zip(src) {
+            *d = Self::from_f32(v);
+        }
+    }
+
     /// `dst[i] = quantize(src[i])`, for slices of equal length.
     fn quantize_into(src: &[Self], inv_scale: f32, dst: &mut [i8]) {
         for (d, &v) in dst.iter_mut().zip(src) {
@@ -119,6 +147,135 @@ impl DynQuantElem for f16 {
     }
     fn gather_buffer(scratch: &mut DynQuantScratch) -> &mut Vec<Self> {
         &mut scratch.gathered_f16
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn max_abs_slice(xs: &[Self]) -> f32 {
+        neon_f16::max_abs(xs)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn from_f32_slice(src: &[f32], dst: &mut [Self]) {
+        neon_f16::from_f32_slice(src, dst)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn quantize_into(src: &[Self], inv_scale: f32, dst: &mut [i8]) {
+        let (src8, tail) = src.as_chunks::<8>();
+        let (dst8, dst_tail) = dst.as_chunks_mut::<8>();
+        for (s, d) in src8.iter().zip(dst8) {
+            *d = neon_f16::quantize_8(s, inv_scale);
+        }
+        for (d, &v) in dst_tail.iter_mut().zip(tail) {
+            *d = quantize(v, inv_scale);
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn quantize_4x8(rows: [&[Self; 8]; 4], inv_scale: f32, dst: &mut [i8; 32]) {
+        neon_f16::quantize_4x8(rows, inv_scale, dst)
+    }
+}
+
+/// f16 conversions go through `fcvtl`/`fcvtn`, which need no fp16 target feature.
+#[cfg(target_arch = "aarch64")]
+mod neon_f16 {
+    use std::arch::aarch64::*;
+    use std::arch::asm;
+
+    use tract_data::internal::f16;
+
+    #[inline(always)]
+    unsafe fn load_8(src: &[f16; 8]) -> uint16x8_t {
+        unsafe { vld1q_u16(src.as_ptr() as *const u16) }
+    }
+
+    #[inline(always)]
+    unsafe fn widen(v: uint16x8_t) -> (float32x4_t, float32x4_t) {
+        let (lo, hi): (float32x4_t, float32x4_t);
+        unsafe {
+            asm!(
+                "fcvtl {lo:v}.4s, {v:v}.4h",
+                "fcvtl2 {hi:v}.4s, {v:v}.8h",
+                v = in(vreg) v,
+                lo = out(vreg) lo,
+                hi = out(vreg) hi,
+                options(pure, nomem, nostack),
+            );
+        }
+        (lo, hi)
+    }
+
+    #[inline(always)]
+    unsafe fn narrow(lo: float32x4_t, hi: float32x4_t) -> uint16x8_t {
+        let out: uint16x8_t;
+        unsafe {
+            asm!(
+                "fcvtn {out:v}.4h, {lo:v}.4s",
+                "fcvtn2 {out:v}.8h, {hi:v}.4s",
+                lo = in(vreg) lo,
+                hi = in(vreg) hi,
+                out = out(vreg) out,
+                options(pure, nomem, nostack),
+            );
+        }
+        out
+    }
+
+    #[inline(always)]
+    unsafe fn quantize_8_vec(src: &[f16; 8], inv_scale: f32) -> int8x8_t {
+        unsafe {
+            let (lo, hi) = widen(load_8(src));
+            let inv = vdupq_n_f32(inv_scale);
+            let lo = vcvtnq_s32_f32(vmulq_f32(lo, inv));
+            let hi = vcvtnq_s32_f32(vmulq_f32(hi, inv));
+            vqmovn_s16(vcombine_s16(vqmovn_s32(lo), vqmovn_s32(hi)))
+        }
+    }
+
+    pub fn quantize_8(src: &[f16; 8], inv_scale: f32) -> [i8; 8] {
+        let mut out = [0i8; 8];
+        unsafe { vst1_s8(out.as_mut_ptr(), quantize_8_vec(src, inv_scale)) };
+        out
+    }
+
+    pub fn quantize_4x8(rows: [&[f16; 8]; 4], inv_scale: f32, dst: &mut [i8; 32]) {
+        unsafe {
+            let q = int8x8x4_t(
+                quantize_8_vec(rows[0], inv_scale),
+                quantize_8_vec(rows[1], inv_scale),
+                quantize_8_vec(rows[2], inv_scale),
+                quantize_8_vec(rows[3], inv_scale),
+            );
+            vst4_s8(dst.as_mut_ptr(), q);
+        }
+    }
+
+    pub fn max_abs(xs: &[f16]) -> f32 {
+        let (chunks, remainder) = xs.as_chunks::<8>();
+        let mut max = unsafe { vdupq_n_u16(0) };
+        for c in chunks {
+            unsafe { max = vmaxq_u16(max, vandq_u16(load_8(c), vdupq_n_u16(0x7fff))) };
+        }
+        let mut bits = unsafe { vmaxvq_u16(max) };
+        for v in remainder {
+            bits = bits.max(v.to_bits() & 0x7fff);
+        }
+        f16::from_bits(bits).to_f32()
+    }
+
+    pub fn from_f32_slice(src: &[f32], dst: &mut [f16]) {
+        let (src8, tail) = src.as_chunks::<8>();
+        let (dst8, dst_tail) = dst.as_chunks_mut::<8>();
+        for (s, d) in src8.iter().zip(dst8) {
+            unsafe {
+                let v = narrow(vld1q_f32(s.as_ptr()), vld1q_f32(s.as_ptr().add(4)));
+                vst1q_u16(d.as_mut_ptr() as *mut u16, v);
+            }
+        }
+        for (d, &v) in dst_tail.iter_mut().zip(tail) {
+            *d = f16::from_f32(v);
+        }
     }
 }
 
@@ -634,27 +791,8 @@ fn quantize<T: DynQuantElem>(v: T, inv_scale: f32) -> i8 {
 }
 
 fn max_abs<T: DynQuantElem>(x: &[T], layout: MatrixLayout, rows: usize, cols: usize) -> f32 {
-    fn fold<T: DynQuantElem>(xs: &[T]) -> f32 {
-        let mut lanes = [0f32; 16];
-        let (chunks, remainder) = xs.as_chunks::<16>();
-        for c in chunks {
-            for (l, &v) in lanes.iter_mut().zip(c) {
-                let v = v.to_f32().abs();
-                *l = if v > *l { v } else { *l };
-            }
-        }
-        let mut max = 0f32;
-        for &v in &lanes {
-            max = if v > max { v } else { max };
-        }
-        for &v in remainder {
-            let v = v.to_f32().abs();
-            max = if v > max { v } else { max };
-        }
-        max
-    }
     if layout.is_dense(rows, cols) {
-        return fold(&x[..rows * cols]);
+        return T::max_abs_slice(&x[..rows * cols]);
     }
     let mut max = 0f32;
     for r in 0..rows {
@@ -756,12 +894,25 @@ fn dequantize_rows<T: DynQuantElem>(
     nc: usize,
     m: usize,
 ) {
+    let mut row = [0f32; MAX_BLOCK];
+    let row = &mut row[..nc];
     for mi in 0..m {
         let (sc, bi) = (row_scale[mi], bias.map_or(0.0, |b| b[mi]));
-        let dst = &mut y[mi * layout.row_stride + n0..][..nc];
-        for (j, (d, &s)) in dst.iter_mut().zip(&tmp[mi * tmp_stride..][..nc]).enumerate() {
-            *d = T::from_f32(s as f32 * sc + bi + correct(correction, mi, j));
+        let src = &tmp[mi * tmp_stride..][..nc];
+        match correction {
+            None => {
+                for (r, &s) in row.iter_mut().zip(src) {
+                    *r = s as f32 * sc + bi;
+                }
+            }
+            Some(c) => {
+                let off = c.row[mi];
+                for ((r, &s), &col) in row.iter_mut().zip(src).zip(c.col) {
+                    *r = s as f32 * sc + bi + off * col;
+                }
+            }
         }
+        T::from_f32_slice(row, &mut y[mi * layout.row_stride + n0..][..nc]);
     }
 }
 
@@ -939,6 +1090,32 @@ mod test {
                     "{} m={m} k={k} n={n} [{mi},{c}] {got} != {want}",
                     kernel
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn f16_matches_f32() {
+        for (m, k, n) in [(13, 7, 19), (96, 48, 300), (160, 320, 618)] {
+            let w: Vec<i8> = (0..m * k).map(|i| ((i * 37 + 11) % 255) as i32 as i8 / 2).collect();
+            let scale: Vec<f32> = (0..m).map(|i| 0.01 + i as f32 * 0.001).collect();
+            let offset: Vec<f32> = (0..m).map(|i| 0.3 - i as f32 * 0.02).collect();
+            let bias: Vec<f32> = (0..m).map(|i| i as f32 * 0.1 - 1.0).collect();
+            let x: Vec<f16> = (0..k * n)
+                .map(|i| f16::from_f32(((i * 53 + 7) % 201) as f32 / 40.0 - 2.5))
+                .collect();
+            let xf: Vec<f32> = x.iter().map(|v| v.to_f32()).collect();
+            let layout = MatrixLayout { row_stride: n, col_stride: 1 };
+            let gemm = DynQuantGemm::new(&w, m, k, scale, Some(bias))
+                .unwrap()
+                .with_offset(offset)
+                .unwrap();
+            let mut want = vec![0f32; m * n];
+            gemm.run(&mut DynQuantScratch::default(), &xf, layout, n, &mut want, layout).unwrap();
+            let mut got = vec![f16::ZERO; m * n];
+            gemm.run(&mut DynQuantScratch::default(), &x, layout, n, &mut got, layout).unwrap();
+            for (g, w) in got.iter().zip(&want) {
+                assert!((g.to_f32() - w).abs() <= 2e-3 * w.abs().max(1.0), "{g} != {w}");
             }
         }
     }
