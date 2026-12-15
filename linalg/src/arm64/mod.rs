@@ -360,6 +360,11 @@ pub enum Kind {
     CortexA75,
 }
 
+/// The aarch64 CPU family detected for this process.
+pub fn cpu_kind() -> Kind {
+    *KIND
+}
+
 impl Kind {
     pub fn choose() -> Kind {
         #[cfg(test)]

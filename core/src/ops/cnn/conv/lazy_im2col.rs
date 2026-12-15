@@ -175,12 +175,44 @@ impl EvalOp for LazyIm2Col {
         let dt = tensor.datum_type();
         let mut values: TVec<Box<dyn MMMInputValue>> = TVec::with_capacity(self.group);
         let k_max = self.params.k_byte_offsets.iter().copied().max().unwrap_or(0);
+        let mut prefetch_offsets = Vec::new();
+        for &offset in &self.params.k_byte_offsets {
+            if prefetch_offsets.last().is_none_or(|&last: &isize| (offset - last).abs() >= 64) {
+                prefetch_offsets.push(offset);
+            }
+        }
+        #[cfg(target_arch = "aarch64")]
+        let prefetch = tract_linalg::arm64::cpu_kind() != tract_linalg::arm64::Kind::AppleM;
+        #[cfg(not(target_arch = "aarch64"))]
+        let prefetch = false;
+        let r = self.params.packer.r;
+        let step = (r > 1 && r <= self.params.n_byte_offsets.len())
+            .then(|| {
+                let offsets = &self.params.n_byte_offsets[..r];
+                let step = offsets[1] - offsets[0];
+                offsets.windows(2).all(|pair| pair[1] - pair[0] == step).then_some(step)
+            })
+            .flatten();
+        let prefetch_panels = match (prefetch, step) {
+            (true, Some(step)) => {
+                let element = self.params.packer.dt.size_of() as isize;
+                if step > element && step % element == 0 {
+                    let span = (step * r as isize) as usize;
+                    64usize.div_ceil(span).max(1)
+                } else {
+                    0
+                }
+            }
+            _ => 0,
+        };
         for g in 0..self.group {
             let group_offset_bytes = g as isize * self.group_stride_bytes;
             values.push(Box::new(LazyIm2colInput {
                 tensor: tensor.clone(),
                 im2col: self.params.clone(),
                 k_max,
+                prefetch_offsets: prefetch_offsets.clone(),
+                prefetch_panels,
                 group_offset_bytes,
             }));
         }
@@ -208,6 +240,12 @@ struct LazyIm2colInput {
     im2col: Arc<LazyIm2colParams>,
     /// The largest of `im2col.k_byte_offsets`.
     k_max: isize,
+    /// A subset of `im2col.k_byte_offsets`, one offset per cache line of the input rows read
+    /// by a panel, in row order.
+    prefetch_offsets: Vec<isize>,
+    /// Number of panels ahead to prefetch the input rows read by a strided panel gather, zero
+    /// when panelling consecutive points or prefetch is off.
+    prefetch_panels: usize,
     /// Per-group base byte offset added to every gather. For group g this is
     /// `g * ci_per_group * c_stride * size_of(input)`. Zero for ungrouped convs.
     group_offset_bytes: isize,
@@ -281,11 +319,55 @@ impl LazyIm2colInput {
             let ptr = self.tensor.as_ptr_unchecked::<u8>().offset(self.group_offset_bytes);
             let ptr = ptr.wrapping_offset(self.im2col.n_byte_offsets[n as usize]);
             let k_range = k_range.start as usize..k_range.end as usize;
-            for k_offset in &self.im2col.k_byte_offsets[k_range] {
+            let offsets = &self.im2col.k_byte_offsets[k_range];
+            let (chunks, rest) = offsets.as_chunks::<4>();
+            for chunk in chunks {
+                let rows = [
+                    tract_linalg::pack::even_8_of_16_x16(
+                        ptr.wrapping_offset(chunk[0]) as *const u16
+                    ),
+                    tract_linalg::pack::even_8_of_16_x16(
+                        ptr.wrapping_offset(chunk[1]) as *const u16
+                    ),
+                    tract_linalg::pack::even_8_of_16_x16(
+                        ptr.wrapping_offset(chunk[2]) as *const u16
+                    ),
+                    tract_linalg::pack::even_8_of_16_x16(
+                        ptr.wrapping_offset(chunk[3]) as *const u16
+                    ),
+                ];
+                for row in &rows {
+                    writer.write_slice(&*(row.as_ptr() as *const [T; 8]));
+                }
+            }
+            for k_offset in rest {
                 let row = tract_linalg::pack::even_8_of_16_x16(
                     ptr.wrapping_offset(*k_offset) as *const u16
                 );
                 writer.write_slice(&*(row.as_ptr() as *const [T; 8]));
+            }
+        }
+    }
+
+    /// Prefetch the input rows read by the panel starting at point `mn_start`, when it is a
+    /// full interior panel whose every row address is inside the input.
+    fn prefetch_panel(&self, mn_start: usize) {
+        let r = self.im2col.packer.r;
+        let Some(mn_end) = mn_start.checked_add(r) else { return };
+        if mn_end > self.im2col.n_byte_offsets.len() {
+            return;
+        }
+        if !self.im2col.axis_tap_masks.is_empty() && !self.im2col.interior(mn_start..mn_end) {
+            return;
+        }
+        if !self.fits(mn_start as isize, 2) {
+            return;
+        }
+        let base_offset = self.group_offset_bytes + self.im2col.n_byte_offsets[mn_start];
+        unsafe {
+            let base = self.tensor.as_ptr_unchecked::<u8>().wrapping_offset(base_offset);
+            for &offset in &self.prefetch_offsets {
+                tract_linalg::pack::prefetch_l1(base.wrapping_offset(offset));
             }
         }
     }
@@ -644,6 +726,12 @@ impl LazyIm2colInput {
         let mn_range = mn_start as isize..mn_end as isize;
         let k_range = 0..k as isize;
         let packed = buffer.unwrap();
+        if self.prefetch_panels > 0 {
+            let target = mn_start + self.prefetch_panels * r;
+            if target + r <= self.im2col.n_byte_offsets.len() {
+                self.prefetch_panel(target);
+            }
+        }
         if mn_range.len() == r && mn_start.is_multiple_of(r) {
             let mut writer = self.im2col.packer.write_single_panel_with_k_outer(packed as *mut T);
             self.write(&mut writer, k_range, mn_range);
