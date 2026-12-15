@@ -59,6 +59,7 @@ pub struct DynQuantGemm {
     mmm: Box<dyn MatMatMul>,
     packing: usize,
     weights: Box<dyn MMMInputValue>,
+    weights_as_b: Option<Box<dyn MMMInputValue>>,
     scale: Vec<f32>,
     bias: Option<Vec<f32>>,
     m: usize,
@@ -148,7 +149,15 @@ impl DynQuantGemm {
         .context("no i8 matmul kernel on this platform")?;
         let weights_tensor = Tensor::from_shape(&[m, k], weights)?;
         let weights = mmm.packings()[packing].0.prepare_one(&weights_tensor, 1, 0)?;
-        Ok(DynQuantGemm { mmm, packing, weights, scale, bias, m, k })
+        let (fmt_a, fmt_b) = &mmm.packings()[packing];
+        let symmetric =
+            match (fmt_a.downcast_ref::<PackedI8K4>(), fmt_b.downcast_ref::<PackedI8K4>()) {
+                (Some(a), Some(b)) => a == b && mmm.mr() == mmm.nr(),
+                _ => false,
+            };
+        let weights_as_b =
+            if symmetric { Some(fmt_b.prepare_one(&weights_tensor, 1, 0)?) } else { None };
+        Ok(DynQuantGemm { mmm, packing, weights, weights_as_b, scale, bias, m, k })
     }
 
     /// Names of the kernels the platform can run an i8 product with.
@@ -228,15 +237,18 @@ impl DynQuantGemm {
         scratch.row_scale.clear();
         scratch.row_scale.extend(self.scale.iter().map(|s| s * x_scale));
 
-        let nr = self.mmm.nr();
+        let swap = self.weights_as_b.is_some() && y_layout.col_stride == 1;
+        let nr = if swap { self.mmm.mr() } else { self.mmm.nr() };
         let block = ((TMP_BYTES / (4 * m.max(1))).clamp(nr, MAX_BLOCK) / nr * nr).max(nr);
         scratch.tmp.resize(block * m, 0);
-        let packing_format = &self.mmm.packings()[self.packing].1;
+        let packings = &self.mmm.packings()[self.packing];
+        let packing_format = if swap { &packings.0 } else { &packings.1 };
         let k4 = packing_format.downcast_ref::<PackedI8K4>().cloned();
         if !unsafe { scratch.space.as_deref().is_some_and(|s| self.mmm.can_use_scratch_space(s)) } {
             scratch.space = Some(unsafe { self.mmm.allocate_scratch_space() });
         }
-        let store_spec = unsafe { self.mmm.c_from_data_and_strides(4, 1, m as isize) };
+        let tile_stride = if swap { block } else { m };
+        let store_spec = unsafe { self.mmm.c_from_data_and_strides(4, 1, tile_stride as isize) };
         for n0 in (0..n).step_by(block) {
             let nc = block.min(n - n0);
             let (x, x_layout, n0_in_x) = match &mut source {
@@ -276,28 +288,48 @@ impl DynQuantGemm {
                 &*boxed
             };
             let tmp_bytes = unsafe {
-                std::slice::from_raw_parts_mut(scratch.tmp.as_mut_ptr() as *mut u8, nc * m * 4)
+                std::slice::from_raw_parts_mut(scratch.tmp.as_mut_ptr() as *mut u8, block * m * 4)
             };
-            let (shape, strides) = ([nc, m], [m as isize, 1]);
+            let (shape, strides) =
+                if swap { ([m, nc], [block as isize, 1]) } else { ([nc, m], [m as isize, 1]) };
             let mut view =
                 TensorViewMut::from_pod_bytes(DatumType::I32, tmp_bytes, &shape, &strides)?;
             let store = unsafe { store_spec.wrap(&mut view) };
+            let (a, b) = match &self.weights_as_b {
+                Some(weights) if swap => (b, &**weights),
+                _ => (&*self.weights, b),
+            };
             let uops = [
                 FusedSpec::AddMatMul {
-                    a: AsInputValue::Borrowed(&*self.weights),
+                    a: AsInputValue::Borrowed(a),
                     b: AsInputValue::Borrowed(b),
                     packing: self.packing,
                 },
                 FusedSpec::Store(store),
             ];
+            let (rows, cols) = if swap { (nc, m) } else { (m, nc) };
             unsafe {
                 self.mmm.run_with_scratch_space(
-                    m,
-                    nc,
+                    rows,
+                    cols,
                     &mut **scratch.space.as_mut().unwrap(),
                     &uops,
                 )?
             };
+            if swap {
+                dequantize_rows(
+                    &scratch.tmp,
+                    block,
+                    &scratch.row_scale,
+                    self.bias.as_deref(),
+                    y,
+                    y_layout,
+                    n0,
+                    nc,
+                    m,
+                );
+                continue;
+            }
             dequantize(
                 &scratch.tmp[..nc * m],
                 &scratch.row_scale,
@@ -432,6 +464,27 @@ fn pack_k4<T: DynQuantElem>(
         }
     }
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dequantize_rows<T: DynQuantElem>(
+    tmp: &[i32],
+    tmp_stride: usize,
+    row_scale: &[f32],
+    bias: Option<&[f32]>,
+    y: &mut [T],
+    layout: MatrixLayout,
+    n0: usize,
+    nc: usize,
+    m: usize,
+) {
+    for mi in 0..m {
+        let (sc, bi) = (row_scale[mi], bias.map_or(0.0, |b| b[mi]));
+        let dst = &mut y[mi * layout.row_stride + n0..][..nc];
+        for (d, &s) in dst.iter_mut().zip(&tmp[mi * tmp_stride..][..nc]) {
+            *d = T::from_f32(s as f32 * sc + bi);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
