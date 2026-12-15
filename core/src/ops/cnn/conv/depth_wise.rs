@@ -1,5 +1,6 @@
 use crate::internal::*;
 use crate::ops::cnn::Patch;
+use crate::ops::cnn::patches::Zone;
 use crate::ops::cnn::patches::ZoneScanner;
 use crate::ops::cnn::pools::PoolGeometry;
 use crate::ops::nn::DataShape;
@@ -143,6 +144,40 @@ impl Resolved<'_> {
         outputs * self.patch.spec.kernel_shape.iter().product::<usize>()
     }
 
+    /// The patch's zones cut into bands of output rows (the first spatial axis), one zone list
+    /// per band, so a channel-last eval with fewer channel blocks than threads still gives
+    /// every thread work, as ONNX Runtime's MLAS splits its depthwise work over channel blocks
+    /// and output rows. Empty, for the patch's own zones, when the channel blocks are enough.
+    fn row_bands(&self, channel_blocks: usize) -> Vec<Vec<Zone>> {
+        let threads = tract_linalg::multithread::current_executor_threads();
+        let rows = self.output_shape.hw_dims().first().copied().unwrap_or(1);
+        let wanted = (4 * threads).div_ceil(channel_blocks.max(1));
+        let bands = if threads > 1 { wanted.min(rows).max(1) } else { 1 };
+        if bands == 1 {
+            return vec![];
+        }
+        (0..bands)
+            .map(|band| {
+                let (start, end) = (band * rows / bands, (band + 1) * rows / bands);
+                self.patch
+                    .zones
+                    .iter()
+                    .filter_map(|zone| {
+                        let range = &zone.output_ranges[0];
+                        let clipped = range.start.max(start)..range.end.min(end);
+                        if clipped.is_empty() {
+                            return None;
+                        }
+                        let mut zone = zone.clone();
+                        zone.output_shape[0] = clipped.len();
+                        zone.output_ranges[0] = clipped;
+                        Some(zone)
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
     fn zone_scanners(&self) -> Vec<ZoneScanner<'_>> {
         self.patch.zones.iter().map(|zone| ZoneScanner::new(zone, self.patch)).collect()
     }
@@ -270,34 +305,41 @@ macro_rules! impl_eval {
                     // walk on its own channel range. A block spans at least one cache line.
                     let channels = *dw.input_shape.c();
                     let block = (64 / T::datum_type().size_of()).max(16);
+                    let blocks = channels.div_ceil(block);
                     let (i_base, k_base, b_base, o_base) =
                         (iptr as usize, kptr as usize, bias as usize, optr as usize);
                     let work = dw.threading_work(output.len());
+                    let bands = dw.row_bands(blocks);
                     tract_linalg::multithread::par_chunks_mut(
-                        &mut vec![(); channels.div_ceil(block)],
+                        &mut vec![(); blocks * bands.len().max(1)],
                         1,
                         work,
-                        |first, blocks| {
-                            let c0 = first * block;
-                            let c1 = channels.min((first + blocks.len()) * block);
-                            unsafe {
-                                [<eval_c_inner_ $suffix>](
-                                    dw,
-                                    n,
-                                    n_stride_i,
-                                    n_stride_o,
-                                    k_stride_i,
-                                    i_base as *const T,
-                                    k_base as *const T,
-                                    b_base as *const T,
-                                    o_base as *mut T,
-                                    add,
-                                    mul,
-                                    clamp,
-                                    c0,
-                                    c1,
-                                )
-                            };
+                        |first, items| {
+                            let mut item = first;
+                            while item < first + items.len() {
+                                let (band, b0) = (item / blocks, item % blocks);
+                                let b1 = blocks.min(b0 + first + items.len() - item);
+                                unsafe {
+                                    [<eval_c_inner_ $suffix>](
+                                        dw,
+                                        bands.get(band).unwrap_or(&dw.patch.zones),
+                                        n,
+                                        n_stride_i,
+                                        n_stride_o,
+                                        k_stride_i,
+                                        i_base as *const T,
+                                        k_base as *const T,
+                                        b_base as *const T,
+                                        o_base as *mut T,
+                                        add,
+                                        mul,
+                                        clamp,
+                                        b0 * block,
+                                        channels.min(b1 * block),
+                                    )
+                                };
+                                item += b1 - b0;
+                            }
                             Ok(())
                         },
                     )?;
@@ -408,7 +450,8 @@ macro_rules! impl_eval {
                 Ok(tvec!(output.into_tvalue()))
             }
 
-            /// Channel-last eval of channels `c0..c1`: the channel is the contiguous dim on both
+            /// Channel-last eval of channels `c0..c1` over `zones`, the patch's zones or a band of
+            /// their output rows: the channel is the contiguous dim on both
             /// input and output, so one output position is a run of channel values and the tap
             /// offsets of `zone.values_offsets` already step over whole channel vectors. `kptr`
             /// is a `[1, HW, C]` kernel, `k_stride_i` (`C`) its per-tap stride.
@@ -417,6 +460,7 @@ macro_rules! impl_eval {
             $(#[$meta])*
             unsafe fn [<eval_c_inner_ $suffix>]<T: Datum + Copy + PartialOrd + Zero>(
                 dw: &Resolved,
+                zones: &[Zone],
                 n: usize,
                 n_stride_i: isize,
                 n_stride_o: isize,
@@ -438,7 +482,7 @@ macro_rules! impl_eval {
                 for ni in 0..n as isize {
                     let iptr = iptr.offset(n_stride_i * ni);
                     let optr = optr.offset(n_stride_o * ni);
-                    for zone in &dw.patch.zones {
+                    for zone in zones {
                         let tap_indices: TVec<usize> =
                             zone.values_offsets.iter().map(|pair| pair.0).collect();
                         let offsets: TVec<isize> =
@@ -1391,6 +1435,10 @@ mod tests {
                 run_dw_dt(dt, DataFormat::NHWC, 33, 40, 40, 3, 3, PaddingSpec::Valid, (1, 1));
                 run_dw_dt(dt, DataFormat::NHWC, 200, 20, 20, 5, 5, PaddingSpec::SameUpper, (2, 2));
                 run_dw_dt(dt, DataFormat::NHWC, 80, 25, 27, 3, 3, PaddingSpec::SameUpper, (2, 1));
+                // Fewer channel blocks than threads: split over bands of output rows too.
+                run_dw_dt(dt, DataFormat::NHWC, 32, 57, 56, 3, 3, PaddingSpec::SameUpper, (2, 2));
+                run_dw_dt(dt, DataFormat::NHWC, 16, 3, 64, 3, 3, PaddingSpec::Valid, (1, 1));
+                run_dw_dt(dt, DataFormat::NHWC, 16, 1, 64, 1, 3, PaddingSpec::Valid, (1, 1));
             }
         });
     }
