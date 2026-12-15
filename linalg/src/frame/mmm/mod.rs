@@ -301,31 +301,8 @@ unsafe fn run_with_scratch_space_vec<K: MatMatMulKer>(
                 TractResult::Ok(())
             }),
             #[cfg(feature = "multithread-mm")]
-            Executor::MultiThread(pool) => chunked_dispatch_rayon(
-                Some(&pool),
-                m.divceil(ker.mr()),
-                1,
-                ker.mr(),
-                ker.nr(),
-                // A footprint of zero, which asks the chunk gate for the full
-                // slack. The gate exists to price the re-reads extra chunks cost,
-                // and on a single column of panels there are none: each chunk
-                // covers a disjoint band of A, and the one B panel every chunk
-                // re-reads is a vector.
-                PanelBytes::default(),
-                m.saturating_mul(k),
-                |ia_start, ia_end, _, _, _| {
-                    scratch.run_in_tls_scope(|scratch, tls| {
-                        for ia in ia_start..ia_end {
-                            scratch.run_one_tile(ker, non_linear, tls, ia, 0)?;
-                        }
-                        TractResult::Ok(())
-                    })
-                },
-            ),
-            #[cfg(feature = "multithread-mm")]
-            Executor::RayonGlobal => chunked_dispatch_rayon(
-                None,
+            executor => chunked_dispatch(
+                dispatch_pool(&executor),
                 m.divceil(ker.mr()),
                 1,
                 ker.mr(),
@@ -644,19 +621,8 @@ unsafe fn run_with_scratch_space_2d<K: MatMatMulKer>(
                 run_blocked(ker, 0..m_panels, 0..n_panels, col_outer, 1, scratch, non_linear)
             }
             #[cfg(feature = "multithread-mm")]
-            Executor::MultiThread(pool) => chunked_dispatch_rayon(
-                Some(&pool),
-                m_panels,
-                n_panels,
-                ker.mr(),
-                ker.nr(),
-                scratch.panel_bytes,
-                matmat_gate_macs(m, n, scratch.matmul_k),
-                chunk,
-            ),
-            #[cfg(feature = "multithread-mm")]
-            Executor::RayonGlobal => chunked_dispatch_rayon(
-                None,
+            executor => chunked_dispatch(
+                dispatch_pool(&executor),
                 m_panels,
                 n_panels,
                 ker.mr(),
@@ -833,7 +799,7 @@ fn matmat_gate_macs(m: usize, n: usize, k: usize) -> usize {
     m.saturating_mul(n).saturating_mul(k) / MATMAT_GATE_RATIO
 }
 
-/// Dispatch the `m_panels × n_panels` panel grid across the rayon path, split into
+/// Dispatch the `m_panels × n_panels` panel grid across the executor's pool, split into
 /// the 2D chunk grid [`chunk_grid`] picks. Grids below both
 /// [`crate::multithread::current_threading_panel_threshold`] panels and
 /// [`crate::multithread::current_threading_mac_threshold`] `macs` run whole on the
@@ -848,6 +814,7 @@ fn matmat_gate_macs(m: usize, n: usize, k: usize) -> usize {
 /// total with a concurrency of 1 on the below-threshold path.
 ///
 /// `pool`:
+///   * a [`crate::spin_pool::SpinPool`] → its threads, the caller among them.
 ///   * `Some(p)` with `p.current_num_threads() > 1` → scoped via `p.install`
 ///     (native, custom pool path).
 ///   * `Some(p)` with a single-thread pool → the whole grid runs as one chunk
@@ -857,8 +824,8 @@ fn matmat_gate_macs(m: usize, n: usize, k: usize) -> usize {
 ///     via `wasm_bindgen_rayon::init_thread_pool`.
 #[cfg(feature = "multithread-mm")]
 #[allow(clippy::too_many_arguments)]
-unsafe fn chunked_dispatch_rayon<F>(
-    pool: Option<&rayon::ThreadPool>,
+unsafe fn chunked_dispatch<'p, F>(
+    pool: impl Into<DispatchPool<'p>>,
     n_panels_m: usize,
     n_panels_n: usize,
     mr: usize,
@@ -874,7 +841,12 @@ where
     if n_panels_m == 0 || n_panels_n == 0 {
         return Ok(());
     }
-    if pool.is_some_and(|p| p.current_num_threads() <= 1)
+    let pool = pool.into();
+    let one_thread = match pool {
+        DispatchPool::Rayon(p) => p.is_some_and(|p| p.current_num_threads() <= 1),
+        DispatchPool::Spin(p) => p.threads() <= 1,
+    };
+    if one_thread
         || (n_panels_m * n_panels_n < crate::multithread::current_threading_panel_threshold()
             && macs < crate::multithread::current_threading_mac_threshold())
     {
@@ -882,25 +854,71 @@ where
         // grid as a single chunk on the calling thread. Closure handles its own TLS scope.
         return run_chunk(0, n_panels_m, 0, n_panels_n, 1);
     }
-    let use_global = pool.is_none();
     let cpt = chunks_per_thread(packed_operand_bytes(n_panels_m, n_panels_n, panel));
-    let body = || {
-        let nth = rayon::current_num_threads();
+    let grid = |nth: usize| {
         let (nchunks_m, nchunks_n, dr_m, dr_n) =
             chunk_grid(n_panels_m, n_panels_n, mr, nr, nth, cpt);
         let total = nchunks_m * nchunks_n;
         let concurrency = nth.min(total);
-        (0..total).into_par_iter().try_for_each(|idx| {
+        let chunk = move |idx: usize| {
             let im = idx % nchunks_m;
             let in_ = idx / nchunks_m;
             let ia_start = im * dr_m;
             let ia_end = (ia_start + dr_m).min(n_panels_m);
             let ib_start = in_ * dr_n;
             let ib_end = (ib_start + dr_n).min(n_panels_n);
-            run_chunk(ia_start, ia_end, ib_start, ib_end, concurrency)
-        })
+            (ia_start, ia_end, ib_start, ib_end, concurrency)
+        };
+        (total, chunk)
     };
-    if use_global { body() } else { pool.unwrap().install(body) }
+    match pool {
+        DispatchPool::Rayon(rayon_pool) => {
+            let body = || {
+                let (total, chunk) = grid(rayon::current_num_threads());
+                (0..total).into_par_iter().try_for_each(|idx| {
+                    let (a0, a1, b0, b1, c) = chunk(idx);
+                    run_chunk(a0, a1, b0, b1, c)
+                })
+            };
+            match rayon_pool {
+                Some(p) => p.install(body),
+                None => body(),
+            }
+        }
+        DispatchPool::Spin(p) => {
+            let (total, chunk) = grid(p.threads());
+            p.run(total, |idx| {
+                let (a0, a1, b0, b1, c) = chunk(idx);
+                run_chunk(a0, a1, b0, b1, c)
+            })
+        }
+    }
+}
+
+/// Where [`chunked_dispatch`] runs its chunks: a rayon pool (`None` for rayon's
+/// global pool) or a [`crate::spin_pool::SpinPool`].
+#[cfg(feature = "multithread-mm")]
+#[derive(Clone, Copy)]
+enum DispatchPool<'p> {
+    Rayon(Option<&'p rayon::ThreadPool>),
+    Spin(&'p crate::spin_pool::SpinPool),
+}
+
+/// The pool a multithreaded executor dispatches on.
+#[cfg(feature = "multithread-mm")]
+fn dispatch_pool(executor: &Executor) -> DispatchPool<'_> {
+    match executor {
+        Executor::MultiThread(pool) => DispatchPool::Rayon(Some(pool)),
+        Executor::Spin(pool) => DispatchPool::Spin(pool),
+        Executor::RayonGlobal | Executor::SingleThread => DispatchPool::Rayon(None),
+    }
+}
+
+#[cfg(feature = "multithread-mm")]
+impl<'p> From<Option<&'p rayon::ThreadPool>> for DispatchPool<'p> {
+    fn from(pool: Option<&'p rayon::ThreadPool>) -> DispatchPool<'p> {
+        DispatchPool::Rayon(pool)
+    }
 }
 
 /// The panels of an `mr`x`nr` kernel over `k`, `elem` bytes per element.
@@ -919,7 +937,7 @@ mod dispatch_tests {
     ) -> Vec<(usize, usize, usize, usize, Option<usize>)> {
         let calls = Mutex::new(vec![]);
         unsafe {
-            chunked_dispatch_rayon(
+            chunked_dispatch(
                 pool,
                 32,
                 32,
@@ -1136,7 +1154,7 @@ mod blocked_walk_tests {
     const RATIOS: &[(usize, usize)] = &[(8, 8), (16, 4), (32, 32), (64, 1)];
 
     /// The four numbers `chunk_grid` returns must tile the panel grid exactly:
-    /// `chunked_dispatch_rayon` turns them into work items, so an empty chunk is
+    /// `chunked_dispatch` turns them into work items, so an empty chunk is
     /// a wasted dispatch, an overlap would double-compute a tile, and a gap would
     /// leave part of C uninitialised.
     #[cfg(feature = "multithread-mm")]
@@ -1206,7 +1224,7 @@ mod blocked_walk_tests {
         let work_items = |k: usize| {
             let calls = AtomicUsize::new(0);
             unsafe {
-                chunked_dispatch_rayon(
+                chunked_dispatch(
                     Some(&pool),
                     32,
                     1,
@@ -1240,7 +1258,7 @@ mod blocked_walk_tests {
             let calls = AtomicUsize::new(0);
             let macs = matmat_gate_macs(16, 400, k);
             unsafe {
-                chunked_dispatch_rayon(
+                chunked_dispatch(
                     Some(&pool),
                     1,
                     50,
