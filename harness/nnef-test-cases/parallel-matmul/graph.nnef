@@ -7,13 +7,15 @@ version 1.0;
 # 64-panel threading threshold even on a 32x32-tile kernel (the widest tile any
 # f32 mmm kernel here uses, e.g. Apple AMX and SME), so all four reach the
 # parallel path without tuning the threshold: 96, 256, 128 and 96 panels
-# respectively.
+# respectively. `heads` is attention-shaped: twelve items each too small to
+# thread alone, which together clear the threshold, so the batch is split
+# across threads item by item; at 2 and 3 threads `batch` is split that way too.
 #
 # runme.sh asserts the threaded output is bit-identical to the same-platform
 # single-threaded run: chunking and the in-chunk cache-blocked walk only reorder
 # independent tiles, and each output tile still accumulates the whole k in one
 # kernel call.
-graph parallel_matmul(skew_a, skew_b, sq_a, sq_b, thin_a, thin_b, batch_a, batch_b) -> (skew, sq, thin, batch)
+graph parallel_matmul(skew_a, skew_b, sq_a, sq_b, thin_a, thin_b, batch_a, batch_b, heads_a, heads_b) -> (skew, sq, thin, batch, heads)
 {
     skew_a = external<scalar>(shape = [128, 768]);
     skew_b = external<scalar>(shape = [768, 768]);
@@ -23,8 +25,11 @@ graph parallel_matmul(skew_a, skew_b, sq_a, sq_b, thin_a, thin_b, batch_a, batch
     thin_b = external<scalar>(shape = [256, 128]);
     batch_a = external<scalar>(shape = [4, 256, 256]);
     batch_b = external<scalar>(shape = [4, 256, 384]);
+    heads_a = external<scalar>(shape = [12, 32, 64]);
+    heads_b = external<scalar>(shape = [12, 64, 32]);
     skew = matmul(skew_a, skew_b);
     sq = matmul(sq_a, sq_b);
     thin = matmul(thin_a, thin_b);
     batch = matmul(batch_a, batch_b);
+    heads = matmul(heads_a, heads_b);
 }
