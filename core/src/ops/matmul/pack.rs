@@ -7,6 +7,7 @@ use tract_linalg::block_quant::{
 use tract_linalg::lazy_pack::LazyPackedInput;
 use tract_linalg::mmm::{EagerPackedInput, MMMInputFormat, MMMInputValue, PackedMatrixStorage};
 use tract_linalg::pack::PackedFormat;
+use tract_linalg::pack::PackedHalfPairs;
 
 use super::ModePicker;
 
@@ -68,7 +69,7 @@ impl EvalOp for OptMatMulPack {
                 return Ok(tvec!(repacked));
             }
             let keep = !matches!(session.slot(ctx.node_id), Kept::Cold)
-                && self.packed_format(input.shape()).is_some();
+                && self.refillable_format(input.shape()).is_some();
             let output = self.do_eval(ctx, input)?;
             session.keep(ctx.node_id, output[0].as_arc_tensor().filter(|_| keep));
             Ok(output)
@@ -367,17 +368,18 @@ impl OptMatMulPack {
         Ok(tvec!(stores.into_tvalue()))
     }
 
-    /// The plain packed format `input` of this shape is packed with, if any:
-    /// the only one whose output [`Self::repack`] can refill.
-    fn packed_format(&self, input_shape: &[usize]) -> Option<&PackedFormat> {
+    /// The format `input` of this shape is packed with, if [`Self::repack`] can refill its
+    /// output: a [`PackedFormat`] or a [`PackedHalfPairs`].
+    fn refillable_format(&self, input_shape: &[usize]) -> Option<&dyn MMMInputFormat> {
         let mode = self.mode_picker.pick(input_shape[self.mn_axis]).ok()?;
-        self.packers[mode].downcast_ref::<PackedFormat>()
+        let format = &*self.packers[mode];
+        (format.is::<PackedFormat>() || format.is::<PackedHalfPairs>()).then_some(format)
     }
 
     /// Refill `previous`, this node's last output, with `input` in place. None
     /// when another holder still reads it or its layout no longer fits.
     fn repack(&self, previous: &mut Arc<Tensor>, input: &Tensor) -> TractResult<Option<TValue>> {
-        let Some(format) = self.packed_format(input.shape()) else { return Ok(None) };
+        let Some(format) = self.refillable_format(input.shape()) else { return Ok(None) };
         let output_shape: TVec<usize> = self.output_shape(input.shape());
         let k = input.shape()[self.k_axis];
         let mn = input.shape()[self.mn_axis];
@@ -406,7 +408,11 @@ impl OptMatMulPack {
             // `coord` walks `bc_shape`, which is `input`'s shape with two axes at 1.
             let view = unsafe { input.view_offsetting_unchecked(coord.slice()) };
             let packed = value.downcast_mut::<EagerPackedInput>().unwrap();
-            format.repack_tensor_view(packed, &view, self.k_axis, self.mn_axis)?;
+            if let Some(format) = format.downcast_ref::<PackedFormat>() {
+                format.repack_tensor_view(packed, &view, self.k_axis, self.mn_axis)?;
+            } else if let Some(format) = format.downcast_ref::<PackedHalfPairs>() {
+                format.repack_view(packed, &view, self.k_axis, self.mn_axis)?;
+            }
         }
         Ok(Some(previous.clone().into_tvalue()))
     }
