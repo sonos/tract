@@ -230,11 +230,16 @@ impl PaddingSpec {
                 ints.pad_after.into(),
             )
         } else {
-            // output_spatial_shape[i] = ceil((input_spatial_shape[i] + pad_shape[i] - ((kernel_spatial_shape[i] - 1) * dilations[i] + 1)) / strides_spatial_shape[i] + 1)
             let kernel_field = (kernel - 1) * dilation + 1;
             let dividend = input.clone() + bef + aft - kernel_field;
-            let output =
-                if ceil_mode { dividend.divceil(stride) } else { dividend.div(stride) } + 1;
+            let output = if !ceil_mode {
+                dividend.div(stride) + 1
+            } else if stride > kernel_field.saturating_sub(aft) {
+                // The number of starts before the right padding is the tighter bound.
+                (input.clone() + bef).divceil(stride)
+            } else {
+                dividend.divceil(stride) + 1
+            };
             ComputedPaddedDim::new(input.clone(), output, bef.into(), aft.into())
         }
     }
