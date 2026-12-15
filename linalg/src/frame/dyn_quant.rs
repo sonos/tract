@@ -21,6 +21,7 @@ use crate::pack::PackedI8K4;
 pub trait DynQuantElem: Copy {
     fn to_f32(self) -> f32;
     fn from_f32(v: f32) -> Self;
+    fn gather_buffer(scratch: &mut DynQuantScratch) -> &mut Vec<Self>;
 }
 
 impl DynQuantElem for f32 {
@@ -32,6 +33,9 @@ impl DynQuantElem for f32 {
     fn from_f32(v: f32) -> Self {
         v
     }
+    fn gather_buffer(scratch: &mut DynQuantScratch) -> &mut Vec<Self> {
+        &mut scratch.gathered_f32
+    }
 }
 
 impl DynQuantElem for f16 {
@@ -42,6 +46,9 @@ impl DynQuantElem for f16 {
     #[inline(always)]
     fn from_f32(v: f32) -> Self {
         f16::from_f32(v)
+    }
+    fn gather_buffer(scratch: &mut DynQuantScratch) -> &mut Vec<Self> {
+        &mut scratch.gathered_f16
     }
 }
 
@@ -72,6 +79,8 @@ pub struct DynQuantScratch {
     space: Option<Box<dyn ScratchSpace>>,
     packed: Option<EagerPackedInput>,
     quantized: Vec<i8>,
+    gathered_f32: Vec<f32>,
+    gathered_f16: Vec<f16>,
 }
 
 /// Where the elements of a float matrix with `k` rows and `n` columns live in a slice: element
@@ -179,13 +188,41 @@ impl DynQuantGemm {
         y: &mut [T],
         y_layout: MatrixLayout,
     ) -> TractResult<()> {
+        ensure!(x_layout.last_index(self.k, n) < x.len(), "input too short for its layout");
+        let amax = max_abs(x, x_layout, self.k, n);
+        self.run_source(scratch, amax, n, Source::Matrix(x, x_layout), y, y_layout)
+    }
+
+    /// Like [`Self::run`] for a `k x n` matrix that is not stored: `amax` is the largest absolute
+    /// value it holds, and `fill(n0, nc, block)` writes its columns `n0..n0 + nc` into `block`,
+    /// row major with `nc` columns.
+    pub fn run_gathered<T: DynQuantElem>(
+        &self,
+        scratch: &mut DynQuantScratch,
+        amax: f32,
+        n: usize,
+        fill: &mut dyn FnMut(usize, usize, &mut [T]),
+        y: &mut [T],
+        y_layout: MatrixLayout,
+    ) -> TractResult<()> {
+        self.run_source(scratch, amax, n, Source::Gather(fill), y, y_layout)
+    }
+
+    fn run_source<T: DynQuantElem>(
+        &self,
+        scratch: &mut DynQuantScratch,
+        amax: f32,
+        n: usize,
+        mut source: Source<T>,
+        y: &mut [T],
+        y_layout: MatrixLayout,
+    ) -> TractResult<()> {
         let (m, k) = (self.m, self.k);
         if n == 0 {
             return Ok(());
         }
-        ensure!(x_layout.last_index(k, n) < x.len(), "input too short for its layout");
         ensure!(y_layout.last_index(m, n) < y.len(), "output too short for its layout");
-        let amax = max_abs(x, x_layout, k, n);
+        let mut gathered = std::mem::take(T::gather_buffer(scratch));
         let x_scale = amax / 127.0;
         let inv_scale = if amax > 0.0 { 127.0 / amax } else { 0.0 };
         scratch.row_scale.clear();
@@ -202,6 +239,14 @@ impl DynQuantGemm {
         let store_spec = unsafe { self.mmm.c_from_data_and_strides(4, 1, m as isize) };
         for n0 in (0..n).step_by(block) {
             let nc = block.min(n - n0);
+            let (x, x_layout, n0_in_x) = match &mut source {
+                Source::Matrix(x, layout) => (*x, *layout, n0),
+                Source::Gather(fill) => {
+                    gathered.resize(k * nc, T::from_f32(0.0));
+                    fill(n0, nc, &mut gathered);
+                    (&gathered[..], MatrixLayout { row_stride: nc, col_stride: 1 }, 0)
+                }
+            };
             let boxed;
             let b: &dyn MMMInputValue = if let Some(fmt) = &k4 {
                 let fits = scratch.packed.as_ref().is_some_and(|p| {
@@ -213,7 +258,7 @@ impl DynQuantGemm {
                     scratch.packed = Some(empty_packed(fmt, k, block));
                 }
                 let packed = scratch.packed.as_mut().unwrap();
-                pack_k4(packed, fmt, x, x_layout, n0, nc, k, inv_scale)?;
+                pack_k4(packed, fmt, x, x_layout, n0_in_x, nc, k, inv_scale)?;
                 packed
             } else {
                 scratch.quantized.clear();
@@ -221,7 +266,7 @@ impl DynQuantGemm {
                 for kk in 0..k {
                     for j in 0..nc {
                         scratch.quantized[kk * nc + j] = quantize(
-                            x[kk * x_layout.row_stride + (n0 + j) * x_layout.col_stride],
+                            x[kk * x_layout.row_stride + (n0_in_x + j) * x_layout.col_stride],
                             inv_scale,
                         );
                     }
@@ -264,8 +309,14 @@ impl DynQuantGemm {
                 m,
             );
         }
+        *T::gather_buffer(scratch) = gathered;
         Ok(())
     }
+}
+
+enum Source<'a, T> {
+    Matrix(&'a [T], MatrixLayout),
+    Gather(&'a mut dyn FnMut(usize, usize, &mut [T])),
 }
 
 #[inline(always)]
@@ -345,7 +396,7 @@ fn pack_k4<T: DynQuantElem>(
             done = k / 4 * 4;
             for lm in 0..cols {
                 let src = &x[first + lm * layout.col_stride..][..k];
-                for (kb, q) in src.chunks_exact(4).enumerate() {
+                for (kb, q) in src.as_chunks::<4>().0.iter().enumerate() {
                     let dst: &mut [i8; 4] =
                         (&mut panel[kb * r * 4 + lm * 4..][..4]).try_into().unwrap();
                     for (d, &v) in dst.iter_mut().zip(q) {
