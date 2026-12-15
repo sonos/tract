@@ -507,6 +507,7 @@ fn main() -> TractResult<()> {
     info_usage("init", probe.as_ref());
 
     #[cfg(not(target_family = "wasm"))]
+    #[allow(deprecated)]
     rustls::crypto::ring::default_provider()
         .install_default()
         .expect("failed to install ring provider");
