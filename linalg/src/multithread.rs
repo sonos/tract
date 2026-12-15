@@ -4,6 +4,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[cfg(feature = "multithread-mm")]
+use crate::spin_pool::SpinPool;
+#[cfg(feature = "multithread-mm")]
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
 use tract_data::internal::num_integer::Integer;
@@ -28,6 +30,10 @@ pub enum Executor {
     /// route is rayon's global pool, accessed via `into_par_iter` directly.
     #[cfg(feature = "multithread-mm")]
     RayonGlobal,
+    /// A [`SpinPool`]: persistent workers that spin between regions, the
+    /// calling thread taking part in each one.
+    #[cfg(feature = "multithread-mm")]
+    Spin(Arc<SpinPool>),
 }
 
 impl Executor {
@@ -55,6 +61,32 @@ impl Executor {
             Err(e) => panic!("Failed to build a {n}-thread pool: {e}"),
         }
     }
+
+    /// An `n`-thread [`SpinPool`]: the caller plus `n - 1` workers.
+    ///
+    /// On wasm targets that cannot spawn threads this returns
+    /// [`Executor::RayonGlobal`], as [`Executor::multithread_with_name`] does.
+    #[cfg(feature = "multithread-mm")]
+    pub fn spin(n: usize) -> Executor {
+        match SpinPool::new(n, "tract-spin") {
+            Ok(pool) => Executor::Spin(Arc::new(pool)),
+            Err(_) if cfg!(target_family = "wasm") => Executor::RayonGlobal,
+            Err(e) => panic!("Failed to build a {n}-thread spin pool: {e}"),
+        }
+    }
+
+    /// Threads a parallel region of this executor runs on.
+    pub fn threads(&self) -> usize {
+        match self {
+            Executor::SingleThread => 1,
+            #[cfg(feature = "multithread-mm")]
+            Executor::MultiThread(pool) => pool.current_num_threads().max(1),
+            #[cfg(feature = "multithread-mm")]
+            Executor::RayonGlobal => rayon::current_num_threads().max(1),
+            #[cfg(feature = "multithread-mm")]
+            Executor::Spin(pool) => pool.threads(),
+        }
+    }
 }
 
 static DEFAULT_EXECUTOR: Mutex<Executor> = Mutex::new(Executor::SingleThread);
@@ -69,16 +101,8 @@ thread_local! {
 ///
 /// Read at kernel-pick time, which is before the rayon install at dispatch, so
 /// the Apple matrix policy can score a kernel by the pool that will run it.
-/// The policy is macOS-only; other targets compile this and do not call it.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn current_executor_threads() -> usize {
-    match current_tract_executor() {
-        Executor::SingleThread => 1,
-        #[cfg(feature = "multithread-mm")]
-        Executor::MultiThread(pool) => pool.current_num_threads().max(1),
-        #[cfg(feature = "multithread-mm")]
-        Executor::RayonGlobal => rayon::current_num_threads().max(1),
-    }
+    current_tract_executor().threads()
 }
 
 pub fn current_tract_executor() -> Executor {
@@ -237,7 +261,11 @@ pub fn par_chunks_mut<T: Send>(
                 pool.install(|| run(out))
             }
             Executor::RayonGlobal => run(out),
-            // SingleThread, or a one-thread MultiThread pool, runs inline serially.
+            Executor::Spin(pool) if pool.threads() > 1 => pool
+                .for_each_owned(out.chunks_mut(chunk_rows * row_len).collect(), |i, chunk| {
+                    f(i * chunk_rows, chunk)
+                }),
+            // SingleThread, or a one-thread pool, runs inline serially.
             _ => f(0, out),
         }
     }
@@ -338,11 +366,7 @@ pub fn par_bin(
         // `4 * threads` split did that to every tensor that merely cleared one.
         if threshold == 0 || a.len() / threshold >= 2 {
             let executor = current_tract_executor();
-            let nth = match &executor {
-                Executor::MultiThread(pool) => pool.current_num_threads(),
-                Executor::RayonGlobal => rayon::current_num_threads(),
-                Executor::SingleThread => 1,
-            };
+            let nth = executor.threads();
             if nth > 1 {
                 // Every thread gets a block once launched; more with the work, up to `4 * nth`.
                 let by_work =
@@ -353,6 +377,21 @@ pub fn par_bin(
                 if n_blocks * per_block > 1 {
                     a.try_as_plain_ram_mut()?;
                     let a_bytes = a.as_bytes_mut();
+                    if let Executor::Spin(pool) = &executor {
+                        let parts = a_bytes
+                            .chunks_mut(period * a_item)
+                            .enumerate()
+                            .flat_map(|(block, block_bytes)| {
+                                block_bytes
+                                    .chunks_mut(chunk * a_item)
+                                    .enumerate()
+                                    .map(move |(i, part)| (block, i * chunk, part))
+                            })
+                            .collect();
+                        return pool.for_each_owned(parts, |_, (block, offset, part)| {
+                            call(block, offset, part)
+                        });
+                    }
                     let run = |a_bytes: &mut [u8]| {
                         a_bytes.par_chunks_mut(period * a_item).enumerate().try_for_each(
                             |(block, block_bytes)| {
@@ -391,11 +430,7 @@ fn chain_workers(len: usize) -> usize {
         if len < current_threading_element_threshold() {
             return 1;
         }
-        match current_tract_executor() {
-            Executor::MultiThread(pool) => pool.current_num_threads(),
-            Executor::RayonGlobal => rayon::current_num_threads(),
-            Executor::SingleThread => 1,
-        }
+        current_executor_threads()
     }
     #[cfg(not(feature = "multithread-mm"))]
     {
@@ -544,13 +579,20 @@ pub fn par_bin_chain(steps: &[BinChainStep], a: &mut Tensor) -> TractResult<()> 
         let n_chunks = a_len / chunk;
         if a_len >= current_threading_element_threshold() && n_chunks > 1 {
             let executor = current_tract_executor();
-            let nth = match &executor {
-                Executor::MultiThread(pool) => pool.current_num_threads(),
-                Executor::RayonGlobal => rayon::current_num_threads(),
-                Executor::SingleThread => 1,
-            };
+            let nth = executor.threads();
             if nth > 1 {
                 let per_worker = n_chunks.div_ceil(nth);
+                if let Executor::Spin(pool) = &executor {
+                    return pool.for_each_owned(
+                        a_bytes.chunks_mut(per_worker * chunk_bytes).collect(),
+                        |w, worker| {
+                            worker
+                                .chunks_mut(chunk_bytes)
+                                .enumerate()
+                                .try_for_each(|(i, c)| call(w * per_worker + i, c))
+                        },
+                    );
+                }
                 let run = |a_bytes: &mut [u8]| {
                     a_bytes.par_chunks_mut(per_worker * chunk_bytes).enumerate().try_for_each(
                         |(w, worker)| {

@@ -59,6 +59,8 @@ pub mod cache;
 pub mod generic;
 pub mod knobs;
 pub mod multithread;
+#[cfg(feature = "multithread-mm")]
+pub mod spin_pool;
 pub mod topology;
 pub use frame::weights::WeightType;
 pub use generic::{ScaleShiftAndRound, Scaler};
