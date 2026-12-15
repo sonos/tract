@@ -895,7 +895,7 @@ impl Conv {
             bias,
             (ci, co),
             geo,
-            WINOGRAD_BLOCK_BYTES,
+            TRACT_WINOGRAD_BLOCK_KIB.get().max(1) << 10,
         )?;
         Ok(Some(super::WinogradF16Conv { plan: Arc::new(plan), geo, co }))
     }
@@ -1687,9 +1687,12 @@ const MIN_WINOGRAD_CHANNEL_PRODUCT: usize = 1024;
 /// Fewest input points a Winograd convolution takes.
 const MIN_WINOGRAD_POINTS: usize = 4096;
 
-/// Working set, in bytes, of one block of tile rows of a Winograd convolution: the transformed
-/// input and the products.
-const WINOGRAD_BLOCK_BYTES: usize = 512 << 10;
+crate::declare_knob!(
+    prepare TRACT_WINOGRAD_BLOCK_KIB,
+    usize,
+    512,
+    "Working set, in KiB, of a block of tile rows of a Winograd convolution: the transformed input and the products."
+);
 
 crate::declare_knob!(
     prepare TRACT_DISABLE_WINOGRAD_F16,
