@@ -59,8 +59,13 @@ impl DynQuantLinear {
         }
     }
 
-    fn layout(&self, rank: usize, rows: usize, n: usize) -> MatrixLayout {
-        if self.k_axis + 1 == rank {
+    /// True when every axis after `k_axis` is 1: the batches are then the columns of one matrix.
+    fn batches_are_columns(&self, shape: &[usize]) -> bool {
+        self.k_axis + 1 < shape.len() && shape[self.k_axis + 1..].iter().all(|d| *d == 1)
+    }
+
+    fn layout(&self, columns_contiguous: bool, rows: usize, n: usize) -> MatrixLayout {
+        if columns_contiguous {
             MatrixLayout { row_stride: 1, col_stride: rows }
         } else {
             MatrixLayout { row_stride: n, col_stride: 1 }
@@ -79,14 +84,18 @@ impl DynQuantLinear {
             "input has {} on its k axis, expected {k}",
             shape[self.k_axis]
         );
-        let (batch, n) = self.geometry(shape);
+        let (mut batch, mut n) = self.geometry(shape);
+        let columns_contiguous = self.k_axis + 1 == shape.len() || self.batches_are_columns(shape);
+        if self.batches_are_columns(shape) {
+            (batch, n) = (1, shape[..self.k_axis].iter().product());
+        }
         let mut out_shape: TVec<usize> = shape.into();
         out_shape[self.k_axis] = m;
         let mut output = unsafe { Tensor::uninitialized::<T>(&out_shape)? };
         let mut plain = output.try_as_plain_ram_mut()?;
         let y = plain.as_slice_mut::<T>()?;
-        let x_layout = self.layout(shape.len(), k, n);
-        let y_layout = self.layout(shape.len(), m, n);
+        let x_layout = self.layout(columns_contiguous, k, n);
+        let y_layout = self.layout(columns_contiguous, m, n);
         let mut scratch = SCRATCH.with_borrow_mut(|pool| pool.pop()).unwrap_or_default();
         let result = (0..batch).try_for_each(|b| {
             self.gemm.run(
