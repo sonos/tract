@@ -1306,6 +1306,7 @@ pub(crate) fn http_client() -> TractResult<reqwest::blocking::Client> {
     let mut root_store = RootCertStore::empty();
     root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
 
+    #[allow(deprecated)]
     let config =
         ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .with_safe_default_protocol_versions()?
