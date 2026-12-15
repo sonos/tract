@@ -630,8 +630,7 @@ fn pack_k4<T: DynQuantElem>(
     let out = unsafe { std::slice::from_raw_parts_mut(blob.as_mut_ptr() as *mut i8, blob.len()) };
     let used = nc.div_ceil(r) * panel_bytes;
     out[..used].fill(0);
-    let panel_cols = r == 8 && layout.col_stride == 1 && layout.row_stride != 1;
-    let row_pass = panel_cols && !crate::knobs::TRACT_DISABLE_DYN_QUANT_ROW_PASS_PACK.get();
+    let row_pass = r == 8 && layout.col_stride == 1 && layout.row_stride != 1;
     if row_pass {
         for kb in 0..k / 4 {
             for p in 0..nc / 8 {
@@ -663,17 +662,8 @@ fn pack_k4<T: DynQuantElem>(
                     }
                 }
             }
-        } else if panel_cols && cols == 8 {
+        } else if row_pass && cols == 8 {
             done = k / 4 * 4;
-            if !row_pass {
-                for kb in 0..k / 4 {
-                    let row = |kr: usize| -> &[T; 8] {
-                        x[(kb * 4 + kr) * layout.row_stride + first..][..8].try_into().unwrap()
-                    };
-                    let dst: &mut [i8; 32] = (&mut panel[kb * 32..][..32]).try_into().unwrap();
-                    T::quantize_4x8([row(0), row(1), row(2), row(3)], inv_scale, dst);
-                }
-            }
         }
         for kk in done..k {
             let dst = &mut panel[(kk / 4) * r * 4 + kk % 4..];

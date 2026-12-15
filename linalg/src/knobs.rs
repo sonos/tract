@@ -101,10 +101,3 @@ tract_data::declare_knob!(
     None,
     "riscv64: matmul size, in multiply-adds, from which a TLB flush precedes the run. Unset applies the SpacemiT X60 default and does nothing elsewhere; 0 turns it off; any other value forces it on with that threshold."
 );
-
-tract_data::declare_knob!(
-    global TRACT_DISABLE_DYN_QUANT_ROW_PASS_PACK,
-    bool,
-    false,
-    "Pack the activations of a dynamic-quantised product one 8-column panel at a time instead of sweeping four k rows across all panels."
-);
