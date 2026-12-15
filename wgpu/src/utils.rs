@@ -15,7 +15,7 @@ pub fn is_supported_dt(dt: DatumType) -> bool {
 }
 
 /// Whether a generic kernel can take this input. Packed weights stay off this
-/// path: `translate_gemm` accepts `Q4_0`, `Q8_0`, `Q2_0_T` and `Q4_K` on its B operand.
+/// path: `translate_gemm` accepts `Q4_0`, `Q8_0`, `Q2_0_T`, `Q4_K` and `Q5_K` on its B operand.
 pub fn is_supported_fact(f: &TypedFact) -> bool {
     is_supported_dt(f.datum_type) && f.exotic_fact().is_none()
 }
