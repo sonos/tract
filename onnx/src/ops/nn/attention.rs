@@ -1,6 +1,6 @@
 use crate::model::ParsingContext;
 use crate::pb::NodeProto;
-use tract_core::ops::array::{MultiBroadcastTo, Trilu, TypedConcat};
+use tract_core::ops::array::TypedConcat;
 use tract_core::ops::change_axes::AxisOp;
 use tract_core::ops::math::add;
 use tract_hir::internal::*;
@@ -256,7 +256,7 @@ impl Expansion for AttentionOp {
                 let shape = tvec![1.to_dim(), 1.to_dim(), q_seq, kv_seq];
                 let full = model.wire_node(
                     format!("{prefix}.full_mask"),
-                    MultiBroadcastTo::new(shape.into()),
+                    tract_core::ops::array::MultiBroadcastTo::new(shape.into()),
                     &[blocked],
                 )?[0];
                 let diagonal =
@@ -268,7 +268,7 @@ impl Expansion for AttentionOp {
                 )?[0];
                 let mask = model.wire_node(
                     format!("{prefix}.causal_mask"),
-                    Trilu { upper: true },
+                    tract_core::ops::array::Trilu { upper: true },
                     &[full, k],
                 )?[0];
                 (Some(mask), false)
