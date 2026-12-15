@@ -22,6 +22,22 @@ pub trait DynQuantElem: Copy {
     fn to_f32(self) -> f32;
     fn from_f32(v: f32) -> Self;
     fn gather_buffer(scratch: &mut DynQuantScratch) -> &mut Vec<Self>;
+
+    /// `dst[i] = quantize(src[i])`, for slices of equal length.
+    fn quantize_into(src: &[Self], inv_scale: f32, dst: &mut [i8]) {
+        for (d, &v) in dst.iter_mut().zip(src) {
+            *d = quantize(v, inv_scale);
+        }
+    }
+
+    /// Quantises four rows of eight and interleaves them: `dst[4 * lane + row]`.
+    fn quantize_4x8(rows: [&[Self; 8]; 4], inv_scale: f32, dst: &mut [i8; 32]) {
+        for (kr, row) in rows.iter().enumerate() {
+            for (lane, &v) in row.iter().enumerate() {
+                dst[lane * 4 + kr] = quantize(v, inv_scale);
+            }
+        }
+    }
 }
 
 impl DynQuantElem for f32 {
@@ -35,6 +51,58 @@ impl DynQuantElem for f32 {
     }
     fn gather_buffer(scratch: &mut DynQuantScratch) -> &mut Vec<Self> {
         &mut scratch.gathered_f32
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn quantize_into(src: &[Self], inv_scale: f32, dst: &mut [i8]) {
+        let (src8, tail) = src.as_chunks::<8>();
+        let (dst8, dst_tail) = dst.as_chunks_mut::<8>();
+        for (s, d) in src8.iter().zip(dst8) {
+            *d = neon::quantize_8(s, inv_scale);
+        }
+        for (d, &v) in dst_tail.iter_mut().zip(tail) {
+            *d = quantize(v, inv_scale);
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn quantize_4x8(rows: [&[Self; 8]; 4], inv_scale: f32, dst: &mut [i8; 32]) {
+        neon::quantize_4x8(rows, inv_scale, dst)
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+mod neon {
+    use std::arch::aarch64::*;
+
+    #[inline(always)]
+    unsafe fn quantize_8_vec(src: &[f32; 8], inv_scale: f32) -> int8x8_t {
+        unsafe {
+            let inv = vdupq_n_f32(inv_scale);
+            let lo = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(src.as_ptr()), inv));
+            let hi = vcvtnq_s32_f32(vmulq_f32(vld1q_f32(src.as_ptr().add(4)), inv));
+            vqmovn_s16(vcombine_s16(vqmovn_s32(lo), vqmovn_s32(hi)))
+        }
+    }
+
+    #[inline(always)]
+    pub fn quantize_8(src: &[f32; 8], inv_scale: f32) -> [i8; 8] {
+        let mut out = [0i8; 8];
+        unsafe { vst1_s8(out.as_mut_ptr(), quantize_8_vec(src, inv_scale)) };
+        out
+    }
+
+    #[inline(always)]
+    pub fn quantize_4x8(rows: [&[f32; 8]; 4], inv_scale: f32, dst: &mut [i8; 32]) {
+        unsafe {
+            let q = int8x8x4_t(
+                quantize_8_vec(rows[0], inv_scale),
+                quantize_8_vec(rows[1], inv_scale),
+                quantize_8_vec(rows[2], inv_scale),
+                quantize_8_vec(rows[3], inv_scale),
+            );
+            vst4_s8(dst.as_mut_ptr(), q);
+        }
     }
 }
 
@@ -254,9 +322,7 @@ impl DynQuantGemm {
         out.push((
             "quantise only".to_string(),
             mean(&mut || {
-                for (d, &v) in q.iter_mut().zip(x) {
-                    *d = quantize(v, inv_scale);
-                }
+                f32::quantize_into(x, inv_scale, &mut q);
                 std::hint::black_box(&q);
                 Ok(())
             })?,
@@ -570,33 +636,26 @@ fn pack_k4<T: DynQuantElem>(
         let mut done = 0;
         if layout.row_stride == 1 {
             done = k / 4 * 4;
+            let mut buf = [0i8; 64];
             for lm in 0..cols {
-                let src = &x[first + lm * layout.col_stride..][..k];
-                for (kb, q) in src.as_chunks::<4>().0.iter().enumerate() {
-                    let dst: &mut [i8; 4] =
-                        (&mut panel[kb * r * 4 + lm * 4..][..4]).try_into().unwrap();
-                    for (d, &v) in dst.iter_mut().zip(q) {
-                        *d = quantize(v, inv_scale);
+                let src = &x[first + lm * layout.col_stride..][..done];
+                for (chunk, src) in src.chunks(64).enumerate() {
+                    let q = &mut buf[..src.len()];
+                    T::quantize_into(src, inv_scale, q);
+                    for (g, q) in q.as_chunks::<4>().0.iter().enumerate() {
+                        let kb = chunk * 16 + g;
+                        panel[kb * r * 4 + lm * 4..][..4].copy_from_slice(q);
                     }
                 }
             }
         } else if r == 8 && cols == 8 && layout.col_stride == 1 {
             done = k / 4 * 4;
             for kb in 0..k / 4 {
-                let mut q = [[0i8; 8]; 4];
-                for (kr, q) in q.iter_mut().enumerate() {
-                    let src: &[T; 8] =
-                        x[(kb * 4 + kr) * layout.row_stride + first..][..8].try_into().unwrap();
-                    for (d, &v) in q.iter_mut().zip(src) {
-                        *d = quantize(v, inv_scale);
-                    }
-                }
+                let row = |kr: usize| -> &[T; 8] {
+                    x[(kb * 4 + kr) * layout.row_stride + first..][..8].try_into().unwrap()
+                };
                 let dst: &mut [i8; 32] = (&mut panel[kb * 32..][..32]).try_into().unwrap();
-                for lm in 0..8 {
-                    for (kr, q) in q.iter().enumerate() {
-                        dst[lm * 4 + kr] = q[lm];
-                    }
-                }
+                T::quantize_4x8([row(0), row(1), row(2), row(3)], inv_scale, dst);
             }
         }
         for kk in done..k {
