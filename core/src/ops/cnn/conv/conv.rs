@@ -625,6 +625,7 @@ impl Conv {
     /// than the SME tile, which accumulates in f32. Any of them does when `m` fills too little of
     /// the 32-row SME tile for a short K, or at most half of it. Apple AMX also does:
     /// - on a channel-last output, which it stores by whole columns;
+    /// - on several inputs, as the eager im2col they go through writes its panels faster;
     /// - on small feature maps, where K pays for its dispatch, and on larger ones when `m` leaves
     ///   the SME tile partly empty.
     fn f16_accumulator_ahead(
@@ -642,18 +643,15 @@ impl Conv {
         if !tract_linalg::isa::native().has(tract_linalg::isa::Isa::Aarch64AppleAmx) {
             return Ok(false);
         }
-        if channel_last {
+        let shape = self.pool_spec.data_format.shape(input_fact.shape.to_tvec())?;
+        if channel_last || shape.n().is_some_and(|n| !n.is_one()) {
             return Ok(true);
         }
         let Some(n) = n.as_usize() else { return Ok(false) };
         if partial_tile && m < 64 {
             return Ok(n <= 300);
         }
-        let shape = self.pool_spec.data_format.shape(input_fact.shape.to_tvec())?;
-        let batched = shape.n().is_some_and(|n| !n.is_one());
-        let small_map = if batched && k >= 2048 {
-            200
-        } else if batched || k >= if partial_tile { 1024 } else { 2048 } {
+        let small_map = if k >= if partial_tile { 1024 } else { 2048 } {
             100
         } else if partial_tile || k >= 768 {
             64
@@ -2123,14 +2121,14 @@ mod test {
         use crate::ops::cnn::PaddingSpec::SameUpper;
         let has_amx = tract_linalg::isa::native().has(tract_linalg::isa::Isa::Aarch64AppleAmx);
         for (fmt, s) in [(NCHW, 1), (NCHW, 2), (NHWC, 1), (NHWC, 2)] {
-            let on = if has_amx && fmt == NHWC {
-                Some("apple_amx_mmm_f16_64x32")
-            } else {
-                sme_on_this_cpu().then_some("sme_mmm_f32_32x32")
-            };
             for pad in [Valid, SameUpper] {
                 // One input goes through the lazy im2col, two through the eager one.
                 for n in [1, 2] {
+                    let on = if has_amx && (fmt == NHWC || n == 2) {
+                        Some("apple_amx_mmm_f16_64x32")
+                    } else {
+                        sme_on_this_cpu().then_some("sme_mmm_f32_32x32")
+                    };
                     // An even and an odd K, two groups, and runs of every length.
                     check_f16(fmt, n, (16, 64, 1), (31, 29), (3, 3), s, pad.clone(), on)?;
                     check_f16(fmt, n, (17, 64, 1), (40, 70), (3, 3), s, pad.clone(), on)?;
