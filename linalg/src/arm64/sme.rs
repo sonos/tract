@@ -220,14 +220,20 @@ fn sme_preferred(
 }
 
 /// The int8 SME2 tile computes 32x32 outputs whatever is left of them, and pays its streaming mode
-/// entry on each call. Below a full tile in either direction, the NEON kernels stay ahead unless
-/// the other direction spans two tiles and the narrow one, times K, gives the tile enough
-/// arithmetic. A dimension the caller could not pin counts as a wide one.
+/// entry on each call. Below a full tile in either direction, the NEON kernels stay ahead unless K
+/// is long enough to make up for it: the narrower the output, the longer, with a step at the 8
+/// columns that fit one NEON tile. A dimension the caller could not pin counts as a large one.
 fn i32_neon_ahead(query: &Query) -> bool {
     let (m, n) = (query.m.unwrap_or(usize::MAX), query.n.unwrap_or(usize::MAX));
     let (narrow, wide) = (m.min(n), m.max(n));
-    let products = narrow.saturating_mul(query.k.unwrap_or(usize::MAX));
-    narrow < 32 && (narrow < 12 || wide < 64 || products < 1792)
+    let min_k = match (narrow, wide) {
+        (32.., _) => 0,
+        (9.., 64..) => 1792usize.div_ceil(narrow),
+        (4.., 64..) => 960,
+        (17.., 32..) => 4000usize.div_ceil(narrow),
+        _ => return true,
+    };
+    query.k.is_some_and(|k| k < min_k)
 }
 
 fn sme2_preferred(
@@ -645,14 +651,21 @@ mod tests {
             kernel.name() == sme_qmmm_i32_32x32.name
         };
         for (m, k, n, expected) in [
-            (256, 256, 1, false),
-            (8, 1024, 256, false),
+            (256, 2048, 1, false),
             (1, 9, 3136, false),
-            (256, 127, 14, false),
+            (3, 2048, 256, false),
+            (320, 959, 7, false),
+            (320, 960, 7, true),
+            (8, 1024, 256, true),
+            (63, 1024, 8, false),
+            (256, 199, 9, false),
+            (256, 200, 9, true),
             (256, 128, 14, true),
             (14, 256, 256, true),
-            (63, 256, 14, false),
             (128, 64, 28, true),
+            (32, 142, 28, false),
+            (32, 143, 28, true),
+            (32, 1024, 16, false),
             (32, 8, 32, true),
             (512, 512, 512, true),
         ] {
@@ -661,7 +674,7 @@ mod tests {
         assert!(on_sme(Some(256), Some(64), None));
         assert!(on_sme(None, None, None));
         assert!(on_sme(None, None, Some(16)));
-        assert!(!on_sme(None, None, Some(8)));
+        assert!(!on_sme(None, Some(512), Some(8)));
     }
 
     /// Requantization of `values`, the accumulators of one tile, to a row-major or column-major
