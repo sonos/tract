@@ -219,6 +219,17 @@ fn sme_preferred(
     }
 }
 
+/// The int8 SME2 tile computes 32x32 outputs whatever is left of them, and pays its streaming mode
+/// entry on each call. Below a full tile in either direction, the NEON kernels stay ahead unless
+/// the other direction spans two tiles and the narrow one, times K, gives the tile enough
+/// arithmetic. A dimension the caller could not pin counts as a wide one.
+fn i32_neon_ahead(query: &Query) -> bool {
+    let (m, n) = (query.m.unwrap_or(usize::MAX), query.n.unwrap_or(usize::MAX));
+    let (narrow, wide) = (m.min(n), m.max(n));
+    let products = narrow.saturating_mul(query.k.unwrap_or(usize::MAX));
+    narrow < 32 && (narrow < 12 || wide < 64 || products < 1792)
+}
+
 fn sme2_preferred(
     _isa: &IsaSet,
     dt: DatumType,
@@ -227,7 +238,7 @@ fn sme2_preferred(
 ) -> Option<&'static str> {
     match (dt, query.n) {
         (DatumType::F32, Some(1)) => Some(sme_mmv_f32_64x1.name.as_str()),
-        (DatumType::I32, Some(1)) => None,
+        (DatumType::I32, _) if i32_neon_ahead(query) => None,
         (DatumType::I32, _) => Some(sme_qmmm_i32_32x32.name.as_str()),
         _ => None,
     }
@@ -621,6 +632,36 @@ mod tests {
         for (i, (got, exp)) in v.iter().zip(expected.iter()).enumerate() {
             assert_eq!(got, exp, "mismatch at idx {i}: got {got} expected {exp}");
         }
+    }
+
+    #[test]
+    fn sme2_int8_tile_leaves_narrow_outputs_to_neon() {
+        if !crate::isa::native().has(crate::isa::Isa::Aarch64Sme2) {
+            return;
+        }
+        let dispatch = crate::MmmDispatch::native();
+        let on_sme = |m, k, n| {
+            let kernel = dispatch.preferred_kernel(DatumType::I32, m, k, n).unwrap();
+            kernel.name() == sme_qmmm_i32_32x32.name
+        };
+        for (m, k, n, expected) in [
+            (256, 256, 1, false),
+            (8, 1024, 256, false),
+            (1, 9, 3136, false),
+            (256, 127, 14, false),
+            (256, 128, 14, true),
+            (14, 256, 256, true),
+            (63, 256, 14, false),
+            (128, 64, 28, true),
+            (32, 8, 32, true),
+            (512, 512, 512, true),
+        ] {
+            assert_eq!(on_sme(Some(m), Some(k), Some(n)), expected, "{m}x{k}x{n}");
+        }
+        assert!(on_sme(Some(256), Some(64), None));
+        assert!(on_sme(None, None, None));
+        assert!(on_sme(None, None, Some(16)));
+        assert!(!on_sme(None, None, Some(8)));
     }
 
     /// Requantization of `values`, the accumulators of one tile, to a row-major or column-major
