@@ -98,7 +98,7 @@ impl Expansion for DynQuantLinearExpansion {
         if let Some(offset) = offset {
             gemm = gemm.with_offset(offset)?;
         }
-        target.wire_node(prefix, DynQuantLinear { gemm: Arc::new(gemm), k_axis }, &[inputs[0]])
+        target.wire_node(prefix, DynQuantLinear::new(Arc::new(gemm), k_axis), &[inputs[0]])
     }
 }
 

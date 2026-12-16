@@ -20,10 +20,104 @@ use crate::mmm::{
 use crate::pack::PackedI8K4;
 use crate::WeightType;
 
+/// Activation applied to the dequantised output inside a [`DynQuantGemm`] run.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum PostAct {
+    #[default]
+    None,
+    /// `x * clamp(x + 3, 0, 6) / 6`.
+    HardSwish,
+    /// `clamp(x * alpha + beta, lo, hi)`.
+    HardSigmoid { alpha: f32, beta: f32, lo: f32, hi: f32 },
+}
+
+/// Binary operation combining the dequantised output with a second operand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PostBin {
+    #[default]
+    None,
+    Add,
+    Mul,
+}
+
+/// Element-wise epilogue of a [`DynQuantGemm::run`] call, applied to the f32 dequantised values
+/// before they are rounded to the output element type. `row_scale` and `row_shift` have one entry
+/// per output row; `other` holds the second operand at the same memory offsets as the output.
+#[derive(Clone, Copy, Debug)]
+pub struct PostOp<'a, T> {
+    pub row_scale: Option<&'a [f32]>,
+    pub row_shift: Option<&'a [f32]>,
+    pub act: PostAct,
+    pub bin: PostBin,
+    pub other: Option<&'a [T]>,
+}
+
+impl<T> Default for PostOp<'_, T> {
+    fn default() -> Self {
+        PostOp {
+            row_scale: None,
+            row_shift: None,
+            act: PostAct::None,
+            bin: PostBin::None,
+            other: None,
+        }
+    }
+}
+
+impl<T> PostOp<'_, T> {
+    pub fn is_none(&self) -> bool {
+        self.row_scale.is_none()
+            && self.row_shift.is_none()
+            && self.act == PostAct::None
+            && self.bin == PostBin::None
+    }
+}
+
+#[inline(always)]
+fn apply_post_scalar<T: DynQuantElem>(
+    mut v: f32,
+    row: usize,
+    idx: usize,
+    post: &PostOp<'_, T>,
+) -> f32 {
+    if let Some(scale) = post.row_scale {
+        v *= scale[row];
+    }
+    if let Some(shift) = post.row_shift {
+        v += shift[row];
+    }
+    match post.act {
+        PostAct::None => {}
+        PostAct::HardSwish => {
+            let r = (v + 3.0).clamp(0.0, 6.0);
+            v = v * r * (1.0 / 6.0);
+        }
+        PostAct::HardSigmoid { alpha, beta, lo, hi } => {
+            v = (v * alpha + beta).clamp(lo, hi);
+        }
+    }
+    if let Some(other) = post.other {
+        let o = other[idx].to_f32();
+        match post.bin {
+            PostBin::None => {}
+            PostBin::Add => v += o,
+            PostBin::Mul => v *= o,
+        }
+    }
+    v
+}
+
 /// A float type [`DynQuantGemm::run`] reads activations from and writes results to.
 pub trait DynQuantElem: Copy {
     fn to_f32(self) -> f32;
     fn from_f32(v: f32) -> Self;
+
+    #[cfg(target_arch = "aarch64")]
+    unsafe fn load4_f32(ptr: *const Self) -> std::arch::aarch64::float32x4_t;
+    #[cfg(target_arch = "aarch64")]
+    unsafe fn load8_f32(
+        ptr: *const Self,
+    ) -> (std::arch::aarch64::float32x4_t, std::arch::aarch64::float32x4_t);
 
     /// Folds `row` into the running per-column minima and maxima.
     fn min_max_rows(row: &[Self], lo: &mut [f32], hi: &mut [f32]) {
@@ -59,8 +153,9 @@ pub trait DynQuantElem: Copy {
         n0: usize,
         nc: usize,
         m: usize,
+        post: &PostOp<'_, Self>,
     ) {
-        dequantize_row_major_scalar(tmp, rows, cols, y, row_stride, n0, nc, m)
+        dequantize_row_major_scalar(tmp, rows, cols, y, row_stride, n0, nc, m, post)
     }
 
     /// Per-column minima and maxima of eight columns starting at `first`, over `k` rows `row_stride` apart.
@@ -95,21 +190,48 @@ pub trait DynQuantElem: Copy {
         }
     }
 
-    /// `dst[j] = dequantize(src[j])` for one output row.
-    fn dequantize_row(src: &[i32], dst: &mut [Self], row: RowParams, cols: Cols) {
+    /// `dst[j] = dequantize(src[j])` for one output row; `post.row_scale`, `post.row_shift` and
+    /// `post.other` are already sliced to this row.
+    fn dequantize_row(
+        src: &[i32],
+        dst: &mut [Self],
+        row: RowParams,
+        cols: Cols,
+        post: &PostOp<'_, Self>,
+    ) {
         let mut tmp = [0f32; MAX_BLOCK];
         let tmp = &mut tmp[..dst.len()];
         dequantize_f32(tmp, src, row, cols);
-        Self::from_f32_slice(tmp, dst);
+        if post.is_none() {
+            Self::from_f32_slice(tmp, dst);
+        } else {
+            for (j, (d, &v)) in dst.iter_mut().zip(tmp.iter()).enumerate() {
+                *d = Self::from_f32(apply_post_scalar(v, 0, j, post));
+            }
+        }
     }
 
     /// `dst[i] = dequantize(src[i])` for rows `from..` of one output column.
-    fn dequantize_col(src: &[i32], dst: &mut [Self], rows: Rows, from: usize, col: ColTerms) {
+    fn dequantize_col(
+        src: &[i32],
+        dst: &mut [Self],
+        rows: Rows,
+        from: usize,
+        col: ColTerms,
+        post: &PostOp<'_, Self>,
+    ) {
         let mut tmp = [0f32; MAX_BLOCK];
         for (off, (src, dst)) in src.chunks(MAX_BLOCK).zip(dst.chunks_mut(MAX_BLOCK)).enumerate() {
             let tmp = &mut tmp[..dst.len()];
             dequantize_f32_col(tmp, src, rows, from + off * MAX_BLOCK, col);
-            Self::from_f32_slice(tmp, dst);
+            if post.is_none() {
+                Self::from_f32_slice(tmp, dst);
+            } else {
+                for (i, (d, &v)) in dst.iter_mut().zip(tmp.iter()).enumerate() {
+                    let mi = from + off * MAX_BLOCK + i;
+                    *d = Self::from_f32(apply_post_scalar(v, mi, mi, post));
+                }
+            }
         }
     }
 
@@ -146,17 +268,59 @@ impl DynQuantElem for f32 {
     }
 
     #[cfg(not(target_arch = "aarch64"))]
-    fn dequantize_row(src: &[i32], dst: &mut [Self], row: RowParams, cols: Cols) {
-        dequantize_f32(dst, src, row, cols)
+    fn dequantize_row(
+        src: &[i32],
+        dst: &mut [Self],
+        row: RowParams,
+        cols: Cols,
+        post: &PostOp<'_, Self>,
+    ) {
+        dequantize_f32(dst, src, row, cols);
+        if !post.is_none() {
+            for (j, v) in dst.iter_mut().enumerate() {
+                *v = apply_post_scalar(*v, 0, j, post);
+            }
+        }
     }
 
-    fn dequantize_col(src: &[i32], dst: &mut [Self], rows: Rows, from: usize, col: ColTerms) {
-        dequantize_f32_col(dst, src, rows, from, col)
+    fn dequantize_col(
+        src: &[i32],
+        dst: &mut [Self],
+        rows: Rows,
+        from: usize,
+        col: ColTerms,
+        post: &PostOp<'_, Self>,
+    ) {
+        dequantize_f32_col(dst, src, rows, from, col);
+        if !post.is_none() {
+            for (i, v) in dst.iter_mut().enumerate() {
+                let mi = from + i;
+                *v = apply_post_scalar(*v, mi, mi, post);
+            }
+        }
     }
 
     #[cfg(target_arch = "aarch64")]
-    fn dequantize_row(src: &[i32], dst: &mut [Self], row: RowParams, cols: Cols) {
-        neon::dequantize_row(src, dst, row, cols)
+    fn dequantize_row(
+        src: &[i32],
+        dst: &mut [Self],
+        row: RowParams,
+        cols: Cols,
+        post: &PostOp<'_, Self>,
+    ) {
+        neon::dequantize_row(src, dst, row, cols, post)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    unsafe fn load4_f32(ptr: *const Self) -> std::arch::aarch64::float32x4_t {
+        unsafe { std::arch::aarch64::vld1q_f32(ptr) }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    unsafe fn load8_f32(
+        ptr: *const Self,
+    ) -> (std::arch::aarch64::float32x4_t, std::arch::aarch64::float32x4_t) {
+        unsafe { (std::arch::aarch64::vld1q_f32(ptr), std::arch::aarch64::vld1q_f32(ptr.add(4))) }
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -186,6 +350,7 @@ impl DynQuantElem for f32 {
         n0: usize,
         nc: usize,
         m: usize,
+        post: &PostOp<'_, Self>,
     ) {
         let nc8 = nc / 8 * 8;
         let m4 = m / 4 * 4;
@@ -204,9 +369,10 @@ impl DynQuantElem for f32 {
             nc8,
             m,
             m4,
+            post,
         );
         if nc8 < nc || m4 < m {
-            dequantize_row_major_tail(tmp, rows, cols, y, row_stride, n0, nc, m, m4, nc8);
+            dequantize_row_major_tail(tmp, rows, cols, y, row_stride, n0, nc, m, m4, nc8, post);
         }
     }
 
@@ -353,31 +519,104 @@ mod neon {
         }
     }
 
-    pub fn dequantize_row(src: &[i32], dst: &mut [f32], row: super::RowParams, cols: super::Cols) {
+    #[inline(always)]
+    unsafe fn dequant_at(
+        src: &[i32],
+        sx: &[f32],
+        c1: &[f32],
+        c2: &[f32],
+        j: usize,
+        row: super::RowParams,
+        bias: float32x4_t,
+    ) -> float32x4_t {
+        unsafe {
+            let f = vcvtq_f32_s32(vld1q_s32(src.as_ptr().add(j)));
+            let a = vmulq_n_f32(vld1q_f32(sx.as_ptr().add(j)), row.scale);
+            let b = vaddq_f32(
+                vsubq_f32(
+                    vmulq_n_f32(vld1q_f32(c1.as_ptr().add(j)), row.offset),
+                    vmulq_n_f32(vld1q_f32(c2.as_ptr().add(j)), row.zero_term),
+                ),
+                bias,
+            );
+            vfmaq_f32(b, f, a)
+        }
+    }
+
+    pub fn dequantize_row(
+        src: &[i32],
+        dst: &mut [f32],
+        row: super::RowParams,
+        cols: super::Cols,
+        post: &super::PostOp<'_, f32>,
+    ) {
         let n = dst.len().min(src.len());
         let (src, dst, sx, c1, c2) =
             (&src[..n], &mut dst[..n], &cols.sx[..n], &cols.c1[..n], &cols.c2[..n]);
+        let plain = post.is_none();
+        let hs_only = !plain
+            && post.row_scale.is_none()
+            && post.row_shift.is_none()
+            && post.bin == super::PostBin::None
+            && post.other.is_none()
+            && post.act == super::PostAct::HardSwish;
+        let add_only = !plain
+            && post.act == super::PostAct::None
+            && post.row_scale.is_none()
+            && post.row_shift.is_none()
+            && post.bin == super::PostBin::Add
+            && post.other.is_some();
+        let hs_add = !plain
+            && post.act == super::PostAct::HardSwish
+            && post.row_scale.is_none()
+            && post.row_shift.is_none()
+            && post.bin == super::PostBin::Add
+            && post.other.is_some();
         let mut j = 0;
         unsafe {
             let bias = vdupq_n_f32(row.bias);
-            while j + 4 <= n {
-                let f = vcvtq_f32_s32(vld1q_s32(src.as_ptr().add(j)));
-                let a = vmulq_n_f32(vld1q_f32(sx.as_ptr().add(j)), row.scale);
-                let b = vaddq_f32(
-                    vsubq_f32(
-                        vmulq_n_f32(vld1q_f32(c1.as_ptr().add(j)), row.offset),
-                        vmulq_n_f32(vld1q_f32(c2.as_ptr().add(j)), row.zero_term),
-                    ),
-                    bias,
-                );
-                vst1q_f32(dst.as_mut_ptr().add(j), vfmaq_f32(b, f, a));
-                j += 4;
+            if plain {
+                while j + 4 <= n {
+                    let out = dequant_at(src, sx, c1, c2, j, row, bias);
+                    vst1q_f32(dst.as_mut_ptr().add(j), out);
+                    j += 4;
+                }
+            } else if hs_only {
+                while j + 4 <= n {
+                    let out = hardswish_vec4(dequant_at(src, sx, c1, c2, j, row, bias));
+                    vst1q_f32(dst.as_mut_ptr().add(j), out);
+                    j += 4;
+                }
+            } else if add_only {
+                let other = post.other.unwrap();
+                while j + 4 <= n {
+                    let out = dequant_at(src, sx, c1, c2, j, row, bias);
+                    let o = vld1q_f32(other.as_ptr().add(j));
+                    vst1q_f32(dst.as_mut_ptr().add(j), vaddq_f32(out, o));
+                    j += 4;
+                }
+            } else if hs_add {
+                let other = post.other.unwrap();
+                while j + 4 <= n {
+                    let out = hardswish_vec4(dequant_at(src, sx, c1, c2, j, row, bias));
+                    let o = vld1q_f32(other.as_ptr().add(j));
+                    vst1q_f32(dst.as_mut_ptr().add(j), vaddq_f32(out, o));
+                    j += 4;
+                }
+            } else {
+                while j + 4 <= n {
+                    let out =
+                        apply_post_vec4(dequant_at(src, sx, c1, c2, j, row, bias), 0, j, post);
+                    vst1q_f32(dst.as_mut_ptr().add(j), out);
+                    j += 4;
+                }
             }
         }
         for j in j..n {
-            dst[j] = src[j] as f32 * (row.scale * sx[j])
+            let v = src[j] as f32 * (row.scale * sx[j])
                 + (row.offset * c1[j] - row.zero_term * c2[j])
                 + row.bias;
+            dst[j] = if plain { v } else { super::apply_post_scalar(v, 0, j, post) };
         }
     }
 
@@ -452,6 +691,7 @@ mod neon {
         nc8: usize,
         m: usize,
         m4: usize,
+        post: &super::PostOp<'_, f32>,
     ) {
         for mi in (0..m4).step_by(4) {
             for j in (0..nc8).step_by(8) {
@@ -472,7 +712,7 @@ mod neon {
                         [(lo0, hi0), (lo1, hi1), (lo2, hi2), (lo3, hi3)].into_iter().enumerate()
                     {
                         let mr = mi + r;
-                        let out_lo = dequant_4(
+                        let mut out_lo = dequant_4(
                             lo,
                             sx_lo,
                             c1_lo,
@@ -482,7 +722,7 @@ mod neon {
                             zero_term[mr],
                             bias[mr],
                         );
-                        let out_hi = dequant_4(
+                        let mut out_hi = dequant_4(
                             hi,
                             sx_hi,
                             c1_hi,
@@ -492,7 +732,12 @@ mod neon {
                             zero_term[mr],
                             bias[mr],
                         );
-                        let dst = y.as_mut_ptr().add(mr * row_stride + n0 + j);
+                        let idx = mr * row_stride + n0 + j;
+                        if !post.is_none() {
+                            out_lo = apply_post_vec4(out_lo, mr, idx, post);
+                            out_hi = apply_post_vec4(out_hi, mr, idx + 4, post);
+                        }
+                        let dst = y.as_mut_ptr().add(idx);
                         vst1q_f32(dst, out_lo);
                         vst1q_f32(dst.add(4), out_hi);
                     }
@@ -564,6 +809,58 @@ mod neon {
             vst4_s8(dst.as_mut_ptr(), q);
         }
     }
+
+    #[inline(always)]
+    pub unsafe fn hardswish_vec4(v: float32x4_t) -> float32x4_t {
+        unsafe {
+            let r = vminq_f32(
+                vmaxq_f32(vaddq_f32(v, vdupq_n_f32(3.0)), vdupq_n_f32(0.0)),
+                vdupq_n_f32(6.0),
+            );
+            vmulq_f32(vmulq_f32(v, r), vdupq_n_f32(1.0 / 6.0))
+        }
+    }
+
+    #[inline(always)]
+    pub unsafe fn apply_post_vec4<T: super::DynQuantElem>(
+        mut v: float32x4_t,
+        row: usize,
+        idx: usize,
+        post: &super::PostOp<'_, T>,
+    ) -> float32x4_t {
+        unsafe {
+            if let Some(scale) = post.row_scale {
+                v = vmulq_n_f32(v, scale[row]);
+            }
+            if let Some(shift) = post.row_shift {
+                v = vaddq_f32(v, vdupq_n_f32(shift[row]));
+            }
+            match post.act {
+                super::PostAct::None => {}
+                super::PostAct::HardSwish => {
+                    v = hardswish_vec4(v);
+                }
+                super::PostAct::HardSigmoid { alpha, beta, lo, hi } => {
+                    v = vminq_f32(
+                        vmaxq_f32(
+                            vaddq_f32(vmulq_n_f32(v, alpha), vdupq_n_f32(beta)),
+                            vdupq_n_f32(lo),
+                        ),
+                        vdupq_n_f32(hi),
+                    );
+                }
+            }
+            if let Some(other) = post.other {
+                let o = T::load4_f32(other.as_ptr().add(idx));
+                match post.bin {
+                    super::PostBin::None => {}
+                    super::PostBin::Add => v = vaddq_f32(v, o),
+                    super::PostBin::Mul => v = vmulq_f32(v, o),
+                }
+            }
+            v
+        }
+    }
 }
 
 impl DynQuantElem for f16 {
@@ -577,8 +874,32 @@ impl DynQuantElem for f16 {
     }
 
     #[cfg(target_arch = "aarch64")]
-    fn dequantize_row(src: &[i32], dst: &mut [Self], row: RowParams, cols: Cols) {
-        neon_f16::dequantize_row(src, dst, row, cols)
+    fn dequantize_row(
+        src: &[i32],
+        dst: &mut [Self],
+        row: RowParams,
+        cols: Cols,
+        post: &PostOp<'_, Self>,
+    ) {
+        neon_f16::dequantize_row(src, dst, row, cols, post)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    unsafe fn load4_f32(ptr: *const Self) -> std::arch::aarch64::float32x4_t {
+        unsafe {
+            let v = std::arch::aarch64::vcombine_u16(
+                std::arch::aarch64::vld1_u16(ptr as *const u16),
+                std::arch::aarch64::vdup_n_u16(0),
+            );
+            neon_f16::widen(v).0
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    unsafe fn load8_f32(
+        ptr: *const Self,
+    ) -> (std::arch::aarch64::float32x4_t, std::arch::aarch64::float32x4_t) {
+        unsafe { neon_f16::widen(std::arch::aarch64::vld1q_u16(ptr as *const u16)) }
     }
 
     #[cfg(target_arch = "aarch64")]
@@ -613,6 +934,7 @@ impl DynQuantElem for f16 {
         n0: usize,
         nc: usize,
         m: usize,
+        post: &PostOp<'_, Self>,
     ) {
         let nc8 = nc / 8 * 8;
         let m4 = m / 4 * 4;
@@ -631,9 +953,10 @@ impl DynQuantElem for f16 {
             nc8,
             m,
             m4,
+            post,
         );
         if nc8 < nc || m4 < m {
-            dequantize_row_major_tail(tmp, rows, cols, y, row_stride, n0, nc, m, m4, nc8);
+            dequantize_row_major_tail(tmp, rows, cols, y, row_stride, n0, nc, m, m4, nc8, post);
         }
     }
 
@@ -689,7 +1012,7 @@ mod neon_f16 {
     }
 
     #[inline(always)]
-    unsafe fn widen(v: uint16x8_t) -> (float32x4_t, float32x4_t) {
+    pub(super) unsafe fn widen(v: uint16x8_t) -> (float32x4_t, float32x4_t) {
         let (lo, hi): (float32x4_t, float32x4_t);
         unsafe {
             asm!(
@@ -899,44 +1222,220 @@ mod neon_f16 {
         }
     }
 
+    #[inline(always)]
+    unsafe fn dequant_8_at(
+        src: &[i32],
+        sx: &[f32],
+        c1: &[f32],
+        c2: &[f32],
+        j: usize,
+        row: super::RowParams,
+    ) -> (float32x4_t, float32x4_t) {
+        unsafe {
+            let lo = super::neon::dequant_4(
+                vld1q_s32(src.as_ptr().add(j)),
+                vld1q_f32(sx.as_ptr().add(j)),
+                vld1q_f32(c1.as_ptr().add(j)),
+                vld1q_f32(c2.as_ptr().add(j)),
+                row.scale,
+                row.offset,
+                row.zero_term,
+                row.bias,
+            );
+            let hi = super::neon::dequant_4(
+                vld1q_s32(src.as_ptr().add(j + 4)),
+                vld1q_f32(sx.as_ptr().add(j + 4)),
+                vld1q_f32(c1.as_ptr().add(j + 4)),
+                vld1q_f32(c2.as_ptr().add(j + 4)),
+                row.scale,
+                row.offset,
+                row.zero_term,
+                row.bias,
+            );
+            (lo, hi)
+        }
+    }
+
+    fn has_fp16() -> bool {
+        std::arch::is_aarch64_feature_detected!("fp16")
+    }
+
+    /// In-place f16 HardSwish over a row with the fp16 arithmetic extension: `x * clamp(x + 3, 0, 6) / 6`
+    /// in f16, matching the standalone f16 `HardSwish` op.
+    #[target_feature(enable = "fp16")]
+    pub unsafe fn hardswish_f16_slice(buf: &mut [f16]) {
+        let chunks = buf.len() / 8;
+        if chunks > 0 {
+            unsafe {
+                let mut ptr = buf.as_mut_ptr() as *mut u16;
+                let mut len = chunks;
+                asm!(
+                    "dup v0.8h, {three:v}.h[0]",
+                    "dup v1.8h, {six:v}.h[0]",
+                    "dup v2.8h, {inv6:v}.h[0]",
+                    "movi v3.8h, #0",
+                    "2:",
+                    "ldr q4, [{ptr}]",
+                    "fadd v6.8h, v4.8h, v0.8h",
+                    "fmin v6.8h, v6.8h, v1.8h",
+                    "fmax v6.8h, v6.8h, v3.8h",
+                    "fmul v6.8h, v6.8h, v2.8h",
+                    "fmul v6.8h, v6.8h, v4.8h",
+                    "str q6, [{ptr}], #16",
+                    "subs {len}, {len}, #1",
+                    "bne 2b",
+                    three = in(vreg) f16::from_f32(3.0).to_bits(),
+                    six = in(vreg) f16::from_f32(6.0).to_bits(),
+                    inv6 = in(vreg) f16::from_f32(1.0 / 6.0).to_bits(),
+                    len = inout(reg) len => _,
+                    ptr = inout(reg) ptr => _,
+                    out("v0") _,
+                    out("v1") _,
+                    out("v2") _,
+                    out("v3") _,
+                    out("q4") _,
+                    out("q6") _,
+                );
+            }
+        }
+        let three = f16::from_f32(3.0);
+        let six = f16::from_f32(6.0);
+        let inv6 = f16::from_f32(1.0 / 6.0);
+        for v in &mut buf[chunks * 8..] {
+            let relu6 = ((*v + three).min(six)).max(f16::ZERO);
+            *v *= relu6 * inv6;
+        }
+    }
+
+    /// In-place f16 addition `dst[i] += other[i]` in f16 arithmetic.
+    #[target_feature(enable = "fp16")]
+    pub unsafe fn add_f16_slice(dst: &mut [f16], other: &[f16]) {
+        let n = dst.len().min(other.len());
+        let chunks = n / 8;
+        if chunks > 0 {
+            unsafe {
+                let mut p = dst.as_mut_ptr() as *mut u16;
+                let mut q = other.as_ptr() as *const u16;
+                let mut len = chunks;
+                asm!(
+                    "2:",
+                    "ldr q4, [{p}]",
+                    "ldr q5, [{q}]",
+                    "fadd v4.8h, v4.8h, v5.8h",
+                    "str q4, [{p}], #16",
+                    "add {q}, {q}, #16",
+                    "subs {len}, {len}, #1",
+                    "bne 2b",
+                    p = inout(reg) p => _,
+                    q = inout(reg) q => _,
+                    len = inout(reg) len => _,
+                    out("q4") _,
+                    out("q5") _,
+                );
+            }
+        }
+        for (d, &o) in dst[chunks * 8..n].iter_mut().zip(&other[chunks * 8..n]) {
+            *d = *d + o;
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
-    pub fn dequantize_row(src: &[i32], dst: &mut [f16], row: super::RowParams, cols: super::Cols) {
+    pub fn dequantize_row(
+        src: &[i32],
+        dst: &mut [f16],
+        row: super::RowParams,
+        cols: super::Cols,
+        post: &super::PostOp<'_, f16>,
+    ) {
         let n = dst.len().min(src.len());
         let (src, dst, sx, c1, c2) =
             (&src[..n], &mut dst[..n], &cols.sx[..n], &cols.c1[..n], &cols.c2[..n]);
+        let plain = post.is_none();
+        let hs_only = !plain
+            && post.row_scale.is_none()
+            && post.row_shift.is_none()
+            && post.bin == super::PostBin::None
+            && post.other.is_none()
+            && post.act == super::PostAct::HardSwish;
+        let add_only = !plain
+            && post.act == super::PostAct::None
+            && post.row_scale.is_none()
+            && post.row_shift.is_none()
+            && post.bin == super::PostBin::Add
+            && post.other.is_some();
+        let hs_add = !plain
+            && post.act == super::PostAct::HardSwish
+            && post.row_scale.is_none()
+            && post.row_shift.is_none()
+            && post.bin == super::PostBin::Add
+            && post.other.is_some();
+        let native = has_fp16();
+        let native_hs = hs_only && native;
+        let native_add = add_only && native;
+        let native_combo = hs_add && native;
         let mut j = 0;
         unsafe {
-            while j + 8 <= n {
-                let lo = super::neon::dequant_4(
-                    vld1q_s32(src.as_ptr().add(j)),
-                    vld1q_f32(sx.as_ptr().add(j)),
-                    vld1q_f32(c1.as_ptr().add(j)),
-                    vld1q_f32(c2.as_ptr().add(j)),
-                    row.scale,
-                    row.offset,
-                    row.zero_term,
-                    row.bias,
-                );
-                let hi = super::neon::dequant_4(
-                    vld1q_s32(src.as_ptr().add(j + 4)),
-                    vld1q_f32(sx.as_ptr().add(j + 4)),
-                    vld1q_f32(c1.as_ptr().add(j + 4)),
-                    vld1q_f32(c2.as_ptr().add(j + 4)),
-                    row.scale,
-                    row.offset,
-                    row.zero_term,
-                    row.bias,
-                );
-                vst1q_u16(dst.as_mut_ptr().add(j) as *mut u16, narrow(lo, hi));
-                j += 8;
+            if plain || native_hs || native_add || native_combo {
+                while j + 8 <= n {
+                    let (lo, hi) = dequant_8_at(src, sx, c1, c2, j, row);
+                    vst1q_u16(dst.as_mut_ptr().add(j) as *mut u16, narrow(lo, hi));
+                    j += 8;
+                }
+            } else if hs_only {
+                while j + 8 <= n {
+                    let (lo, hi) = dequant_8_at(src, sx, c1, c2, j, row);
+                    let lo = super::neon::hardswish_vec4(lo);
+                    let hi = super::neon::hardswish_vec4(hi);
+                    vst1q_u16(dst.as_mut_ptr().add(j) as *mut u16, narrow(lo, hi));
+                    j += 8;
+                }
+            } else if add_only {
+                let other = post.other.unwrap();
+                while j + 8 <= n {
+                    let (lo, hi) = dequant_8_at(src, sx, c1, c2, j, row);
+                    let (o0, o1) = <f16 as super::DynQuantElem>::load8_f32(other.as_ptr().add(j));
+                    let lo = vaddq_f32(lo, o0);
+                    let hi = vaddq_f32(hi, o1);
+                    vst1q_u16(dst.as_mut_ptr().add(j) as *mut u16, narrow(lo, hi));
+                    j += 8;
+                }
+            } else if hs_add {
+                let other = post.other.unwrap();
+                while j + 8 <= n {
+                    let (lo, hi) = dequant_8_at(src, sx, c1, c2, j, row);
+                    let lo = super::neon::hardswish_vec4(lo);
+                    let hi = super::neon::hardswish_vec4(hi);
+                    let (o0, o1) = <f16 as super::DynQuantElem>::load8_f32(other.as_ptr().add(j));
+                    let lo = vaddq_f32(lo, o0);
+                    let hi = vaddq_f32(hi, o1);
+                    vst1q_u16(dst.as_mut_ptr().add(j) as *mut u16, narrow(lo, hi));
+                    j += 8;
+                }
+            } else {
+                while j + 8 <= n {
+                    let (lo, hi) = dequant_8_at(src, sx, c1, c2, j, row);
+                    let lo = super::neon::apply_post_vec4(lo, 0, j, post);
+                    let hi = super::neon::apply_post_vec4(hi, 0, j + 4, post);
+                    vst1q_u16(dst.as_mut_ptr().add(j) as *mut u16, narrow(lo, hi));
+                    j += 8;
+                }
             }
         }
+        let scalar_post = !plain && !native_hs && !native_add && !native_combo;
         for j in j..n {
-            dst[j] = f16::from_f32(
-                src[j] as f32 * (row.scale * sx[j])
-                    + (row.offset * c1[j] - row.zero_term * c2[j])
-                    + row.bias,
-            );
+            let v = src[j] as f32 * (row.scale * sx[j])
+                + (row.offset * c1[j] - row.zero_term * c2[j])
+                + row.bias;
+            let v = if scalar_post { super::apply_post_scalar(v, 0, j, post) } else { v };
+            dst[j] = f16::from_f32(v);
+        }
+        if native_hs {
+            unsafe { hardswish_f16_slice(dst) };
+        } else if native_add {
+            unsafe { add_f16_slice(dst, &post.other.unwrap()[..n]) };
+        } else if native_combo {
+            unsafe { hardswish_f16_slice(dst) };
+            unsafe { add_f16_slice(dst, &post.other.unwrap()[..n]) };
         }
     }
 
@@ -956,6 +1455,7 @@ mod neon_f16 {
         nc8: usize,
         m: usize,
         m4: usize,
+        post: &super::PostOp<'_, f16>,
     ) {
         for mi in (0..m4).step_by(4) {
             for j in (0..nc8).step_by(8) {
@@ -976,7 +1476,7 @@ mod neon_f16 {
                         [(lo0, hi0), (lo1, hi1), (lo2, hi2), (lo3, hi3)].into_iter().enumerate()
                     {
                         let mr = mi + r;
-                        let out_lo = super::neon::dequant_4(
+                        let mut out_lo = super::neon::dequant_4(
                             lo,
                             sx_lo,
                             c1_lo,
@@ -986,7 +1486,7 @@ mod neon_f16 {
                             zero_term[mr],
                             bias[mr],
                         );
-                        let out_hi = super::neon::dequant_4(
+                        let mut out_hi = super::neon::dequant_4(
                             hi,
                             sx_hi,
                             c1_hi,
@@ -996,7 +1496,12 @@ mod neon_f16 {
                             zero_term[mr],
                             bias[mr],
                         );
-                        let dst = y.as_mut_ptr().add(mr * row_stride + n0 + j);
+                        let idx = mr * row_stride + n0 + j;
+                        if !post.is_none() {
+                            out_lo = super::neon::apply_post_vec4(out_lo, mr, idx, post);
+                            out_hi = super::neon::apply_post_vec4(out_hi, mr, idx + 4, post);
+                        }
+                        let dst = y.as_mut_ptr().add(idx);
                         vst1q_u16(dst as *mut u16, narrow(out_lo, out_hi));
                     }
                 }
@@ -1007,6 +1512,10 @@ mod neon_f16 {
 
 const TMP_BYTES: usize = 256 << 10;
 const MAX_BLOCK: usize = 256;
+
+fn block_size(m: usize, nr: usize) -> usize {
+    ((TMP_BYTES / (4 * m.max(1))).clamp(nr, MAX_BLOCK) / nr * nr).max(nr)
+}
 
 pub struct DynQuantGemm {
     mmm: Box<dyn MatMatMul>,
@@ -1037,6 +1546,7 @@ pub struct DynQuantScratch {
     space: Option<Box<dyn ScratchSpace>>,
     packed: Option<EagerPackedInput>,
     quantized: Vec<i8>,
+    mid: Vec<f32>,
 }
 
 /// Where the elements of a float matrix with `k` rows and `n` columns live in a slice: element
@@ -1305,6 +1815,140 @@ impl DynQuantGemm {
         }
     }
 
+    fn block_size(&self, swap: bool) -> usize {
+        let nr = if swap { self.mmm.mr() } else { self.mmm.nr() };
+        block_size(self.m, nr)
+    }
+
+    /// True when `next` can run directly on the f32 tile this gemm dequantises into.
+    pub fn can_chain(&self, next: &DynQuantGemm) -> bool {
+        self.mmm.name() == next.mmm.name()
+            && self.mmm.mr() == next.mmm.mr()
+            && self.mmm.nr() == next.mmm.nr()
+            && self.weights_as_b.is_some() == next.weights_as_b.is_some()
+            && self.m > 0
+            && self.m == next.k()
+    }
+
+    /// Quantises and multiplies columns `n0_in..n0_in + nc` of `x` into `scratch.tmp`.
+    #[allow(clippy::too_many_arguments)]
+    fn compute_block<T: DynQuantElem>(
+        &self,
+        scratch: &mut DynQuantScratch,
+        x: &[T],
+        x_layout: MatrixLayout,
+        n0_in: usize,
+        nc: usize,
+        block: usize,
+        swap: bool,
+    ) -> TractResult<()> {
+        let (m, k) = (self.m, self.k);
+        scratch.tmp.resize(block * m, 0);
+        let packings = &self.mmm.packings()[self.packing];
+        let packing_format = if swap { &packings.0 } else { &packings.1 };
+        let k4 = packing_format.downcast_ref::<PackedI8K4>();
+        if !unsafe { scratch.space.as_deref().is_some_and(|s| self.mmm.can_use_scratch_space(s)) } {
+            scratch.space = Some(unsafe { self.mmm.allocate_scratch_space() });
+        }
+        let tile_stride = if swap { block } else { m };
+        let store_spec = unsafe { self.mmm.c_from_data_and_strides(4, 1, tile_stride as isize) };
+        scratch.cols.begin(nc);
+        let boxed;
+        let b: &dyn MMMInputValue = if let Some(fmt) = k4 {
+            let fits = scratch.packed.as_ref().is_some_and(|p| {
+                p.fact.k == k
+                    && p.fact.format.downcast_ref::<PackedI8K4>() == Some(fmt)
+                    && p.packed.len() >= block.div_ceil(fmt.r) * p.panel_bytes
+            });
+            if !fits {
+                scratch.packed = Some(empty_packed(fmt, k, block));
+            }
+            let packed = scratch.packed.as_mut().unwrap();
+            pack_k4(packed, fmt, x, x_layout, n0_in, nc, k, &mut scratch.cols, 0)?;
+            if self.has_offset {
+                column_sums_k4(packed, fmt.r, nc, &mut scratch.col_sum);
+                scratch.cols.set_sums(&scratch.col_sum, k);
+            }
+            packed
+        } else {
+            scratch.cols.measure_cols(x, x_layout, k, n0_in, 0, 0, nc);
+            scratch.quantized.clear();
+            scratch.quantized.resize(k * nc, 0);
+            for kk in 0..k {
+                for j in 0..nc {
+                    scratch.quantized[kk * nc + j] = quantize(
+                        x[kk * x_layout.row_stride + (n0_in + j) * x_layout.col_stride],
+                        scratch.cols.qs[j],
+                        scratch.cols.zp[j],
+                    );
+                }
+            }
+            if self.has_offset {
+                scratch.col_sum.clear();
+                scratch.col_sum.resize(nc, 0.0);
+                for row in scratch.quantized.chunks_exact(nc) {
+                    for (s, &q) in scratch.col_sum.iter_mut().zip(row) {
+                        *s += q as f32;
+                    }
+                }
+                scratch.cols.set_sums(&scratch.col_sum, k);
+            }
+            let t = Tensor::from_shape(&[k, nc], &scratch.quantized)?;
+            boxed = packing_format.prepare_one(&t, 0, 1)?;
+            &*boxed
+        };
+        let tmp_bytes = unsafe {
+            std::slice::from_raw_parts_mut(scratch.tmp.as_mut_ptr() as *mut u8, block * m * 4)
+        };
+        let (shape, strides) =
+            if swap { ([m, nc], [block as isize, 1]) } else { ([nc, m], [m as isize, 1]) };
+        let mut view = TensorViewMut::from_pod_bytes(DatumType::I32, tmp_bytes, &shape, &strides)?;
+        let store = unsafe { store_spec.wrap(&mut view) };
+        let (a, b) = match &self.weights_as_b {
+            Some(weights) if swap => (b, &**weights),
+            _ => (&*self.weights, b),
+        };
+        let uops = [
+            FusedSpec::AddMatMul {
+                a: AsInputValue::Borrowed(a),
+                b: AsInputValue::Borrowed(b),
+                packing: self.packing,
+            },
+            FusedSpec::Store(store),
+        ];
+        let (rows, cols) = if swap { (nc, m) } else { (m, nc) };
+        unsafe {
+            self.mmm.run_with_scratch_space(
+                rows,
+                cols,
+                &mut **scratch.space.as_mut().unwrap(),
+                &uops,
+            )?
+        };
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dequantize_block<T: DynQuantElem>(
+        &self,
+        tmp: &[i32],
+        col_terms: Cols<'_>,
+        block: usize,
+        swap: bool,
+        nc: usize,
+        y: &mut [T],
+        y_layout: MatrixLayout,
+        n0_out: usize,
+        post: &PostOp<'_, T>,
+    ) {
+        let m = self.m;
+        if swap {
+            dequantize_rows(tmp, block, self.rows(), col_terms, y, y_layout, n0_out, nc, m, post);
+        } else {
+            dequantize(&tmp[..nc * m], self.rows(), col_terms, y, y_layout, n0_out, nc, m, post);
+        }
+    }
+
     /// `x` is `k x n`, `y` is `m x n`, both float, laid out as described by their layouts.
     pub fn run<T: DynQuantElem>(
         &self,
@@ -1315,6 +1959,21 @@ impl DynQuantGemm {
         y: &mut [T],
         y_layout: MatrixLayout,
     ) -> TractResult<()> {
+        self.run_with_post(scratch, x, x_layout, n, y, y_layout, &PostOp::default())
+    }
+
+    /// Like [`Self::run`], applying `post` to the dequantised values before rounding them.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_with_post<T: DynQuantElem>(
+        &self,
+        scratch: &mut DynQuantScratch,
+        x: &[T],
+        x_layout: MatrixLayout,
+        n: usize,
+        y: &mut [T],
+        y_layout: MatrixLayout,
+        post: &PostOp<'_, T>,
+    ) -> TractResult<()> {
         let (m, k) = (self.m, self.k);
         if n == 0 {
             return Ok(());
@@ -1322,109 +1981,78 @@ impl DynQuantGemm {
         ensure!(x_layout.last_index(k, n) < x.len(), "input too short for its layout");
         ensure!(y_layout.last_index(m, n) < y.len(), "output too short for its layout");
         let swap = self.weights_as_b.is_some() && y_layout.col_stride == 1;
-        let nr = if swap { self.mmm.mr() } else { self.mmm.nr() };
-        let block = ((TMP_BYTES / (4 * m.max(1))).clamp(nr, MAX_BLOCK) / nr * nr).max(nr);
-        scratch.tmp.resize(block * m, 0);
-        let packings = &self.mmm.packings()[self.packing];
-        let packing_format = if swap { &packings.0 } else { &packings.1 };
-        let k4 = packing_format.downcast_ref::<PackedI8K4>().cloned();
-        if !unsafe { scratch.space.as_deref().is_some_and(|s| self.mmm.can_use_scratch_space(s)) } {
-            scratch.space = Some(unsafe { self.mmm.allocate_scratch_space() });
-        }
-        let tile_stride = if swap { block } else { m };
-        let store_spec = unsafe { self.mmm.c_from_data_and_strides(4, 1, tile_stride as isize) };
+        let block = self.block_size(swap);
         for n0 in (0..n).step_by(block) {
             let nc = block.min(n - n0);
-            scratch.cols.begin(nc);
-            let boxed;
-            let b: &dyn MMMInputValue = if let Some(fmt) = &k4 {
-                let fits = scratch.packed.as_ref().is_some_and(|p| {
-                    p.fact.k == k
-                        && p.fact.format.downcast_ref::<PackedI8K4>() == Some(fmt)
-                        && p.packed.len() >= block.div_ceil(fmt.r) * p.panel_bytes
-                });
-                if !fits {
-                    scratch.packed = Some(empty_packed(fmt, k, block));
-                }
-                let packed = scratch.packed.as_mut().unwrap();
-                pack_k4(packed, fmt, x, x_layout, n0, nc, k, &mut scratch.cols, 0)?;
-                if self.has_offset {
-                    column_sums_k4(packed, fmt.r, nc, &mut scratch.col_sum);
-                    scratch.cols.set_sums(&scratch.col_sum, k);
-                }
-                packed
-            } else {
-                scratch.cols.measure_cols(x, x_layout, k, n0, 0, 0, nc);
-                scratch.quantized.clear();
-                scratch.quantized.resize(k * nc, 0);
-                for kk in 0..k {
-                    for j in 0..nc {
-                        scratch.quantized[kk * nc + j] = quantize(
-                            x[kk * x_layout.row_stride + (n0 + j) * x_layout.col_stride],
-                            scratch.cols.qs[j],
-                            scratch.cols.zp[j],
-                        );
-                    }
-                }
-                if self.has_offset {
-                    scratch.col_sum.clear();
-                    scratch.col_sum.resize(nc, 0.0);
-                    for row in scratch.quantized.chunks_exact(nc) {
-                        for (s, &q) in scratch.col_sum.iter_mut().zip(row) {
-                            *s += q as f32;
-                        }
-                    }
-                    scratch.cols.set_sums(&scratch.col_sum, k);
-                }
-                let t = Tensor::from_shape(&[k, nc], &scratch.quantized)?;
-                boxed = packing_format.prepare_one(&t, 0, 1)?;
-                &*boxed
+            self.compute_block(scratch, x, x_layout, n0, nc, block, swap)?;
+            let cols = scratch.cols.view(0, nc);
+            self.dequantize_block(&scratch.tmp, cols, block, swap, nc, y, y_layout, n0, post);
+        }
+        Ok(())
+    }
+
+    /// Runs this gemm, applies `mid_act` to its f32 result, and feeds that tile directly to
+    /// `next` without materialising the intermediate float tensor.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run_chain<T: DynQuantElem>(
+        &self,
+        next: &DynQuantGemm,
+        scratch1: &mut DynQuantScratch,
+        scratch2: &mut DynQuantScratch,
+        x: &[T],
+        x_layout: MatrixLayout,
+        n: usize,
+        y: &mut [T],
+        y_layout: MatrixLayout,
+        mid_act: PostAct,
+        post: &PostOp<'_, T>,
+    ) -> TractResult<()> {
+        ensure!(self.can_chain(next), "gemms can not be chained");
+        let (m1, k1) = (self.m, self.k);
+        let m2 = next.m;
+        if n == 0 {
+            return Ok(());
+        }
+        ensure!(x_layout.last_index(k1, n) < x.len(), "input too short for its layout");
+        ensure!(y_layout.last_index(m2, n) < y.len(), "output too short for its layout");
+        let swap1 = self.weights_as_b.is_some();
+        let swap2 = next.weights_as_b.is_some() && y_layout.col_stride == 1;
+        let nr1 = if swap1 { self.mmm.mr() } else { self.mmm.nr() };
+        let nr2 = if swap2 { next.mmm.mr() } else { next.mmm.nr() };
+        ensure!(nr1 == nr2, "chained gemms use different block sizes");
+        let block = block_size(m1, nr1).max(block_size(m2, nr1));
+        let mid_layout = MatrixLayout { row_stride: block, col_stride: 1 };
+        let post1 = PostOp::<T> { act: mid_act, ..Default::default() };
+        let mid_len = block * m1;
+        scratch1.mid.resize(mid_len, 0.0);
+        let mid_bytes = mid_len * std::mem::size_of::<T>();
+        ensure!(
+            mid_bytes <= scratch1.mid.len() * std::mem::size_of::<f32>(),
+            "mid scratch too small"
+        );
+        for n0 in (0..n).step_by(block) {
+            let nc = block.min(n - n0);
+            self.compute_block(scratch1, x, x_layout, n0, nc, block, swap1)?;
+            let cols1 = scratch1.cols.view(0, nc);
+            let mid: &mut [T] = unsafe {
+                std::slice::from_raw_parts_mut(scratch1.mid.as_mut_ptr() as *mut T, mid_len)
             };
-            let tmp_bytes = unsafe {
-                std::slice::from_raw_parts_mut(scratch.tmp.as_mut_ptr() as *mut u8, block * m * 4)
-            };
-            let (shape, strides) =
-                if swap { ([m, nc], [block as isize, 1]) } else { ([nc, m], [m as isize, 1]) };
-            let mut view =
-                TensorViewMut::from_pod_bytes(DatumType::I32, tmp_bytes, &shape, &strides)?;
-            let store = unsafe { store_spec.wrap(&mut view) };
-            let (a, b) = match &self.weights_as_b {
-                Some(weights) if swap => (b, &**weights),
-                _ => (&*self.weights, b),
-            };
-            let uops = [
-                FusedSpec::AddMatMul {
-                    a: AsInputValue::Borrowed(a),
-                    b: AsInputValue::Borrowed(b),
-                    packing: self.packing,
-                },
-                FusedSpec::Store(store),
-            ];
-            let (rows, cols) = if swap { (nc, m) } else { (m, nc) };
-            unsafe {
-                self.mmm.run_with_scratch_space(
-                    rows,
-                    cols,
-                    &mut **scratch.space.as_mut().unwrap(),
-                    &uops,
-                )?
-            };
-            let col_terms = scratch.cols.view(0, nc);
-            if swap {
-                dequantize_rows(
-                    &scratch.tmp,
-                    block,
-                    self.rows(),
-                    col_terms,
-                    y,
-                    y_layout,
-                    n0,
-                    nc,
-                    m,
-                );
-            } else {
-                dequantize(&scratch.tmp[..nc * m], self.rows(), col_terms, y, y_layout, n0, nc, m);
-            }
+            self.dequantize_block(
+                &scratch1.tmp,
+                cols1,
+                block,
+                swap1,
+                nc,
+                mid,
+                mid_layout,
+                0,
+                &post1,
+            );
+            let mid: &[T] =
+                unsafe { std::slice::from_raw_parts(scratch1.mid.as_ptr() as *const T, mid_len) };
+            next.compute_block(scratch2, mid, mid_layout, 0, nc, block, swap2)?;
+            let cols2 = scratch2.cols.view(0, nc);
+            next.dequantize_block(&scratch2.tmp, cols2, block, swap2, nc, y, y_layout, n0, post);
         }
         Ok(())
     }
@@ -1508,7 +2136,18 @@ impl DynQuantGemm {
             mean(&mut || {
                 for (n0, nc, _) in blocks.iter() {
                     let (rows, view) = (self.rows(), cols.view(*n0, *nc));
-                    dequantize_rows(&tmp, block, rows, view, &mut y, layout, *n0, *nc, m);
+                    dequantize_rows(
+                        &tmp,
+                        block,
+                        rows,
+                        view,
+                        &mut y,
+                        layout,
+                        *n0,
+                        *nc,
+                        m,
+                        &PostOp::default(),
+                    );
                 }
                 Ok(())
             })?,
@@ -1590,10 +2229,13 @@ fn dequantize_row_major_scalar<T: DynQuantElem>(
     n0: usize,
     nc: usize,
     m: usize,
+    post: &PostOp<'_, T>,
 ) {
     for mi in 0..m {
         for j in 0..nc {
-            y[mi * row_stride + n0 + j] = T::from_f32(rows.at(cols, mi, j, tmp[j * m + mi]));
+            let idx = mi * row_stride + n0 + j;
+            let v = rows.at(cols, mi, j, tmp[j * m + mi]);
+            y[idx] = T::from_f32(apply_post_scalar(v, mi, idx, post));
         }
     }
 }
@@ -1610,11 +2252,14 @@ fn dequantize_row_major_tail<T: DynQuantElem>(
     m: usize,
     m4: usize,
     nc8: usize,
+    post: &PostOp<'_, T>,
 ) {
     for mi in 0..m {
         let from = if mi < m4 { nc8 } else { 0 };
         for j in from..nc {
-            y[mi * row_stride + n0 + j] = T::from_f32(rows.at(cols, mi, j, tmp[j * m + mi]));
+            let idx = mi * row_stride + n0 + j;
+            let v = rows.at(cols, mi, j, tmp[j * m + mi]);
+            y[idx] = T::from_f32(apply_post_scalar(v, mi, idx, post));
         }
     }
 }
@@ -1747,13 +2392,22 @@ fn dequantize_rows<T: DynQuantElem>(
     n0: usize,
     nc: usize,
     m: usize,
+    post: &PostOp<'_, T>,
 ) {
     for mi in 0..m {
+        let row_post = PostOp {
+            row_scale: post.row_scale.map(|s| &s[mi..][..1]),
+            row_shift: post.row_shift.map(|s| &s[mi..][..1]),
+            act: post.act,
+            bin: post.bin,
+            other: post.other.map(|o| &o[mi * layout.row_stride + n0..]),
+        };
         T::dequantize_row(
             &tmp[mi * tmp_stride..][..nc],
             &mut y[mi * layout.row_stride + n0..][..nc],
             rows.row(mi),
             cols,
+            &row_post,
         );
     }
 }
@@ -1768,20 +2422,30 @@ fn dequantize<T: DynQuantElem>(
     n0: usize,
     nc: usize,
     m: usize,
+    post: &PostOp<'_, T>,
 ) {
     if layout.row_stride == 1 {
         for j in 0..nc {
-            let dst = &mut y[(n0 + j) * layout.col_stride..][..m];
+            let base = (n0 + j) * layout.col_stride;
+            let dst = &mut y[base..][..m];
             let col = ColTerms { sx: cols.sx[j], c1: cols.c1[j], c2: cols.c2[j] };
-            T::dequantize_col(&tmp[j * m..][..m], dst, rows, 0, col);
+            let col_post = PostOp {
+                row_scale: post.row_scale,
+                row_shift: post.row_shift,
+                act: post.act,
+                bin: post.bin,
+                other: post.other.map(|o| &o[base..]),
+            };
+            T::dequantize_col(&tmp[j * m..][..m], dst, rows, 0, col, &col_post);
         }
     } else if layout.col_stride == 1 {
-        T::dequantize_row_major(tmp, rows, cols, y, layout.row_stride, n0, nc, m);
+        T::dequantize_row_major(tmp, rows, cols, y, layout.row_stride, n0, nc, m, post);
     } else {
         for mi in 0..m {
             for j in 0..nc {
-                y[mi * layout.row_stride + (n0 + j) * layout.col_stride] =
-                    T::from_f32(rows.at(cols, mi, j, tmp[j * m + mi]));
+                let idx = mi * layout.row_stride + (n0 + j) * layout.col_stride;
+                let v = rows.at(cols, mi, j, tmp[j * m + mi]);
+                y[idx] = T::from_f32(apply_post_scalar(v, mi, idx, post));
             }
         }
     }
@@ -1928,6 +2592,244 @@ mod test {
                     check(m, k, n, xt, yt, false);
                     check(m, k, n, xt, yt, true);
                 }
+            }
+        }
+    }
+
+    fn ref_apply(
+        v: f32,
+        row: usize,
+        idx: usize,
+        scale: Option<&[f32]>,
+        shift: Option<&[f32]>,
+        act: PostAct,
+        bin: PostBin,
+        other: Option<&[f32]>,
+    ) -> f32 {
+        let mut v = v;
+        if let Some(s) = scale {
+            v *= s[row];
+        }
+        if let Some(s) = shift {
+            v += s[row];
+        }
+        match act {
+            PostAct::None => {}
+            PostAct::HardSwish => {
+                let r = (v + 3.0).clamp(0.0, 6.0);
+                v = v * r * (1.0 / 6.0);
+            }
+            PostAct::HardSigmoid { alpha, beta, lo, hi } => {
+                v = (v * alpha + beta).clamp(lo, hi);
+            }
+        }
+        if let Some(o) = other {
+            match bin {
+                PostBin::None => {}
+                PostBin::Add => v += o[idx],
+                PostBin::Mul => v *= o[idx],
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn post_ops_match_reference() {
+        let (m, k, n) = (13, 7, 19);
+        let w: Vec<i8> = (0..m * k).map(|i| ((i * 37 + 11) % 255) as i32 as i8 / 2).collect();
+        let scale: Vec<f32> = (0..m).map(|i| 0.01 + i as f32 * 0.001).collect();
+        let offset: Vec<f32> = (0..m).map(|i| 0.3 - i as f32 * 0.02).collect();
+        let bias: Vec<f32> = (0..m).map(|i| i as f32 * 0.1 - 1.0).collect();
+        let x: Vec<f32> = (0..k * n).map(|i| ((i * 53 + 7) % 201) as f32 / 40.0 - 2.5).collect();
+        let other: Vec<f32> = (0..m * n).map(|i| ((i * 29 + 5) % 97) as f32 / 50.0 - 0.8).collect();
+        let row_scale: Vec<f32> = (0..m).map(|i| 0.5 + i as f32 * 0.02).collect();
+        let row_shift: Vec<f32> = (0..m).map(|i| i as f32 * 0.01 - 0.05).collect();
+        let gemm =
+            DynQuantGemm::new(&w, m, k, scale, Some(bias)).unwrap().with_offset(offset).unwrap();
+        let nr = DynQuantGemm::kernel_names();
+        let _ = nr;
+        let xl = MatrixLayout { row_stride: n, col_stride: 1 };
+        let configs = [
+            (None, None, PostAct::None, PostBin::None, false),
+            (None, None, PostAct::HardSwish, PostBin::None, false),
+            (
+                None,
+                None,
+                PostAct::HardSigmoid { alpha: 0.166667, beta: 0.5, lo: 0.0, hi: 1.0 },
+                PostBin::None,
+                false,
+            ),
+            (Some(&row_scale[..]), Some(&row_shift[..]), PostAct::HardSwish, PostBin::None, false),
+            (None, None, PostAct::None, PostBin::Add, true),
+            (None, None, PostAct::HardSwish, PostBin::Add, true),
+            (
+                None,
+                None,
+                PostAct::HardSigmoid { alpha: 0.166667, beta: 0.5, lo: 0.0, hi: 1.0 },
+                PostBin::Mul,
+                true,
+            ),
+        ];
+        for y_transposed in [false, true] {
+            let yl = if y_transposed {
+                MatrixLayout { row_stride: 1, col_stride: m }
+            } else {
+                MatrixLayout { row_stride: n, col_stride: 1 }
+            };
+            let mut base = vec![0f32; m * n];
+            let mut scratch = DynQuantScratch::default();
+            gemm.run(&mut scratch, &x, xl, n, &mut base, yl).unwrap();
+            let row_of = |idx: usize| {
+                if yl.row_stride == 1 && yl.col_stride == m { idx % m } else { idx / yl.row_stride }
+            };
+            for (rs, sh, act, bin, with_other) in configs {
+                let post = PostOp {
+                    row_scale: rs,
+                    row_shift: sh,
+                    act,
+                    bin,
+                    other: with_other.then_some(&other[..]),
+                };
+                let mut want = base.clone();
+                for (idx, v) in want.iter_mut().enumerate() {
+                    *v = ref_apply(*v, row_of(idx), idx, rs, sh, act, bin, post.other);
+                }
+                let mut got = vec![0f32; m * n];
+                gemm.run_with_post(&mut scratch, &x, xl, n, &mut got, yl, &post).unwrap();
+                for (g, w) in got.iter().zip(&want) {
+                    assert!(
+                        (g - w).abs() <= 1e-4 * w.abs().max(1.0),
+                        "layout transposed={y_transposed} act={act:?} bin={bin:?}: {g} != {w}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn post_ops_f16() {
+        let (m, k, n) = (48, 96, 300);
+        let w: Vec<i8> = (0..m * k).map(|i| ((i * 37 + 11) % 255) as i32 as i8 / 2).collect();
+        let scale: Vec<f32> = (0..m).map(|i| 0.01 + i as f32 * 0.001).collect();
+        let offset: Vec<f32> = (0..m).map(|i| 0.3 - i as f32 * 0.02).collect();
+        let bias: Vec<f32> = (0..m).map(|i| i as f32 * 0.1 - 1.0).collect();
+        let xf: Vec<f32> = (0..k * n).map(|i| ((i * 53 + 7) % 201) as f32 / 40.0 - 2.5).collect();
+        let x: Vec<f16> = xf.iter().map(|&v| f16::from_f32(v)).collect();
+        let xf: Vec<f32> = x.iter().map(|v| v.to_f32()).collect();
+        let otherf: Vec<f32> =
+            (0..m * n).map(|i| ((i * 29 + 5) % 97) as f32 / 50.0 - 0.8).collect();
+        let other: Vec<f16> = otherf.iter().map(|&v| f16::from_f32(v)).collect();
+        let otherf: Vec<f32> = other.iter().map(|v| v.to_f32()).collect();
+        let gemm =
+            DynQuantGemm::new(&w, m, k, scale, Some(bias)).unwrap().with_offset(offset).unwrap();
+        let xl = MatrixLayout { row_stride: n, col_stride: 1 };
+        let yl = MatrixLayout { row_stride: n, col_stride: 1 };
+        let mut want = vec![0f32; m * n];
+        let mut scratch = DynQuantScratch::default();
+        gemm.run(&mut scratch, &xf, xl, n, &mut want, yl).unwrap();
+        let post_f32 = PostOp::<f32> {
+            act: PostAct::HardSwish,
+            bin: PostBin::Add,
+            other: Some(&otherf),
+            ..Default::default()
+        };
+        let mut want_f32 = vec![0f32; m * n];
+        gemm.run_with_post(&mut scratch, &xf, xl, n, &mut want_f32, yl, &post_f32).unwrap();
+        let post = PostOp::<f16> {
+            act: PostAct::HardSwish,
+            bin: PostBin::Add,
+            other: Some(&other),
+            ..Default::default()
+        };
+        let mut got = vec![f16::ZERO; m * n];
+        gemm.run_with_post(&mut scratch, &x, xl, n, &mut got, yl, &post).unwrap();
+        for (g, w) in got.iter().zip(&want_f32) {
+            assert!((g.to_f32() - w).abs() <= 3e-3 * w.abs().max(1.0), "{g} != {w}");
+        }
+    }
+
+    #[test]
+    fn chain_matches_sequential() {
+        for with_mid_act in [false, true] {
+            let (m1, k1, m2, n) = (96, 48, 48, 300);
+            let k2 = m1;
+            let w1: Vec<i8> =
+                (0..m1 * k1).map(|i| ((i * 37 + 11) % 255) as i32 as i8 / 2).collect();
+            let w2: Vec<i8> = (0..m2 * k2).map(|i| ((i * 41 + 3) % 255) as i32 as i8 / 2).collect();
+            let s1: Vec<f32> = (0..m1).map(|i| 0.01 + i as f32 * 0.001).collect();
+            let s2: Vec<f32> = (0..m2).map(|i| 0.02 + i as f32 * 0.001).collect();
+            let o1: Vec<f32> = (0..m1).map(|i| 0.2 - i as f32 * 0.01).collect();
+            let o2: Vec<f32> = (0..m2).map(|i| 0.1 - i as f32 * 0.005).collect();
+            let b1: Vec<f32> = (0..m1).map(|i| i as f32 * 0.01 - 0.5).collect();
+            let b2: Vec<f32> = (0..m2).map(|i| i as f32 * 0.02 - 0.5).collect();
+            let g1 = DynQuantGemm::new(&w1, m1, k1, s1, Some(b1)).unwrap().with_offset(o1).unwrap();
+            let g2 = DynQuantGemm::new(&w2, m2, k2, s2, Some(b2)).unwrap().with_offset(o2).unwrap();
+            assert!(g1.can_chain(&g2));
+            let xf: Vec<f32> =
+                (0..k1 * n).map(|i| ((i * 53 + 7) % 201) as f32 / 40.0 - 2.5).collect();
+            let otherf: Vec<f32> =
+                (0..m2 * n).map(|i| ((i * 29 + 5) % 97) as f32 / 50.0 - 0.8).collect();
+            let rm = |cols| MatrixLayout { row_stride: cols, col_stride: 1 };
+            let mid_act = if with_mid_act { PostAct::HardSwish } else { PostAct::None };
+            let mut mid = vec![0f32; m1 * n];
+            let mut scratch = DynQuantScratch::default();
+            let post1 = PostOp::<f32> { act: mid_act, ..Default::default() };
+            g1.run_with_post(&mut scratch, &xf, rm(n), n, &mut mid, rm(n), &post1).unwrap();
+            let post2 = PostOp::<f32> {
+                act: PostAct::None,
+                bin: PostBin::Add,
+                other: Some(&otherf),
+                ..Default::default()
+            };
+            let mut want = vec![0f32; m2 * n];
+            g2.run_with_post(&mut scratch, &mid, rm(n), n, &mut want, rm(n), &post2).unwrap();
+            let mut got = vec![0f32; m2 * n];
+            let mut s1s = DynQuantScratch::default();
+            let mut s2s = DynQuantScratch::default();
+            g1.run_chain(&g2, &mut s1s, &mut s2s, &xf, rm(n), n, &mut got, rm(n), mid_act, &post2)
+                .unwrap();
+            for (g, w) in got.iter().zip(&want) {
+                assert!(
+                    (g - w).abs() <= 2e-4 * w.abs().max(1.0),
+                    "mid_act={with_mid_act}: {g} != {w}"
+                );
+            }
+            // f16 input and f16 intermediate match the sequential f16 layers.
+            let x: Vec<f16> = xf.iter().map(|&v| f16::from_f32(v)).collect();
+            let other: Vec<f16> = otherf.iter().map(|&v| f16::from_f32(v)).collect();
+            let post2_16 = PostOp::<f16> {
+                act: PostAct::None,
+                bin: PostBin::Add,
+                other: Some(&other),
+                ..Default::default()
+            };
+            let mut got16 = vec![f16::ZERO; m2 * n];
+            let mut s1s = DynQuantScratch::default();
+            let mut s2s = DynQuantScratch::default();
+            g1.run_chain(
+                &g2,
+                &mut s1s,
+                &mut s2s,
+                &x,
+                rm(n),
+                n,
+                &mut got16,
+                rm(n),
+                mid_act,
+                &post2_16,
+            )
+            .unwrap();
+            let post1f16 = PostOp::<f16> { act: mid_act, ..Default::default() };
+            let mut mid16 = vec![f16::ZERO; m1 * n];
+            let mut scr = DynQuantScratch::default();
+            g1.run_with_post(&mut scr, &x, rm(n), n, &mut mid16, rm(n), &post1f16).unwrap();
+            let mut want16 = vec![f16::ZERO; m2 * n];
+            g2.run_with_post(&mut scr, &mid16, rm(n), n, &mut want16, rm(n), &post2_16).unwrap();
+            for (g, w) in got16.iter().zip(&want16) {
+                assert!(
+                    (g.to_f32() - w.to_f32()).abs() <= 2e-3 * w.to_f32().abs().max(1.0),
+                    "f16 mid_act={with_mid_act}: {g} != {w}"
+                );
             }
         }
     }
