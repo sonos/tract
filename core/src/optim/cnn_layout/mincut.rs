@@ -28,10 +28,15 @@ use crate::ops::einsum::prefix_matmul::transposed;
 use crate::ops::konst::Const;
 
 /// Which layout a depthwise convolution prefers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DepthwisePreference {
     /// The layout [`prefer_nhwc`] picks from its shape.
     Rule,
+    /// A cost in each layout from the shape, in place of a preference: NCHW pays `nchw_row` extra elements per
+    /// output row, NHWC a factor `nhwc` on every element, growing by one more `nhwc` per `nhwc_band` input elements
+    /// the rows of one output row span (`kh * W_in * C`; `k * C` for a 1D convolution). `depthwise_other` is
+    /// unused. Without a concrete shape, both layouts cost the same.
+    Graded { nhwc: f64, nchw_row: f64, nhwc_band: f64 },
     /// NHWC from this many channels, NCHW below.
     NhwcFrom(usize),
     /// Always NHWC.
@@ -85,6 +90,28 @@ impl LayoutCosts {
         broadcast_nhwc_per_element: 0.0,
         gemm_other: 1.0,
     };
+
+    /// [`LayoutCosts::CPU`] with graded depthwise costs, for arm64 cores without a matrix unit (SME, Apple AMX):
+    /// fitted on Cortex-A53, A55 and A76 depthwise convolutions, one thread.
+    pub const ARM64_VECTOR: LayoutCosts = LayoutCosts {
+        depthwise: DepthwisePreference::Graded { nhwc: 1.4, nchw_row: 45.0, nhwc_band: 131072.0 },
+        ..LayoutCosts::CPU
+    };
+
+    /// The CPU constants for this host: [`LayoutCosts::ARM64_VECTOR`] on an arm64 without SME or Apple AMX,
+    /// [`LayoutCosts::CPU`] elsewhere. Reads the ISA `TRACT_CPU_ISA` leaves.
+    pub fn host() -> LayoutCosts {
+        use tract_linalg::isa::{Arch, Isa};
+        let isa = tract_linalg::isa::native();
+        if isa.arch() == Some(Arch::Aarch64)
+            && !isa.has(Isa::Aarch64Sme)
+            && !isa.has(Isa::Aarch64AppleAmx)
+        {
+            LayoutCosts::ARM64_VECTOR
+        } else {
+            LayoutCosts::CPU
+        }
+    }
 
     /// Every depthwise convolution NHWC, the rest left to the CPU constants: the `nhwc` value of
     /// [`super::TRACT_CNN_LAYOUT`].
@@ -288,6 +315,29 @@ fn fma(model: &TypedModel, node: &TypedNode) -> TractResult<f64> {
         .sum())
 }
 
+/// The output row length of depthwise `conv`, and the input elements the rows of one output row span, for
+/// [`DepthwisePreference::Graded`]. `None` when a dimension is symbolic.
+fn depthwise_extent(model: &TypedModel, conv: &TypedNode) -> TractResult<Option<(f64, f64)>> {
+    let op = conv.op_as::<Conv>().context("depthwise_extent on a non-Conv")?;
+    let input =
+        op.pool_spec.data_format.shape(model.outlet_fact(conv.inputs[0])?.shape.to_tvec())?;
+    let output = op.pool_spec.data_format.shape(conv.outputs[0].fact.shape.to_tvec())?;
+    let (Ok(channels), Some(Ok(in_width)), Some(Ok(out_width))) = (
+        input.c().to_usize(),
+        input.hw_dims().last().map(|w| w.to_usize()),
+        output.hw_dims().last().map(|w| w.to_usize()),
+    ) else {
+        return Ok(None);
+    };
+    let kernel = &op.pool_spec.kernel_shape;
+    let span = match kernel.split_last() {
+        Some((k, [])) => *k,
+        Some((_, rows)) => rows.iter().product::<usize>() * in_width,
+        None => 1,
+    };
+    Ok(Some((out_width as f64, (span * channels) as f64)))
+}
+
 /// Whether flipping `outlet` with `flip` makes its channel axis last.
 fn flip_to_last(model: &TypedModel, outlet: OutletId, flip: &AxisOp) -> TractResult<bool> {
     let last = model.outlet_fact(outlet)?.rank() - 1;
@@ -370,6 +420,13 @@ pub fn solve(model: &TypedModel, ex: &Explored, costs: &LayoutCosts) -> TractRes
             let depthwise = conv.group > 1 && conv.group == conv.input_channels();
             if depthwise {
                 let preference = match costs.depthwise {
+                    DepthwisePreference::Graded { nhwc: a, nchw_row, nhwc_band } => {
+                        if let Some((width, band)) = depthwise_extent(model, node)? {
+                            nhwc = work * a * (1.0 + band / nhwc_band);
+                            nchw = work * (1.0 + nchw_row / width);
+                        }
+                        None
+                    }
                     DepthwisePreference::Rule => prefer_nhwc(model, node)?,
                     DepthwisePreference::NhwcFrom(channels) => {
                         Some(conv.input_channels() >= channels)
