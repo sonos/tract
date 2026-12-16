@@ -630,6 +630,9 @@ impl TypedOp for OptMatMul {
         rule_if!(node.outputs.len() == 1);
         rule_if!(node.outputs[0].successors.len() == 1);
         rule_if!(!model.output_outlets()?.contains(&node.id.into()));
+        if let Some(patch) = super::fused_conv_gelu::fuse_conv_gelu_conv(model, node, self)? {
+            return Ok(Some(patch));
+        }
         let succ = model.node(node.outputs[0].successors[0].node);
         let mut patch = TypedModelPatch::new(format!("fusing {succ}"));
 
