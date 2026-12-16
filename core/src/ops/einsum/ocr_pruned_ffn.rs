@@ -19,12 +19,13 @@ fn proven_amd_host() -> bool {
         static PROVEN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *PROVEN.get_or_init(|| {
             use std::arch::x86_64::__cpuid;
-            let vendor = __cpuid(0);
+            // `__cpuid` is an `unsafe fn` on the MSRV toolchain but safe on current stable.
+            #[allow(unused_unsafe)]
+            let (vendor, version) = unsafe { (__cpuid(0), __cpuid(1)) };
             let amd =
                 (vendor.ebx, vendor.edx, vendor.ecx) == (0x6874_7541, 0x6974_6e65, 0x444d_4163);
             // AMD Family 19h, Zen 4 server Model 11h (EPYC 9004).
-            let id = __cpuid(1).eax;
-            amd && (id & 0x0fff_3ff0) == 0x00a1_0f10
+            amd && (version.eax & 0x0fff_3ff0) == 0x00a1_0f10
         })
     }
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
