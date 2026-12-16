@@ -158,7 +158,7 @@ pub fn change_axes(
                     trace!("       replace op by {op:?}");
                     changed_ops.insert(node.id, op);
                 }
-                for (wire, op) in wire_changes.into_iter() {
+                for (wire, op) in wire_changes.iter().cloned() {
                     let outlet = wire.as_outlet(node);
                     // stop upstram propagation to a scalar constant: we will clone it and alter it
                     // at patch generation time
@@ -174,6 +174,30 @@ pub fn change_axes(
                     let outlet_group = bound_outlets(wire.as_outlet(node));
                     match changed_wires.entry(outlet_group.clone()) {
                         Entry::Vacant(entry) => {
+                            // The emitter is not revisited: its other inputs fed by these
+                            // outlets must have accepted the same change.
+                            if node.inputs.iter().enumerate().any(|(slot, input)| {
+                                outlet_group.contains(input)
+                                    && !wire_changes.contains(&(InOut::In(slot), op.clone()))
+                            }) {
+                                if let InOut::In(inlet) = wire
+                                    && let Some(konst) = model.node(outlet.node).op_as::<Const>()
+                                    && konst.val().is_plain_ram()
+                                {
+                                    let mut value = konst.val().clone().into_tensor();
+                                    if op.change_tensor(&mut value, false).is_ok() {
+                                        replaced_const_input.insert(
+                                            InletId::new(node.id, inlet),
+                                            value.into_arc_tensor(),
+                                        );
+                                        continue;
+                                    }
+                                }
+                                debug!(
+                                    "         {wire:?} {op:?} change on {outlet_group:?} leaves another input of {node} behind. Blocked."
+                                );
+                                return Ok(None);
+                            }
                             trace!("         {wire:?} {op:?} change on {outlet_group:?} is new");
                             entry.insert(op.clone());
                             todo_changes
