@@ -19,9 +19,7 @@ then decodes the answer greedily.
 
 ```sh
 python3 -m venv venv && source venv/bin/activate
-pip install torch transformers huggingface_hub \
-    "torch_to_nnef @ git+https://github.com/sonos/torch-to-nnef" \
-    "torch_to_nnef_llm @ git+https://github.com/sonos/torch-to-nnef#subdirectory=packages/llm"
+pip install torch transformers huggingface_hub torch_to_nnef==0.25.4 torch_to_nnef_llm==0.25.4
 python export.py assets
 ```
 
@@ -42,7 +40,7 @@ cargo run --release --features cuda -- --image chart.png --audio question.wav "A
 `--think` lets the model reason in a `<think>` block before it answers, which it prints too.
 WAV files can be at any sample rate; the first channel is used.
 
-The model takes about 23 GB of GPU memory. On an RTX 5090, loading takes about 6 s, a
+The model takes about 23 GB of GPU memory. On an RTX 5090, loading takes about 9 s, a
 300-token image prompt 0.2 s, and the answer comes at about 150 tokens per second.
 
 Images are decoded by the `image` crate, and JPEG decoders do not agree to the last bit: on a
