@@ -546,7 +546,12 @@ impl Conv {
         // each group reads from a different base offset (group_stride_bytes apart).
         let ci_per_group = self.input_channels() / self.group;
         let field = &geo.patch.standard_layout_data_field;
-        let tap_major = *c_stride == 1 && !model.outlet_fact(kernel)?.is_exotic();
+        // Tap-major rows only pay off through the 8x8 transpose of 16-bit panels.
+        let tap_major = *c_stride == 1
+            && size_of_b == 2
+            && r == 8
+            && ci_per_group.is_multiple_of(8)
+            && !model.outlet_fact(kernel)?.is_exotic();
         let k_byte_offsets: Vec<isize> = if tap_major {
             field
                 .iter()
