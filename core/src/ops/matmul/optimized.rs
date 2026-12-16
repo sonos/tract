@@ -1,13 +1,14 @@
 use crate::internal::*;
 use crate::ops::cast::{Cast, cast};
+use crate::ops::cnn::conv::lazy_im2col::LazyIm2colParams;
 use crate::ops::nn::LeakyRelu;
 use crate::optim::change_axes::{hoist_axis_op, node_axis_op, sink_axis_op};
 use ndarray::*;
 use tract_itertools::Itertools;
 
 use tract_linalg::mmm::{
-    AsInputValue, EagerPackedInput, FusedSpec, MMMInputValue, MatMatMul, OutputStore,
-    OutputStoreSpec, PackedMatrixStorage, PanelExtractInput, PanelExtractor,
+    AsInputValue, EagerPackedInput, FusedSpec, MMMInputFormat, MMMInputValue, MatMatMul,
+    OutputStore, OutputStoreSpec, PackedMatrixStorage, PanelExtractInput, PanelExtractor,
 };
 use tract_linalg::pack::PackedFormat;
 use tract_linalg::{BinOp, Scaler};
@@ -77,6 +78,11 @@ pub enum ProtoFusedSpec {
     Store(Vec<OutputStoreSpec>),
 }
 
+/// Whether `value` is a lazy im2col gathering its panels in `packing`.
+fn lazily_packed_as(value: &dyn MMMInputValue, packing: &dyn MMMInputFormat) -> bool {
+    value.format().downcast_ref::<LazyIm2colParams>().is_some_and(|l| packing.dyn_eq(&*l.packer))
+}
+
 impl ProtoFusedSpec {
     pub fn format(&self, mmm: &dyn MatMatMul, mode: usize) -> String {
         use ProtoFusedSpec::*;
@@ -136,6 +142,7 @@ impl ProtoFusedSpec {
                 assert!(
                     b_packing.dyn_eq(b.format())
                         || (b_packing.is::<PackedFormat>() && b_packing.r() == b.format().r())
+                        || lazily_packed_as(b, &**b_packing)
                 );
                 debug_assert!(pa.k().to_dim().compatible_with(&geo.k.to_dim()));
                 debug_assert!(b.k().to_dim().compatible_with(&geo.k.to_dim()));
@@ -205,6 +212,7 @@ impl ProtoFusedSpec {
                     debug_assert!(
                         b_packing.dyn_eq(b.format())
                             || (b_packing.is::<PackedFormat>() && b_packing.r() == b.format().r())
+                            || lazily_packed_as(b, &**b_packing)
                     );
                 }
                 FusedSpec::AddMatMul {
