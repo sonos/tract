@@ -109,6 +109,9 @@ fn apply_post_scalar<T: DynQuantElem>(
 
 /// A float type [`DynQuantGemm::run`] reads activations from and writes results to.
 pub trait DynQuantElem: Copy {
+    /// Whether row-major packing ranges and packs 16-column groups together.
+    const PANEL_ROW_PACK: bool = true;
+
     fn to_f32(self) -> f32;
     fn from_f32(v: f32) -> Self;
 
@@ -255,9 +258,31 @@ pub trait DynQuantElem: Copy {
             }
         }
     }
+
+    /// Quantises eight columns of `k` rows starting at column `first` into a K4 panel.
+    #[allow(clippy::too_many_arguments)]
+    fn quantize_panel_8(
+        x: &[Self],
+        row_stride: usize,
+        first: usize,
+        k: usize,
+        qs: &[f32; 8],
+        zp: &[f32; 8],
+        panel: &mut [i8],
+    ) {
+        for kb in 0..k / 4 {
+            let row = |kr: usize| -> &[Self; 8] {
+                x[(kb * 4 + kr) * row_stride + first..][..8].try_into().unwrap()
+            };
+            let dst: &mut [i8; 32] = (&mut panel[kb * 32..][..32]).try_into().unwrap();
+            Self::quantize_4x8([row(0), row(1), row(2), row(3)], qs, zp, dst);
+        }
+    }
 }
 
 impl DynQuantElem for f32 {
+    const PANEL_ROW_PACK: bool = false;
+
     #[inline(always)]
     fn to_f32(self) -> f32 {
         self
@@ -406,6 +431,20 @@ impl DynQuantElem for f32 {
         dst: &mut [i8; 32],
     ) {
         neon::quantize_4x8(rows, inv_scales, zeros, dst)
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[allow(clippy::too_many_arguments)]
+    fn quantize_panel_8(
+        x: &[Self],
+        row_stride: usize,
+        first: usize,
+        k: usize,
+        qs: &[f32; 8],
+        zp: &[f32; 8],
+        panel: &mut [i8],
+    ) {
+        neon::quantize_panel_8(x, row_stride, first, k, qs, zp, panel)
     }
 }
 
@@ -791,6 +830,24 @@ mod neon {
     }
 
     #[inline(always)]
+    unsafe fn quantize_4x8_vec(
+        rows: [&[f32; 8]; 4],
+        inv: (float32x4_t, float32x4_t),
+        zero: (float32x4_t, float32x4_t),
+        dst: &mut [i8; 32],
+    ) {
+        unsafe {
+            let q = int8x8x4_t(
+                quantize_8_vec(rows[0], inv, zero),
+                quantize_8_vec(rows[1], inv, zero),
+                quantize_8_vec(rows[2], inv, zero),
+                quantize_8_vec(rows[3], inv, zero),
+            );
+            vst4_s8(dst.as_mut_ptr(), q);
+        }
+    }
+
+    #[inline(always)]
     pub fn quantize_4x8(
         rows: [&[f32; 8]; 4],
         inv_scales: &[f32; 8],
@@ -800,13 +857,30 @@ mod neon {
         unsafe {
             let inv = (vld1q_f32(inv_scales.as_ptr()), vld1q_f32(inv_scales.as_ptr().add(4)));
             let zero = (vld1q_f32(zeros.as_ptr()), vld1q_f32(zeros.as_ptr().add(4)));
-            let q = int8x8x4_t(
-                quantize_8_vec(rows[0], inv, zero),
-                quantize_8_vec(rows[1], inv, zero),
-                quantize_8_vec(rows[2], inv, zero),
-                quantize_8_vec(rows[3], inv, zero),
-            );
-            vst4_s8(dst.as_mut_ptr(), q);
+            quantize_4x8_vec(rows, inv, zero, dst);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn quantize_panel_8(
+        x: &[f32],
+        row_stride: usize,
+        first: usize,
+        k: usize,
+        qs: &[f32; 8],
+        zp: &[f32; 8],
+        panel: &mut [i8],
+    ) {
+        unsafe {
+            let inv = (vld1q_f32(qs.as_ptr()), vld1q_f32(qs.as_ptr().add(4)));
+            let zero = (vld1q_f32(zp.as_ptr()), vld1q_f32(zp.as_ptr().add(4)));
+            for kb in 0..k / 4 {
+                let row = |kr: usize| -> &[f32; 8] {
+                    x[(kb * 4 + kr) * row_stride + first..][..8].try_into().unwrap()
+                };
+                let dst: &mut [i8; 32] = (&mut panel[kb * 32..][..32]).try_into().unwrap();
+                quantize_4x8_vec([row(0), row(1), row(2), row(3)], inv, zero, dst);
+            }
         }
     }
 
@@ -996,6 +1070,20 @@ impl DynQuantElem for f16 {
     ) {
         neon_f16::quantize_4x8(rows, inv_scales, zeros, dst)
     }
+
+    #[cfg(target_arch = "aarch64")]
+    #[allow(clippy::too_many_arguments)]
+    fn quantize_panel_8(
+        x: &[Self],
+        row_stride: usize,
+        first: usize,
+        k: usize,
+        qs: &[f32; 8],
+        zp: &[f32; 8],
+        panel: &mut [i8],
+    ) {
+        neon_f16::quantize_panel_8(x, row_stride, first, k, qs, zp, panel)
+    }
 }
 
 /// f16 conversions go through `fcvtl`/`fcvtn`, which need no fp16 target feature.
@@ -1064,6 +1152,24 @@ mod neon_f16 {
         out
     }
 
+    #[inline(always)]
+    unsafe fn quantize_4x8_vec(
+        rows: [&[f16; 8]; 4],
+        inv: (float32x4_t, float32x4_t),
+        zero: (float32x4_t, float32x4_t),
+        dst: &mut [i8; 32],
+    ) {
+        unsafe {
+            let q = int8x8x4_t(
+                quantize_8_vec(rows[0], inv, zero),
+                quantize_8_vec(rows[1], inv, zero),
+                quantize_8_vec(rows[2], inv, zero),
+                quantize_8_vec(rows[3], inv, zero),
+            );
+            vst4_s8(dst.as_mut_ptr(), q);
+        }
+    }
+
     pub fn quantize_4x8(
         rows: [&[f16; 8]; 4],
         inv_scales: &[f32; 8],
@@ -1073,13 +1179,51 @@ mod neon_f16 {
         unsafe {
             let inv = (vld1q_f32(inv_scales.as_ptr()), vld1q_f32(inv_scales.as_ptr().add(4)));
             let zero = (vld1q_f32(zeros.as_ptr()), vld1q_f32(zeros.as_ptr().add(4)));
-            let q = int8x8x4_t(
-                quantize_8_vec(rows[0], inv, zero),
-                quantize_8_vec(rows[1], inv, zero),
-                quantize_8_vec(rows[2], inv, zero),
-                quantize_8_vec(rows[3], inv, zero),
-            );
-            vst4_s8(dst.as_mut_ptr(), q);
+            quantize_4x8_vec(rows, inv, zero, dst);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn quantize_panel_8(
+        x: &[f16],
+        row_stride: usize,
+        first: usize,
+        k: usize,
+        qs: &[f32; 8],
+        zp: &[f32; 8],
+        panel: &mut [i8],
+    ) {
+        unsafe {
+            let inv = (vld1q_f32(qs.as_ptr()), vld1q_f32(qs.as_ptr().add(4)));
+            let zero = (vld1q_f32(zp.as_ptr()), vld1q_f32(zp.as_ptr().add(4)));
+            let blocks = k / 4;
+            let mut kb = 0;
+            while kb + 2 <= blocks {
+                let row = |r: usize, kr: usize| -> &[f16; 8] {
+                    x[(r * 4 + kr) * row_stride + first..][..8].try_into().unwrap()
+                };
+                let (d0, d1) = panel[kb * 32..][..64].split_at_mut(32);
+                quantize_4x8_vec(
+                    [row(kb, 0), row(kb, 1), row(kb, 2), row(kb, 3)],
+                    inv,
+                    zero,
+                    d0.try_into().unwrap(),
+                );
+                quantize_4x8_vec(
+                    [row(kb + 1, 0), row(kb + 1, 1), row(kb + 1, 2), row(kb + 1, 3)],
+                    inv,
+                    zero,
+                    d1.try_into().unwrap(),
+                );
+                kb += 2;
+            }
+            if kb < blocks {
+                let row = |kr: usize| -> &[f16; 8] {
+                    x[(kb * 4 + kr) * row_stride + first..][..8].try_into().unwrap()
+                };
+                let dst: &mut [i8; 32] = (&mut panel[kb * 32..][..32]).try_into().unwrap();
+                quantize_4x8_vec([row(0), row(1), row(2), row(3)], inv, zero, dst);
+            }
         }
     }
 
@@ -1103,6 +1247,78 @@ mod neon_f16 {
         }
     }
 
+    #[target_feature(enable = "fp16")]
+    unsafe fn min_max_16_fp16(
+        x: &[f16],
+        row_stride: usize,
+        first: usize,
+        k: usize,
+        lo: *mut f32,
+        hi: *mut f32,
+    ) {
+        unsafe {
+            let mut l0 = vdupq_n_u16(0x7c00);
+            let mut l1 = vdupq_n_u16(0x7c00);
+            let mut h0 = vdupq_n_u16(0xfc00);
+            let mut h1 = vdupq_n_u16(0xfc00);
+            for r in 0..k {
+                let p = x.as_ptr().add(r * row_stride + first) as *const u16;
+                let a = vld1q_u16(p);
+                let b = vld1q_u16(p.add(8));
+                asm!(
+                    "fmin {l0:v}.8h, {l0:v}.8h, {a:v}.8h",
+                    "fmin {l1:v}.8h, {l1:v}.8h, {b:v}.8h",
+                    "fmax {h0:v}.8h, {h0:v}.8h, {a:v}.8h",
+                    "fmax {h1:v}.8h, {h1:v}.8h, {b:v}.8h",
+                    l0 = inout(vreg) l0,
+                    l1 = inout(vreg) l1,
+                    h0 = inout(vreg) h0,
+                    h1 = inout(vreg) h1,
+                    a = in(vreg) a,
+                    b = in(vreg) b,
+                    options(pure, nomem, nostack),
+                );
+            }
+            let (a0, a1) = widen(l0);
+            let (b0, b1) = widen(l1);
+            let (c0, c1) = widen(h0);
+            let (d0, d1) = widen(h1);
+            vst1q_f32(lo, a0);
+            vst1q_f32(lo.add(4), a1);
+            vst1q_f32(lo.add(8), b0);
+            vst1q_f32(lo.add(12), b1);
+            vst1q_f32(hi, c0);
+            vst1q_f32(hi.add(4), c1);
+            vst1q_f32(hi.add(8), d0);
+            vst1q_f32(hi.add(12), d1);
+        }
+    }
+
+    #[target_feature(enable = "fp16")]
+    unsafe fn min_max_8_fp16(
+        x: &[f16],
+        row_stride: usize,
+        first: usize,
+        k: usize,
+    ) -> (uint16x8_t, uint16x8_t) {
+        unsafe {
+            let mut l = vdupq_n_u16(0x7c00);
+            let mut h = vdupq_n_u16(0xfc00);
+            for r in 0..k {
+                let a = vld1q_u16(x.as_ptr().add(r * row_stride + first) as *const u16);
+                asm!(
+                    "fmin {l:v}.8h, {l:v}.8h, {a:v}.8h",
+                    "fmax {h:v}.8h, {h:v}.8h, {a:v}.8h",
+                    l = inout(vreg) l,
+                    h = inout(vreg) h,
+                    a = in(vreg) a,
+                    options(pure, nomem, nostack),
+                );
+            }
+            (l, h)
+        }
+    }
+
     pub fn measure_rows(
         x: &[f16],
         row_stride: usize,
@@ -1113,39 +1329,53 @@ mod neon_f16 {
     ) {
         let n = lo.len();
         assert!(k == 0 || (k - 1) * row_stride + first + n <= x.len());
+        let fp16 = std::arch::is_aarch64_feature_detected!("fp16");
         let mut j = 0;
         while j + 16 <= n {
-            unsafe {
-                let (mut l0, mut l1) = (vdupq_n_f32(f32::INFINITY), vdupq_n_f32(f32::INFINITY));
-                let (mut l2, mut l3) = (vdupq_n_f32(f32::INFINITY), vdupq_n_f32(f32::INFINITY));
-                let (mut h0, mut h1) =
-                    (vdupq_n_f32(f32::NEG_INFINITY), vdupq_n_f32(f32::NEG_INFINITY));
-                let (mut h2, mut h3) =
-                    (vdupq_n_f32(f32::NEG_INFINITY), vdupq_n_f32(f32::NEG_INFINITY));
-                for r in 0..k {
-                    let p = x.as_ptr().add(r * row_stride + first + j);
-                    let row0: &[f16; 8] = std::slice::from_raw_parts(p, 8).try_into().unwrap();
-                    let row1: &[f16; 8] =
-                        std::slice::from_raw_parts(p.add(8), 8).try_into().unwrap();
-                    let (a0, a1) = widen(load_8(row0));
-                    let (b0, b1) = widen(load_8(row1));
-                    l0 = vminq_f32(l0, a0);
-                    l1 = vminq_f32(l1, a1);
-                    l2 = vminq_f32(l2, b0);
-                    l3 = vminq_f32(l3, b1);
-                    h0 = vmaxq_f32(h0, a0);
-                    h1 = vmaxq_f32(h1, a1);
-                    h2 = vmaxq_f32(h2, b0);
-                    h3 = vmaxq_f32(h3, b1);
+            if fp16 {
+                unsafe {
+                    min_max_16_fp16(
+                        x,
+                        row_stride,
+                        first + j,
+                        k,
+                        lo.as_mut_ptr().add(j),
+                        hi.as_mut_ptr().add(j),
+                    );
                 }
-                vst1q_f32(lo.as_mut_ptr().add(j), l0);
-                vst1q_f32(lo.as_mut_ptr().add(j + 4), l1);
-                vst1q_f32(lo.as_mut_ptr().add(j + 8), l2);
-                vst1q_f32(lo.as_mut_ptr().add(j + 12), l3);
-                vst1q_f32(hi.as_mut_ptr().add(j), h0);
-                vst1q_f32(hi.as_mut_ptr().add(j + 4), h1);
-                vst1q_f32(hi.as_mut_ptr().add(j + 8), h2);
-                vst1q_f32(hi.as_mut_ptr().add(j + 12), h3);
+            } else {
+                unsafe {
+                    let (mut l0, mut l1) = (vdupq_n_f32(f32::INFINITY), vdupq_n_f32(f32::INFINITY));
+                    let (mut l2, mut l3) = (vdupq_n_f32(f32::INFINITY), vdupq_n_f32(f32::INFINITY));
+                    let (mut h0, mut h1) =
+                        (vdupq_n_f32(f32::NEG_INFINITY), vdupq_n_f32(f32::NEG_INFINITY));
+                    let (mut h2, mut h3) =
+                        (vdupq_n_f32(f32::NEG_INFINITY), vdupq_n_f32(f32::NEG_INFINITY));
+                    for r in 0..k {
+                        let p = x.as_ptr().add(r * row_stride + first + j);
+                        let row0: &[f16; 8] = std::slice::from_raw_parts(p, 8).try_into().unwrap();
+                        let row1: &[f16; 8] =
+                            std::slice::from_raw_parts(p.add(8), 8).try_into().unwrap();
+                        let (a0, a1) = widen(load_8(row0));
+                        let (b0, b1) = widen(load_8(row1));
+                        l0 = vminq_f32(l0, a0);
+                        l1 = vminq_f32(l1, a1);
+                        l2 = vminq_f32(l2, b0);
+                        l3 = vminq_f32(l3, b1);
+                        h0 = vmaxq_f32(h0, a0);
+                        h1 = vmaxq_f32(h1, a1);
+                        h2 = vmaxq_f32(h2, b0);
+                        h3 = vmaxq_f32(h3, b1);
+                    }
+                    vst1q_f32(lo.as_mut_ptr().add(j), l0);
+                    vst1q_f32(lo.as_mut_ptr().add(j + 4), l1);
+                    vst1q_f32(lo.as_mut_ptr().add(j + 8), l2);
+                    vst1q_f32(lo.as_mut_ptr().add(j + 12), l3);
+                    vst1q_f32(hi.as_mut_ptr().add(j), h0);
+                    vst1q_f32(hi.as_mut_ptr().add(j + 4), h1);
+                    vst1q_f32(hi.as_mut_ptr().add(j + 8), h2);
+                    vst1q_f32(hi.as_mut_ptr().add(j + 12), h3);
+                }
             }
             j += 16;
         }
@@ -1168,27 +1398,120 @@ mod neon_f16 {
         k: usize,
     ) -> ([f32; 8], [f32; 8]) {
         let (mut lo, mut hi) = ([0f32; 8], [0f32; 8]);
-        unsafe {
-            let (mut lo0, mut lo1) = (vdupq_n_f32(f32::INFINITY), vdupq_n_f32(f32::INFINITY));
-            let (mut hi0, mut hi1) =
-                (vdupq_n_f32(f32::NEG_INFINITY), vdupq_n_f32(f32::NEG_INFINITY));
-            for r in 0..k {
-                let row: &[f16; 8] = x[r * row_stride + first..][..8].try_into().unwrap();
-                let (a, b) = widen(load_8(row));
-                lo0 = vminq_f32(lo0, a);
-                lo1 = vminq_f32(lo1, b);
-                hi0 = vmaxq_f32(hi0, a);
-                hi1 = vmaxq_f32(hi1, b);
+        if std::arch::is_aarch64_feature_detected!("fp16") {
+            unsafe {
+                let (l, h) = min_max_8_fp16(x, row_stride, first, k);
+                let (a, b) = widen(l);
+                let (c, d) = widen(h);
+                vst1q_f32(lo.as_mut_ptr(), a);
+                vst1q_f32(lo.as_mut_ptr().add(4), b);
+                vst1q_f32(hi.as_mut_ptr(), c);
+                vst1q_f32(hi.as_mut_ptr().add(4), d);
             }
-            vst1q_f32(lo.as_mut_ptr(), lo0);
-            vst1q_f32(lo.as_mut_ptr().add(4), lo1);
-            vst1q_f32(hi.as_mut_ptr(), hi0);
-            vst1q_f32(hi.as_mut_ptr().add(4), hi1);
+        } else {
+            unsafe {
+                let (mut lo0, mut lo1) = (vdupq_n_f32(f32::INFINITY), vdupq_n_f32(f32::INFINITY));
+                let (mut hi0, mut hi1) =
+                    (vdupq_n_f32(f32::NEG_INFINITY), vdupq_n_f32(f32::NEG_INFINITY));
+                for r in 0..k {
+                    let row: &[f16; 8] = x[r * row_stride + first..][..8].try_into().unwrap();
+                    let (a, b) = widen(load_8(row));
+                    lo0 = vminq_f32(lo0, a);
+                    lo1 = vminq_f32(lo1, b);
+                    hi0 = vmaxq_f32(hi0, a);
+                    hi1 = vmaxq_f32(hi1, b);
+                }
+                vst1q_f32(lo.as_mut_ptr(), lo0);
+                vst1q_f32(lo.as_mut_ptr().add(4), lo1);
+                vst1q_f32(hi.as_mut_ptr(), hi0);
+                vst1q_f32(hi.as_mut_ptr().add(4), hi1);
+            }
         }
         (lo, hi)
     }
 
+    #[target_feature(enable = "fp16")]
+    unsafe fn min_max_slice_fp16(xs: &[f16]) -> (f32, f32) {
+        unsafe {
+            let (chunks, remainder) = xs.as_chunks::<8>();
+            let mut l = [vdupq_n_u16(0x7c00); 4];
+            let mut h = [vdupq_n_u16(0xfc00); 4];
+            let mut i = 0;
+            while i + 4 <= chunks.len() {
+                let p = chunks.as_ptr().add(i) as *const u16;
+                let (a, b, c, d) =
+                    (vld1q_u16(p), vld1q_u16(p.add(8)), vld1q_u16(p.add(16)), vld1q_u16(p.add(24)));
+                asm!(
+                    "fmin {l0:v}.8h, {l0:v}.8h, {a:v}.8h",
+                    "fmin {l1:v}.8h, {l1:v}.8h, {b:v}.8h",
+                    "fmin {l2:v}.8h, {l2:v}.8h, {c:v}.8h",
+                    "fmin {l3:v}.8h, {l3:v}.8h, {d:v}.8h",
+                    "fmax {h0:v}.8h, {h0:v}.8h, {a:v}.8h",
+                    "fmax {h1:v}.8h, {h1:v}.8h, {b:v}.8h",
+                    "fmax {h2:v}.8h, {h2:v}.8h, {c:v}.8h",
+                    "fmax {h3:v}.8h, {h3:v}.8h, {d:v}.8h",
+                    l0 = inout(vreg) l[0],
+                    l1 = inout(vreg) l[1],
+                    l2 = inout(vreg) l[2],
+                    l3 = inout(vreg) l[3],
+                    h0 = inout(vreg) h[0],
+                    h1 = inout(vreg) h[1],
+                    h2 = inout(vreg) h[2],
+                    h3 = inout(vreg) h[3],
+                    a = in(vreg) a,
+                    b = in(vreg) b,
+                    c = in(vreg) c,
+                    d = in(vreg) d,
+                    options(pure, nomem, nostack),
+                );
+                i += 4;
+            }
+            while i < chunks.len() {
+                let a = vld1q_u16(chunks.as_ptr().add(i) as *const u16);
+                asm!(
+                    "fmin {l:v}.8h, {l:v}.8h, {a:v}.8h",
+                    "fmax {h:v}.8h, {h:v}.8h, {a:v}.8h",
+                    l = inout(vreg) l[0],
+                    h = inout(vreg) h[0],
+                    a = in(vreg) a,
+                    options(pure, nomem, nostack),
+                );
+                i += 1;
+            }
+            asm!(
+                "fmin {l0:v}.8h, {l0:v}.8h, {l1:v}.8h",
+                "fmin {l2:v}.8h, {l2:v}.8h, {l3:v}.8h",
+                "fmin {l0:v}.8h, {l0:v}.8h, {l2:v}.8h",
+                "fmax {h0:v}.8h, {h0:v}.8h, {h1:v}.8h",
+                "fmax {h2:v}.8h, {h2:v}.8h, {h3:v}.8h",
+                "fmax {h0:v}.8h, {h0:v}.8h, {h2:v}.8h",
+                l0 = inout(vreg) l[0],
+                l1 = in(vreg) l[1],
+                l2 = inout(vreg) l[2],
+                l3 = in(vreg) l[3],
+                h0 = inout(vreg) h[0],
+                h1 = in(vreg) h[1],
+                h2 = inout(vreg) h[2],
+                h3 = in(vreg) h[3],
+                options(pure, nomem, nostack),
+            );
+            let (la, lb) = widen(l[0]);
+            let (ha, hb) = widen(h[0]);
+            let mut lo = vminvq_f32(vminq_f32(la, lb));
+            let mut hi = vmaxvq_f32(vmaxq_f32(ha, hb));
+            for v in remainder {
+                let v = v.to_f32();
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+            (lo, hi)
+        }
+    }
+
     pub fn min_max_slice(xs: &[f16]) -> (f32, f32) {
+        if std::arch::is_aarch64_feature_detected!("fp16") {
+            return unsafe { min_max_slice_fp16(xs) };
+        }
         let (chunks, remainder) = xs.as_chunks::<8>();
         let (mut lo, mut hi) =
             unsafe { (vdupq_n_f32(f32::INFINITY), vdupq_n_f32(f32::NEG_INFINITY)) };
@@ -2060,17 +2383,21 @@ impl DynQuantGemm {
     /// Mean nanoseconds per call of each phase of [`Self::run`] on a `k x n` activation matrix
     /// laid out with `n` contiguous, outputting `m x n` with `n` contiguous, plus a full-width
     /// product of the same operands on the platform kernel for reference.
-    pub fn time_phases(
+    pub fn time_phases<T: DynQuantElem>(
         &self,
-        x: &[f32],
+        x: &[T],
+        x_layout: MatrixLayout,
+        y_layout: MatrixLayout,
         n: usize,
         iters: usize,
     ) -> TractResult<Vec<(String, f64)>> {
         use std::time::Instant;
         let (m, k) = (self.m, self.k);
-        ensure!(x.len() == k * n, "x must hold k*n items");
-        let layout = MatrixLayout { row_stride: n, col_stride: 1 };
-        let mut y = vec![0f32; m * n];
+        if n == 0 {
+            return Ok(vec![]);
+        }
+        ensure!(x_layout.last_index(k, n) < x.len(), "input too short for its layout");
+        let mut y = vec![T::from_f32(0.0); m * n];
         let mut scratch = DynQuantScratch::default();
         let mean = |f: &mut dyn FnMut() -> TractResult<()>| -> TractResult<f64> {
             f()?;
@@ -2085,28 +2412,42 @@ impl DynQuantGemm {
         cols.begin(n);
         let packings = &self.mmm.packings()[self.packing];
         let fmt = packings.0.downcast_ref::<PackedI8K4>().context("kernel does not take K4")?;
-        let nr = self.mmm.mr();
+        let swap = self.weights_as_b.is_some() && y_layout.col_stride == 1;
+        let nr = if swap { self.mmm.mr() } else { self.mmm.nr() };
         let block = ((TMP_BYTES / (4 * m.max(1))).clamp(nr, MAX_BLOCK) / nr * nr).max(nr);
-        let weights_b = self.weights_as_b.as_deref().context("kernel is not symmetric")?;
         let mut blocks = vec![];
         for n0 in (0..n).step_by(block) {
             let nc = block.min(n - n0);
             let mut packed = empty_packed(fmt, k, block);
-            pack_k4(&mut packed, fmt, x, layout, n0, nc, k, &mut cols, n0)?;
+            pack_k4(&mut packed, fmt, x, x_layout, n0, nc, k, &mut cols, n0)?;
             blocks.push((n0, nc, packed));
         }
         out.push((
-            "range+quantise+pack".to_string(),
+            "range (blocked)".to_string(),
+            mean(&mut || {
+                for (n0, nc, _) in blocks.iter() {
+                    cols.measure_cols(x, x_layout, k, *n0, *n0, 0, *nc);
+                }
+                Ok(())
+            })?,
+        ));
+        out.push((
+            "range+quantise+pack (blocked)".to_string(),
             mean(&mut || {
                 for (n0, nc, packed) in blocks.iter_mut() {
-                    pack_k4(packed, fmt, x, layout, *n0, *nc, k, &mut cols, *n0)?;
+                    pack_k4(packed, fmt, x, x_layout, *n0, *nc, k, &mut cols, *n0)?;
+                    if self.has_offset {
+                        column_sums_k4(packed, fmt.r, *nc, &mut scratch.col_sum);
+                        cols.set_sums(&scratch.col_sum, k);
+                    }
                 }
                 Ok(())
             })?,
         ));
         let mut tmp = vec![0i32; block * m];
         let mut space = unsafe { self.mmm.allocate_scratch_space() };
-        let store_spec = unsafe { self.mmm.c_from_data_and_strides(4, 1, block as isize) };
+        let tile_stride = if swap { block } else { m };
+        let store_spec = unsafe { self.mmm.c_from_data_and_strides(4, 1, tile_stride as isize) };
         out.push((
             "kernel loop (blocked)".to_string(),
             mean(&mut || {
@@ -2114,19 +2455,29 @@ impl DynQuantGemm {
                     let bytes = unsafe {
                         std::slice::from_raw_parts_mut(tmp.as_mut_ptr() as *mut u8, block * m * 4)
                     };
-                    let (shape, strides) = ([m, *nc], [block as isize, 1]);
+                    let (shape, strides) = if swap {
+                        ([m, *nc], [block as isize, 1])
+                    } else {
+                        ([*nc, m], [m as isize, 1])
+                    };
                     let mut view =
                         TensorViewMut::from_pod_bytes(DatumType::I32, bytes, &shape, &strides)?;
                     let store = unsafe { store_spec.wrap(&mut view) };
-                    let uops = [
-                        FusedSpec::AddMatMul {
+                    let matmul = match &self.weights_as_b {
+                        Some(weights) if swap => FusedSpec::AddMatMul {
                             a: AsInputValue::Borrowed(packed),
-                            b: AsInputValue::Borrowed(weights_b),
+                            b: AsInputValue::Borrowed(&**weights),
                             packing: self.packing,
                         },
-                        FusedSpec::Store(store),
-                    ];
-                    unsafe { self.mmm.run_with_scratch_space(*nc, m, &mut *space, &uops)? };
+                        _ => FusedSpec::AddMatMul {
+                            a: AsInputValue::Borrowed(&*self.weights),
+                            b: AsInputValue::Borrowed(packed),
+                            packing: self.packing,
+                        },
+                    };
+                    let uops = [matmul, FusedSpec::Store(store)];
+                    let (rows, cols) = if swap { (*nc, m) } else { (m, *nc) };
+                    unsafe { self.mmm.run_with_scratch_space(rows, cols, &mut *space, &uops)? };
                 }
                 Ok(())
             })?,
@@ -2136,61 +2487,80 @@ impl DynQuantGemm {
             mean(&mut || {
                 for (n0, nc, _) in blocks.iter() {
                     let (rows, view) = (self.rows(), cols.view(*n0, *nc));
-                    dequantize_rows(
-                        &tmp,
-                        block,
-                        rows,
-                        view,
-                        &mut y,
-                        layout,
-                        *n0,
-                        *nc,
-                        m,
-                        &PostOp::default(),
-                    );
+                    if swap {
+                        dequantize_rows(
+                            &tmp,
+                            block,
+                            rows,
+                            view,
+                            &mut y,
+                            y_layout,
+                            *n0,
+                            *nc,
+                            m,
+                            &PostOp::default(),
+                        );
+                    } else {
+                        dequantize(
+                            &tmp[..*nc * m],
+                            rows,
+                            view,
+                            &mut y,
+                            y_layout,
+                            *n0,
+                            *nc,
+                            m,
+                            &PostOp::default(),
+                        );
+                    }
                 }
                 Ok(())
             })?,
         ));
         out.push((
             "whole run".to_string(),
-            mean(&mut || self.run(&mut scratch, x, layout, n, &mut y, layout))?,
+            mean(&mut || self.run(&mut scratch, x, x_layout, n, &mut y, y_layout))?,
         ));
-        let (xt, yt) = (
-            MatrixLayout { row_stride: 1, col_stride: k },
-            MatrixLayout { row_stride: 1, col_stride: m },
-        );
-        out.push((
-            "whole run (columns contiguous in and out)".to_string(),
-            mean(&mut || self.run(&mut scratch, x, xt, n, &mut y, yt))?,
-        ));
-        let q: Vec<i8> =
-            (0..k * n).map(|i| quantize(x[i], cols.qs[i % n], cols.zp[i % n])).collect();
-        let b_tensor = Tensor::from_shape(&[k, n], &q)?;
-        let b_full = packings.1.prepare_one(&b_tensor, 0, 1)?;
-        let stock_store = unsafe { self.mmm.c_from_data_and_strides(4, n as isize, 1) };
-        let mut c = vec![0i32; m * n];
-        out.push((
-            "stock-style kernel (weights left, full n, [m][n] i32)".to_string(),
-            mean(&mut || {
-                let bytes =
-                    unsafe { std::slice::from_raw_parts_mut(c.as_mut_ptr() as *mut u8, m * n * 4) };
-                let (shape, strides) = ([m, n], [n as isize, 1]);
-                let mut view =
-                    TensorViewMut::from_pod_bytes(DatumType::I32, bytes, &shape, &strides)?;
-                let store = unsafe { stock_store.wrap(&mut view) };
-                let uops = [
-                    FusedSpec::AddMatMul {
-                        a: AsInputValue::Borrowed(&*self.weights),
-                        b: AsInputValue::Borrowed(&*b_full),
-                        packing: self.packing,
-                    },
-                    FusedSpec::Store(store),
-                ];
-                unsafe { self.mmm.run_with_scratch_space(m, n, &mut *space, &uops)? };
-                Ok(())
-            })?,
-        ));
+        if x_layout.col_stride == 1 && x_layout.row_stride == n {
+            let (xt, yt) = (
+                MatrixLayout { row_stride: 1, col_stride: k },
+                MatrixLayout { row_stride: 1, col_stride: m },
+            );
+            out.push((
+                "whole run (columns contiguous in and out)".to_string(),
+                mean(&mut || self.run(&mut scratch, x, xt, n, &mut y, yt))?,
+            ));
+        }
+        if x_layout.col_stride == 1 && x_layout.row_stride == n {
+            let q: Vec<i8> =
+                (0..k * n).map(|i| quantize(x[i], cols.qs[i % n], cols.zp[i % n])).collect();
+            let b_tensor = Tensor::from_shape(&[k, n], &q)?;
+            let b_full = packings.1.prepare_one(&b_tensor, 0, 1)?;
+            let stock_store = unsafe { self.mmm.c_from_data_and_strides(4, n as isize, 1) };
+            let mut c = vec![0i32; m * n];
+            out.push((
+                "stock-style kernel (weights left, full n, [m][n] i32)".to_string(),
+                mean(&mut || {
+                    let bytes = unsafe {
+                        std::slice::from_raw_parts_mut(c.as_mut_ptr() as *mut u8, m * n * 4)
+                    };
+                    let (shape, strides) = ([m, n], [n as isize, 1]);
+                    let mut view =
+                        TensorViewMut::from_pod_bytes(DatumType::I32, bytes, &shape, &strides)?;
+                    let store = unsafe { stock_store.wrap(&mut view) };
+                    let uops = [
+                        FusedSpec::AddMatMul {
+                            a: AsInputValue::Borrowed(&*self.weights),
+                            b: AsInputValue::Borrowed(&*b_full),
+                            packing: self.packing,
+                        },
+                        FusedSpec::Store(store),
+                    ];
+                    unsafe { self.mmm.run_with_scratch_space(m, n, &mut *space, &uops)? };
+                    Ok(())
+                })?,
+            ));
+        }
         Ok(out)
     }
 }
@@ -2306,6 +2676,28 @@ fn empty_packed(fmt: &PackedI8K4, k: usize, block: usize) -> EagerPackedInput {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn pack_panel_8<T: DynQuantElem>(
+    panel: &mut [i8],
+    x: &[T],
+    row_stride: usize,
+    first: usize,
+    k: usize,
+    qs: &[f32],
+    zp: &[f32],
+) {
+    let qs: &[f32; 8] = qs[..8].try_into().unwrap();
+    let zp: &[f32; 8] = zp[..8].try_into().unwrap();
+    T::quantize_panel_8(x, row_stride, first, k, qs, zp, panel);
+    for kk in k / 4 * 4..k {
+        let dst = &mut panel[(kk / 4) * 8 * 4 + kk % 4..];
+        let row = kk * row_stride + first;
+        for lm in 0..8 {
+            dst[lm * 4] = quantize(x[row + lm], qs[lm], zp[lm]);
+        }
+    }
+}
+
 /// Measures and quantises columns `n0..n0 + nc` of `x` into `packed`; their parameters are
 /// stored in `cols` from index `c0`, which must be sized for them.
 #[allow(clippy::too_many_arguments)]
@@ -2327,15 +2719,33 @@ fn pack_k4<T: DynQuantElem>(
     let blob = Arc::get_mut(&mut packed.packed).context("packed block still shared")?;
     let out = unsafe { std::slice::from_raw_parts_mut(blob.as_mut_ptr() as *mut i8, blob.len()) };
     let used = nc.div_ceil(r) * panel_bytes;
-    out[..used].fill(0);
+    if r > 0 {
+        let tail_cols = nc % r;
+        let tail_k = k % 4;
+        let panels = nc.div_ceil(r);
+        if tail_cols != 0 {
+            out[(panels - 1) * panel_bytes..used].fill(0);
+        }
+        if tail_k != 0 {
+            let last_group = k / 4 * r * 4;
+            for p in 0..panels {
+                if tail_cols != 0 && p == panels - 1 {
+                    continue;
+                }
+                let off = p * panel_bytes + last_group;
+                out[off..off + r * 4].fill(0);
+            }
+        }
+    }
     let row_pass = r == 8 && layout.col_stride == 1 && layout.row_stride != 1;
-    if row_pass {
+    if row_pass && !T::PANEL_ROW_PACK {
         cols.measure_cols(x, layout, k, n0, c0, 0, nc);
+        let full_panels = nc / 8;
         for kb in 0..k / 4 {
-            for p in 0..nc / 8 {
+            for p in 0..full_panels {
                 let first = n0 + p * 8;
-                let inv: &[f32; 8] = cols.qs[c0 + p * 8..][..8].try_into().unwrap();
-                let zero: &[f32; 8] = cols.zp[c0 + p * 8..][..8].try_into().unwrap();
+                let inv: &[f32; 8] = (&cols.qs[c0 + p * 8..][..8]).try_into().unwrap();
+                let zero: &[f32; 8] = (&cols.zp[c0 + p * 8..][..8]).try_into().unwrap();
                 let row = |kr: usize| -> &[T; 8] {
                     x[(kb * 4 + kr) * layout.row_stride + first..][..8].try_into().unwrap()
                 };
@@ -2344,9 +2754,82 @@ fn pack_k4<T: DynQuantElem>(
                 T::quantize_4x8([row(0), row(1), row(2), row(3)], inv, zero, dst);
             }
         }
-    } else {
-        cols.measure_cols(x, layout, k, n0, c0, 0, nc);
+        for p in 0..nc.div_ceil(8) {
+            let panel = &mut out[p * panel_bytes..][..panel_bytes];
+            let cols_p = 8.min(nc - p * 8);
+            let first = n0 + p * 8;
+            let done = if cols_p == 8 { k / 4 * 4 } else { 0 };
+            for kk in done..k {
+                let dst = &mut panel[(kk / 4) * 8 * 4 + kk % 4..];
+                let row = kk * layout.row_stride + first;
+                for lm in 0..cols_p {
+                    dst[lm * 4] =
+                        quantize(x[row + lm], cols.qs[c0 + p * 8 + lm], cols.zp[c0 + p * 8 + lm]);
+                }
+            }
+        }
+        return Ok(());
     }
+    if row_pass {
+        let mut first_col = 0;
+        while first_col + 16 <= nc {
+            let idx = c0 + first_col;
+            let mut lo = [0f32; 16];
+            let mut hi = [0f32; 16];
+            T::measure_rows(x, layout.row_stride, n0 + first_col, k, &mut lo, &mut hi);
+            for j in 0..16 {
+                cols.set_range(idx + j, lo[j], hi[j]);
+            }
+            let p0 = first_col / 8;
+            for dp in 0..2 {
+                let p = p0 + dp;
+                let at = idx + dp * 8;
+                pack_panel_8(
+                    &mut out[p * panel_bytes..][..panel_bytes],
+                    x,
+                    layout.row_stride,
+                    n0 + p * 8,
+                    k,
+                    &cols.qs[at..at + 8],
+                    &cols.zp[at..at + 8],
+                );
+            }
+            first_col += 16;
+        }
+        while first_col < nc {
+            let p = first_col / 8;
+            let cols_p = 8.min(nc - first_col);
+            let idx = c0 + first_col;
+            let panel = &mut out[p * panel_bytes..][..panel_bytes];
+            if cols_p == 8 {
+                let (lo, hi) = T::panel_min_max_8(x, layout.row_stride, n0 + first_col, k);
+                for j in 0..8 {
+                    cols.set_range(idx + j, lo[j], hi[j]);
+                }
+                pack_panel_8(
+                    panel,
+                    x,
+                    layout.row_stride,
+                    n0 + first_col,
+                    k,
+                    &cols.qs[idx..idx + 8],
+                    &cols.zp[idx..idx + 8],
+                );
+            } else {
+                cols.measure_cols(x, layout, k, n0 + first_col, idx, 0, cols_p);
+                for kk in 0..k {
+                    let dst = &mut panel[(kk / 4) * 8 * 4 + kk % 4..];
+                    let row = kk * layout.row_stride + n0 + first_col;
+                    for lm in 0..cols_p {
+                        dst[lm * 4] = quantize(x[row + lm], cols.qs[idx + lm], cols.zp[idx + lm]);
+                    }
+                }
+            }
+            first_col += 8;
+        }
+        return Ok(());
+    }
+    cols.measure_cols(x, layout, k, n0, c0, 0, nc);
     let (qs, zp) = (&cols.qs[c0..], &cols.zp[c0..]);
     for (p, panel) in out[..used].chunks_exact_mut(panel_bytes).enumerate() {
         let cols = r.min(nc - p * r);
@@ -2366,8 +2849,6 @@ fn pack_k4<T: DynQuantElem>(
                     }
                 }
             }
-        } else if row_pass && cols == 8 {
-            done = k / 4 * 4;
         }
         for kk in done..k {
             let dst = &mut panel[(kk / 4) * r * 4 + kk % 4..];
