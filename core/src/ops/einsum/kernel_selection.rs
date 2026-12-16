@@ -85,9 +85,9 @@ fn n_axis_contiguous(model: &TypedModel, node: &TypedNode, op: &EinSumMatMul) ->
 
 /// SME 32×32 `st1w` writes a contiguous 128-byte row; a strided n axis would
 /// need a scatter, which is illegal in streaming mode without
-/// FEAT_SME_FA64, which Apple does not enable. `sme_mmm_f32_32x32` is the
-/// exception once M is the contiguous axis: it stores a vertical ZA slice with
-/// an ordinary `st1w`. GEMV (nr==1) is unaffected.
+/// FEAT_SME_FA64, which Apple does not enable. `sme_mmm_f32_32x32` and
+/// `sme_qmmm_i32_32x32` are the exception once M is the contiguous axis: they
+/// store a vertical ZA slice with an ordinary `st1w` or `st1b`. GEMV (nr==1) is unaffected.
 fn tile_store_needs_n_contiguous(name: &str, nr: usize) -> bool {
     nr > 1 && (name.starts_with("sme_mmm") || name.starts_with("sme_qmmm"))
 }
@@ -126,10 +126,11 @@ pub fn strategize(model: &TypedModel, node: &TypedNode, op: &EinSumMatMul) -> Tr
     {
         let n_ok = n_axis_contiguous(model, node, op);
         let m_ok = m_axis_contiguous(model, node, op);
-        // A strided N is fine for the f32 SME tile when M is the contiguous
-        // axis: the kernel stores that direction as a vertical slice. Every
+        // A strided N is fine for the SME tiles when M is the contiguous
+        // axis: the kernels store that direction as vertical slices. Every
         // other wide tile still scatters and stays out.
-        let vertical_sme = |name: &str| m_ok && name == "sme_mmm_f32_32x32";
+        let vertical_sme =
+            |name: &str| m_ok && matches!(name, "sme_mmm_f32_32x32" | "sme_qmmm_i32_32x32");
         let scatters = |name: &str, nr: usize| {
             (tile_store_needs_n_contiguous(name, nr) && !vertical_sme(name))
                 || amx_scatter_dominates(name, nr, &query)
@@ -265,7 +266,7 @@ mod sme_strided_store {
     }
 
     /// m<n transposes so n is no longer innermost and m is. The f32 SME tile
-    /// stores that direction; the i32 SME tile still must not.
+    /// stores that direction.
     #[test]
     fn strided_n_does_not_select_scattering_tile() {
         if !has_tile_kernel() {
@@ -286,6 +287,39 @@ mod sme_strided_store {
                 "strided-n GEMM selected {name}"
             );
         }
+    }
+
+    /// The int8 SME tile takes both output orders, and leaves the products too narrow for it.
+    #[test]
+    fn int8_selects_the_sme_tile_in_both_orders() -> TractResult<()> {
+        let sme_tile = tract_linalg::MmmDispatch::native()
+            .runnable()
+            .iter()
+            .any(|k| k.name() == "sme_qmmm_i32_32x32");
+        for (m, k, n, wide) in [(64, 64, 160, true), (160, 64, 64, true), (160, 64, 8, false)] {
+            let bytes = |len: usize| (0..len).map(|i| (i * 31 % 251) as u8 as i8);
+            let a = tensor1(&bytes(m * k).collect::<Vec<_>>()).into_shape(&[m, k])?;
+            let b = tensor1(&bytes(k * n).collect::<Vec<_>>()).into_shape(&[k, n])?;
+            let mut model = TypedModel::default();
+            let inputs = [
+                model.add_source("a", i8::fact([m, k]))?,
+                model.add_source("b", i8::fact([k, n]))?,
+            ];
+            let op = EinSum::new("mk,kn->mn".parse()?, i32::datum_type());
+            let out = model.wire_node("gemm", op, &inputs)?;
+            model.select_output_outlets(&out)?;
+            let inputs = tvec!(a.into_tvalue(), b.into_tvalue());
+            let reference = model.clone().into_runnable()?.run(inputs.clone())?;
+            model.optimize()?;
+            let mm =
+                model.nodes.iter().find_map(|n| n.op_as::<OptMatMul>()).context("OptMatMul")?;
+            let name = mm.mmm[0].name();
+            if sme_tile {
+                assert_eq!(name == "sme_qmmm_i32_32x32", wide, "{m}x{k}x{n} selected {name}");
+            }
+            assert_eq!(model.into_runnable()?.run(inputs)?, reference, "{m}x{k}x{n}");
+        }
+        Ok(())
     }
 
     /// m>n keeps n innermost, so the SME 32x32 tile is correct.
