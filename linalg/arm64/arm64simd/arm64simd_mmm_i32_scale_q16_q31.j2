@@ -1,6 +1,9 @@
 
 // vim: ft=arm
 
+// Scratch uses v0-v4, v5 and v6 only: v8-v15 are callee-saved, so callers
+// that never touch them can skip saving the low halves of d8-d15.
+
 .q_scale:
     ldp     x5, x6, [x0, #8]            // x5: shift, x6: policy
     add     x2, x0, #24
@@ -37,16 +40,16 @@
     {% for q in range(16, 32) %}
         cmlt        v0.4s, v{{q}}.4s, #0
         abs         v{{q}}.4s, v{{q}}.4s
-        sqdmull     v8.2d, v{{q}}.2s, v2.2s
-        sqdmull2    v9.2d, v{{q}}.4s, v2.4s     //mul without shift and store results in v8 and v9
+        sqdmull     v5.2d, v{{q}}.2s, v2.2s
+        sqdmull2    v6.2d, v{{q}}.4s, v2.4s     //mul without shift and store results in v5 and v6
 
-        sub         v8.2d, v8.2d, v4.2d
-        sqrshl      v8.2d, v8.2d, v1.2d
+        sub         v5.2d, v5.2d, v4.2d
+        sqrshl      v5.2d, v5.2d, v1.2d
 
-        sub         v9.2d, v9.2d, v4.2d
-        sqrshl      v9.2d, v9.2d, v1.2d
+        sub         v6.2d, v6.2d, v4.2d
+        sqrshl      v6.2d, v6.2d, v1.2d
 
-        uzp1         v{{q}}.4s, v8.4s, v9.4s    //combine back
+        uzp1         v{{q}}.4s, v5.4s, v6.4s    //combine back
 
         neg         v3.4s, v{{q}}.4s
         bit         v{{q}}.16b, v3.16b, v0.16b
@@ -59,13 +62,13 @@
     {% for q in range(16, 32) %}
         cmlt        v0.4s, v{{q}}.4s, #0
         abs         v{{q}}.4s, v{{q}}.4s
-        sqdmull     v8.2d, v{{q}}.2s, v2.2s
-        sqdmull2    v9.2d, v{{q}}.4s, v2.4s     //mul without shift and store results in v8 and v9
+        sqdmull     v5.2d, v{{q}}.2s, v2.2s
+        sqdmull2    v6.2d, v{{q}}.4s, v2.4s     //mul without shift and store results in v5 and v6
 
-        sqrshl      v8.2d, v8.2d, v1.2d
-        sqrshl      v9.2d, v9.2d, v1.2d
+        sqrshl      v5.2d, v5.2d, v1.2d
+        sqrshl      v6.2d, v6.2d, v1.2d
 
-        uzp1         v{{q}}.4s, v8.4s, v9.4s    //combine back
+        uzp1         v{{q}}.4s, v5.4s, v6.4s    //combine back
 
         neg         v3.4s, v{{q}}.4s
         bit         v{{q}}.16b, v3.16b, v0.16b
@@ -76,16 +79,16 @@
 .q_scale_rounding_minus_inf: // val >> shift
 
     {% for q in range(16, 32) %}
-        sqdmull     v8.2d, v{{q}}.2s, v2.2s
-        sqdmull2    v9.2d, v{{q}}.4s, v2.4s     //mul without shift and store results in v8 and v9
+        sqdmull     v5.2d, v{{q}}.2s, v2.2s
+        sqdmull2    v6.2d, v{{q}}.4s, v2.4s     //mul without shift and store results in v5 and v6
 
-        sub         v8.2d, v8.2d, v4.2d
-        sqrshl      v8.2d, v8.2d, v1.2d
+        sub         v5.2d, v5.2d, v4.2d
+        sqrshl      v5.2d, v5.2d, v1.2d
 
-        sub         v9.2d, v9.2d, v4.2d
-        sqrshl      v9.2d, v9.2d, v1.2d
+        sub         v6.2d, v6.2d, v4.2d
+        sqrshl      v6.2d, v6.2d, v1.2d
 
-        uzp1         v{{q}}.4s, v8.4s, v9.4s    //combine back
+        uzp1         v{{q}}.4s, v5.4s, v6.4s    //combine back
     {% endfor %}
 
     b .non_linear_loop
@@ -93,13 +96,13 @@
 .q_scale_rounding_plus_inf: // (val >> shift-1)+1 >>1
 
     {% for q in range(16, 32) %}
-        sqdmull     v8.2d, v{{q}}.2s, v2.2s
-        sqdmull2    v9.2d, v{{q}}.4s, v2.4s     //mul without shift and store results in v8 and v9
+        sqdmull     v5.2d, v{{q}}.2s, v2.2s
+        sqdmull2    v6.2d, v{{q}}.4s, v2.4s     //mul without shift and store results in v5 and v6
 
-        sqrshl      v8.2d, v8.2d, v1.2d
-        sqrshl      v9.2d, v9.2d, v1.2d
+        sqrshl      v5.2d, v5.2d, v1.2d
+        sqrshl      v6.2d, v6.2d, v1.2d
 
-        uzp1         v{{q}}.4s, v8.4s, v9.4s    //combine back
+        uzp1         v{{q}}.4s, v5.4s, v6.4s    //combine back
     {% endfor %}
 
     b .non_linear_loop
@@ -109,24 +112,24 @@
     {% for q in range(16, 32) %}
         cmlt        v0.4s, v{{q}}.4s, #0
         abs         v{{q}}.4s, v{{q}}.4s
-        sqdmull     v8.2d, v{{q}}.2s, v2.2s
-        sqdmull2    v9.2d, v{{q}}.4s, v2.4s     //mul without shift and store results in v8 and v9
+        sqdmull     v5.2d, v{{q}}.2s, v2.2s
+        sqdmull2    v6.2d, v{{q}}.4s, v2.4s     //mul without shift and store results in v5 and v6
 
-        sqshl       v3.2d, v8.2d, v1.2d         // abs >> shift - 1
+        sqshl       v3.2d, v5.2d, v1.2d         // abs >> shift - 1
         and         v3.16b, v3.16b, v4.16b      // abs & 0x1
         sub         v3.2d, v3.2d, v4.2d         //nudge : -1 if we want to round down, 0 if up
 
-        add         v8.2d, v8.2d, v3.2d
-        sqrshl      v8.2d, v8.2d, v1.2d
+        add         v5.2d, v5.2d, v3.2d
+        sqrshl      v5.2d, v5.2d, v1.2d
 
-        sqshl       v3.2d, v9.2d, v1.2d
+        sqshl       v3.2d, v6.2d, v1.2d
         and         v3.16b, v3.16b, v4.16b
         sub         v3.2d, v3.2d, v4.2d         //nudge : -1 if we want to round down, 0 if up
 
-        add         v9.2d, v9.2d, v3.2d
-        sqrshl      v9.2d, v9.2d, v1.2d
+        add         v6.2d, v6.2d, v3.2d
+        sqrshl      v6.2d, v6.2d, v1.2d
 
-        uzp1         v{{q}}.4s, v8.4s, v9.4s    //combine back
+        uzp1         v{{q}}.4s, v5.4s, v6.4s    //combine back
 
         neg         v3.4s, v{{q}}.4s
         bit         v{{q}}.16b, v3.16b, v0.16b
@@ -139,22 +142,22 @@
     {% for q in range(16, 32) %}
         cmlt        v0.4s, v{{q}}.4s, #0
         abs         v{{q}}.4s, v{{q}}.4s
-        sqdmull     v8.2d, v{{q}}.2s, v2.2s
-        sqdmull2    v9.2d, v{{q}}.4s, v2.4s     //mul without shift and store results in v8 and v9
+        sqdmull     v5.2d, v{{q}}.2s, v2.2s
+        sqdmull2    v6.2d, v{{q}}.4s, v2.4s     //mul without shift and store results in v5 and v6
 
-        sqshl       v3.2d, v8.2d, v1.2d
+        sqshl       v3.2d, v5.2d, v1.2d
         and         v3.16b, v3.16b, v4.16b      //nudge : -1 if we want to round down, 0 if up
 
-        sub         v8.2d, v8.2d, v3.2d
-        sqrshl      v8.2d, v8.2d, v1.2d
+        sub         v5.2d, v5.2d, v3.2d
+        sqrshl      v5.2d, v5.2d, v1.2d
 
-        sqshl       v3.2d, v9.2d, v1.2d
+        sqshl       v3.2d, v6.2d, v1.2d
         and         v3.16b, v3.16b, v4.16b      //nudge : -1 if we want to round down, 0 if up
 
-        sub         v9.2d, v9.2d, v3.2d
-        sqrshl      v9.2d, v9.2d, v1.2d
+        sub         v6.2d, v6.2d, v3.2d
+        sqrshl      v6.2d, v6.2d, v1.2d
 
-        uzp1        v{{q}}.4s, v8.4s, v9.4s    //combine back
+        uzp1        v{{q}}.4s, v5.4s, v6.4s    //combine back
 
         neg         v3.4s, v{{q}}.4s
         bit         v{{q}}.16b, v3.16b, v0.16b
