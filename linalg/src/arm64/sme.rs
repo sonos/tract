@@ -256,6 +256,7 @@ inventory::submit! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Scaler;
     use crate::frame::mmm::tests::packed_packed::PackedPackedProblem;
     use tract_data::internal::Approximation;
     use tract_data::internal::TractResult;
@@ -620,5 +621,82 @@ mod tests {
         for (i, (got, exp)) in v.iter().zip(expected.iter()).enumerate() {
             assert_eq!(got, exp, "mismatch at idx {i}: got {got} expected {exp}");
         }
+    }
+
+    /// Requantization of `values`, the accumulators of one tile, to a row-major or column-major
+    /// i8 output, against [`Scaler`] for the products that reach the one-pass path and for those
+    /// that do not.
+    fn check_requant(values: &[i32], scaler: Scaler, by_rows: bool) -> TractResult<()> {
+        use crate::BinOp;
+        use crate::frame::mmm::{AsInputValue, FusedSpec};
+        use tract_data::internal::*;
+        let mmm: &dyn MatMatMul = &*sme_qmmm_i32_32x32;
+        let (a, b) = &mmm.packings()[1];
+        let zeros = Tensor::zero::<i8>(&[32, 4])?;
+        let a = a.prepare_one(&zeros, 1, 0)?;
+        let b = b.prepare_one(&zeros, 1, 0)?;
+        let values = tensor1(values).into_shape(&[32, 32])?;
+        let (zero_point, hi, lo) = (tensor0(3i32), tensor0(127i32), tensor0(-128i32));
+        let mut output = Tensor::zero::<i8>(&[32, 32])?;
+        let (m_axis, n_axis) = if by_rows { (0, 1) } else { (1, 0) };
+        unsafe {
+            mmm.run(
+                32,
+                32,
+                &[
+                    FusedSpec::AddMatMul {
+                        a: AsInputValue::Borrowed(&*a),
+                        b: AsInputValue::Borrowed(&*b),
+                        packing: 1,
+                    },
+                    FusedSpec::AddUnicast(
+                        mmm.c_view(Some(m_axis), Some(n_axis)).wrap(&mut values.clone().view_mut()),
+                    ),
+                    scaler.as_fused_spec(),
+                    FusedSpec::BinScalar(&zero_point, BinOp::Add),
+                    FusedSpec::BinScalar(&hi, BinOp::Min),
+                    FusedSpec::BinScalar(&lo, BinOp::Max),
+                    FusedSpec::Store(
+                        mmm.c_view(Some(m_axis), Some(n_axis)).wrap(&mut output.view_mut()),
+                    ),
+                ],
+            )?;
+        }
+        let expected: Vec<i8> = values
+            .try_as_plain_ram()?
+            .as_slice::<i32>()?
+            .iter()
+            .map(|v| (scaler * *v).wrapping_add(3).clamp(-128, 127) as i8)
+            .collect();
+        ensure!(
+            output.try_as_plain_ram()?.as_slice::<i8>()? == expected,
+            "{scaler:?} by_rows:{by_rows}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sme_qmmm_requantizes_like_scaler() -> TractResult<()> {
+        if !crate::isa::native().has(crate::isa::Isa::Aarch64Sme2) {
+            return Ok(());
+        }
+        // A multiplier of 1 << 30 makes every multiple of half a step a tie.
+        for mult in [1 << 30, 3 << 29, 1_431_655_765, i32::MAX, -(1 << 30), -1_431_655_765] {
+            for shift in [-3, 0, 1, 2, 3, 7, 12, 20, 30, 32] {
+                let scaler = Scaler::from_fuse_params(shift, RoundingPolicy::Even, mult);
+                let half_step = 1i64 << shift.clamp(0, 30);
+                let around: Vec<i32> =
+                    (-512..512i64).map(|i| (i / 4 * half_step + i % 4 - 1) as i32).collect();
+                let mut wide: Vec<i32> =
+                    (0..1024).map(|i: i32| i.wrapping_mul(0x9E37_79B1u32 as i32)).collect();
+                wide[..4].copy_from_slice(&[i32::MIN, i32::MAX, 0, -1]);
+                for values in [&around, &wide] {
+                    for by_rows in [true, false] {
+                        check_requant(values, scaler, by_rows)?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
