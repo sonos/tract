@@ -203,7 +203,8 @@ pub fn has_sme2() -> bool {
 }
 
 /// The SME tile for every f32 matmul but a GEMV, and for f16 ones from 32 columns: below that the
-/// Apple AMX f16 tiles, which accumulate in f16, are ahead of the f32-accumulating SME tile.
+/// Apple AMX f16 tiles, which accumulate in f16, are ahead of the f32-accumulating SME tile. An f16
+/// matmul with K under 32 and fewer than 128 rows is too small to pay for the tile either.
 fn sme_preferred(
     _isa: &IsaSet,
     dt: DatumType,
@@ -214,6 +215,11 @@ fn sme_preferred(
         (DatumType::F32 | DatumType::F16, Some(1)) => None,
         (DatumType::F32, _) => Some(sme_mmm_f32_32x32.name.as_str()),
         (DatumType::F16, Some(n)) if n < 32 => None,
+        (DatumType::F16, _)
+            if query.k.is_some_and(|k| k < 32) && query.m.is_some_and(|m| m < 128) =>
+        {
+            None
+        }
         (DatumType::F16, _) => Some(sme_mmm_f32_32x32.name.as_str()),
         _ => None,
     }
@@ -367,6 +373,19 @@ mod tests {
             assert_eq!(on_sme, n >= 32, "n={n} picked {}", mmm.name());
         }
         Ok(())
+    }
+
+    #[test]
+    fn f16_short_k_stays_off_sme() {
+        let isa = IsaSet::of_arch(crate::isa::Arch::Aarch64).with(crate::isa::Isa::Aarch64Sme);
+        let on_sme = |m: usize, k: usize, n: usize| {
+            let query = Query::plain(DatumType::F16, Some(m), Some(k), Some(n));
+            sme_preferred(&isa, DatumType::F16, &query, &[]).is_some()
+        };
+        assert!(!on_sme(32, 27, 3136));
+        assert!(!on_sme(96, 31, 64));
+        assert!(on_sme(96, 32, 64));
+        assert!(on_sme(128, 27, 64));
     }
 
     #[test]
