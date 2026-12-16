@@ -628,11 +628,10 @@ mod tests {
     use crate::ops::math::add;
     use crate::ops::nn::gelu_approximate::gelu_approximate;
 
-    fn f16_const(name: &str, shape: &[usize], seed: usize) -> TractResult<Tensor> {
+    fn f16_const(shape: &[usize], seed: usize) -> TractResult<Tensor> {
         let len: usize = shape.iter().product();
-        let data: Vec<f32> = (0..len)
-            .map(|i| (((i * 37 + seed * 11) % 29) as f32 - 14.0) * 0.03125)
-            .collect();
+        let data: Vec<f32> =
+            (0..len).map(|i| (((i * 37 + seed * 11) % 29) as f32 - 14.0) * 0.03125).collect();
         Ok(Tensor::from_shape(shape, &data)?.cast_to_dt(f16::datum_type())?.into_owned())
     }
 
@@ -650,28 +649,24 @@ mod tests {
         let mut model = TypedModel::default();
         let in_shape = if nhwc_input { tvec!(mn, k_a) } else { tvec!(k_a, mn) };
         let x = model.add_source("x", f16::fact(in_shape))?;
-        let w1 = model.add_const("w1", f16_const("w1", &[k_a, n_a], 1)?)?;
+        let w1 = model.add_const("w1", f16_const(&[k_a, n_a], 1)?)?;
         let expr1 = if nhwc_input { "sc,co->os" } else { "cs,co->os" };
-        let y1 = model.wire_node(
-            "conv1",
-            EinSum::new(expr1.parse()?, f16::datum_type()),
-            &[x, w1],
-        )?;
+        let y1 =
+            model.wire_node("conv1", EinSum::new(expr1.parse()?, f16::datum_type()), &[x, w1])?;
         let mut cur = y1[0];
         if bias {
-            let b1 = model.add_const("b1", f16_const("b1", &[n_a, 1], 2)?)?;
+            let b1 = model.add_const("b1", f16_const(&[n_a, 1], 2)?)?;
             cur = model.wire_node("bias1", add(), &[cur, b1])?[0];
         }
         cur = model.wire_node("gelu", gelu_approximate(false), &[cur])?[0];
-        let w2 = model.add_const("w2", f16_const("w2", &[n_a, n_b], 3)?)?;
+        let w2 = model.add_const("w2", f16_const(&[n_a, n_b], 3)?)?;
         let expr2 = if nhwc_output { "os,op->sp" } else { "os,op->ps" };
-        cur = model.wire_node(
-            "conv2",
-            EinSum::new(expr2.parse()?, f16::datum_type()),
-            &[cur, w2],
-        )?[0];
+        cur =
+            model.wire_node("conv2", EinSum::new(expr2.parse()?, f16::datum_type()), &[cur, w2])?
+                [0];
         if bias {
-            let b2 = model.add_const("b2", f16_const("b2", &[n_b, 1], 4)?)?;
+            let b2_shape = if nhwc_output { [1, n_b] } else { [n_b, 1] };
+            let b2 = model.add_const("b2", f16_const(&b2_shape, 4)?)?;
             cur = model.wire_node("bias2", add(), &[cur, b2])?[0];
         }
         model.select_output_outlets(&[cur])?;
@@ -709,11 +704,9 @@ mod tests {
 
         let in_len = k_a * mn;
         let in_shape = if nhwc_input { tvec!(mn, k_a) } else { tvec!(k_a, mn) };
-        let data: Vec<f32> =
-            (0..in_len).map(|i| ((i * 17) % 23) as f32 / 4.0 - 2.5).collect();
-        let input = Tensor::from_shape(&in_shape, &data)?
-            .cast_to_dt(f16::datum_type())?
-            .into_owned();
+        let data: Vec<f32> = (0..in_len).map(|i| ((i * 17) % 23) as f32 / 4.0 - 2.5).collect();
+        let input =
+            Tensor::from_shape(&in_shape, &data)?.cast_to_dt(f16::datum_type())?.into_owned();
         let a = base_plan.run(tvec!(input.clone().into_tvalue()))?;
         let b = fused_plan.run(tvec!(input.into_tvalue()))?;
         assert_eq!(a[0].shape(), b[0].shape());
