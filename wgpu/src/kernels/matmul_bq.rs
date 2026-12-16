@@ -1,13 +1,14 @@
-//! `Q4_0`, `Q8_0`, ternary `Q2_0_T`, `Q4_K` and `Q5_K` matmul. B is K-inner. The shader
-//! dequants one block of 32 into f32 and accumulates there.
+//! `Q4_0`, `Q8_0`, ternary `Q2_0_T`, `Q4_K`, `Q5_K` and `Q6_K` matmul. B is K-inner. The
+//! shader dequants one block of 32 into f32 and accumulates there.
 //!
 //! The uploaded buffer is not the host interleave. Scale words come first, one
 //! little-endian f16 in the low half of a `u32` per run of `group` blocks, then
 //! every block's code bytes. `group` is 4 when each row's blocks, taken four at
 //! a time, share one scale bit pattern, and 1 otherwise. A run does not cross a
-//! row. `Q4_K` and `Q5_K` are the exception: their 256-weight superblocks upload
-//! as the host bytes, and the kernels walk them in 32-weight sub-blocks, each with
-//! its own scale and min. Host facts stay [`BlockQuantFact`].
+//! row. The K-quants `Q4_K`, `Q5_K` and `Q6_K` are the exception: their 256-weight
+//! superblocks upload as the host bytes, padded to whole words, and the kernels walk
+//! them in 32-weight sub-blocks, each with its own scales and, for `Q4_K` and `Q5_K`,
+//! mins. Host facts stay [`BlockQuantFact`].
 
 use tract_core::internal::*;
 use tract_core::tract_linalg::block_quant::BlockQuant;
@@ -69,7 +70,7 @@ struct Params {
 }
 ";
 
-/// Uploaded `Q4_0`, `Q8_0`, `Q2_0_T`, `Q4_K` or `Q5_K` weight.
+/// Uploaded `Q4_0`, `Q8_0`, `Q2_0_T`, `Q4_K`, `Q5_K` or `Q6_K` weight.
 ///
 /// `inner` is the host fact. `group` is 4 when every in-row run of four blocks
 /// repeats one scale bit pattern, and 1 otherwise. The buffer is one scale word
@@ -94,11 +95,18 @@ impl ExoticFact for WgpuBqFact {
 
 impl WgpuBqFact {
     /// Host bytes of this uploaded buffer: the `[scale:2][codes]` interleave of a split format,
-    /// the buffer itself for a superblock format.
+    /// the buffer without its superblock padding for a superblock format.
     pub(crate) fn host_bytes(&self, packed: &[u8]) -> TractResult<Vec<u8>> {
         if let Some(len) = superblock_len(&self.inner) {
             ensure!(packed.len() >= len, "uploaded buffer is {} bytes, {len} needed", packed.len());
-            return Ok(packed[..len].to_vec());
+            let block_bytes = self.inner.format.block_bytes();
+            let sb_words = bq_format(&*self.inner.format).and_then(superblock_words);
+            let sb_bytes = sb_words.context("superblock format")? as usize * 4;
+            return Ok(packed[..len]
+                .chunks_exact(sb_bytes)
+                .flat_map(|sb| &sb[..block_bytes])
+                .copied()
+                .collect());
         }
         let (rows, blocks_per_row, block_bytes) = geometry(&self.inner)?;
         unpack_bq(packed, block_bytes, blocks_per_row, rows, self.group)
@@ -113,11 +121,9 @@ pub(crate) fn bq_format(format: &dyn BlockQuant) -> Option<GpuWeightFormat> {
         | GpuWeightFormat::Q20T
         | GpuWeightFormat::Q80
         | GpuWeightFormat::Q4K
-        | GpuWeightFormat::Q5K) => Some(format),
-        GpuWeightFormat::Q6K
-        | GpuWeightFormat::F16
-        | GpuWeightFormat::BF16
-        | GpuWeightFormat::F32 => None,
+        | GpuWeightFormat::Q5K
+        | GpuWeightFormat::Q6K) => Some(format),
+        GpuWeightFormat::F16 | GpuWeightFormat::BF16 | GpuWeightFormat::F32 => None,
     }
 }
 
@@ -127,27 +133,65 @@ fn code_words(weight_format: GpuWeightFormat) -> u32 {
         GpuWeightFormat::Q40 => 4,
         GpuWeightFormat::Q20T => 2,
         GpuWeightFormat::Q80 => 8,
-        GpuWeightFormat::Q4K | GpuWeightFormat::Q5K => 8,
-        GpuWeightFormat::Q6K
-        | GpuWeightFormat::F16
-        | GpuWeightFormat::BF16
-        | GpuWeightFormat::F32 => unreachable!("no wgpu block-quant kernel for {weight_format:?}"),
+        GpuWeightFormat::Q4K | GpuWeightFormat::Q5K | GpuWeightFormat::Q6K => 8,
+        GpuWeightFormat::F16 | GpuWeightFormat::BF16 | GpuWeightFormat::F32 => {
+            unreachable!("no wgpu block-quant kernel for {weight_format:?}")
+        }
     }
 }
 
 /// The `u32` words of one 256-weight superblock of a [`bq_format`] uploaded as the host's ggml
-/// bytes, or `None` for the formats uploaded as split scale and code runs of 32-weight blocks.
-/// Kernels still walk a superblock format in 32-weight sub-blocks.
+/// bytes, zero-padded to a whole word, or `None` for the formats uploaded as split scale and
+/// code runs of 32-weight blocks. Kernels still walk a superblock format in 32-weight sub-blocks.
 fn superblock_words(weight_format: GpuWeightFormat) -> Option<u32> {
     match weight_format {
         GpuWeightFormat::Q4K => Some(36),
         GpuWeightFormat::Q5K => Some(44),
+        GpuWeightFormat::Q6K => Some(53),
         GpuWeightFormat::Q40 | GpuWeightFormat::Q20T | GpuWeightFormat::Q80 => None,
-        GpuWeightFormat::Q6K
+        GpuWeightFormat::F16 | GpuWeightFormat::BF16 | GpuWeightFormat::F32 => {
+            unreachable!("no wgpu block-quant kernel for {weight_format:?}")
+        }
+    }
+}
+
+/// Whether a superblock format carries per-sub-block mins, read with [`Q4_K_SCALE_MIN`], whose
+/// product needs the activation sum.
+fn has_min(weight_format: GpuWeightFormat) -> bool {
+    match weight_format {
+        GpuWeightFormat::Q4K | GpuWeightFormat::Q5K => true,
+        GpuWeightFormat::Q6K => false,
+        GpuWeightFormat::Q40
+        | GpuWeightFormat::Q20T
+        | GpuWeightFormat::Q80
         | GpuWeightFormat::F16
         | GpuWeightFormat::BF16
-        | GpuWeightFormat::F32 => unreachable!("no wgpu block-quant kernel for {weight_format:?}"),
+        | GpuWeightFormat::F32 => unreachable!("{weight_format:?} has no superblocks"),
     }
+}
+
+/// WGSL locating sub-block `block & 7u` of the Q6_K superblock of block `bi{x}`: its `d` as
+/// `{scale}`, its two `i8` scales, for weights 0..16 and 16..32, as `sl{x}` and `sh{x}`, and
+/// the words where its low nibbles (`cw{x}`) and high bit pairs (`hw{x}`) start.
+fn q6_k_locate(x: &str, scale: &str) -> String {
+    format!(
+        "        let sb{x} = code_base + (bi{x} >> 3u) * 53u;
+        let {scale} = unpack2x16float(b[sb{x} + 52u]).x;
+        let sw{x} = b[sb{x} + 48u + ((block & 7u) >> 1u)] >> (16u * (block & 1u));
+        let sl{x} = f32(bitcast<i32>(sw{x} << 24u) >> 24u);
+        let sh{x} = f32(bitcast<i32>(sw{x} << 16u) >> 24u);
+        let cw{x} = sb{x} + ((block & 7u) >> 2u) * 16u + (block & 1u) * 8u;
+        let hw{x} = sb{x} + 32u + ((block & 7u) >> 2u) * 8u;
+"
+    )
+}
+
+/// WGSL for code word `w` of a sub-block located by [`q6_k_locate`]: four unsigned 6-bit codes,
+/// one per byte.
+fn q6_k_code_word(x: &str, w: u32) -> String {
+    format!(
+        "((b[cw{x} + {w}u] >> (4u * ((block >> 1u) & 1u))) & 0x0F0F0F0Fu) | (((b[hw{x} + {w}u] >> (2u * (block & 3u))) & 0x03030303u) << 4u)"
+    )
 }
 
 /// The word of a K-quant superblock where its nibbles start, and where its fifth bits start
@@ -223,8 +267,8 @@ fn packed_len(fact: &BlockQuantFact, group: u32) -> usize {
     total.div_ceil(group) * 4 + total * (block_bytes - 2)
 }
 
-/// Repacks host `Q4_0` / `Q8_0` / `Q2_0_T` bytes for the wgpu kernels; `Q4_K` / `Q5_K`
-/// superblocks upload as they are.
+/// Repacks host `Q4_0` / `Q8_0` / `Q2_0_T` bytes for the wgpu kernels; `Q4_K` / `Q5_K` / `Q6_K`
+/// superblocks upload as they are, each zero-padded to [`superblock_words`].
 ///
 /// `shape` is the weight, K last. Returns the device bytes and `group`.
 pub(crate) fn repack_weight(
@@ -233,19 +277,23 @@ pub(crate) fn repack_weight(
     shape: &[usize],
 ) -> TractResult<(Vec<u8>, u32)> {
     let weight_format =
-        bq_format(format).context("only Q4_0, Q8_0, Q2_0_T, Q4_K and Q5_K are uploaded")?;
+        bq_format(format).context("only Q4_0, Q8_0, Q2_0_T, Q4_K, Q5_K and Q6_K are uploaded")?;
     let k = *shape.last().context("block-quant weight has no K")?;
     let block_len = format.block_len();
     ensure!(k.is_multiple_of(block_len), "K {k} is not a multiple of {block_len}");
     let rows = shape.iter().product::<usize>().checked_div(k).unwrap_or(0);
     if let Some(sb_words) = superblock_words(weight_format) {
-        let len = rows * k / block_len * sb_words as usize * 4;
-        ensure!(
-            format.block_bytes() == sb_words as usize * 4,
-            "{weight_format:?} blocks are not words"
-        );
+        let (block_bytes, sb_bytes) = (format.block_bytes(), sb_words as usize * 4);
+        ensure!(sb_bytes - block_bytes < 4, "{weight_format:?} blocks are {block_bytes} bytes");
+        let blocks = rows * k / block_len;
+        let len = blocks * block_bytes;
         ensure!(bytes.len() >= len, "block-quant blob is {} bytes, {len} needed", bytes.len());
-        return Ok((bytes[..len].to_vec(), 1));
+        let mut out = vec![0u8; blocks * sb_bytes];
+        for (dst, src) in out.chunks_exact_mut(sb_bytes).zip(bytes[..len].chunks_exact(block_bytes))
+        {
+            dst[..block_bytes].copy_from_slice(src);
+        }
+        return Ok((out, 1));
     }
     repack_bq(bytes, format.block_bytes(), k / block_len, rows)
 }
@@ -319,7 +367,7 @@ fn unpack_bq(
     Ok(out)
 }
 
-/// `Q4_0`, `Q8_0`, `Q2_0_T`, `Q4_K` or `Q5_K` on this tensor, owned or viewed.
+/// `Q4_0`, `Q8_0`, `Q2_0_T`, `Q4_K`, `Q5_K` or `Q6_K` on this tensor, owned or viewed.
 pub(crate) fn is_block_quant_weight(b: &DeviceTensor) -> bool {
     bq_fact(b).is_some()
 }
@@ -394,7 +442,7 @@ fn logical_strides(strides: &[isize], transposed: bool) -> TractResult<(u32, u32
     }
 }
 
-/// Q4_0, Q8_0, Q2_0_T, Q4_K or Q5_K times a plain f16/f32 activation.
+/// Q4_0, Q8_0, Q2_0_T, Q4_K, Q5_K or Q6_K times a plain f16/f32 activation.
 /// The weight is the [`WgpuBqFact`] buffer: scale words, then code bytes.
 /// Workgroup is 8×8, K tiled by 32. Threads past M or N still hit both barriers.
 pub fn wgpu_bq_dispatch(
@@ -406,7 +454,7 @@ pub fn wgpu_bq_dispatch(
     output: &DeviceTensor,
 ) -> TractResult<()> {
     let fact = bq_fact(b)
-        .context("block-quant matmul expects a Q4_0, Q8_0, Q2_0_T, Q4_K or Q5_K weight")?;
+        .context("block-quant matmul expects a Q4_0, Q8_0, Q2_0_T, Q4_K, Q5_K or Q6_K weight")?;
     with_wgpu_queue(|q| {
         q.retain_tensor(a);
         q.retain_tensor(b);
@@ -459,8 +507,9 @@ pub fn wgpu_bq_dispatch(
         let b_elem_prefix =
             broadcast_prefix_stride(prefix_dims, &b.shape()[..rank - 2], &b.strides()[..rank - 2])?;
         let blocks_per_row = k / 32;
-        let weight_format = bq_format(&*fact.inner.format)
-            .context("block-quant matmul expects a Q4_0, Q8_0, Q2_0_T, Q4_K or Q5_K weight")?;
+        let weight_format = bq_format(&*fact.inner.format).context(
+            "block-quant matmul expects a Q4_0, Q8_0, Q2_0_T, Q4_K, Q5_K or Q6_K weight",
+        )?;
         let shape_rows = b.shape()[..rank - 1].iter().product::<usize>();
         ensure!(
             b.buffer_offset::<usize>() == 0,
@@ -639,6 +688,18 @@ fn bq_tiled_module(
 {fields}"
                 )
             }
+            Some(_) if !has_min(weight_format) => {
+                let fields = (0..words)
+                    .map(|w| {
+                        format!("        let w{j}_{w} = {};\n", q6_k_code_word(&j.to_string(), w))
+                    })
+                    .collect::<String>();
+                format!(
+                    "        let bi{j} = n{j} * params.blocks_per_row + block;
+{}{fields}",
+                    q6_k_locate(&j.to_string(), &format!("s{j}"))
+                )
+            }
             Some(sb_words) => {
                 let codes_at = k_quant_words(weight_format).0;
                 let (sb, cw) = (format!("sb{j}"), format!("cw{j}"));
@@ -661,7 +722,7 @@ fn bq_tiled_module(
             }
         })
         .collect::<String>();
-    let offsets = superblock_words(weight_format).is_some();
+    let offsets = superblock_words(weight_format).is_some() && has_min(weight_format);
     let (helpers, asum_decl, asum) = if offsets {
         (
             Q4_K_SCALE_MIN,
@@ -691,10 +752,12 @@ fn bq_tiled_module(
         GpuWeightFormat::Q4K | GpuWeightFormat::Q5K => format!(
             "vec4<f32>((vec4<u32>(select(select(select(w{j}_0, w{j}_1, (c & 1u) == 1u), select(w{j}_2, w{j}_3, (c & 1u) == 1u), (c & 2u) == 2u), select(select(w{j}_4, w{j}_5, (c & 1u) == 1u), select(w{j}_6, w{j}_7, (c & 1u) == 1u), (c & 2u) == 2u), (c & 4u) == 4u)) >> vec4<u32>(0u, 8u, 16u, 24u)) & vec4<u32>(255u))"
         ),
-        GpuWeightFormat::Q6K
-        | GpuWeightFormat::F16
-        | GpuWeightFormat::BF16
-        | GpuWeightFormat::F32 => unreachable!("no wgpu block-quant kernel for {weight_format:?}"),
+        GpuWeightFormat::Q6K => format!(
+            "(vec4<f32>((vec4<u32>(select(select(select(w{j}_0, w{j}_1, (c & 1u) == 1u), select(w{j}_2, w{j}_3, (c & 1u) == 1u), (c & 2u) == 2u), select(select(w{j}_4, w{j}_5, (c & 1u) == 1u), select(w{j}_6, w{j}_7, (c & 1u) == 1u), (c & 2u) == 2u), (c & 4u) == 4u)) >> vec4<u32>(0u, 8u, 16u, 24u)) & vec4<u32>(255u)) - 32.0) * select(sl{j}, sh{j}, c >= 4u)"
+        ),
+        GpuWeightFormat::F16 | GpuWeightFormat::BF16 | GpuWeightFormat::F32 => {
+            unreachable!("no wgpu block-quant kernel for {weight_format:?}")
+        }
     };
     let dots = (0..4)
         .map(|j| {
@@ -812,6 +875,9 @@ fn bq_gemv_module(
     let loads = (0..words)
         .map(|w| match sb_words {
             None => format!("            let w{w} = b[cw + {w}u];\n"),
+            Some(_) if !has_min(weight_format) => {
+                format!("            let w{w} = {};\n", q6_k_code_word("", w))
+            }
             Some(_) => {
                 format!(
                     "            let w{w} = {};\n",
@@ -842,16 +908,20 @@ fn bq_gemv_module(
                 GpuWeightFormat::Q4K | GpuWeightFormat::Q5K => format!(
                     "vec4<f32>((vec4<u32>(w{c}) >> vec4<u32>(0u, 8u, 16u, 24u)) & vec4<u32>(255u))"
                 ),
-        | GpuWeightFormat::Q6K
-        | GpuWeightFormat::F16
-        | GpuWeightFormat::BF16
-        | GpuWeightFormat::F32 => unreachable!("no wgpu block-quant kernel for {weight_format:?}"),
+                GpuWeightFormat::Q6K => format!(
+                    "(vec4<f32>((vec4<u32>(w{c}) >> vec4<u32>(0u, 8u, 16u, 24u)) & vec4<u32>(255u)) - 32.0) * {}",
+                    if c < 4 { "sl" } else { "sh" }
+                ),
+                GpuWeightFormat::F16 | GpuWeightFormat::BF16 | GpuWeightFormat::F32 => {
+                    unreachable!("no wgpu block-quant kernel for {weight_format:?}")
+                }
             };
             let acc = (0..rows)
                 .map(|r| format!("            d[{r}] += dot(vec4<f32>(a4[r{r} + kv + {c}u]), q{c});\n"))
                 .collect::<String>();
             let asum = match sb_words {
                 None => String::new(),
+                Some(_) if !has_min(weight_format) => String::new(),
                 Some(_) => (0..rows)
                     .map(|r| {
                         format!(
@@ -874,6 +944,9 @@ fn bq_gemv_module(
             "",
             "        acc += d * scale;\n",
         ),
+        Some(_) if !has_min(weight_format) => {
+            ("", q6_k_locate("", "scale"), "", "        acc += d * scale;\n")
+        }
         Some(sb_words) => (
             Q4_K_SCALE_MIN,
             format!(
@@ -997,10 +1070,17 @@ fn bq_module(
     let q = ((byte >> (4u * (block & 1u))) & 15u) | (high << 4u);
     return dm.x * sm.x * f32(q) - dm.y * sm.y;"
         }
-        GpuWeightFormat::Q6K
-        | GpuWeightFormat::F16
-        | GpuWeightFormat::BF16
-        | GpuWeightFormat::F32 => unreachable!("no wgpu block-quant kernel for {weight_format:?}"),
+        GpuWeightFormat::Q6K => {
+            "    let j = block & 7u;
+    let low = load_u8((sb + (j >> 2u) * 16u + (j & 1u) * 8u) * 4u + inner);
+    let high = load_u8((sb + 32u + (j >> 2u) * 8u) * 4u + inner);
+    let q = ((low >> (4u * ((j >> 1u) & 1u))) & 15u) | (((high >> (2u * (j & 3u))) & 3u) << 4u);
+    let sc = f32(bitcast<i32>(load_u8((sb + 48u) * 4u + 2u * j + (inner >> 4u)) << 24u) >> 24u);
+    return unpack2x16float(b[sb + 52u]).x * sc * (f32(q) - 32.0);"
+        }
+        GpuWeightFormat::F16 | GpuWeightFormat::BF16 | GpuWeightFormat::F32 => {
+            unreachable!("no wgpu block-quant kernel for {weight_format:?}")
+        }
     };
     let (helpers, locate) = match superblock_words(weight_format) {
         None => (
@@ -1009,6 +1089,13 @@ fn bq_module(
                 "    let scale_word = b[params.scale_off + pref * params.scale_prefix + bi / params.bq_group];
     let scale = f16_bits_to_f32(scale_word & 0xffffu);
     let code_byte = (params.code_off + pref * params.code_prefix + bi * {words}u) * 4u;
+"
+            ),
+        ),
+        Some(sb_words) if !has_min(weight_format) => (
+            "",
+            format!(
+                "    let sb = params.code_off + pref * params.code_prefix + (bi >> 3u) * {sb_words}u;
 "
             ),
         ),
@@ -1130,6 +1217,7 @@ mod tests {
     use tract_core::tract_linalg::block_quant::Q4_0;
     use tract_core::tract_linalg::block_quant::Q4_K;
     use tract_core::tract_linalg::block_quant::Q5_K;
+    use tract_core::tract_linalg::block_quant::Q6_K;
     use tract_core::tract_linalg::block_quant::Q8_0;
     use tract_gpu::fact::DeviceFact;
     use tract_gpu::tensor::DeviceTensor;
@@ -1233,6 +1321,9 @@ mod tests {
             (&Q5_K, 1, 512, 17, false, true),
             (&Q5_K, 3, 768, 9, true, false),
             (&Q5_K, 4, 256, 40, false, false),
+            (&Q6_K, 1, 512, 17, false, true),
+            (&Q6_K, 3, 768, 9, true, false),
+            (&Q6_K, 4, 256, 40, false, false),
         ] {
             let dt = if f16_ { f16::datum_type() } else { f32::datum_type() };
             run_packed(format, &[m, k], &[n, k], dt, false, false, bias)
@@ -1254,6 +1345,8 @@ mod tests {
             (&Q4_K, 256, 13, true),
             (&Q5_K, 1024, 21, false),
             (&Q5_K, 256, 13, true),
+            (&Q6_K, 1024, 21, false),
+            (&Q6_K, 256, 13, true),
         ] {
             let dt = if f16_ { f16::datum_type() } else { f32::datum_type() };
             crate::set_dispatch_capture(true);
@@ -1327,6 +1420,31 @@ mod tests {
         run_prequantized(&Q5_K, blob, &[1, k], &[n, k], f32::datum_type(), 1)?;
         let blob = Q5_K.quant_f32(&fill(5, n * k))?;
         run_prequantized(&Q5_K, blob, &[5, k], &[n, k], f32::datum_type(), 1)
+    }
+
+    #[test]
+    fn q6_k_f32_partial_tile_with_bias() -> TractResult<()> {
+        run_packed(&Q6_K, &[13, 512], &[17, 512], f32::datum_type(), false, false, true)
+    }
+
+    #[test]
+    fn q6_k_f16_transposed_activation_and_output() -> TractResult<()> {
+        run_packed(&Q6_K, &[256, 13], &[17, 256], f16::datum_type(), true, true, false)
+    }
+
+    #[test]
+    fn q6_k_batched_broadcast_weight() -> TractResult<()> {
+        run_packed(&Q6_K, &[2, 13, 256], &[1, 17, 256], f32::datum_type(), false, false, false)?;
+        run_packed(&Q6_K, &[2, 9, 256], &[2, 11, 256], f32::datum_type(), false, false, false)
+    }
+
+    #[test]
+    fn q6_k_uploads_host_bytes() -> TractResult<()> {
+        let (n, k) = (6usize, 512usize);
+        let blob = Q6_K.quant_f32(&fill(3, n * k))?;
+        run_prequantized(&Q6_K, blob, &[1, k], &[n, k], f32::datum_type(), 1)?;
+        let blob = Q6_K.quant_f32(&fill(5, n * k))?;
+        run_prequantized(&Q6_K, blob, &[5, k], &[n, k], f32::datum_type(), 1)
     }
 
     #[test]

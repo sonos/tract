@@ -84,7 +84,7 @@ impl TypedOp for WgpuGemm {
     }
 }
 
-/// A `Q4_0`, `Q8_0`, `Q2_0_T`, `Q4_K` or `Q5_K` weight on B, K last, with each operand
+/// A `Q4_0`, `Q8_0`, `Q2_0_T`, `Q4_K`, `Q5_K` or `Q6_K` weight on B, K last, with each operand
 /// broadcast over the whole prefix or not at all. Anything else stays on the CPU.
 fn packed_weight_ok(op: &PrefixMatMul, facts: &[&TypedFact]) -> bool {
     if facts.len() < 2 || !op.transpose_b {
@@ -146,9 +146,9 @@ fn swapped(op: &PrefixMatMul) -> PrefixMatMul {
 
 /// Translates a `PrefixMatMul` into a [`WgpuGemm`] with no epilogue yet.
 ///
-/// Float operands must share a dtype. A `Q4_0`, `Q8_0`, `Q2_0_T`, `Q4_K` or `Q5_K` weight
-/// is accepted on B when `transpose_b` is set, the rank is 2 or 3, and K is a multiple
-/// of the block; on A, it is moved to B when that makes such a product. A packed
+/// Float operands must share a dtype. A `Q4_0`, `Q8_0`, `Q2_0_T`, `Q4_K`, `Q5_K` or `Q6_K`
+/// weight is accepted on B when `transpose_b` is set, the rank is 2 or 3, and K is a
+/// multiple of the block; on A, it is moved to B when that makes such a product. A packed
 /// weight in any other position stays on the CPU.
 pub fn translate_gemm(
     source: &TypedModel,
