@@ -1318,5 +1318,38 @@ pub fn suite() -> TractResult<TestSuite> {
             raw_output_dt: DatumType::I8,
         },
     );
+
+    for (name, shape_in, per_channel) in [
+        ("depthwise_nhwc_0", NHWC.from_n_c_hw(1, 19, [5, 6]).unwrap(), false),
+        ("depthwise_nhwc_per_channel_0", NHWC.from_n_c_hw(1, 19, [5, 6]).unwrap(), true),
+        ("depthwise_nchw_0", NCHW.from_n_c_hw(1, 3, [5, 22]).unwrap(), false),
+        ("depthwise_nchw_per_channel_0", NCHW.from_n_c_hw(1, 3, [5, 22]).unwrap(), true),
+    ] {
+        let c = *shape_in.c();
+        let len = shape_in.shape.iter().product::<usize>();
+        let ramp = |len: usize| (0..len).map(|i| (i * 37 % 255) as u8 as i8).collect_vec();
+        let mut qp = qp_noop_i8();
+        qp[0] = tensor0(-3);
+        qp[3] = if per_channel {
+            tensor1(&(0..c).map(|i| 2f32.powi(-9 - (i % 3) as i32)).collect_vec())
+        } else {
+            tensor0(2f32.powi(-9))
+        };
+        qp[4] = tensor0(4);
+        suite.add(
+            name,
+            QConvProblem {
+                co: c,
+                kernel_format: OIHW,
+                group: c,
+                data: tensor1(&ramp(len)).into_shape(&shape_in.shape).unwrap(),
+                shape_in,
+                kernel: tensor1(&ramp(9 * c)).into_shape(&[c, 1, 3, 3]).unwrap(),
+                bias: Some((0..c as i32).map(|i| 300 * i - 500).collect()),
+                qp,
+                raw_output_dt: DatumType::I8,
+            },
+        );
+    }
     Ok(suite)
 }
