@@ -402,6 +402,43 @@ mod tests {
     }
 
     #[test]
+    fn planar7_pin_selects_only_eligible_convolutions() {
+        use crate::optim::cnn_layout::mincut::LayoutCosts;
+        let mut model = TypedModel::default();
+        for (name, b, c, k, n) in [
+            ("eligible", 1, 96, 7, 40),
+            ("small_kernel", 1, 96, 3, 40),
+            ("large_kernel", 1, 96, 9, 40),
+            ("other_channels", 1, 128, 7, 40),
+            ("other_side", 1, 96, 7, 48),
+            ("multiple_batches", 2, 96, 7, 40),
+        ] {
+            let x = model.add_source(format!("{name}.input"), f32::fact([b, n, n, c])).unwrap();
+            let y = conv_op_in(&mut model, name, x, c, c, c, k, DataFormat::NHWC);
+            let mut outputs = model.output_outlets().unwrap().to_vec();
+            outputs.push(y);
+            model.select_output_outlets(&outputs).unwrap();
+        }
+        for n in model.nodes.iter().filter(|n| n.op_as::<Conv>().is_some()) {
+            assert_eq!(planar7_conv(&model, n).unwrap(), n.name == "eligible", "{n:?}");
+        }
+        plan_with(
+            &mut model,
+            CnnLayout::Mincut,
+            &LayoutCosts { nchw_pin: Some(planar7_conv), ..LayoutCosts::CPU },
+        )
+        .unwrap();
+        let planar = model
+            .nodes
+            .iter()
+            .filter_map(|n| n.op_as::<Conv>())
+            .filter(|c| !c.pool_spec.data_format.c_is_last())
+            .map(|c| (c.pool_spec.kernel_shape[0], c.group))
+            .collect::<Vec<_>>();
+        assert_eq!(planar, [(7, 96)]);
+    }
+
+    #[test]
     fn depthwise_prefers_channel_last_when_channels_outnumber_row() {
         use crate::optim::cnn_layout::prefer_nhwc;
         for (channels, side, expected) in [(256, 8, true), (32, 8, false), (256, 512, false)] {
