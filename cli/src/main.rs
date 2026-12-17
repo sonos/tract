@@ -64,6 +64,7 @@ mod selection;
 mod streams;
 mod tensor;
 mod utils;
+mod wisdom;
 
 use params::*;
 use tract_linalg::WeightType;
@@ -264,6 +265,7 @@ fn main() -> TractResult<()> {
             "Dump what mmm selection answers for every machine, as one diffable sweep",
         ))
         .subcommand(hwbench::command())
+        .subcommand(wisdom::command())
         .subcommand(cost_model::command())
         .subcommand(
             Command::new("list-knobs").about("List runtime configuration knobs and their values"),
@@ -964,6 +966,7 @@ fn handle(matches: clap::ArgMatches, probe: Option<&Probe>) -> TractResult<()> {
             return Ok(());
         }
         Some(("hwbench", m)) => return hwbench::handle(m),
+        Some(("wisdom", m)) => return wisdom::handle(m),
         Some(("cost-model", m)) => return cost_model::handle(m),
         #[cfg(feature = "bench-suite")]
         Some(("bench-suite", m)) => return bench_suite::handle(m),
