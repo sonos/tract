@@ -328,6 +328,7 @@ Classes:
 | B3 | NNEF export fails for a matmul-shaped EinSum with acc ≠ input type | strict lowering in `prefix_matmul.rs` | BUG | done: falls back to `tract_core_einsum` (`a3a10320d`) |
 | B4 | `-INFINITY` masks and starting values under fast-math compilation | Metal, 4 `.metal` files | BUG | finite sentinels, mask addition safe |
 | B5 | `PrefixMatMul::eval` accumulates bf16 in bf16 (ndarray `dot` in the operating type); it is what runs a matmul a GPU backend leaves on the CPU | CPU `core/src/ops/einsum/prefix_matmul.rs` | BUG | done: evaluated through f32, rounded once (`aaec92953`) |
+| B6 | `PrefixMatMul::eval` and the generic `EinSum` eval accumulate f16 in f16, and the latter bf16 too, sequentially: past K = 2048 a sum of ones stops growing | CPU `core/src/ops/einsum/prefix_matmul.rs`, `core/src/ops/einsum/mod.rs` | BUG | done: f16 and bf16 evaluated through f32, rounded once |
 | F1 | Sum / Prod accumulate in half | CUDA `nn.cu` `AddOp` / `MulOp` | FIX | f32 acc |
 | F2 | Sum / Prod accumulate in half | Metal `nn_ops.metal` | FIX | f32 acc |
 | F3 | non-contiguous softmax sums in half | CPU `softmax` generic path | FIX | f32 sum |
