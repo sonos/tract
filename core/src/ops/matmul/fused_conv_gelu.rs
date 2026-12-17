@@ -158,19 +158,24 @@ impl EvalOp for OptFusedMatMulGeluMatMul {
         let activation = &inputs[0];
         let shape = self.c_fact.shape.eval_to_usize(ctx.symbols)?;
         let want_out = if self.nhwc_output { [self.mn, self.n_b] } else { [self.n_b, self.mn] };
+        let out_rank = shape.len();
         ensure!(
-            shape.len() == 2 && shape[0] == want_out[0] && shape[1] == want_out[1],
+            out_rank >= 2
+                && shape[..out_rank - 2].iter().all(|&d| d == 1)
+                && shape[out_rank - 2] == want_out[0]
+                && shape[out_rank - 1] == want_out[1],
             "unexpected fused output shape {shape:?}"
         );
-        let (want_shape, want_strides) = if self.nhwc_input {
-            ([self.mn, self.k_a], [self.k_a as isize, 1])
-        } else {
-            ([self.k_a, self.mn], [self.mn as isize, 1])
-        };
+        let in_shape = activation.shape();
+        let in_rank = in_shape.len();
+        let want_tail = if self.nhwc_input { [self.mn, self.k_a] } else { [self.k_a, self.mn] };
         ensure!(
             activation.datum_type() == f16::datum_type()
-                && activation.shape() == want_shape
-                && activation.strides() == want_strides,
+                && in_rank >= 2
+                && in_shape[..in_rank - 2].iter().all(|&d| d == 1)
+                && in_shape[in_rank - 2] == want_tail[0]
+                && in_shape[in_rank - 1] == want_tail[1]
+                && activation.strides() == &*Tensor::natural_strides(in_shape),
             "unexpected fused activation {:?} {:?}",
             activation.datum_type(),
             activation.shape()
@@ -226,7 +231,6 @@ impl EvalOp for OptFusedMatMulGeluMatMul {
         let mut scratch_a = unsafe { self.a_mmm.allocate_scratch_space() };
         let mut scratch_b = unsafe { self.b_mmm.allocate_scratch_space() };
         let mut output = unsafe { Tensor::uninitialized_dt(f16::datum_type(), &shape)? };
-        let mut gelu_batch = Vec::<f16>::new();
 
         let elem_size = f16::datum_type().size_of();
         let src_input = unsafe { activation.as_ptr_unchecked::<f16>() };
@@ -276,33 +280,38 @@ impl EvalOp for OptFusedMatMulGeluMatMul {
                     self.a_mmm.run_with_scratch_space(valid, self.n_a, &mut *scratch_a, &specs)?;
                 }
             }
-            if self.activation == FusedActivation::None {
-                pack_into(
-                    &mut packed_mid,
-                    &self.mid_format,
-                    unsafe { mid.as_ptr_unchecked::<f16>() },
-                    chunk as isize,
-                    self.k_b,
-                    valid,
-                );
-            } else {
-                pack_act_into(
-                    &mut packed_mid,
-                    &self.mid_format,
-                    unsafe { mid.as_ptr_unchecked::<f16>() },
-                    chunk,
-                    self.k_b,
-                    valid,
-                    self.activation,
-                    &mut gelu_batch,
-                )?;
+            if self.activation != FusedActivation::None {
+                let mid_slice = unsafe { mid.as_slice_mut_unchecked::<f16>() };
+                match self.activation {
+                    FusedActivation::Gelu => {
+                        tract_linalg::routines::gelu_approx_f16(mid_slice)?;
+                    }
+                    FusedActivation::HardSwish => {
+                        tract_linalg::routines::Func::Hardswish.ew_f16()?.run(mid_slice)?;
+                    }
+                    FusedActivation::None => unreachable!(),
+                }
             }
+            pack_into(
+                &mut packed_mid,
+                &self.mid_format,
+                unsafe { mid.as_ptr_unchecked::<f16>() },
+                chunk as isize,
+                self.k_b,
+                valid,
+            );
             {
+                let mut coords = vec![0usize; out_rank];
+                if self.nhwc_output {
+                    coords[out_rank - 2] = start;
+                } else {
+                    coords[out_rank - 1] = start;
+                }
                 let (mut out_view, row_byte_stride, col_byte_stride) = if self.nhwc_output {
-                    let view = unsafe { output.view_offsetting_mut_unchecked(&[start, 0]) };
+                    let view = unsafe { output.view_offsetting_mut_unchecked(&coords) };
                     (view, (self.n_b * elem_size) as isize, elem_size as isize)
                 } else {
-                    let view = unsafe { output.view_offsetting_mut_unchecked(&[0, start]) };
+                    let view = unsafe { output.view_offsetting_mut_unchecked(&coords) };
                     (view, elem_size as isize, (mn * elem_size) as isize)
                 };
                 let store = OutputStoreSpec::Strides {
@@ -320,11 +329,13 @@ impl EvalOp for OptFusedMatMulGeluMatMul {
                 push_epilogue(&mut specs, &self.b_epilogue, &inputs);
                 if let Some(idx) = self.residual {
                     let residual = &inputs[idx];
-                    let view = if self.nhwc_output {
-                        unsafe { residual.view_offsetting_unchecked(&[start, 0]) }
+                    let mut coords = vec![0usize; out_rank];
+                    if self.nhwc_output {
+                        coords[out_rank - 2] = start;
                     } else {
-                        unsafe { residual.view_offsetting_unchecked(&[0, start]) }
-                    };
+                        coords[out_rank - 1] = start;
+                    }
+                    let view = unsafe { residual.view_offsetting_unchecked(&coords) };
                     specs.push(FusedSpec::AddUnicast(unsafe { store.wrap_read(&view) }));
                 }
                 specs.push(FusedSpec::Store(unsafe { store.wrap(&mut out_view) }));
@@ -378,79 +389,6 @@ fn pack_into(
             0..valid,
         );
     }
-}
-
-/// Apply the f16 activation and pack the chunk straight into `dst`'s panels, reading
-/// each intermediate row once and never writing the activated values back to the
-/// chunk buffer. Batches of rows run through the vector kernel together.
-fn pack_act_into(
-    dst: &mut EagerPackedInput,
-    format: &PackedFormat,
-    src: *const f16,
-    row_stride: usize,
-    k: usize,
-    valid: usize,
-    activation: FusedActivation,
-    batch: &mut Vec<f16>,
-) -> TractResult<()> {
-    const ROWS: usize = 8;
-    let r = format.r;
-    let rbytes = r * f16::datum_type().size_of();
-    let panel_bytes = dst.panel_bytes;
-    let padded = valid.div_ceil(r) * r;
-    let padded = padded.next_multiple_of(16);
-    let blob = Arc::get_mut(&mut dst.packed).expect("packed scratch buffer must be unique");
-    let bytes = blob.as_bytes_mut();
-    if valid % r != 0 {
-        let last_panel = valid / r;
-        let start = last_panel * panel_bytes;
-        let end = (start + panel_bytes).min(bytes.len());
-        if start < end {
-            bytes[start..end].fill(0);
-        }
-    }
-    batch.resize(padded * ROWS, f16::ZERO);
-    let panels = valid.div_ceil(r);
-    let mut k0 = 0;
-    while k0 < k {
-        let rows = ROWS.min(k - k0);
-        for i in 0..rows {
-            unsafe {
-                let row = src.add((k0 + i) * row_stride);
-                std::ptr::copy_nonoverlapping(row, batch.as_mut_ptr().add(i * padded), valid);
-            }
-            if padded > valid {
-                batch[i * padded + valid..(i + 1) * padded].fill(f16::ZERO);
-            }
-        }
-        let n = rows * padded;
-        match activation {
-            FusedActivation::Gelu => tract_linalg::routines::gelu_approx_f16(&mut batch[..n])?,
-            FusedActivation::HardSwish => {
-                tract_linalg::routines::Func::Hardswish.ew_f16()?.run(&mut batch[..n])?;
-            }
-            FusedActivation::None => unreachable!(),
-        }
-        for i in 0..rows {
-            let row = i * padded;
-            let krow = (k0 + i) * rbytes;
-            for p in 0..panels {
-                let start = p * r;
-                let cnt = r.min(valid - start);
-                let nbytes = cnt * f16::datum_type().size_of();
-                let dst_off = p * panel_bytes + krow;
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        batch.as_ptr().add(row + start) as *const u8,
-                        bytes.as_mut_ptr().add(dst_off),
-                        nbytes,
-                    );
-                }
-            }
-        }
-        k0 += rows;
-    }
-    Ok(())
 }
 
 /// Pack `k` channels of spatial columns `start..start+valid` from a k-contiguous
@@ -613,8 +551,7 @@ fn bias_input_ok(model: &TypedModel, node: &TypedNode, idx: usize, n: usize) -> 
 fn scalar_input_ok(model: &TypedModel, node: &TypedNode, idx: usize) -> TractResult<bool> {
     let Some(outlet) = node.inputs.get(idx) else { return Ok(false) };
     let fact = model.outlet_fact(*outlet)?;
-    Ok(fact.konst.is_some()
-        && fact.exotic_fact.is_none()
+    Ok(fact.exotic_fact.is_none()
         && fact.datum_type == f16::datum_type()
         && fact.shape.iter().try_fold(1usize, |acc, d| d.to_usize().ok().map(|x| acc * x))
             == Some(1))
@@ -654,12 +591,22 @@ pub fn fuse_conv_gelu_conv(
     {
         return Ok(None);
     }
+    let act_outlet = pack_a.inputs[0];
+    let act_fact = model.outlet_fact(act_outlet)?;
+    if act_fact.datum_type != f16::datum_type()
+        || act_fact.konst.is_some()
+        || act_fact.exotic_fact.is_some()
+        || act_fact.shape.len() < 2
+        || act_fact.shape[..act_fact.shape.len() - 2].iter().any(|d| d.to_usize().ok() != Some(1))
+    {
+        return Ok(None);
+    }
+    let act_rank = act_fact.shape.len();
     let nhwc_input = match (pack_a_op.k_axis, pack_a_op.mn_axis) {
-        (0, 1) => false,
-        (1, 0) => true,
+        (k, m) if k == act_rank - 2 && m == act_rank - 1 => false,
+        (k, m) if k == act_rank - 1 && m == act_rank - 2 => true,
         _ => return Ok(None),
     };
-    let act_outlet = pack_a.inputs[0];
 
     let first_succ_id = node.outputs[0].successors[0].node;
     let first_succ = model.node(first_succ_id);
@@ -716,17 +663,10 @@ pub fn fuse_conv_gelu_conv(
     let Some(conv_b_op) = conv_b_node.op_as::<OptMatMul>() else { return Ok(None) };
     let Some(part_b) = parse_conv(conv_b_op)? else { return Ok(None) };
 
-    let act_fact = model.outlet_fact(act_outlet)?;
-    if act_fact.datum_type != f16::datum_type()
-        || act_fact.konst.is_some()
-        || act_fact.exotic_fact.is_some()
-        || act_fact.shape.len() != 2
-    {
-        return Ok(None);
-    }
-    let (Some(dim0), Some(dim1)) =
-        (act_fact.shape[0].to_usize().ok(), act_fact.shape[1].to_usize().ok())
-    else {
+    let (Some(dim0), Some(dim1)) = (
+        act_fact.shape[act_rank - 2].to_usize().ok(),
+        act_fact.shape[act_rank - 1].to_usize().ok(),
+    ) else {
         return Ok(None);
     };
     let (k_a, mn) = if nhwc_input { (dim1, dim0) } else { (dim0, dim1) };
@@ -734,28 +674,34 @@ pub fn fuse_conv_gelu_conv(
         return Ok(None);
     }
     let out_fact = &conv_b_op.c_fact;
-    let nhwc_output = match (conv_b_op.c_m_axis, conv_b_op.c_n_axis) {
-        (Some(1), Some(0)) => false,
-        (Some(0), Some(1)) => true,
-        _ => return Ok(None),
-    };
-    if out_fact.datum_type != f16::datum_type() || out_fact.shape.len() != 2 {
+    let out_rank = out_fact.shape.len();
+    if out_fact.datum_type != f16::datum_type()
+        || out_rank < 2
+        || out_fact.shape[..out_rank - 2].iter().any(|d| d.to_usize().ok() != Some(1))
+    {
         return Ok(None);
     }
+    let nhwc_output = match (conv_b_op.c_m_axis, conv_b_op.c_n_axis) {
+        (Some(m), Some(n)) if m == out_rank - 1 && n == out_rank - 2 => false,
+        (Some(m), Some(n)) if m == out_rank - 2 && n == out_rank - 1 => true,
+        _ => return Ok(None),
+    };
     let want_out = if nhwc_output { [mn, part_b.n] } else { [part_b.n, mn] };
-    if out_fact.shape[0].to_usize().ok() != Some(want_out[0])
-        || out_fact.shape[1].to_usize().ok() != Some(want_out[1])
+    if out_fact.shape[out_rank - 2].to_usize().ok() != Some(want_out[0])
+        || out_fact.shape[out_rank - 1].to_usize().ok() != Some(want_out[1])
     {
         return Ok(None);
     }
     // The first conv's output (and the GELU tensor) must be channels-first: our chunk
     // buffer and the second conv's activation packing assume `[channels, spatial]`.
     let a_out_fact = &op.c_fact;
-    if op.c_m_axis != Some(1)
-        || op.c_n_axis != Some(0)
-        || a_out_fact.shape.len() != 2
-        || a_out_fact.shape[0].to_usize().ok() != Some(part_a.n)
-        || a_out_fact.shape[1].to_usize().ok() != Some(mn)
+    let a_out_rank = a_out_fact.shape.len();
+    if a_out_rank < 2
+        || a_out_fact.shape[..a_out_rank - 2].iter().any(|d| d.to_usize().ok() != Some(1))
+        || op.c_m_axis != Some(a_out_rank - 1)
+        || op.c_n_axis != Some(a_out_rank - 2)
+        || a_out_fact.shape[a_out_rank - 2].to_usize().ok() != Some(part_a.n)
+        || a_out_fact.shape[a_out_rank - 1].to_usize().ok() != Some(mn)
     {
         return Ok(None);
     }
@@ -776,42 +722,8 @@ pub fn fuse_conv_gelu_conv(
         }
     }
 
-    // Trailing residual add: OptBinUnicast(Add) fed by conv B and another tensor of
-    // the same shape. Absorbing it into conv B's store removes a full output pass.
-    let mut residual_outlet = None;
-    let mut shunt_id = conv_b_id;
-    if conv_b_node.outputs.len() == 1
-        && conv_b_node.outputs[0].successors.len() == 1
-        && !model.output_outlets()?.contains(&OutletId::new(conv_b_id, 0))
-    {
-        let succ_inlet = conv_b_node.outputs[0].successors[0];
-        let succ = model.node(succ_inlet.node);
-        let is_add = if let Some(bin) = succ.op_as::<crate::ops::binary::OptBinUnicast>() {
-            bin.binop.is::<crate::ops::math::Add>()
-        } else if let Some(op) = succ.op_as::<crate::ops::binary::TypedBinOp>() {
-            op.0.is::<crate::ops::math::Add>()
-        } else {
-            false
-        };
-        if is_add
-            && succ.inputs.len() == 2
-            && succ.outputs.len() == 1
-            && !model.output_outlets()?.contains(&OutletId::new(succ.id, 0))
-        {
-            let other = succ.inputs[1 - succ_inlet.slot];
-            let fact = model.outlet_fact(other)?;
-            if fact.datum_type == f16::datum_type()
-                && fact.konst.is_none()
-                && fact.exotic_fact.is_none()
-                && fact.shape.len() == 2
-                && fact.shape[0].to_usize().ok() == Some(want_out[0])
-                && fact.shape[1].to_usize().ok() == Some(want_out[1])
-            {
-                residual_outlet = Some(other);
-                shunt_id = succ.id;
-            }
-        }
-    }
+    let residual_outlet: Option<OutletId> = None;
+    let shunt_id = conv_b_id;
 
     // Spatial chunk: multiple of both kernels' A panel width and 8 so the GELU
     // kernel sees a whole number of vectors.
@@ -823,6 +735,9 @@ pub fn fuse_conv_gelu_conv(
         chunk = mn;
     }
     if (part_a.n * chunk) % 8 != 0 {
+        return Ok(None);
+    }
+    if activation == FusedActivation::HardSwish && (part_a.n * chunk) % 16 != 0 {
         return Ok(None);
     }
 
