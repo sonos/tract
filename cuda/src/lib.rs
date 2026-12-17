@@ -48,6 +48,7 @@ impl Runtime for CudaRuntime {
         // per-thread streams that later read the constants; drain them now to establish that order.
         context::cuda_context().synchronize()?;
 
+        runnable.register_metrics();
         Ok(Box::new(Arc::new(runnable)))
     }
 

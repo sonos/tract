@@ -134,7 +134,9 @@ impl Runtime for DefaultRuntime {
         options: &RunOptions,
     ) -> TractResult<Box<dyn Runnable>> {
         let model = model.into_optimized()?;
-        Ok(Box::new(TypedSimplePlan::new_with_options(model, options)?))
+        let plan = TypedSimplePlan::new_with_options(model, options)?;
+        plan.register_metrics();
+        Ok(Box::new(plan))
     }
 
     fn check(&self) -> TractResult<()> {
@@ -193,11 +195,22 @@ impl PlanMeters {
 }
 
 impl TypedSimplePlan {
+    fn meters(&self) -> &PlanMeters {
+        self.meters.get_or_init(|| PlanMeters::new(self.model.name()))
+    }
+
+    /// Register this plan's `tract_plan_run_seconds` with the current recorder,
+    /// so it is reported, empty, before the first run. Runtimes call it when
+    /// preparing a plan; one not registered is on its first reported run.
+    pub fn register_metrics(&self) {
+        self.meters();
+    }
+
     /// Record one run of this plan, of `elapsed`, in `tract_plan_run_seconds`.
     /// [`State::run`] does it for the runs it makes; a runnable that produces a
     /// run's outputs without running the plan reports the run here.
     pub fn report_run(&self, elapsed: std::time::Duration) {
-        self.meters.get_or_init(|| PlanMeters::new(self.model.name())).run.record(elapsed);
+        self.meters().run.record(elapsed);
     }
 }
 
@@ -310,26 +323,8 @@ mod test {
     use metrics_util::debugging::DebugValue;
     use metrics_util::debugging::DebuggingRecorder;
 
-    #[test]
-    fn a_plan_reports_its_runs_through_the_state_trait_only() -> TractResult<()> {
-        let mut model = TypedModel::default();
-        model.set_name("doubler");
-        let input = model.add_source("input", f32::fact([3]))?;
-        let two = model.add_const("two", tensor1(&[2f32]))?;
-        let doubled = model.wire_node("doubled", mul(), &[input, two])?;
-        model.select_output_outlets(&doubled)?;
-        let runnable = DefaultRuntime.prepare(model)?;
-        let recorder = DebuggingRecorder::new();
-        metrics::with_local_recorder(&recorder, || -> TractResult<()> {
-            let x = || tvec!(tensor1(&[1f32, 2., 3.]).into_tvalue());
-            runnable.run(x())?;
-            let mut state = runnable.spawn()?;
-            state.run(x())?;
-            assert!(state.run(tvec!(tensor1(&[1f32]).into_tvalue())).is_err());
-            runnable.typed_plan().unwrap().run(x())?;
-            Ok(())
-        })?;
-        let samples: Vec<_> = recorder
+    fn reported_runs(recorder: &DebuggingRecorder) -> Vec<DebugValue> {
+        recorder
             .snapshotter()
             .snapshot()
             .into_vec()
@@ -339,8 +334,28 @@ mod test {
                     && key.key().labels().any(|l| l.key() == "runnable" && l.value() == "doubler")
             })
             .map(|(_, _, _, value)| value)
-            .collect();
-        let [DebugValue::Histogram(runs)] = &samples[..] else { panic!("{samples:?}") };
+            .collect()
+    }
+
+    #[test]
+    fn a_prepared_plan_reports_its_runs_through_the_state_trait_only() -> TractResult<()> {
+        let mut model = TypedModel::default();
+        model.set_name("doubler");
+        let input = model.add_source("input", f32::fact([3]))?;
+        let two = model.add_const("two", tensor1(&[2f32]))?;
+        let doubled = model.wire_node("doubled", mul(), &[input, two])?;
+        model.select_output_outlets(&doubled)?;
+        let recorder = DebuggingRecorder::new();
+        let runnable = metrics::with_local_recorder(&recorder, || DefaultRuntime.prepare(model))?;
+        assert_eq!(reported_runs(&recorder), vec![DebugValue::Histogram(vec![])]);
+        let x = || tvec!(tensor1(&[1f32, 2., 3.]).into_tvalue());
+        runnable.run(x())?;
+        let mut state = runnable.spawn()?;
+        state.run(x())?;
+        assert!(state.run(tvec!(tensor1(&[1f32]).into_tvalue())).is_err());
+        runnable.typed_plan().unwrap().run(x())?;
+        let runs = reported_runs(&recorder);
+        let [DebugValue::Histogram(runs)] = &runs[..] else { panic!("{runs:?}") };
         assert_eq!(runs.len(), 3);
         Ok(())
     }

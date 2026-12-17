@@ -1198,20 +1198,17 @@ fn launch_tape_reports_every_run_replays_included() -> TractResult<()> {
     use metrics_util::debugging::DebugValue;
     use metrics_util::debugging::DebuggingRecorder;
     let shape = [1, 4, 32, 32];
-    let gpu = prepare_taped(residual_chain(&shape)?)?;
     let recorder = DebuggingRecorder::new();
-    metrics::with_local_recorder(&recorder, || -> TractResult<()> {
-        let mut state = gpu.spawn()?;
-        for seed in 0..6 {
-            let inputs = tvec!(taped_frame(&shape, seed)?.into());
-            if seed % 2 == 0 {
-                gpu.run(inputs)?
-            } else {
-                state.run(inputs)?
-            };
-        }
-        Ok(())
-    })?;
+    let gpu = metrics::with_local_recorder(&recorder, || prepare_taped(residual_chain(&shape)?))?;
+    let mut state = gpu.spawn()?;
+    for seed in 0..6 {
+        let inputs = tvec!(taped_frame(&shape, seed)?.into());
+        if seed % 2 == 0 {
+            gpu.run(inputs)?
+        } else {
+            state.run(inputs)?
+        };
+    }
     let runs: Vec<_> = recorder
         .snapshotter()
         .snapshot()

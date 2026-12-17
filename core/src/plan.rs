@@ -256,7 +256,8 @@ where
     /// The `Const` nodes and their values, seeded into the value table of every fresh
     /// session's first turn.
     const_values: Vec<(usize, TValue)>,
-    /// Registered on the first run through [`State::run`](crate::runtime::State::run), so plans only run
+    /// Registered by the runtime preparing the plan, or on its first run
+    /// through [`State::run`](crate::runtime::State::run): plans only run
     /// internally never reach the recorder.
     pub(crate) meters: std::sync::OnceLock<PlanMeters>,
 }

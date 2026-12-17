@@ -48,6 +48,7 @@ impl Runtime for MetalRuntime {
             runnable = runnable.with_turn_handler(turn_handler);
         }
 
+        runnable.register_metrics();
         Ok(Box::new(Arc::new(runnable)))
     }
 

@@ -159,6 +159,7 @@ impl Runtime for WgpuRuntime {
         runnable = runnable.with_turn_handler(handler);
 
         let plan = Arc::new(runnable);
+        plan.register_metrics();
         if launch_tape::TRACT_WGPU_LAUNCH_TAPE.get() && TapedRunnable::fits(&plan)? {
             return Ok(Box::new(TapedRunnable::new(plan)));
         }
