@@ -47,8 +47,8 @@ impl Expansion for DynQuantLinearExpansion {
     ) -> TractResult<()> {
         check_input_arity(inputs, 3 + self.has_bias as usize + self.has_offset as usize)?;
         check_output_arity(outputs, 1)?;
-        s.equals(&inputs[0].datum_type, f32::datum_type())?;
-        s.equals(&outputs[0].datum_type, f32::datum_type())?;
+        // The activation may be f32 or f16; the output has the same element type.
+        s.equals(&inputs[0].datum_type, &outputs[0].datum_type)?;
         s.equals(&inputs[0].rank, &outputs[0].rank)?;
         let k_axis = self.k_axis;
         s.given_2(&inputs[0].shape, &inputs[1].shape, move |s, x, w| {

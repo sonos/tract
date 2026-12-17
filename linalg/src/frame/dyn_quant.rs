@@ -20,6 +20,18 @@ use crate::mmm::{
 use crate::pack::PackedI8K4;
 use crate::WeightType;
 
+#[cfg(target_arch = "aarch64")]
+#[path = "lean_dq.rs"]
+pub mod lean;
+
+#[cfg(not(target_arch = "aarch64"))]
+pub mod lean {
+    use super::DynQuantElem;
+    pub trait LeanStore: DynQuantElem {}
+    impl LeanStore for f32 {}
+    impl LeanStore for f16 {}
+}
+
 /// Activation applied to the dequantised output inside a [`DynQuantGemm`] run.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum PostAct {
@@ -1852,6 +1864,10 @@ pub struct DynQuantGemm {
     bias: Vec<f32>,
     m: usize,
     k: usize,
+    #[cfg(target_arch = "aarch64")]
+    lean: Option<lean::LeanGemm>,
+    #[cfg(target_arch = "aarch64")]
+    lean_enabled: bool,
 }
 
 impl std::fmt::Debug for DynQuantGemm {
@@ -2076,9 +2092,14 @@ impl DynQuantGemm {
             };
         let weights_as_b =
             if symmetric { Some(fmt_b.prepare_one(&weights_tensor, 1, 0)?) } else { None };
-        let zero_term = (0..m)
+        let zero_term: Vec<f32> = (0..m)
             .map(|i| scale[i] * weights[i * k..][..k].iter().map(|&q| q as i32).sum::<i32>() as f32)
             .collect();
+        let bias = bias.unwrap_or_else(|| vec![0.0; m]);
+        #[cfg(target_arch = "aarch64")]
+        let lean = Some(lean::LeanGemm::new(weights, m, k, &scale, &zero_term, &bias)?);
+        #[cfg(target_arch = "aarch64")]
+        let lean_enabled = std::env::var_os("TRACT_DQL_LEGACY").is_none();
         Ok(DynQuantGemm {
             mmm,
             packing,
@@ -2088,9 +2109,13 @@ impl DynQuantGemm {
             offset: vec![0.0; m],
             has_offset: false,
             zero_term,
-            bias: bias.unwrap_or_else(|| vec![0.0; m]),
+            bias,
             m,
             k,
+            #[cfg(target_arch = "aarch64")]
+            lean,
+            #[cfg(target_arch = "aarch64")]
+            lean_enabled,
         })
     }
 
@@ -2099,7 +2124,22 @@ impl DynQuantGemm {
         ensure!(offset.len() == self.m, "{} offsets for {} rows", offset.len(), self.m);
         self.offset = offset;
         self.has_offset = true;
+        #[cfg(target_arch = "aarch64")]
+        if let Some(l) = &mut self.lean {
+            l.set_offset(&self.offset, true);
+        }
         Ok(self)
+    }
+
+    /// Enables or disables the aarch64 fused SDOT path (enabled by default). The legacy
+    /// path is kept for A/B benchmarking and non-aarch64 targets.
+    pub fn with_lean(mut self, enabled: bool) -> Self {
+        #[cfg(target_arch = "aarch64")]
+        {
+            self.lean_enabled = enabled;
+        }
+        let _ = enabled;
+        self
     }
 
     /// Names of the kernels the platform can run an i8 product with.
@@ -2273,7 +2313,7 @@ impl DynQuantGemm {
     }
 
     /// `x` is `k x n`, `y` is `m x n`, both float, laid out as described by their layouts.
-    pub fn run<T: DynQuantElem>(
+    pub fn run<T: DynQuantElem + lean::LeanStore>(
         &self,
         scratch: &mut DynQuantScratch,
         x: &[T],
@@ -2287,7 +2327,7 @@ impl DynQuantGemm {
 
     /// Like [`Self::run`], applying `post` to the dequantised values before rounding them.
     #[allow(clippy::too_many_arguments)]
-    pub fn run_with_post<T: DynQuantElem>(
+    pub fn run_with_post<T: DynQuantElem + lean::LeanStore>(
         &self,
         scratch: &mut DynQuantScratch,
         x: &[T],
@@ -2303,6 +2343,18 @@ impl DynQuantGemm {
         }
         ensure!(x_layout.last_index(k, n) < x.len(), "input too short for its layout");
         ensure!(y_layout.last_index(m, n) < y.len(), "output too short for its layout");
+        #[cfg(target_arch = "aarch64")]
+        if self.lean_enabled {
+            if let Some(l) = &self.lean {
+                if l.m == m
+                    && l.k == k
+                    && l.supports_layout::<T>(x_layout, y_layout, n)
+                    && lean::post_supported(post)
+                {
+                    return l.run_with_post(scratch, x, x_layout, n, y, y_layout, post);
+                }
+            }
+        }
         let swap = self.weights_as_b.is_some() && y_layout.col_stride == 1;
         let block = self.block_size(swap);
         for n0 in (0..n).step_by(block) {
@@ -2317,7 +2369,7 @@ impl DynQuantGemm {
     /// Runs this gemm, applies `mid_act` to its f32 result, and feeds that tile directly to
     /// `next` without materialising the intermediate float tensor.
     #[allow(clippy::too_many_arguments)]
-    pub fn run_chain<T: DynQuantElem>(
+    pub fn run_chain<T: DynQuantElem + lean::LeanStore>(
         &self,
         next: &DynQuantGemm,
         scratch1: &mut DynQuantScratch,
@@ -2338,6 +2390,24 @@ impl DynQuantGemm {
         }
         ensure!(x_layout.last_index(k1, n) < x.len(), "input too short for its layout");
         ensure!(y_layout.last_index(m2, n) < y.len(), "output too short for its layout");
+        #[cfg(target_arch = "aarch64")]
+        if self.lean_enabled {
+            if let (Some(l1), Some(l2)) = (&self.lean, &next.lean) {
+                if l1.m == m1
+                    && l1.k == k1
+                    && l2.m == m2
+                    && l2.k == next.k
+                    && l1.m == next.k
+                    && l1.supports_layout::<T>(x_layout, y_layout, n)
+                    && matches!(mid_act, PostAct::None | PostAct::HardSwish)
+                    && lean::post_supported(post)
+                {
+                    return l1.run_chain(
+                        l2, scratch1, scratch2, x, x_layout, n, y, y_layout, mid_act, post,
+                    );
+                }
+            }
+        }
         let swap1 = self.weights_as_b.is_some();
         let swap2 = next.weights_as_b.is_some() && y_layout.col_stride == 1;
         let nr1 = if swap1 { self.mmm.mr() } else { self.mmm.nr() };
@@ -2380,10 +2450,35 @@ impl DynQuantGemm {
         Ok(())
     }
 
+    /// Phase timing for the lean fused SDOT path (whole run, pack, derived gemm+epilogue).
+    pub fn time_lean_phases<T: DynQuantElem + lean::LeanStore>(
+        &self,
+        x: &[T],
+        x_layout: MatrixLayout,
+        y_layout: MatrixLayout,
+        n: usize,
+        iters: usize,
+    ) -> TractResult<Vec<(String, f64)>> {
+        #[cfg(target_arch = "aarch64")]
+        {
+            if let Some(l) = &self.lean {
+                if l.supports_layout::<T>(x_layout, y_layout, n) {
+                    return l.time_phases(x, x_layout, y_layout, n, iters);
+                }
+            }
+            bail!("lean path unavailable for this layout/target")
+        }
+        #[cfg(not(target_arch = "aarch64"))]
+        {
+            let _ = (x, x_layout, y_layout, n, iters);
+            bail!("lean path requires aarch64")
+        }
+    }
+
     /// Mean nanoseconds per call of each phase of [`Self::run`] on a `k x n` activation matrix
     /// laid out with `n` contiguous, outputting `m x n` with `n` contiguous, plus a full-width
     /// product of the same operands on the platform kernel for reference.
-    pub fn time_phases<T: DynQuantElem>(
+    pub fn time_phases<T: DynQuantElem + lean::LeanStore>(
         &self,
         x: &[T],
         x_layout: MatrixLayout,
@@ -2936,6 +3031,11 @@ fn dequantize<T: DynQuantElem>(
 mod test {
     use super::*;
 
+    #[cfg(target_arch = "aarch64")]
+    fn lean_bits<T: DynQuantElem>(v: &[T]) -> Vec<u32> {
+        v.iter().map(|x| x.to_f32().to_bits()).collect()
+    }
+
     fn reference(
         w: &[i8],
         scale: &[f32],
@@ -3310,6 +3410,205 @@ mod test {
                 assert!(
                     (g.to_f32() - w.to_f32()).abs() <= 2e-3 * w.to_f32().abs().max(1.0),
                     "f16 mid_act={with_mid_act}: {g} != {w}"
+                );
+            }
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn lean_matches_legacy_bitwise() {
+        let shapes = [
+            (1, 1, 1),
+            (8, 4, 8),
+            (13, 7, 19),
+            (48, 96, 228),
+            (96, 48, 136),
+            (60, 120, 57),
+            (40, 160, 16),
+            (160, 160, 154),
+            (320, 160, 128),
+        ];
+        for &(m, k, n) in &shapes {
+            let w: Vec<i8> = (0..m * k).map(|i| ((i * 37 + 11) % 255) as i32 as i8 / 2).collect();
+            let scale: Vec<f32> = (0..m).map(|i| 0.01 + i as f32 * 0.001).collect();
+            let offset: Vec<f32> = (0..m).map(|i| 0.3 - i as f32 * 0.02).collect();
+            let bias: Vec<f32> = (0..m).map(|i| i as f32 * 0.1 - 1.0).collect();
+            let xf: Vec<f32> =
+                (0..k * n).map(|i| ((i * 53 + 7) % 201) as f32 / 40.0 - 2.5).collect();
+            let other_f: Vec<f32> =
+                (0..m * n).map(|i| ((i * 29 + 5) % 97) as f32 / 50.0 - 0.8).collect();
+            let x16: Vec<f16> = xf.iter().map(|&v| f16::from_f32(v)).collect();
+            let other_16: Vec<f16> = other_f.iter().map(|&v| f16::from_f32(v)).collect();
+            let xl = MatrixLayout { row_stride: n, col_stride: 1 };
+            let yl = MatrixLayout { row_stride: n, col_stride: 1 };
+            for with_offset in [false, true] {
+                let mut base =
+                    DynQuantGemm::new(&w, m, k, scale.clone(), Some(bias.clone())).unwrap();
+                let mut lean =
+                    DynQuantGemm::new(&w, m, k, scale.clone(), Some(bias.clone())).unwrap();
+                base = base.with_lean(false);
+                if with_offset {
+                    base = base.with_offset(offset.clone()).unwrap();
+                    lean = lean.with_offset(offset.clone()).unwrap();
+                }
+                for kind in 0..4 {
+                    let (act, bin) = match kind {
+                        0 => (PostAct::None, PostBin::None),
+                        1 => (PostAct::HardSwish, PostBin::None),
+                        2 => (PostAct::None, PostBin::Add),
+                        _ => (PostAct::HardSwish, PostBin::Add),
+                    };
+                    for dt16 in [false, true] {
+                        if dt16 {
+                            let post = PostOp::<f16> {
+                                act,
+                                bin,
+                                other: (bin == PostBin::Add).then_some(&other_16[..]),
+                                ..Default::default()
+                            };
+                            let mut a = vec![f16::ZERO; m * n];
+                            let mut b = vec![f16::ZERO; m * n];
+                            let mut s = DynQuantScratch::default();
+                            base.run_with_post(&mut s, &x16, xl, n, &mut a, yl, &post).unwrap();
+                            let mut s = DynQuantScratch::default();
+                            lean.run_with_post(&mut s, &x16, xl, n, &mut b, yl, &post).unwrap();
+                            let (ba, bb) = (lean_bits(&a), lean_bits(&b));
+                            assert_eq!(
+                                ba, bb,
+                                "f16 m={m} k={k} n={n} off={with_offset} kind={kind}"
+                            );
+                        } else {
+                            let post = PostOp::<f32> {
+                                act,
+                                bin,
+                                other: (bin == PostBin::Add).then_some(&other_f[..]),
+                                ..Default::default()
+                            };
+                            let mut a = vec![0f32; m * n];
+                            let mut b = vec![0f32; m * n];
+                            let mut s = DynQuantScratch::default();
+                            base.run_with_post(&mut s, &xf, xl, n, &mut a, yl, &post).unwrap();
+                            let mut s = DynQuantScratch::default();
+                            lean.run_with_post(&mut s, &xf, xl, n, &mut b, yl, &post).unwrap();
+                            assert_eq!(a, b, "f32 m={m} k={k} n={n} off={with_offset} kind={kind}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn lean_chain_matches_legacy_bitwise() {
+        let cases = [(13usize, 7usize, 11usize, 19usize), (60, 120, 40, 57), (96, 48, 48, 136)];
+        for &(m1, k1, m2, n) in &cases {
+            let w1: Vec<i8> =
+                (0..m1 * k1).map(|i| ((i * 37 + 11) % 255) as i32 as i8 / 2).collect();
+            let w2: Vec<i8> = (0..m2 * m1).map(|i| ((i * 41 + 3) % 255) as i32 as i8 / 2).collect();
+            let s1: Vec<f32> = (0..m1).map(|i| 0.01 + i as f32 * 0.001).collect();
+            let s2: Vec<f32> = (0..m2).map(|i| 0.02 + i as f32 * 0.001).collect();
+            let o1: Vec<f32> = (0..m1).map(|i| 0.2 - i as f32 * 0.01).collect();
+            let o2: Vec<f32> = (0..m2).map(|i| 0.1 - i as f32 * 0.005).collect();
+            let b1: Vec<f32> = (0..m1).map(|i| i as f32 * 0.01 - 0.5).collect();
+            let b2: Vec<f32> = (0..m2).map(|i| i as f32 * 0.02 - 0.5).collect();
+            let xf: Vec<f32> =
+                (0..k1 * n).map(|i| ((i * 53 + 7) % 201) as f32 / 40.0 - 2.5).collect();
+            let otherf: Vec<f32> =
+                (0..m2 * n).map(|i| ((i * 29 + 5) % 97) as f32 / 50.0 - 0.8).collect();
+            let x16: Vec<f16> = xf.iter().map(|&v| f16::from_f32(v)).collect();
+            let other16: Vec<f16> = otherf.iter().map(|&v| f16::from_f32(v)).collect();
+            let rm = |cols| MatrixLayout { row_stride: cols, col_stride: 1 };
+            for mid_act in [PostAct::None, PostAct::HardSwish] {
+                let mk =
+                    |lean: bool, w: &[i8], m: usize, k: usize, s: &[f32], b: &[f32], o: &[f32]| {
+                        DynQuantGemm::new(w, m, k, s.to_vec(), Some(b.to_vec()))
+                            .unwrap()
+                            .with_offset(o.to_vec())
+                            .unwrap()
+                            .with_lean(lean)
+                    };
+                let (la, lb) =
+                    (mk(false, &w1, m1, k1, &s1, &b1, &o1), mk(false, &w2, m2, m1, &s2, &b2, &o2));
+                let (ea, eb) =
+                    (mk(true, &w1, m1, k1, &s1, &b1, &o1), mk(true, &w2, m2, m1, &s2, &b2, &o2));
+                let postf = PostOp::<f32> {
+                    act: PostAct::HardSwish,
+                    bin: PostBin::Add,
+                    other: Some(&otherf),
+                    ..Default::default()
+                };
+                let mut a = vec![0f32; m2 * n];
+                let mut b = vec![0f32; m2 * n];
+                let (mut s1a, mut s2a) = (DynQuantScratch::default(), DynQuantScratch::default());
+                la.run_chain(
+                    &lb,
+                    &mut s1a,
+                    &mut s2a,
+                    &xf,
+                    rm(n),
+                    n,
+                    &mut a,
+                    rm(n),
+                    mid_act,
+                    &postf,
+                )
+                .unwrap();
+                let (mut s1b, mut s2b) = (DynQuantScratch::default(), DynQuantScratch::default());
+                ea.run_chain(
+                    &eb,
+                    &mut s1b,
+                    &mut s2b,
+                    &xf,
+                    rm(n),
+                    n,
+                    &mut b,
+                    rm(n),
+                    mid_act,
+                    &postf,
+                )
+                .unwrap();
+                assert_eq!(a, b, "f32 chain m1={m1} k1={k1} m2={m2} n={n} mid={mid_act:?}");
+                let post16 = PostOp::<f16> {
+                    act: PostAct::HardSwish,
+                    bin: PostBin::Add,
+                    other: Some(&other16),
+                    ..Default::default()
+                };
+                let mut a = vec![f16::ZERO; m2 * n];
+                let mut b = vec![f16::ZERO; m2 * n];
+                let (mut s1a, mut s2a) = (DynQuantScratch::default(), DynQuantScratch::default());
+                la.run_chain(
+                    &lb,
+                    &mut s1a,
+                    &mut s2a,
+                    &x16,
+                    rm(n),
+                    n,
+                    &mut a,
+                    rm(n),
+                    mid_act,
+                    &post16,
+                )
+                .unwrap();
+                let (mut s1b, mut s2b) = (DynQuantScratch::default(), DynQuantScratch::default());
+                ea.run_chain(
+                    &eb,
+                    &mut s1b,
+                    &mut s2b,
+                    &x16,
+                    rm(n),
+                    n,
+                    &mut b,
+                    rm(n),
+                    mid_act,
+                    &post16,
+                )
+                .unwrap();
+                assert_eq!(
+                    lean_bits(&a),
+                    lean_bits(&b),
+                    "f16 chain m1={m1} k1={k1} m2={m2} n={n} mid={mid_act:?}"
                 );
             }
         }
