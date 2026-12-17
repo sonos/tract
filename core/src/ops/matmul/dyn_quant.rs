@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
+use tract_linalg::dyn_quant::lean::LeanStore;
 use tract_linalg::dyn_quant::{
     DynQuantElem, DynQuantGemm, DynQuantScratch, MatrixLayout, PostAct, PostBin, PostOp,
 };
@@ -158,7 +159,7 @@ impl DynQuantLinear {
 }
 
 impl DynQuantLinear {
-    fn run<T: Datum + DynQuantElem>(
+    fn run<T: Datum + DynQuantElem + LeanStore>(
         &self,
         input: &Tensor,
         other: Option<&Tensor>,

@@ -2,8 +2,9 @@ use tract_data::prelude::f16;
 use tract_linalg::dyn_quant::DynQuantElem;
 use tract_linalg::dyn_quant::DynQuantGemm;
 use tract_linalg::dyn_quant::MatrixLayout;
+use tract_linalg::dyn_quant::lean::LeanStore;
 
-fn run<T: DynQuantElem>(m: usize, k: usize, n: usize, head: bool, iters: usize) {
+fn run<T: DynQuantElem + LeanStore>(m: usize, k: usize, n: usize, head: bool, iters: usize) {
     let mut seed = 0x9e3779b97f4a7c15u64;
     let mut rnd = move || {
         seed ^= seed << 13;
