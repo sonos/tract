@@ -75,9 +75,11 @@ impl TapedRunnable {
         let key: InputKey = inputs.iter().map(|t| (t.datum_type(), t.shape().into())).collect();
         match with_wgpu_queue(|q| Ok(q.take_tape_slot(&self.token)))? {
             Some(TapeSlot::Taped(taped, tape)) if taped == key => {
-                let outputs = tape.replay(&inputs)?;
+                let start = std::time::Instant::now();
+                let outputs = tape.replay(&inputs);
+                self.plan.report_run(start.elapsed());
                 self.set_slot(TapeSlot::Taped(taped, tape))?;
-                Ok(outputs)
+                outputs
             }
             Some(TapeSlot::Seen(seen)) if seen == key => {
                 match LaunchTape::record(&inputs, &mut run) {
@@ -116,7 +118,7 @@ impl TapedRunnable {
 
 impl Runnable for TapedRunnable {
     fn run(&self, inputs: TVec<TValue>) -> TractResult<TVec<TValue>> {
-        self.run_with(inputs, |inputs| self.plan.run(inputs))
+        self.run_with(inputs, |inputs| Runnable::run(&self.plan, inputs))
     }
 
     fn spawn(&self) -> TractResult<Box<dyn State>> {

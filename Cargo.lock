@@ -6023,6 +6023,8 @@ dependencies = [
  "inventory",
  "js-sys",
  "log",
+ "metrics",
+ "metrics-util",
  "num-traits",
  "pollster",
  "proptest",
