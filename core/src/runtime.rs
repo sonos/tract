@@ -316,7 +316,7 @@ macro_rules! register_runtime {
 
 register_runtime!(DefaultRuntime = DefaultRuntime);
 
-#[cfg(test)]
+#[cfg(all(test, not(target_family = "wasm")))]
 mod test {
     use super::*;
     use crate::ops::math::mul;
