@@ -1,14 +1,15 @@
-//! File cache of machine costs. Inference does not read this module.
+//! File cache of machine costs. Threading decisions do not read this module.
 //!
-//! A knob that is not at its compiled default wins over anything stored here.
-//! That resolution is not wired in yet: [`enabled`] reports `TRACT_DISABLE_WISDOM`,
-//! and [`load`], [`store`], and [`clear`] are the explicit cache operations.
+//! A knob that is not at its compiled default wins over a stored measure.
+//! [`resolve_rayon`] records that choice when a private rayon pool is built.
+//! The element threshold and the matmul gates keep their compiled constants.
 
 mod file;
 mod format;
 mod host;
 mod identity;
 mod probes;
+mod resolve;
 
 pub use file::SectionView;
 pub use file::StoreError;
@@ -34,6 +35,10 @@ pub use probes::calibrate;
 pub use probes::current_power;
 pub use probes::default_widths;
 pub use probes::parse_width_list;
+pub use resolve::CostLayer;
+pub use resolve::ParallelCosts;
+pub use resolve::ResolvedCost;
+pub use resolve::resolve_rayon;
 
 /// First line of every wisdom file. Bump the number when the canonical
 /// identity encoding or the meaning of a stored field changes.

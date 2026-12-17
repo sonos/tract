@@ -33,7 +33,7 @@ fn should_parallel_pack(panels: usize, bytes: usize, elements: usize) -> bool {
             return false;
         }
         let threads = match current_tract_executor() {
-            Executor::MultiThread(pool) => pool.current_num_threads(),
+            Executor::MultiThread { pool, .. } => pool.current_num_threads(),
             Executor::RayonGlobal => rayon::current_num_threads(),
             Executor::SingleThread => 1,
         };

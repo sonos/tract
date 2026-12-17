@@ -311,7 +311,7 @@ unsafe fn run_with_scratch_space_vec<K: MatMatMulKer>(
                 TractResult::Ok(())
             }),
             #[cfg(feature = "multithread-mm")]
-            Executor::MultiThread(pool) => chunked_dispatch_rayon(
+            Executor::MultiThread { pool, .. } => chunked_dispatch_rayon(
                 Some(&pool),
                 m.divceil(ker.mr()),
                 1,
@@ -655,7 +655,7 @@ unsafe fn run_with_scratch_space_2d<K: MatMatMulKer>(
                 run_blocked(ker, 0..m_panels, 0..n_panels, k, col_outer, 1, scratch, non_linear)
             }
             #[cfg(feature = "multithread-mm")]
-            Executor::MultiThread(pool) => chunked_dispatch_rayon(
+            Executor::MultiThread { pool, .. } => chunked_dispatch_rayon(
                 Some(&pool),
                 m_panels,
                 n_panels,
