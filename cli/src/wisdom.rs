@@ -9,6 +9,8 @@ use clap::Subcommand;
 use tract_core::internal::*;
 use tract_linalg::wisdom::CALIBRATE_BUDGET;
 use tract_linalg::wisdom::CalibrateRequest;
+use tract_linalg::wisdom::EXPLICIT_HOT_REGIONS;
+use tract_linalg::wisdom::EXPLICIT_REPEATS;
 use tract_linalg::wisdom::ExecutorKind;
 use tract_linalg::wisdom::MachineId;
 use tract_linalg::wisdom::SectionView;
@@ -133,6 +135,8 @@ fn calibrate_cli(args: CalibrateArgs) -> TractResult<()> {
         power: current_power(),
         budget: CALIBRATE_BUDGET,
         include_machine: true,
+        repeats: EXPLICIT_REPEATS,
+        hot_regions: EXPLICIT_HOT_REGIONS,
     })
     .map_err(|err| anyhow!("{err}"))?;
     println!("fingerprint: {}", report.fingerprint);

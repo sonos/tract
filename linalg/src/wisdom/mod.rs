@@ -40,6 +40,8 @@ pub use identity::MachineId;
 pub use probes::CALIBRATE_BUDGET;
 pub use probes::CalibrateReport;
 pub use probes::CalibrateRequest;
+pub use probes::EXPLICIT_HOT_REGIONS;
+pub use probes::EXPLICIT_REPEATS;
 pub use probes::ExecutorKind;
 pub use probes::FieldNote;
 pub use probes::Power;

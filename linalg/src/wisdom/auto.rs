@@ -19,7 +19,9 @@ use super::format::EPOCH_ZERO;
 use super::identity::MachineId;
 use super::probes::CalibrateRequest;
 use super::probes::ExecutorKind;
+use super::probes::HOT_REGIONS;
 use super::probes::Power;
+use super::probes::REPEATS;
 use super::probes::calibrate;
 use super::probes::current_power;
 
@@ -118,6 +120,8 @@ pub(crate) fn consider_auto_rayon_with_power(threads: usize, power: Power) {
         power,
         budget: AUTO_BUDGET,
         include_machine: measure_machine,
+        repeats: REPEATS,
+        hot_regions: HOT_REGIONS,
     }) {
         Ok(report) => log::debug!(
             "wisdom auto executor.rayon.{threads} stored={} elapsed_ms={}",
