@@ -193,8 +193,8 @@ pub fn configured_threading_element_threshold() -> usize {
 /// Element threshold for gates that wait for two thresholds of work.
 ///
 /// An explicit [`set_threading_element_threshold`] other than the compiled default
-/// wins. Otherwise a private rayon pool with both `launch_ns.hot` and an L2
-/// stream supplies its own split. A missing measure, a one-thread pool, and
+/// wins. Otherwise a private rayon pool with `launch_ns.hot`, an L2 stream, and
+/// a scaling ratio supplies its own split. A missing measure, a one-thread pool, and
 /// rayon's global pool keep the compiled default.
 pub fn current_threading_element_threshold() -> usize {
     let configured = configured_threading_element_threshold();

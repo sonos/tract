@@ -460,7 +460,7 @@ fn calibrate_rayon(request: CalibrateRequest) -> Result<CalibrateReport, ProbeEr
                 && usable(
                     doc,
                     &section,
-                    &["launch_ns.hot", "launch_ns.cold", "stream_ns_per_byte.dram"],
+                    &["launch_ns.hot", "launch_ns.cold", "stream_ns_per_byte.dram", "scaling"],
                 )
         }) {
             notes.push(note(&section, "", None, "kept"));
@@ -473,6 +473,11 @@ fn calibrate_rayon(request: CalibrateRequest) -> Result<CalibrateReport, ProbeEr
         let mut spreads = Vec::new();
         push_launch(&mut values, &mut spreads, &mut notes, &section, "launch_ns.hot", launch.hot);
         push_launch(&mut values, &mut spreads, &mut notes, &section, "launch_ns.cold", launch.cold);
+        budget(&started, request.budget)?;
+        match scaling_ratio(*threads, &started, &mut peak_bytes, request.budget, request.repeats)? {
+            Some(field) => push_scaling(&mut values, &mut spreads, &mut notes, &section, field),
+            None => notes.push(note(&section, "scaling", None, "one thread")),
+        }
         budget(&started, request.budget)?;
         match dram_stream(*threads, &started, &mut peak_bytes, request.budget, request.repeats)? {
             Some(field) => push_stream(
@@ -688,6 +693,85 @@ fn stream_level(
         samples.push(per_byte);
     }
     Ok(Some(gate_samples(&samples, STREAM_MIN_NS, STREAM_MAX_NS)))
+}
+
+#[cfg(feature = "multithread-mm")]
+fn scaling_ratio(
+    threads: usize,
+    started: &Instant,
+    peak: &mut usize,
+    limit: Duration,
+    repeats: usize,
+) -> Result<Option<Gated>, ProbeError> {
+    if threads < 2 {
+        return Ok(None);
+    }
+    let bytes = cache_bytes(|c| c.l2) / 2;
+    if bytes < 4096 {
+        return Ok(Some(Gated { value: None, spread: None, detail: "omitted".to_string() }));
+    }
+    budget(started, limit)?;
+    let bytes = (bytes as usize).min(64 * 1024 * 1024);
+    *peak = (*peak).max(bytes);
+    let mut buf = vec![1u8; bytes];
+    let parallel = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .map_err(|_| ProbeError::NoPool)?;
+    let single =
+        rayon::ThreadPoolBuilder::new().num_threads(1).build().map_err(|_| ProbeError::NoPool)?;
+    let _ = time_stream(&single, 1, &mut buf);
+    let _ = time_stream(&parallel, threads, &mut buf);
+    let mut samples = Vec::new();
+    for _ in 0..repeats {
+        budget(started, limit)?;
+        let one = time_stream(&single, 1, &mut buf);
+        budget(started, limit)?;
+        let many = time_stream(&parallel, threads, &mut buf);
+        if one.is_finite() && many.is_finite() && many > 0.0 {
+            samples.push(one / many);
+        }
+    }
+    Ok(Some(gate_scaling(&samples, threads)))
+}
+
+#[cfg(feature = "multithread-mm")]
+fn gate_scaling(samples: &[f64], threads: usize) -> Gated {
+    match summarize(samples) {
+        None => Gated { value: None, spread: None, detail: "no sample".to_string() },
+        Some(stats) if stats.spread > SPREAD_LIMIT => Gated {
+            value: None,
+            spread: Some(stats.spread),
+            detail: format!("omitted spread {:.3}", stats.spread),
+        },
+        Some(stats) if stats.median <= 1.0 => Gated {
+            value: None,
+            spread: Some(stats.spread),
+            detail: "omitted no speedup".to_string(),
+        },
+        Some(stats) => Gated {
+            value: Some(stats.median.min(threads as f64)),
+            spread: Some(stats.spread),
+            detail: "accepted".to_string(),
+        },
+    }
+}
+
+#[cfg(feature = "multithread-mm")]
+fn push_scaling(
+    values: &mut Vec<(String, f64)>,
+    spreads: &mut Vec<f64>,
+    notes: &mut Vec<FieldNote>,
+    section: &str,
+    field: Gated,
+) {
+    if let Some(value) = field.value {
+        values.push(("scaling".to_string(), value));
+        if let Some(spread) = field.spread {
+            spreads.push(spread);
+        }
+    }
+    notes.push(note(section, "scaling", field.value, &field.detail));
 }
 
 #[cfg(feature = "multithread-mm")]
