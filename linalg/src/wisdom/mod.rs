@@ -7,12 +7,16 @@
 //! hot launch, L2 stream, and measured scaling. Matmul gates keep their compiled
 //! constants. An
 //! explicit element threshold still wins, and a missing measure leaves `32768`.
+//! A stored matmul kernel is used only for the shape and executor width it was
+//! raced at.
 
 mod auto;
 mod file;
 mod format;
 mod host;
 mod identity;
+pub(crate) mod mmm;
+mod mmm_race;
 mod probes;
 mod resolve;
 
@@ -31,6 +35,11 @@ pub use identity::Cgroup;
 pub use identity::CoreProfile;
 pub use identity::DetectError;
 pub use identity::MachineId;
+pub use mmm_race::MMM_CALIBRATE_BUDGET;
+pub use mmm_race::MmmCalibrateRequest;
+pub use mmm_race::MmmFuse;
+pub use mmm_race::MmmRaceCase;
+pub use mmm_race::calibrate_mmm;
 pub use probes::CALIBRATE_BUDGET;
 pub use probes::CalibrateReport;
 pub use probes::CalibrateRequest;

@@ -594,7 +594,13 @@ fn push_stream(
 #[cfg(feature = "multithread-mm")]
 fn section_update(name: &str, values: &[(String, f64)], spreads: &[f64]) -> SectionUpdate {
     let spread = spreads.iter().copied().filter(|n| n.is_finite()).reduce(f64::max);
-    SectionUpdate { name: name.to_string(), rejected: false, spread, values: values.to_vec() }
+    SectionUpdate {
+        name: name.to_string(),
+        rejected: false,
+        spread,
+        values: values.to_vec(),
+        texts: Vec::new(),
+    }
 }
 
 #[cfg(feature = "multithread-mm")]
@@ -1008,6 +1014,7 @@ mod tests {
                 rejected: false,
                 spread: Some(0.01),
                 values: vec![("launch_ns.hot".to_string(), 1000.0)],
+                texts: Vec::new(),
             };
             assert_eq!(
                 commit_updates(&id, &other, EPOCH_ZERO, std::slice::from_ref(&update)),
