@@ -53,7 +53,9 @@ impl Executor {
         {
             Ok(pool) => {
                 let pool = Arc::new(pool);
-                let costs = Arc::new(crate::wisdom::resolve_rayon(pool.current_num_threads()));
+                let threads = pool.current_num_threads();
+                crate::wisdom::consider_auto_rayon(threads);
+                let costs = Arc::new(crate::wisdom::resolve_rayon(threads));
                 Executor::MultiThread { pool, costs }
             }
             Err(_) if cfg!(target_family = "wasm") => {

@@ -341,9 +341,9 @@ fn touch(buf: &mut [u8]) {
 }
 
 /// Whole explicit calibration. Exceeding it publishes nothing and writes no rejection.
-/// The design's pilot hypothesis, not an acceptance freeze.
-#[cfg_attr(not(feature = "multithread-mm"), allow(dead_code))]
-const CALIBRATE_BUDGET: Duration = Duration::from_secs(15);
+/// The design's pilot hypothesis, not an acceptance freeze. An automatic attempt
+/// uses a shorter limit on the request.
+pub const CALIBRATE_BUDGET: Duration = Duration::from_secs(15);
 
 #[cfg_attr(not(feature = "multithread-mm"), allow(dead_code))]
 const LAUNCH_MIN_NS: f64 = 20.0;
@@ -356,6 +356,11 @@ pub struct CalibrateRequest {
     pub widths: Vec<usize>,
     pub force: bool,
     pub power: Power,
+    /// Stop and publish nothing once this much time has passed.
+    pub budget: Duration,
+    /// When false, `machine.params` is not measured. Explicit calibrate sets this.
+    /// An automatic attempt sets it only for a section it has just claimed.
+    pub include_machine: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -413,7 +418,7 @@ impl std::fmt::Display for ProbeError {
 impl std::error::Error for ProbeError {}
 
 /// Measure and, when the samples pass, store them. A battery, a spin request,
-/// or a budget overrun writes nothing.
+/// or a budget overrun writes nothing. The limit is [`CalibrateRequest::budget`].
 pub fn calibrate(request: CalibrateRequest) -> Result<CalibrateReport, ProbeError> {
     if request.power == Power::Battery {
         return Err(ProbeError::Battery);
@@ -421,7 +426,7 @@ pub fn calibrate(request: CalibrateRequest) -> Result<CalibrateReport, ProbeErro
     if request.kind == ExecutorKind::Spin {
         return Err(ProbeError::NoSpin);
     }
-    if request.widths.is_empty() || request.widths.contains(&0) {
+    if request.widths.contains(&0) || (request.widths.is_empty() && !request.include_machine) {
         return Err(ProbeError::Widths);
     }
     #[cfg(feature = "multithread-mm")]
@@ -472,8 +477,8 @@ fn note(section: &str, key: &str, value: Option<f64>, detail: &str) -> FieldNote
 }
 
 #[cfg(feature = "multithread-mm")]
-fn budget(started: &Instant) -> Result<(), ProbeError> {
-    if started.elapsed() > CALIBRATE_BUDGET { Err(ProbeError::Budget) } else { Ok(()) }
+fn budget(started: &Instant, limit: Duration) -> Result<(), ProbeError> {
+    if started.elapsed() > limit { Err(ProbeError::Budget) } else { Ok(()) }
 }
 
 #[cfg(feature = "multithread-mm")]
@@ -514,44 +519,52 @@ fn calibrate_rayon(request: CalibrateRequest) -> Result<CalibrateReport, ProbeEr
     let mut notes = Vec::new();
     let mut updates = Vec::new();
 
-    let mut machine_values = Vec::new();
-    let machine_kept = existing.as_ref().is_some_and(|doc| {
-        !request.force
-            && usable(doc, "machine.params", &["stream_ns_per_byte.l2", "stream_ns_per_byte.llc"])
-    });
-    if machine_kept {
-        notes.push(note("machine.params", "", None, "kept"));
-    } else {
-        budget(&started)?;
-        let l2 = cache_bytes(|c| c.l2);
-        peak_bytes = peak_bytes.max(l2.min(64 * 1024 * 1024) as usize);
-        let l2_sample = sample_stream(1, l2 / 2).and_then(|samples| accepted_stream(&samples));
-        push_accepted(
-            &mut machine_values,
-            &mut notes,
-            "machine.params",
-            "stream_ns_per_byte.l2",
-            l2_sample,
-        );
-        let llc = cache_bytes(|c| c.l3);
-        if llc == 0 {
-            notes.push(note("machine.params", "stream_ns_per_byte.llc", None, "llc unknown"));
+    if request.include_machine {
+        let mut machine_values = Vec::new();
+        let machine_kept = existing.as_ref().is_some_and(|doc| {
+            !request.force
+                && usable(
+                    doc,
+                    "machine.params",
+                    &["stream_ns_per_byte.l2", "stream_ns_per_byte.llc"],
+                )
+        });
+        if machine_kept {
+            notes.push(note("machine.params", "", None, "kept"));
         } else {
-            budget(&started)?;
-            peak_bytes = peak_bytes.max((llc / 2).min(64 * 1024 * 1024) as usize);
-            let llc_sample =
-                sample_stream(1, llc / 2).and_then(|samples| accepted_stream(&samples));
+            budget(&started, request.budget)?;
+            let l2 = cache_bytes(|c| c.l2);
+            peak_bytes = peak_bytes.max(l2.min(64 * 1024 * 1024) as usize);
+            let l2_sample = sample_stream(1, l2 / 2).and_then(|samples| accepted_stream(&samples));
+            budget(&started, request.budget)?;
             push_accepted(
                 &mut machine_values,
                 &mut notes,
                 "machine.params",
-                "stream_ns_per_byte.llc",
-                llc_sample,
+                "stream_ns_per_byte.l2",
+                l2_sample,
             );
+            let llc = cache_bytes(|c| c.l3);
+            if llc == 0 {
+                notes.push(note("machine.params", "stream_ns_per_byte.llc", None, "llc unknown"));
+            } else {
+                budget(&started, request.budget)?;
+                peak_bytes = peak_bytes.max((llc / 2).min(64 * 1024 * 1024) as usize);
+                let llc_sample =
+                    sample_stream(1, llc / 2).and_then(|samples| accepted_stream(&samples));
+                budget(&started, request.budget)?;
+                push_accepted(
+                    &mut machine_values,
+                    &mut notes,
+                    "machine.params",
+                    "stream_ns_per_byte.llc",
+                    llc_sample,
+                );
+            }
         }
-    }
-    if !machine_values.is_empty() {
-        updates.push(section_update("machine.params", &machine_values, &[]));
+        if !machine_values.is_empty() {
+            updates.push(section_update("machine.params", &machine_values, &[]));
+        }
     }
 
     for threads in &request.widths {
@@ -567,10 +580,11 @@ fn calibrate_rayon(request: CalibrateRequest) -> Result<CalibrateReport, ProbeEr
             notes.push(note(&section, "", None, "kept"));
             continue;
         }
-        budget(&started)?;
+        budget(&started, request.budget)?;
         let Some((hot, cold)) = sample_launch(*threads) else {
             return Err(ProbeError::NoPool);
         };
+        budget(&started, request.budget)?;
         let mut values = Vec::new();
         push_accepted(
             &mut values,
@@ -586,7 +600,7 @@ fn calibrate_rayon(request: CalibrateRequest) -> Result<CalibrateReport, ProbeEr
             "launch_ns.cold",
             accepted_sample(&cold, LAUNCH_MIN_NS, LAUNCH_MAX_NS),
         );
-        budget(&started)?;
+        budget(&started, request.budget)?;
         let l2 = cache_bytes(|c| c.l2);
         let llc = cache_bytes(|c| c.l3);
         let cache_bytes_n = if l2 >= 8192 { l2 / 2 } else { 256 * 1024 };
@@ -597,7 +611,9 @@ fn calibrate_rayon(request: CalibrateRequest) -> Result<CalibrateReport, ProbeEr
         };
         peak_bytes = peak_bytes.max(big.min(64 * 1024 * 1024) as usize);
         let cache = sample_stream(*threads, cache_bytes_n).and_then(|s| accepted_stream(&s));
+        budget(&started, request.budget)?;
         let large = sample_stream(*threads, big).and_then(|s| accepted_stream(&s));
+        budget(&started, request.budget)?;
         match (cache, large) {
             (Some(cache), Some(large)) if dram_from_pair(cache, large).is_some() => {
                 push_accepted(
@@ -615,6 +631,7 @@ fn calibrate_rayon(request: CalibrateRequest) -> Result<CalibrateReport, ProbeEr
         }
     }
 
+    budget(&started, request.budget)?;
     let end_id = MachineId::detect().map_err(ProbeError::Identity)?;
     let stored = !updates.is_empty();
     commit_updates(&start_id, &end_id, &epoch, &updates)?;
@@ -712,6 +729,8 @@ mod tests {
             widths: vec![1],
             force: true,
             power: Power::Unknown,
+            budget: CALIBRATE_BUDGET,
+            include_machine: true,
         });
         assert_eq!(spin, Err(ProbeError::NoSpin));
         let empty = calibrate(CalibrateRequest {
@@ -719,6 +738,8 @@ mod tests {
             widths: vec![],
             force: true,
             power: Power::Ac,
+            budget: CALIBRATE_BUDGET,
+            include_machine: false,
         });
         assert_eq!(empty, Err(ProbeError::Widths));
         let zero = calibrate(CalibrateRequest {
@@ -726,6 +747,8 @@ mod tests {
             widths: vec![0],
             force: true,
             power: Power::Ac,
+            budget: CALIBRATE_BUDGET,
+            include_machine: true,
         });
         assert_eq!(zero, Err(ProbeError::Widths));
     }
@@ -738,8 +761,22 @@ mod tests {
             widths: vec![1],
             force: true,
             power: Power::Unknown,
+            budget: CALIBRATE_BUDGET,
+            include_machine: true,
         });
         assert_eq!(err, Err(ProbeError::NoPool));
+    }
+
+    #[cfg(feature = "multithread-mm")]
+    #[test]
+    fn an_elapsed_limit_is_a_budget_error_before_any_sample() {
+        let started =
+            std::time::Instant::now().checked_sub(std::time::Duration::from_secs(3)).unwrap();
+        assert_eq!(
+            super::budget(&started, std::time::Duration::from_secs(2)),
+            Err(ProbeError::Budget)
+        );
+        assert!(super::budget(&std::time::Instant::now(), CALIBRATE_BUDGET).is_ok());
     }
 
     #[test]
@@ -751,6 +788,8 @@ mod tests {
                 widths: vec![1],
                 force: true,
                 power: Power::Battery,
+                budget: CALIBRATE_BUDGET,
+                include_machine: true,
             });
             assert_eq!(err, Err(ProbeError::Battery));
             assert!(root.read_dir().unwrap().next().is_none());
