@@ -101,3 +101,17 @@ tract_data::declare_knob!(
     None,
     "riscv64: matmul size, in multiply-adds, from which a TLB flush precedes the run. Unset applies the SpacemiT X60 default and does nothing elsewhere; 0 turns it off; any other value forces it on with that threshold."
 );
+
+tract_data::declare_knob!(
+    global TRACT_LOOP_COST_MODEL,
+    bool,
+    false,
+    "Split element-parallel loops by an estimated per-unit cost (ONNX Runtime's TensorOpCost / Eigen cost model) instead of the element-count threshold."
+);
+
+tract_data::declare_knob!(
+    global TRACT_LOOP_STARTUP_CYCLES,
+    usize,
+    100_000,
+    "Cycles the loop cost model charges a parallel launch (Eigen's kStartupCycles). Raise it for an executor whose workers are slow to wake."
+);
