@@ -225,7 +225,16 @@ impl EvalOp for EinSum {
                 })
                 .collect::<TractResult<TVec<_>>>()?;
             let compute_dt = self.effective_compute_dt(&facts)?;
-            dispatch_numbers!(eval::eval_t(compute_dt)(&self.axes, inputs))
+            let acc_dt = match compute_dt {
+                DatumType::F16 | DatumType::BF16 => DatumType::F32,
+                dt => dt,
+            };
+            let output = dispatch_numbers!(eval::eval_t(acc_dt)(&self.axes, inputs))?;
+            if acc_dt == compute_dt {
+                Ok(output)
+            } else {
+                Ok(output.cast_to_dt(compute_dt)?.into_owned())
+            }
         }?;
         Ok(tvec!(output.into_tvalue()))
     }

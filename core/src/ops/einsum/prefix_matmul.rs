@@ -244,16 +244,19 @@ impl EvalOp for PrefixMatMul {
             matmul_semantic_output_dt(&a_dt, inputs[0].is_plain(), &b_dt, inputs[1].is_plain())
         });
 
-        let inputs = dequant_inputs(c_dt, inputs)?;
+        // f16 and bf16 accumulate in f32 and round once: a sequential half-precision dot
+        // product stops absorbing terms long before the K of a real matmul.
+        let acc_dt = match c_dt {
+            DatumType::F16 | DatumType::BF16 => DatumType::F32,
+            dt => dt,
+        };
+        let inputs = dequant_inputs(acc_dt, inputs)?;
 
         let output_shape = self.output_shape(inputs[0].shape(), inputs[1].shape());
 
-        // bf16 accumulates in f32, as every bf16 dot-product instruction does.
-        let c = crate::ops::cast::eval_bf16_through_f32(c_dt, |c_dt| {
-            let mut c = Tensor::zero_dt(c_dt, &output_shape)?;
-            dispatch_floatlike!(Self::mm(c_dt)(self, &mut c, &inputs[0], &inputs[1]))?;
-            Ok(c)
-        })?;
+        let mut c = Tensor::zero_dt(acc_dt, &output_shape)?;
+        dispatch_floatlike!(Self::mm(acc_dt)(self, &mut c, &inputs[0], &inputs[1]))?;
+        let c = if acc_dt == c_dt { c } else { c.cast_to_dt(c_dt)?.into_owned() };
         Ok(tvec!(c.into_tvalue()))
     }
 }
@@ -567,6 +570,22 @@ mod test {
         };
         let c = args_1!(op.eval(&EvalContext::out_of_plan(), tvec!(a.into(), b.into()))?);
         assert_eq!(c.into_tensor(), tensor2(&[[bf16::from_f32(k as f32)]]));
+        Ok(())
+    }
+
+    #[test]
+    fn f16_accumulates_in_f32() -> TractResult<()> {
+        let k = 4096;
+        let a = Tensor::from_shape(&[1, k], &vec![f16::ONE; k])?;
+        let b = Tensor::from_shape(&[k, 1], &vec![f16::ONE; k])?;
+        let op = PrefixMatMul {
+            transpose_a: false,
+            transpose_b: false,
+            transpose_c: false,
+            compute_dt: Some(DatumType::F16),
+        };
+        let c = args_1!(op.eval(&EvalContext::out_of_plan(), tvec!(a.into(), b.into()))?);
+        assert_eq!(c.into_tensor(), tensor2(&[[f16::from_f32(k as f32)]]));
         Ok(())
     }
 
