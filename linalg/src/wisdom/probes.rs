@@ -22,9 +22,16 @@ use super::format::SectionUpdate;
 use super::identity::DetectError;
 use super::identity::MachineId;
 
-/// Repetitions per field. The design's pilot hypothesis, not an acceptance freeze.
+/// Repetitions per field for an automatic attempt. The design's pilot hypothesis.
 #[cfg_attr(not(feature = "multithread-mm"), allow(dead_code))]
-const REPEATS: usize = 7;
+pub(crate) const REPEATS: usize = 7;
+
+/// Repetitions per field for `tract wisdom calibrate`.
+///
+/// Seven samples left a 4-thread hot launch at spread 0.253, just over the
+/// 0.25 cutoff, so the explicit run takes more of them.
+#[cfg_attr(not(feature = "multithread-mm"), allow(dead_code))]
+pub const EXPLICIT_REPEATS: usize = 31;
 
 /// (Q3 − Q1) / median above this omits the field. The design's pilot hypothesis.
 #[cfg_attr(not(feature = "multithread-mm"), allow(dead_code))]
@@ -35,15 +42,20 @@ const SPREAD_LIMIT: f64 = 0.25;
 #[cfg_attr(not(feature = "multithread-mm"), allow(dead_code))]
 const RAYON_COLD_IDLE: Duration = Duration::from_millis(20);
 
-/// Hot samples time this many regions and divide, so the timer is a small part of the sample.
-/// The design's pilot hypothesis, not an acceptance freeze.
+/// Regions averaged into one automatic hot-launch sample.
 #[cfg_attr(not(feature = "multithread-mm"), allow(dead_code))]
-const HOT_REGIONS: usize = 64;
+pub(crate) const HOT_REGIONS: usize = 64;
+
+/// Regions averaged into one explicit hot-launch sample.
+///
+/// Sixty-four regions were still noisy enough to drop every hot launch on this
+/// machine. A longer average is what the explicit command times.
+#[cfg_attr(not(feature = "multithread-mm"), allow(dead_code))]
+pub const EXPLICIT_HOT_REGIONS: usize = 4096;
 
 /// Whole explicit calibration. Exceeding it publishes nothing and writes no rejection.
-/// The design's pilot hypothesis, not an acceptance freeze. An automatic attempt
-/// uses a shorter limit on the request.
-pub const CALIBRATE_BUDGET: Duration = Duration::from_secs(15);
+/// An automatic attempt uses a shorter limit on the request.
+pub const CALIBRATE_BUDGET: Duration = Duration::from_secs(120);
 
 #[cfg_attr(not(feature = "multithread-mm"), allow(dead_code))]
 const LAUNCH_MIN_NS: f64 = 20.0;
@@ -81,6 +93,10 @@ pub struct CalibrateRequest {
     /// When false, `machine.params` is not measured. Explicit calibrate sets this.
     /// An automatic attempt sets it only for a section it has just claimed.
     pub include_machine: bool,
+    /// Samples kept for the spread of each field.
+    pub repeats: usize,
+    /// Regions averaged into one hot-launch sample. Cold still times one region.
+    pub hot_regions: usize,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -389,9 +405,14 @@ fn calibrate_rayon(request: CalibrateRequest) -> Result<CalibrateReport, ProbeEr
         });
         if machine_kept {
             notes.push(note("machine.params", "", None, "kept"));
-        } else if let Some(level) =
-            stream_level(1, cache_bytes(|c| c.l2), &started, &mut peak_bytes, request.budget)?
-        {
+        } else if let Some(level) = stream_level(
+            1,
+            cache_bytes(|c| c.l2),
+            &started,
+            &mut peak_bytes,
+            request.budget,
+            request.repeats,
+        )? {
             push_stream(
                 &mut machine_values,
                 &mut machine_spreads,
@@ -407,9 +428,14 @@ fn calibrate_rayon(request: CalibrateRequest) -> Result<CalibrateReport, ProbeEr
             let llc = cache_bytes(|c| c.l3);
             if llc == 0 {
                 notes.push(note("machine.params", "stream_ns_per_byte.llc", None, "llc unknown"));
-            } else if let Some(level) =
-                stream_level(1, llc / 2, &started, &mut peak_bytes, request.budget)?
-            {
+            } else if let Some(level) = stream_level(
+                1,
+                llc / 2,
+                &started,
+                &mut peak_bytes,
+                request.budget,
+                request.repeats,
+            )? {
                 push_stream(
                     &mut machine_values,
                     &mut machine_spreads,
@@ -441,13 +467,14 @@ fn calibrate_rayon(request: CalibrateRequest) -> Result<CalibrateReport, ProbeEr
             continue;
         }
         budget(&started, request.budget)?;
-        let launch = launch_pair(*threads, &started, request.budget)?;
+        let launch =
+            launch_pair(*threads, &started, request.budget, request.repeats, request.hot_regions)?;
         let mut values = Vec::new();
         let mut spreads = Vec::new();
         push_launch(&mut values, &mut spreads, &mut notes, &section, "launch_ns.hot", launch.hot);
         push_launch(&mut values, &mut spreads, &mut notes, &section, "launch_ns.cold", launch.cold);
         budget(&started, request.budget)?;
-        match dram_stream(*threads, &started, &mut peak_bytes, request.budget)? {
+        match dram_stream(*threads, &started, &mut peak_bytes, request.budget, request.repeats)? {
             Some(field) => push_stream(
                 &mut values,
                 &mut spreads,
@@ -581,6 +608,8 @@ fn launch_pair(
     threads: usize,
     started: &Instant,
     limit: Duration,
+    repeats: usize,
+    hot_regions: usize,
 ) -> Result<LaunchPair, ProbeError> {
     use std::sync::atomic::AtomicU64;
     use std::sync::atomic::Ordering;
@@ -595,7 +624,7 @@ fn launch_pair(
         if idle {
             std::thread::sleep(RAYON_COLD_IDLE);
         }
-        let reps = if idle { 1 } else { HOT_REGIONS };
+        let reps = if idle { 1 } else { hot_regions.max(1) };
         let mut ns = 0.0;
         for _ in 0..reps {
             generation = generation.wrapping_add(1);
@@ -618,7 +647,7 @@ fn launch_pair(
     let _ = once(false);
     let mut hot = Vec::new();
     let mut cold = Vec::new();
-    for _ in 0..REPEATS {
+    for _ in 0..repeats {
         budget(started, limit)?;
         if let Some(sample) = once(false) {
             hot.push(sample);
@@ -638,6 +667,7 @@ fn stream_level(
     started: &Instant,
     peak: &mut usize,
     limit: Duration,
+    repeats: usize,
 ) -> Result<Option<Gated>, ProbeError> {
     if bytes < 4096 {
         return Ok(None);
@@ -651,7 +681,7 @@ fn stream_level(
         .build()
         .map_err(|_| ProbeError::NoPool)?;
     let mut samples = Vec::new();
-    for _ in 0..REPEATS {
+    for _ in 0..repeats {
         budget(started, limit)?;
         let ns = time_stream(&pool, threads, &mut buf);
         let per_byte = ns / (2.0 * bytes as f64);
@@ -666,6 +696,7 @@ fn dram_stream(
     started: &Instant,
     peak: &mut usize,
     limit: Duration,
+    repeats: usize,
 ) -> Result<Option<Gated>, ProbeError> {
     let l2 = cache_bytes(|c| c.l2);
     let llc = cache_bytes(|c| c.l3);
@@ -675,8 +706,8 @@ fn dram_stream(
     } else {
         32 * 1024 * 1024
     };
-    let cache = stream_level(threads, cache_bytes, started, peak, limit)?;
-    let large = stream_level(threads, big, started, peak, limit)?;
+    let cache = stream_level(threads, cache_bytes, started, peak, limit, repeats)?;
+    let large = stream_level(threads, big, started, peak, limit, repeats)?;
     let (Some(cache), Some(large)) = (cache, large) else {
         return Ok(None);
     };
@@ -795,6 +826,8 @@ mod tests {
             power: Power::Unknown,
             budget: CALIBRATE_BUDGET,
             include_machine: true,
+            repeats: REPEATS,
+            hot_regions: HOT_REGIONS,
         });
         assert_eq!(spin, Err(ProbeError::NoSpin));
         let empty = calibrate(CalibrateRequest {
@@ -804,6 +837,8 @@ mod tests {
             power: Power::Ac,
             budget: CALIBRATE_BUDGET,
             include_machine: false,
+            repeats: REPEATS,
+            hot_regions: HOT_REGIONS,
         });
         assert_eq!(empty, Err(ProbeError::Widths));
         let zero = calibrate(CalibrateRequest {
@@ -813,6 +848,8 @@ mod tests {
             power: Power::Ac,
             budget: CALIBRATE_BUDGET,
             include_machine: true,
+            repeats: REPEATS,
+            hot_regions: HOT_REGIONS,
         });
         assert_eq!(zero, Err(ProbeError::Widths));
     }
@@ -827,6 +864,8 @@ mod tests {
             power: Power::Unknown,
             budget: CALIBRATE_BUDGET,
             include_machine: true,
+            repeats: REPEATS,
+            hot_regions: HOT_REGIONS,
         });
         assert_eq!(err, Err(ProbeError::NoPool));
     }
@@ -864,6 +903,8 @@ mod tests {
                 power: Power::Battery,
                 budget: CALIBRATE_BUDGET,
                 include_machine: true,
+                repeats: REPEATS,
+                hot_regions: HOT_REGIONS,
             });
             assert_eq!(err, Err(ProbeError::Battery));
             assert!(root.read_dir().unwrap().next().is_none());
