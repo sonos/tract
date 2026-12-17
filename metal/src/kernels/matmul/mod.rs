@@ -1158,6 +1158,31 @@ mod tests {
         }
     }
 
+    /// Batched `lhs · rhs`, each dot product summed sequentially in f16: the golden of a kernel
+    /// that accumulates in f16. `PrefixMatMul::eval` accumulates f16 in f32.
+    fn f16_summed_matmul(
+        lhs: &Tensor,
+        rhs: &Tensor,
+        transpose_lhs: bool,
+        transpose_rhs: bool,
+    ) -> TractResult<Tensor> {
+        let lhs = lhs.cast_to::<f16>()?;
+        let rhs = rhs.cast_to::<f16>()?;
+        let lhs = lhs.to_plain_array_view::<f16>()?.into_dimensionality::<tract_ndarray::Ix3>()?;
+        let rhs = rhs.to_plain_array_view::<f16>()?.into_dimensionality::<tract_ndarray::Ix3>()?;
+        let products = lhs
+            .outer_iter()
+            .zip(rhs.outer_iter())
+            .map(|(a, b)| {
+                let a = if transpose_lhs { a.reversed_axes() } else { a };
+                let b = if transpose_rhs { b.reversed_axes() } else { b };
+                a.dot(&b)
+            })
+            .collect::<Vec<_>>();
+        let views = products.iter().map(|p| p.view()).collect::<Vec<_>>();
+        Ok(tract_ndarray::stack(tract_ndarray::Axis(0), &views)?.into_tensor())
+    }
+
     impl<K, F> MmmProblem<K, F>
     where
         K: GemmKernel,
@@ -1165,17 +1190,6 @@ mod tests {
         f32: AsPrimitive<F>,
     {
         pub fn reference(&self) -> TractResult<Tensor> {
-            let matmul = PrefixMatMul {
-                transpose_a: self.transpose_lhs,
-                transpose_b: self.transpose_rhs,
-                transpose_c: false,
-                // Accumulate the golden in each kernel's own accumulation precision. GGML/MLX
-                // accumulate in f32, so a f16 reference accumulator would be noisier than the
-                // kernel it checks and flag spurious mismatches at large k; MFA's GEMM instead
-                // accumulates in the operand dtype.
-                compute_dt: Some(K::accumulator_dt(F::datum_type())),
-            };
-
             let lhs_tensor = if self.transpose_lhs {
                 Tensor::from_shape(&[self.b, self.k, self.m], &self.lhs)?
             } else {
@@ -1189,6 +1203,23 @@ mod tests {
 
             if let Some(format) = self.weights_format {
                 rhs_tensor = format.simulate_precision_loss(rhs_tensor, 2)?
+            };
+            // The golden accumulates in each kernel's own precision: GGML and MLX accumulate in
+            // f32, MFA's GEMM in the operand type.
+            let acc_dt = K::accumulator_dt(F::datum_type());
+            if acc_dt == DatumType::F16 {
+                return f16_summed_matmul(
+                    &lhs_tensor,
+                    &rhs_tensor,
+                    self.transpose_lhs,
+                    self.transpose_rhs,
+                );
+            }
+            let matmul = PrefixMatMul {
+                transpose_a: self.transpose_lhs,
+                transpose_b: self.transpose_rhs,
+                transpose_c: false,
+                compute_dt: Some(acc_dt),
             };
             let output = matmul.eval(
                 &EvalContext::out_of_plan(),
