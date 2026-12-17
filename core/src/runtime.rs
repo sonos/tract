@@ -192,13 +192,20 @@ impl PlanMeters {
     }
 }
 
+impl TypedSimplePlan {
+    /// Record one run of this plan, of `elapsed`, in `tract_plan_run_seconds`.
+    /// [`State::run`] does it for the runs it makes; a runnable that produces a
+    /// run's outputs without running the plan reports the run here.
+    pub fn report_run(&self, elapsed: std::time::Duration) {
+        self.meters.get_or_init(|| PlanMeters::new(self.model.name())).run.record(elapsed);
+    }
+}
+
 impl State for TypedSimpleState {
     fn run(&mut self, inputs: TVec<TValue>) -> TractResult<TVec<TValue>> {
-        let plan = Arc::clone(&self.plan);
-        let meters = plan.meters.get_or_init(|| PlanMeters::new(plan.model.name()));
         let start = std::time::Instant::now();
         let outputs = self.run(inputs);
-        meters.run.record(start.elapsed());
+        self.plan.report_run(start.elapsed());
         outputs
     }
 

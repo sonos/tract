@@ -50,5 +50,7 @@ wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["VideoFrame"] }
 
 [dev-dependencies]
+metrics.workspace = true
+metrics-util.workspace = true
 proptest.workspace = true
 rand.workspace = true
