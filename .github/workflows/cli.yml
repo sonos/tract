@@ -711,6 +711,11 @@ jobs:
       - name: Check the Vulkan adapter is the NVIDIA GPU
         if: matrix.wgpu
         run: vulkaninfo --summary | grep -q "driverName *= NVIDIA"
+      # With its shader disk cache on, the NVIDIA Vulkan driver puts some processes in a
+      # slow mode (busy `[vkrt] Analysis` thread) that makes wgpu evals bimodal run to run.
+      - name: Turn off the NVIDIA shader disk cache
+        if: matrix.wgpu
+        run: echo "__GL_SHADER_DISK_CACHE=0" >> "$GITHUB_ENV"
       - name: Run bench suite
         env:
           TRIPLE: ${{ matrix.triple }}
