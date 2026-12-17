@@ -179,16 +179,35 @@ pub fn set_threading_mac_threshold(macs: usize) {
 /// per-dispatch overhead exceeds the parallel speedup. Distinct from
 /// `THREADING_PANEL_THRESHOLD`: this counts elements of work, not MMM panels.
 ///
-/// Default `32768`. `0` disables the gate entirely (always thread).
-static THREADING_ELEMENT_THRESHOLD: AtomicUsize = AtomicUsize::new(32768);
+/// Default [`DEFAULT_THREADING_ELEMENT_THRESHOLD`]. `0` disables the gate entirely (always thread).
+pub const DEFAULT_THREADING_ELEMENT_THRESHOLD: usize = 32768;
 
-/// Read the current element-count threshold for the row-parallel path.
-pub fn current_threading_element_threshold() -> usize {
+static THREADING_ELEMENT_THRESHOLD: AtomicUsize =
+    AtomicUsize::new(DEFAULT_THREADING_ELEMENT_THRESHOLD);
+
+/// The element threshold set with [`set_threading_element_threshold`], ignoring wisdom.
+pub fn configured_threading_element_threshold() -> usize {
     THREADING_ELEMENT_THRESHOLD.load(Ordering::Relaxed)
 }
 
+/// Element threshold for gates that wait for two thresholds of work.
+///
+/// An explicit [`set_threading_element_threshold`] other than the compiled default
+/// wins. Otherwise a private rayon pool with both `launch_ns.hot` and an L2
+/// stream supplies its own split. A missing measure, a one-thread pool, and
+/// rayon's global pool keep the compiled default.
+pub fn current_threading_element_threshold() -> usize {
+    let configured = configured_threading_element_threshold();
+    if configured != DEFAULT_THREADING_ELEMENT_THRESHOLD {
+        return configured;
+    }
+    let executor = current_tract_executor();
+    executor.parallel_costs().and_then(|costs| costs.row_split_threshold()).unwrap_or(configured)
+}
+
 /// Set the element-count threshold for the row-parallel path. Default is
-/// `32768`. Pass `0` to thread regardless of size.
+/// [`DEFAULT_THREADING_ELEMENT_THRESHOLD`]. Pass `0` to thread regardless of size.
+/// Any other explicit value replaces the wisdom split.
 #[cfg(feature = "multithread-mm")]
 pub fn set_threading_element_threshold(elements: usize) {
     THREADING_ELEMENT_THRESHOLD.store(elements, Ordering::Relaxed);
@@ -408,7 +427,7 @@ fn chain_workers(len: usize) -> usize {
     #[cfg(feature = "multithread-mm")]
     {
         // Threshold first: reading the executor takes a global lock.
-        if len < current_threading_element_threshold() {
+        if len < configured_threading_element_threshold() {
             return 1;
         }
         match current_tract_executor() {
@@ -562,7 +581,7 @@ pub fn par_bin_chain(steps: &[BinChainStep], a: &mut Tensor) -> TractResult<()> 
     {
         use rayon::prelude::*;
         let n_chunks = a_len / chunk;
-        if a_len >= current_threading_element_threshold() && n_chunks > 1 {
+        if a_len >= configured_threading_element_threshold() && n_chunks > 1 {
             let executor = current_tract_executor();
             let nth = match &executor {
                 Executor::MultiThread { pool, .. } => pool.current_num_threads(),

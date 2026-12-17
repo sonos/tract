@@ -28,7 +28,7 @@ fn should_parallel_pack(panels: usize, bytes: usize, elements: usize) -> bool {
 
         if panels < 2
             || bytes < 2 * PACKING_MIN_CHUNK_BYTES
-            || elements < crate::multithread::current_threading_element_threshold()
+            || elements < crate::multithread::configured_threading_element_threshold()
         {
             return false;
         }

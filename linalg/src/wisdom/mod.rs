@@ -1,10 +1,11 @@
-//! File cache of machine costs. Threading decisions do not read this module.
+//! File cache of machine costs.
 //!
 //! A knob that is not at its compiled default wins over a stored measure.
 //! [`resolve_rayon`] records that choice when a private rayon pool is built.
 //! [`consider_auto_rayon`] may fill a missing entry first, and only when
-//! `TRACT_WISDOM_AUTO` is set. The element threshold and the matmul gates keep
-//! their compiled constants.
+//! `TRACT_WISDOM_AUTO` is set. The row-parallel element gate reads the pool's
+//! hot launch and L2 stream. Matmul gates keep their compiled constants. An
+//! explicit element threshold still wins, and a missing measure leaves `32768`.
 
 mod auto;
 mod cgroup;
@@ -57,6 +58,7 @@ pub use probes::sample_stream;
 pub use resolve::CostLayer;
 pub use resolve::ParallelCosts;
 pub use resolve::ResolvedCost;
+pub use resolve::element_split_threshold;
 pub use resolve::resolve_rayon;
 
 /// First line of every wisdom file. Bump the number when the canonical

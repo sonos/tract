@@ -1,8 +1,9 @@
 //! Resolve one rayon's pool costs when the pool is built.
 //!
-//! Threading still uses its compiled thresholds. The loop cost model that would
-//! read these numbers is not in this tree. A missing measure stays unset: there
-//! is no fabricated launch time, and a width that was not stored is not interpolated.
+//! The row-parallel element gate reads [`ParallelCosts::row_split_threshold`]
+//! when both a hot launch and an L2 stream were stored. Every other threshold
+//! stays on its compiled constant. A missing measure stays unset: there is no
+//! fabricated launch time, and a width that was not stored is not interpolated.
 
 use tract_data::knobs::KnobSource;
 
@@ -86,6 +87,47 @@ impl ParallelCosts {
             .join(" ");
         format!("executor.rayon.{} {body}", self.threads)
     }
+
+    /// Split point for [`crate::multithread::par_chunks_mut`].
+    ///
+    /// `None` when this pool has no hot launch or no L2 stream. The returned
+    /// number is half the element count where threading pays for one launch,
+    /// because that gate stays serial until the work reaches twice the threshold.
+    /// The stream unit is nanoseconds per byte of traffic, and one f32 reads 4
+    /// bytes and writes 4. Speedup is assumed linear in [`Self::threads`].
+    pub fn row_split_threshold(&self) -> Option<usize> {
+        element_split_threshold(
+            self.launch_hot_ns.value?,
+            self.stream_l2_ns_per_byte.value?,
+            self.threads,
+        )
+    }
+}
+
+/// `par_chunks_mut` threshold for a read-plus-write of f32.
+///
+/// Threading starts at `launch_ns / (8 * stream_ns_per_byte * (1 - 1/threads))`.
+/// The returned value is half of that count.
+pub fn element_split_threshold(
+    launch_ns: f64,
+    stream_ns_per_byte: f64,
+    threads: usize,
+) -> Option<usize> {
+    if threads < 2
+        || !launch_ns.is_finite()
+        || launch_ns <= 0.0
+        || !stream_ns_per_byte.is_finite()
+        || stream_ns_per_byte <= 0.0
+    {
+        return None;
+    }
+    let payback = 1.0 - 1.0 / threads as f64;
+    let crossover = launch_ns / (8.0 * stream_ns_per_byte * payback);
+    let threshold = (crossover / 2.0).round();
+    if !(1.0..1.0e12).contains(&threshold) {
+        return None;
+    }
+    Some(threshold as usize)
 }
 
 /// Launch and streaming costs for a private rayon pool of `threads` workers.
@@ -123,6 +165,12 @@ pub fn resolve_rayon(threads: usize) -> ParallelCosts {
             "stream_ns_per_byte.dram",
         ),
     };
+    if let Some(threshold) = costs.row_split_threshold() {
+        log::debug!(
+            "wisdom element threshold {threshold} (parallel from {} elements)",
+            threshold.saturating_mul(2)
+        );
+    }
     log::debug!("wisdom {}", costs.debug_line());
     costs
 }
@@ -255,6 +303,76 @@ mod tests {
             assert_eq!(costs.threads, executor_threads(&executor));
             assert_eq!(costs.launch_hot_ns.value, Some(40.0));
             assert_eq!(costs.launch_hot_ns.layer, CostLayer::Wisdom);
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_corrected_split_opens_at_half_the_one_launch_breakeven() {
+        let threshold =
+            super::element_split_threshold(7671.234375, 0.051793962717056274, 4).unwrap();
+        assert_eq!(threshold, 12343);
+        assert_eq!(threshold * 2, 24686);
+        assert!(super::element_split_threshold(7671.0, 0.05, 1).is_none());
+        assert!(super::element_split_threshold(7671.0, 0.0, 4).is_none());
+    }
+
+    #[cfg(feature = "multithread-mm")]
+    #[test]
+    fn a_pool_splits_rows_from_its_own_launch_and_l2_stream() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::atomic::Ordering;
+
+        let root = temp_dir();
+        scoped(&[("TRACT_WISDOM_DIR", root.to_str().unwrap())], || {
+            write_machine(&[("stream_ns_per_byte.l2", 0.051793962717056274)]);
+            write_rayon(4, &[("launch_ns.hot", 7671.234375)]);
+            assert_eq!(
+                crate::multithread::current_threading_element_threshold(),
+                crate::multithread::DEFAULT_THREADING_ELEMENT_THRESHOLD
+            );
+            let executor = crate::multithread::Executor::multithread(4);
+            crate::multithread::multithread_tract_scope(executor, || {
+                let threshold = crate::multithread::current_threading_element_threshold();
+                assert_eq!(threshold, 12343);
+                let calls = AtomicUsize::new(0);
+                let mut below = vec![0u8; threshold * 2 - 1];
+                let below_len = below.len();
+                crate::multithread::par_chunks_mut(&mut below, 1, below_len, |_, chunk| {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    chunk.fill(1);
+                    Ok(())
+                })
+                .unwrap();
+                assert_eq!(calls.load(Ordering::Relaxed), 1);
+                calls.store(0, Ordering::Relaxed);
+                let mut above = vec![0u8; threshold * 2];
+                let above_len = above.len();
+                crate::multithread::par_chunks_mut(&mut above, 1, above_len, |_, chunk| {
+                    calls.fetch_add(1, Ordering::Relaxed);
+                    chunk.fill(1);
+                    Ok(())
+                })
+                .unwrap();
+                assert!(calls.load(Ordering::Relaxed) > 1);
+            });
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(feature = "multithread-mm")]
+    #[test]
+    fn a_launch_without_an_l2_stream_keeps_the_compiled_gate() {
+        let root = temp_dir();
+        scoped(&[("TRACT_WISDOM_DIR", root.to_str().unwrap())], || {
+            write_rayon(4, &[("launch_ns.hot", 7671.234375)]);
+            let executor = crate::multithread::Executor::multithread(4);
+            crate::multithread::multithread_tract_scope(executor, || {
+                assert_eq!(
+                    crate::multithread::current_threading_element_threshold(),
+                    crate::multithread::DEFAULT_THREADING_ELEMENT_THRESHOLD
+                );
+            });
         });
         let _ = std::fs::remove_dir_all(&root);
     }
