@@ -2,8 +2,11 @@
 //!
 //! A knob that is not at its compiled default wins over a stored measure.
 //! [`resolve_rayon`] records that choice when a private rayon pool is built.
-//! The element threshold and the matmul gates keep their compiled constants.
+//! [`consider_auto_rayon`] may fill a missing entry first, and only when
+//! `TRACT_WISDOM_AUTO` is set. The element threshold and the matmul gates keep
+//! their compiled constants.
 
+mod auto;
 mod file;
 mod format;
 mod host;
@@ -11,6 +14,7 @@ mod identity;
 mod probes;
 mod resolve;
 
+pub use auto::consider_auto_rayon;
 pub use file::SectionView;
 pub use file::StoreError;
 pub use file::Wisdom;
@@ -25,6 +29,7 @@ pub use identity::Cgroup;
 pub use identity::CoreProfile;
 pub use identity::DetectError;
 pub use identity::MachineId;
+pub use probes::CALIBRATE_BUDGET;
 pub use probes::CalibrateReport;
 pub use probes::CalibrateRequest;
 pub use probes::ExecutorKind;

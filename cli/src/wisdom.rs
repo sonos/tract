@@ -7,6 +7,7 @@ use clap::Args;
 use clap::FromArgMatches;
 use clap::Subcommand;
 use tract_core::internal::*;
+use tract_linalg::wisdom::CALIBRATE_BUDGET;
 use tract_linalg::wisdom::CalibrateRequest;
 use tract_linalg::wisdom::ExecutorKind;
 use tract_linalg::wisdom::MachineId;
@@ -125,9 +126,15 @@ fn calibrate_cli(args: CalibrateArgs) -> TractResult<()> {
         }
         None => default_widths(),
     };
-    let report =
-        calibrate(CalibrateRequest { kind, widths, force: args.force, power: current_power() })
-            .map_err(|err| anyhow!("{err}"))?;
+    let report = calibrate(CalibrateRequest {
+        kind,
+        widths,
+        force: args.force,
+        power: current_power(),
+        budget: CALIBRATE_BUDGET,
+        include_machine: true,
+    })
+    .map_err(|err| anyhow!("{err}"))?;
     println!("fingerprint: {}", report.fingerprint);
     println!("stored: {}", report.stored);
     println!("elapsed_ms: {}", report.elapsed.as_secs_f64() * 1e3);
