@@ -4,7 +4,8 @@
 //! [`resolve_rayon`] records that choice when a private rayon pool is built.
 //! [`consider_auto_rayon`] may fill a missing entry first, and only when
 //! `TRACT_WISDOM_AUTO` is set. The row-parallel element gate reads the pool's
-//! hot launch and L2 stream. Matmul gates keep their compiled constants. An
+//! hot launch, L2 stream, and measured scaling. Matmul gates keep their compiled
+//! constants. An
 //! explicit element threshold still wins, and a missing measure leaves `32768`.
 
 mod auto;
@@ -47,6 +48,7 @@ pub use probes::FieldNote;
 pub use probes::Power;
 pub use probes::ProbeError;
 pub use probes::accepted_sample;
+pub use probes::accepted_scaling;
 pub use probes::accepted_stream;
 pub use probes::calibrate;
 pub use probes::current_power;
@@ -55,6 +57,8 @@ pub use probes::dram_from_pair;
 pub use probes::parse_width_list;
 #[cfg(feature = "multithread-mm")]
 pub use probes::sample_launch;
+#[cfg(feature = "multithread-mm")]
+pub use probes::sample_scaling;
 #[cfg(feature = "multithread-mm")]
 pub use probes::sample_stream;
 pub use resolve::CostLayer;

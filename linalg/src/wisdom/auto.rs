@@ -30,7 +30,8 @@ const AUTO_BUDGET: Duration = Duration::from_secs(2);
 
 const MACHINE: &str = "machine.params";
 const MACHINE_KEYS: &[&str] = &["stream_ns_per_byte.l2", "stream_ns_per_byte.llc"];
-const EXECUTOR_KEYS: &[&str] = &["launch_ns.hot", "launch_ns.cold", "stream_ns_per_byte.dram"];
+const EXECUTOR_KEYS: &[&str] =
+    &["launch_ns.hot", "launch_ns.cold", "stream_ns_per_byte.dram", "scaling"];
 
 /// Sections this pool should try. A missing file tries both. One usable measure
 /// keeps the whole section. A rejection is retried only when `recalibrate` is set.

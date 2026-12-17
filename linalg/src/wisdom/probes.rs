@@ -327,6 +327,45 @@ pub fn sample_stream(threads: usize, bytes: u64, repeats: usize) -> Option<Vec<f
     Some(samples)
 }
 
+/// Steady-state L2 time at one thread divided by the time at `threads`.
+/// Does not write the cache. One thread has no ratio.
+#[cfg(feature = "multithread-mm")]
+pub fn sample_scaling(threads: usize, repeats: usize) -> Option<Vec<f64>> {
+    if threads < 2 {
+        return None;
+    }
+    let bytes = cache_bytes(|c| c.l2) / 2;
+    if bytes < 4096 {
+        return None;
+    }
+    let bytes = (bytes as usize).min(64 * 1024 * 1024);
+    let mut buf = vec![1u8; bytes];
+    let parallel = rayon::ThreadPoolBuilder::new().num_threads(threads).build().ok()?;
+    let single = rayon::ThreadPoolBuilder::new().num_threads(1).build().ok()?;
+    let _ = time_stream(&single, 1, &mut buf);
+    let _ = time_stream(&parallel, threads, &mut buf);
+    let mut samples = Vec::new();
+    for _ in 0..repeats {
+        let one = time_stream(&single, 1, &mut buf);
+        let many = time_stream(&parallel, threads, &mut buf);
+        if one.is_finite() && many.is_finite() && many > 0.0 {
+            samples.push(one / many);
+        }
+    }
+    Some(samples)
+}
+
+/// Median scaling when the samples stay inside the spread limit and show a speedup.
+/// The stored ratio is capped at the thread count.
+pub fn accepted_scaling(samples: &[f64], threads: usize) -> Option<f64> {
+    let stats = summarize(samples)?;
+    if stats.spread <= SPREAD_LIMIT && stats.median > 1.0 {
+        Some(stats.median.min(threads as f64))
+    } else {
+        None
+    }
+}
+
 #[cfg(feature = "multithread-mm")]
 fn time_stream(pool: &rayon::ThreadPool, threads: usize, buf: &mut [u8]) -> f64 {
     use rayon::prelude::*;
@@ -595,7 +634,7 @@ fn calibrate_rayon(request: CalibrateRequest) -> Result<CalibrateReport, ProbeEr
                 && usable(
                     doc,
                     &section,
-                    &["launch_ns.hot", "launch_ns.cold", "stream_ns_per_byte.dram"],
+                    &["launch_ns.hot", "launch_ns.cold", "stream_ns_per_byte.dram", "scaling"],
                 )
         }) {
             notes.push(note(&section, "", None, "kept"));
@@ -622,6 +661,15 @@ fn calibrate_rayon(request: CalibrateRequest) -> Result<CalibrateReport, ProbeEr
             "launch_ns.cold",
             accepted_sample(&cold, LAUNCH_MIN_NS, LAUNCH_MAX_NS),
         );
+        budget(&started, request.budget)?;
+        if *threads < 2 {
+            notes.push(note(&section, "scaling", None, "one thread"));
+        } else {
+            let scaling = sample_scaling(*threads, request.repeats)
+                .and_then(|samples| accepted_scaling(&samples, *threads));
+            budget(&started, request.budget)?;
+            push_accepted(&mut values, &mut notes, &section, "scaling", scaling);
+        }
         budget(&started, request.budget)?;
         let l2 = cache_bytes(|c| c.l2);
         let llc = cache_bytes(|c| c.l3);
@@ -702,6 +750,13 @@ mod tests {
     fn dram_needs_a_step_above_the_cache_control() {
         assert_eq!(dram_from_pair(0.01, 0.02), Some(0.02));
         assert_eq!(dram_from_pair(0.01, 0.012), None);
+    }
+
+    #[test]
+    fn scaling_needs_a_speedup_and_caps_at_the_thread_count() {
+        assert_eq!(accepted_scaling(&[2.0, 2.0, 2.0, 2.0], 4), Some(2.0));
+        assert_eq!(accepted_scaling(&[8.0, 8.0, 8.0, 8.0], 4), Some(4.0));
+        assert_eq!(accepted_scaling(&[1.0, 1.0, 1.0, 1.0], 4), None);
     }
 
     #[cfg(feature = "multithread-mm")]

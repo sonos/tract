@@ -1,9 +1,9 @@
 //! Resolve one rayon's pool costs when the pool is built.
 //!
 //! The row-parallel element gate reads [`ParallelCosts::row_split_threshold`]
-//! when both a hot launch and an L2 stream were stored. Every other threshold
-//! stays on its compiled constant. A missing measure stays unset: there is no
-//! fabricated launch time, and a width that was not stored is not interpolated.
+//! when a hot launch, an L2 stream, and a scaling ratio were stored. Every other
+//! threshold stays on its compiled constant. A missing measure stays unset: there
+//! is no fabricated launch time, and a width that was not stored is not interpolated.
 
 use tract_data::knobs::KnobSource;
 
@@ -58,17 +58,20 @@ pub struct ParallelCosts {
     pub stream_l2_ns_per_byte: ResolvedCost,
     pub stream_llc_ns_per_byte: ResolvedCost,
     pub stream_dram_ns_per_byte: ResolvedCost,
+    /// Steady-state time at one thread divided by the time at [`Self::threads`].
+    pub scaling: ResolvedCost,
 }
 
 impl ParallelCosts {
     /// Stable field order for the debug log and `dump --audit-json`.
-    pub fn fields(&self) -> [(&str, ResolvedCost); 5] {
+    pub fn fields(&self) -> [(&str, ResolvedCost); 6] {
         [
             ("launch_ns.hot", self.launch_hot_ns),
             ("launch_ns.cold", self.launch_cold_ns),
             ("stream_ns_per_byte.l2", self.stream_l2_ns_per_byte),
             ("stream_ns_per_byte.llc", self.stream_llc_ns_per_byte),
             ("stream_ns_per_byte.dram", self.stream_dram_ns_per_byte),
+            ("scaling", self.scaling),
         ]
     }
 
@@ -90,38 +93,45 @@ impl ParallelCosts {
 
     /// Split point for [`crate::multithread::par_chunks_mut`].
     ///
-    /// `None` when this pool has no hot launch or no L2 stream. The returned
-    /// number is half the element count where threading pays for one launch,
-    /// because that gate stays serial until the work reaches twice the threshold.
-    /// The stream unit is nanoseconds per byte of traffic, and one f32 reads 4
-    /// bytes and writes 4. Speedup is assumed linear in [`Self::threads`].
+    /// `None` when this pool has no hot launch, no L2 stream, or no scaling ratio.
+    /// The returned number is half the element count where threading pays for one
+    /// launch, because that gate stays serial until the work reaches twice the
+    /// threshold. The stream unit is nanoseconds per byte of traffic, and one f32
+    /// reads 4 bytes and writes 4. Speedup is the measured ratio, capped at the
+    /// pool's thread count.
     pub fn row_split_threshold(&self) -> Option<usize> {
         element_split_threshold(
             self.launch_hot_ns.value?,
             self.stream_l2_ns_per_byte.value?,
             self.threads,
+            self.scaling.value?,
         )
     }
 }
 
 /// `par_chunks_mut` threshold for a read-plus-write of f32.
 ///
-/// Threading starts at `launch_ns / (8 * stream_ns_per_byte * (1 - 1/threads))`.
-/// The returned value is half of that count.
+/// Threading starts at `launch_ns / (8 * stream_ns_per_byte * (1 - 1/scaling))`.
+/// `scaling` is the steady-state speedup and is capped at `threads`. The returned
+/// value is half of that count. A ratio of one or less does not thread.
 pub fn element_split_threshold(
     launch_ns: f64,
     stream_ns_per_byte: f64,
     threads: usize,
+    scaling: f64,
 ) -> Option<usize> {
     if threads < 2
         || !launch_ns.is_finite()
         || launch_ns <= 0.0
         || !stream_ns_per_byte.is_finite()
         || stream_ns_per_byte <= 0.0
+        || !scaling.is_finite()
+        || scaling <= 1.0
     {
         return None;
     }
-    let payback = 1.0 - 1.0 / threads as f64;
+    let speedup = scaling.min(threads as f64);
+    let payback = 1.0 - 1.0 / speedup;
     let crossover = launch_ns / (8.0 * stream_ns_per_byte * payback);
     let threshold = (crossover / 2.0).round();
     if !(1.0..1.0e12).contains(&threshold) {
@@ -164,6 +174,7 @@ pub fn resolve_rayon(threads: usize) -> ParallelCosts {
             &section,
             "stream_ns_per_byte.dram",
         ),
+        scaling: from_wisdom(snapshot.as_ref(), &section, "scaling"),
     };
     if let Some(threshold) = costs.row_split_threshold() {
         log::debug!(
@@ -309,12 +320,21 @@ mod tests {
 
     #[test]
     fn the_corrected_split_opens_at_half_the_one_launch_breakeven() {
-        let threshold =
-            super::element_split_threshold(7671.234375, 0.051793962717056274, 4).unwrap();
-        assert_eq!(threshold, 12343);
-        assert_eq!(threshold * 2, 24686);
-        assert!(super::element_split_threshold(7671.0, 0.05, 1).is_none());
-        assert!(super::element_split_threshold(7671.0, 0.0, 4).is_none());
+        let linear =
+            super::element_split_threshold(7671.234375, 0.051793962717056274, 4, 4.0).unwrap();
+        assert_eq!(linear, 12343);
+        assert_eq!(linear * 2, 24686);
+        let measured =
+            super::element_split_threshold(7671.234375, 0.051793962717056274, 4, 2.0).unwrap();
+        assert_eq!(measured, 18514);
+        assert_eq!(measured * 2, 37028);
+        assert_eq!(
+            super::element_split_threshold(7671.234375, 0.051793962717056274, 4, 100.0),
+            Some(linear)
+        );
+        assert!(super::element_split_threshold(7671.0, 0.05, 1, 4.0).is_none());
+        assert!(super::element_split_threshold(7671.0, 0.0, 4, 4.0).is_none());
+        assert!(super::element_split_threshold(7671.0, 0.05, 4, 1.0).is_none());
     }
 
     #[cfg(feature = "multithread-mm")]
@@ -326,7 +346,7 @@ mod tests {
         let root = temp_dir();
         scoped(&[("TRACT_WISDOM_DIR", root.to_str().unwrap())], || {
             write_machine(&[("stream_ns_per_byte.l2", 0.051793962717056274)]);
-            write_rayon(4, &[("launch_ns.hot", 7671.234375)]);
+            write_rayon(4, &[("launch_ns.hot", 7671.234375), ("scaling", 4.0)]);
             assert_eq!(
                 crate::multithread::current_threading_element_threshold(),
                 crate::multithread::DEFAULT_THREADING_ELEMENT_THRESHOLD
@@ -355,6 +375,24 @@ mod tests {
                 })
                 .unwrap();
                 assert!(calls.load(Ordering::Relaxed) > 1);
+            });
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(feature = "multithread-mm")]
+    #[test]
+    fn a_launch_and_l2_without_scaling_keeps_the_compiled_gate() {
+        let root = temp_dir();
+        scoped(&[("TRACT_WISDOM_DIR", root.to_str().unwrap())], || {
+            write_machine(&[("stream_ns_per_byte.l2", 0.051793962717056274)]);
+            write_rayon(4, &[("launch_ns.hot", 7671.234375)]);
+            let executor = crate::multithread::Executor::multithread(4);
+            crate::multithread::multithread_tract_scope(executor, || {
+                assert_eq!(
+                    crate::multithread::current_threading_element_threshold(),
+                    crate::multithread::DEFAULT_THREADING_ELEMENT_THRESHOLD
+                );
             });
         });
         let _ = std::fs::remove_dir_all(&root);
