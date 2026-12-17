@@ -107,6 +107,16 @@ pub fn plan_with(
     layout: CnnLayout,
     costs: &mincut::LayoutCosts,
 ) -> TractResult<()> {
+    // A model with a DynQuantLinear has an op that pins its tensors channel-first and does not
+    // propagate a flip. Flipping the depthwise convolutions around it therefore pays a transpose
+    // on both sides; on measured recogniser shapes those transposes cost more than the NHWC
+    // kernel saves, so keep every convolution's layout unless the caller explicitly asked for one.
+    if layout == CnnLayout::Mincut
+        && TRACT_CNN_LAYOUT.get().is_none()
+        && model.nodes().iter().any(|n| n.op_is::<crate::ops::matmul::dyn_quant::DynQuantLinear>())
+    {
+        return Ok(());
+    }
     let costs = match TRACT_CNN_LAYOUT.get().unwrap_or(layout) {
         CnnLayout::Keep => return Ok(()),
         CnnLayout::Nhwc => mincut::LayoutCosts::NHWC,
