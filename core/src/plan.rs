@@ -6,6 +6,7 @@ use multithread::Executor;
 use crate::internal::*;
 use crate::model::{Fact, Graph, OutletId};
 use crate::ops::konst::Const;
+use crate::runtime::PlanMeters;
 use crate::runtime::RunOptions;
 
 use self::order::{
@@ -255,6 +256,9 @@ where
     /// The `Const` nodes and their values, seeded into the value table of every fresh
     /// session's first turn.
     const_values: Vec<(usize, TValue)>,
+    /// Registered on the first run through [`State::run`](crate::runtime::State::run), so plans only run
+    /// internally never reach the recorder.
+    pub(crate) meters: std::sync::OnceLock<PlanMeters>,
 }
 
 impl<F, O> SimplePlan<F, O>
@@ -492,6 +496,7 @@ where
             executor: options.executor.clone(),
             turn_handler: None,
             const_values,
+            meters: Default::default(),
         })
     }
 
