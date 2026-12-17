@@ -1,5 +1,6 @@
 use crate::internal::*;
 use crate::ops::cnn::Patch;
+use crate::ops::cnn::patches::Zone;
 use crate::ops::cnn::patches::ZoneScanner;
 use crate::ops::cnn::pools::PoolGeometry;
 use crate::ops::nn::DataShape;
@@ -12,15 +13,56 @@ const MAX_VECTORISED_TAPS: usize = 128;
 
 /// Depthwise convolution: one kernel per channel, as many output channels as input ones. The
 /// geometry is resolved against the input shape at eval when it is symbolic.
+///
+/// `low` and `high` are scalar bounds, of the input datum type, fused from a following `Max`
+/// and `Min` by a constant scalar (a ReLU or a Clip): each output is `min(max(x, low), high)`,
+/// applied while the freshly computed rows are still in cache. Either can be absent.
 #[derive(Debug, Clone, new, Hash, PartialEq, Eq)]
 pub struct DepthWise {
     geometry: PoolGeometry,
+    #[new(default)]
+    low: Option<Arc<Tensor>>,
+    #[new(default)]
+    high: Option<Arc<Tensor>>,
 }
 
 struct Resolved<'a> {
     patch: &'a Patch,
     input_shape: &'a DataShape,
     output_shape: &'a DataShape,
+    low: Option<&'a Tensor>,
+    high: Option<&'a Tensor>,
+}
+
+/// The fused output bounds, as values of the eval's element type.
+#[derive(Clone, Copy)]
+struct Clamp<T> {
+    low: Option<T>,
+    high: Option<T>,
+}
+
+impl<T: Copy + PartialOrd> Clamp<T> {
+    /// Bounds `len` values from `ptr`, `max` then `min` as the fused ops did.
+    ///
+    /// # Safety
+    /// `len` values must be readable and writable from `ptr`.
+    #[inline]
+    unsafe fn apply(&self, ptr: *mut T, len: usize) {
+        let values = unsafe { std::slice::from_raw_parts_mut(ptr, len) };
+        match (self.low, self.high) {
+            (None, None) => (),
+            (Some(low), None) => {
+                values.iter_mut().for_each(|v| *v = if *v < low { low } else { *v })
+            }
+            (None, Some(high)) => {
+                values.iter_mut().for_each(|v| *v = if *v > high { high } else { *v })
+            }
+            (Some(low), Some(high)) => values.iter_mut().for_each(|v| {
+                let x = if *v < low { low } else { *v };
+                *v = if x > high { high } else { x }
+            }),
+        }
+    }
 }
 
 impl Op for DepthWise {
@@ -29,7 +71,14 @@ impl Op for DepthWise {
     }
 
     fn info(&self) -> TractResult<Vec<String>> {
-        Ok(vec![format!("{:?}", self.geometry)])
+        let mut info = vec![format!("{:?}", self.geometry)];
+        if let Some(low) = &self.low {
+            info.push(format!("low: {low:?}"));
+        }
+        if let Some(high) = &self.high {
+            info.push(format!("high: {high:?}"));
+        }
+        Ok(info)
     }
 
     fn validation(&self) -> Validation {
@@ -48,6 +97,8 @@ impl EvalOp for DepthWise {
             patch: &geometry.patch,
             input_shape: &geometry.input_shape,
             output_shape: &geometry.output_shape,
+            low: self.low.as_deref(),
+            high: self.high.as_deref(),
         };
         let dt = inputs[0].datum_type();
         #[cfg(target_arch = "aarch64")]
@@ -66,11 +117,18 @@ impl EvalOp for DepthWise {
 }
 
 impl Resolved<'_> {
-    fn eval_gen<T: Datum + Copy + num_traits::Zero + ndarray::LinalgScalar>(
+    fn eval_gen<T: Datum + Copy + PartialOrd + num_traits::Zero + ndarray::LinalgScalar>(
         &self,
         inputs: TVec<TValue>,
     ) -> TractResult<TVec<TValue>> {
         unsafe { eval_t_generic::<T>(self, inputs, |a, b| a + b, |a, b| a * b) }
+    }
+
+    fn clamp<T: Datum + Copy>(&self) -> TractResult<Clamp<T>> {
+        Ok(Clamp {
+            low: self.low.map(|t| t.cast_to_scalar::<T>()).transpose()?,
+            high: self.high.map(|t| t.cast_to_scalar::<T>()).transpose()?,
+        })
     }
 
     /// The work `par_chunks_mut` is told about for `outputs` output points. The launch
@@ -84,6 +142,40 @@ impl Resolved<'_> {
             return outputs;
         }
         outputs * self.patch.spec.kernel_shape.iter().product::<usize>()
+    }
+
+    /// The patch's zones cut into bands of output rows (the first spatial axis), one zone list
+    /// per band, so a channel-last eval with fewer channel blocks than threads still gives
+    /// every thread work, as ONNX Runtime's MLAS splits its depthwise work over channel blocks
+    /// and output rows. Empty, for the patch's own zones, when the channel blocks are enough.
+    fn row_bands(&self, channel_blocks: usize) -> Vec<Vec<Zone>> {
+        let threads = tract_linalg::multithread::current_executor_threads();
+        let rows = self.output_shape.hw_dims().first().copied().unwrap_or(1);
+        let wanted = (4 * threads).div_ceil(channel_blocks.max(1));
+        let bands = if threads > 1 { wanted.min(rows).max(1) } else { 1 };
+        if bands == 1 {
+            return vec![];
+        }
+        (0..bands)
+            .map(|band| {
+                let (start, end) = (band * rows / bands, (band + 1) * rows / bands);
+                self.patch
+                    .zones
+                    .iter()
+                    .filter_map(|zone| {
+                        let range = &zone.output_ranges[0];
+                        let clipped = range.start.max(start)..range.end.min(end);
+                        if clipped.is_empty() {
+                            return None;
+                        }
+                        let mut zone = zone.clone();
+                        zone.output_shape[0] = clipped.len();
+                        zone.output_ranges[0] = clipped;
+                        Some(zone)
+                    })
+                    .collect()
+            })
+            .collect()
     }
 
     fn zone_scanners(&self) -> Vec<ZoneScanner<'_>> {
@@ -132,6 +224,54 @@ impl TypedOp for DepthWise {
         )))
     }
 
+    /// Folds a successor `Max` and / or `Min` by a constant scalar (an `OptBinByScalar`, or an
+    /// `OptBinChain` made only of them) into the `low` / `high` bounds.
+    fn fuse(&self, model: &TypedModel, node: &TypedNode) -> TractResult<Option<TypedModelPatch>> {
+        use crate::ops::binary::{OptBinByScalar, OptBinChain};
+        use tract_linalg::BinOp;
+        rule_if!(node.outputs[0].successors.len() == 1);
+        rule_if!(!model.output_outlets()?.contains(&node.id.into()));
+        let succ = model.node(node.outputs[0].successors[0].node);
+        rule_if!(succ.inputs[0] == node.id.into());
+        rule_if!(succ.outputs[0].fact.shape == node.outputs[0].fact.shape);
+        let steps: TVec<(BinOp, OutletId)> = if let Some(op) = succ.op_as::<OptBinByScalar>() {
+            tvec!((op.linalg_op, succ.inputs[1]))
+        } else if let Some(chain) = succ.op_as::<OptBinChain>() {
+            chain.steps.iter().zip(&succ.inputs[1..]).map(|(s, b)| (s.linalg_op, *b)).collect()
+        } else {
+            return Ok(None);
+        };
+        let dt = node.outputs[0].fact.datum_type;
+        let bound =
+            |t: &Option<Arc<Tensor>>| t.as_ref().map(|t| t.cast_to_scalar::<f64>()).transpose();
+        let (mut low, mut high) = (bound(&self.low)?, bound(&self.high)?);
+        for (op, b) in steps {
+            rule_if_some!(k = model.outlet_fact(b)?.konst.clone());
+            rule_if!(k.len() == 1 && k.datum_type() == dt);
+            let k = k.cast_to_scalar::<f64>()?;
+            rule_if!(!k.is_nan());
+            match op {
+                BinOp::Max => {
+                    low = Some(low.map_or(k, |l| l.max(k)));
+                    high = high.map(|h| h.max(k));
+                }
+                BinOp::Min => high = Some(high.map_or(k, |h| h.min(k))),
+                _ => return Ok(None),
+            }
+        }
+        let as_dt = |v: Option<f64>| -> TractResult<Option<Arc<Tensor>>> {
+            v.map(|v| Ok(tensor0(v).cast_to_dt(dt)?.into_owned().into_arc_tensor())).transpose()
+        };
+        let mut op = self.clone();
+        op.low = as_dt(low)?;
+        op.high = as_dt(high)?;
+        let mut patch = TypedModelPatch::new(format!("fusing {succ}"));
+        let inputs = patch.taps(model, &node.inputs)?;
+        let output = patch.wire_node(&succ.name, op, &inputs)?;
+        patch.shunt_outside(model, succ.id.into(), output[0])?;
+        Ok(Some(patch))
+    }
+
     as_op!();
 }
 
@@ -139,7 +279,7 @@ macro_rules! impl_eval {
     ($(#[$meta: meta])* $suffix: ident ) => {
         pastey::paste! {
             $(#[$meta])*
-            unsafe fn [<eval_t_ $suffix>]<T: Datum + Copy + num_traits::Zero + ndarray::LinalgScalar>(
+            unsafe fn [<eval_t_ $suffix>]<T: Datum + Copy + PartialOrd + num_traits::Zero + ndarray::LinalgScalar>(
                 dw: &Resolved,
                 inputs: TVec<TValue>,
                 add: impl Fn(T, T) -> T + Copy + Send + Sync + 'static,
@@ -158,39 +298,48 @@ macro_rules! impl_eval {
                 let bias = bias.as_ptr::<T>()?;
                 let kptr = kernel.as_ptr::<T>()?;
                 let c = *dw.input_shape.c() as isize;
+                let clamp = dw.clamp::<T>()?;
                 if dw.input_shape.fmt.c_is_last() {
                     // Every output position holds all channels contiguously, so channel blocks
                     // are disjoint across the whole image: each chunk of blocks runs the full zone
                     // walk on its own channel range. A block spans at least one cache line.
                     let channels = *dw.input_shape.c();
                     let block = (64 / T::datum_type().size_of()).max(16);
+                    let blocks = channels.div_ceil(block);
                     let (i_base, k_base, b_base, o_base) =
                         (iptr as usize, kptr as usize, bias as usize, optr as usize);
                     let work = dw.threading_work(output.len());
+                    let bands = dw.row_bands(blocks);
                     tract_linalg::multithread::par_chunks_mut(
-                        &mut vec![(); channels.div_ceil(block)],
+                        &mut vec![(); blocks * bands.len().max(1)],
                         1,
                         work,
-                        |first, blocks| {
-                            let c0 = first * block;
-                            let c1 = channels.min((first + blocks.len()) * block);
-                            unsafe {
-                                [<eval_c_inner_ $suffix>](
-                                    dw,
-                                    n,
-                                    n_stride_i,
-                                    n_stride_o,
-                                    k_stride_i,
-                                    i_base as *const T,
-                                    k_base as *const T,
-                                    b_base as *const T,
-                                    o_base as *mut T,
-                                    add,
-                                    mul,
-                                    c0,
-                                    c1,
-                                )
-                            };
+                        |first, items| {
+                            let mut item = first;
+                            while item < first + items.len() {
+                                let (band, b0) = (item / blocks, item % blocks);
+                                let b1 = blocks.min(b0 + first + items.len() - item);
+                                unsafe {
+                                    [<eval_c_inner_ $suffix>](
+                                        dw,
+                                        bands.get(band).unwrap_or(&dw.patch.zones),
+                                        n,
+                                        n_stride_i,
+                                        n_stride_o,
+                                        k_stride_i,
+                                        i_base as *const T,
+                                        k_base as *const T,
+                                        b_base as *const T,
+                                        o_base as *mut T,
+                                        add,
+                                        mul,
+                                        clamp,
+                                        b0 * block,
+                                        channels.min(b1 * block),
+                                    )
+                                };
+                                item += b1 - b0;
+                            }
                             Ok(())
                         },
                     )?;
@@ -221,6 +370,7 @@ macro_rules! impl_eval {
                                 )
                             }
                         }
+                        clamp.apply(optr, output.len());
                     }
                     return Ok(tvec!(output.into_tvalue()));
                 }
@@ -263,6 +413,7 @@ macro_rules! impl_eval {
                                         )
                                     }
                                 }
+                                clamp.apply(chunk.as_mut_ptr(), chunk.len());
                             }
                             return Ok(());
                         }
@@ -290,6 +441,7 @@ macro_rules! impl_eval {
                                         ci as isize + 1,
                                     )
                                 }
+                                clamp.apply(optr, out.len());
                             }
                         }
                         Ok(())
@@ -298,15 +450,17 @@ macro_rules! impl_eval {
                 Ok(tvec!(output.into_tvalue()))
             }
 
-            /// Channel-last eval of channels `c0..c1`: the channel is the contiguous dim on both
+            /// Channel-last eval of channels `c0..c1` over `zones`, the patch's zones or a band of
+            /// their output rows: the channel is the contiguous dim on both
             /// input and output, so one output position is a run of channel values and the tap
             /// offsets of `zone.values_offsets` already step over whole channel vectors. `kptr`
             /// is a `[1, HW, C]` kernel, `k_stride_i` (`C`) its per-tap stride.
             #[inline(never)]
             #[allow(clippy::too_many_arguments)]
             $(#[$meta])*
-            unsafe fn [<eval_c_inner_ $suffix>]<T: Datum + Copy + Zero>(
+            unsafe fn [<eval_c_inner_ $suffix>]<T: Datum + Copy + PartialOrd + Zero>(
                 dw: &Resolved,
+                zones: &[Zone],
                 n: usize,
                 n_stride_i: isize,
                 n_stride_o: isize,
@@ -317,6 +471,7 @@ macro_rules! impl_eval {
                 optr: *mut T,
                 add: impl Fn(T, T) -> T + Copy + 'static,
                 mul: impl Fn(T, T) -> T + Copy + 'static,
+                clamp: Clamp<T>,
                 c0: usize,
                 c1: usize,
                 ) { unsafe {
@@ -327,7 +482,7 @@ macro_rules! impl_eval {
                 for ni in 0..n as isize {
                     let iptr = iptr.offset(n_stride_i * ni);
                     let optr = optr.offset(n_stride_o * ni);
-                    for zone in &dw.patch.zones {
+                    for zone in zones {
                         let tap_indices: TVec<usize> =
                             zone.values_offsets.iter().map(|pair| pair.0).collect();
                         let offsets: TVec<isize> =
@@ -371,6 +526,9 @@ macro_rules! impl_eval {
                                         }
                                     }
                                 }
+                            }
+                            for i in 0..visitor.inner_loop_len as isize {
+                                clamp.apply(optr.offset(visitor.inner_loop_output_stride * i), width);
                             }
                             visitor.next_non_inner_axis()
                         }
@@ -1107,6 +1265,82 @@ mod tests {
         );
     }
 
+    /// A depthwise conv followed by `bounds`, each a `Max` (true) or `Min` by a scalar,
+    /// optimized.
+    fn dw_bounded_model(fmt: DataFormat, c: usize, bounds: &[(bool, f32)]) -> TypedModel {
+        let (h, w) = (13, 11);
+        let x_shape = if fmt.c_is_last() { [1, h, w, c] } else { [1, c, h, w] };
+        let kernel: Vec<f32> = (0..c * 9).map(|i| (i as f32 * 0.091).cos() * 0.3).collect();
+        let mut model = TypedModel::default();
+        let xv = model.add_source("x", f32::fact(x_shape)).unwrap();
+        let kv = model.add_const("k", Tensor::from_shape(&[c, 1, 3, 3], &kernel).unwrap()).unwrap();
+        let bv = model.add_const("b", Tensor::zero::<f32>(&[c]).unwrap()).unwrap();
+        let pool_spec = PoolSpec {
+            data_format: fmt,
+            kernel_shape: tvec!(3, 3),
+            padding: PaddingSpec::SameUpper,
+            dilations: None,
+            strides: None,
+            input_channels: c,
+            output_channels: c,
+        };
+        let conv = Conv::with_default_compute(pool_spec, KernelFormat::OIHW, c, f32::datum_type());
+        let mut wire = model.wire_node("dw", conv, &[xv, kv, bv]).unwrap();
+        for (ix, (is_max, value)) in bounds.iter().enumerate() {
+            let k = model.add_const(format!("bound{ix}"), tensor4(&[[[[*value]]]])).unwrap();
+            let op = if *is_max { crate::ops::math::max() } else { crate::ops::math::min() };
+            wire = model.wire_node(format!("bound{ix}.op"), op, &[wire[0], k]).unwrap();
+        }
+        model.select_output_outlets(&wire).unwrap();
+        model.into_decluttered().unwrap().into_optimized().unwrap()
+    }
+
+    /// Once optimized the bounds are folded into the `DepthWise` op, and its output is the
+    /// unbounded convolution's with the bounds applied in order, bit for bit.
+    fn run_dw_bounded(fmt: DataFormat, c: usize, bounds: &[(bool, f32)]) {
+        let (h, w) = (13, 11);
+        let x_shape = if fmt.c_is_last() { [1, h, w, c] } else { [1, c, h, w] };
+        let x: Vec<f32> = (0..c * h * w).map(|i| (i as f32 * 0.137).sin()).collect();
+        let input = tvec!(Tensor::from_shape(&x_shape, &x).unwrap().into_tvalue());
+        let bounded = dw_bounded_model(fmt, c, bounds);
+        let names = bounded.nodes.iter().map(|n| n.op().name()).collect::<Vec<_>>().join(",");
+        assert!(
+            bounded.nodes.iter().any(|n| n
+                .op_as::<DepthWise>()
+                .is_some_and(|dw| dw.low.is_some() || dw.high.is_some())),
+            "expected bounds fused into DepthWiseConv, got {names}"
+        );
+        assert!(!names.contains("OptBin"), "expected no binary op left, got {names}");
+        let got = bounded.into_runnable().unwrap().run(input.clone()).unwrap();
+        let plain = dw_bounded_model(fmt, c, &[]).into_runnable().unwrap().run(input).unwrap();
+        let want: Vec<u32> = plain[0]
+            .to_plain_array_view::<f32>()
+            .unwrap()
+            .iter()
+            .map(|x| {
+                bounds
+                    .iter()
+                    .fold(*x, |x, (is_max, b)| if *is_max { x.max(*b) } else { x.min(*b) })
+                    .to_bits()
+            })
+            .collect();
+        let got: Vec<u32> =
+            got[0].to_plain_array_view::<f32>().unwrap().iter().map(|x| x.to_bits()).collect();
+        assert_eq!(got, want, "{fmt:?} c={c} bounds={bounds:?}");
+    }
+
+    #[test]
+    fn depthwise_fuses_following_bounds() {
+        for fmt in [DataFormat::NCHW, DataFormat::NHWC] {
+            for c in [3, 32] {
+                run_dw_bounded(fmt, c, &[(true, 0.0), (false, 0.25)]);
+                run_dw_bounded(fmt, c, &[(true, 0.0)]);
+                run_dw_bounded(fmt, c, &[(false, 0.1)]);
+                run_dw_bounded(fmt, c, &[(false, 0.25), (true, -0.1)]);
+            }
+        }
+    }
+
     #[test]
     fn depthwise_multithreaded_matches_reference() {
         let pool = tract_linalg::multithread::Executor::multithread(4);
@@ -1201,6 +1435,10 @@ mod tests {
                 run_dw_dt(dt, DataFormat::NHWC, 33, 40, 40, 3, 3, PaddingSpec::Valid, (1, 1));
                 run_dw_dt(dt, DataFormat::NHWC, 200, 20, 20, 5, 5, PaddingSpec::SameUpper, (2, 2));
                 run_dw_dt(dt, DataFormat::NHWC, 80, 25, 27, 3, 3, PaddingSpec::SameUpper, (2, 1));
+                // Fewer channel blocks than threads: split over bands of output rows too.
+                run_dw_dt(dt, DataFormat::NHWC, 32, 57, 56, 3, 3, PaddingSpec::SameUpper, (2, 2));
+                run_dw_dt(dt, DataFormat::NHWC, 16, 3, 64, 3, 3, PaddingSpec::Valid, (1, 1));
+                run_dw_dt(dt, DataFormat::NHWC, 16, 1, 64, 1, 3, PaddingSpec::Valid, (1, 1));
             }
         });
     }
