@@ -5,7 +5,7 @@ set -ex
 [ -e .venv ] || python3 -m venv .venv
 source .venv/bin/activate
 
-pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install "torch==2.15.*" --index-url https://download.pytorch.org/whl/cpu
 pip install "torch_to_nnef>=0.24.12" transformers soundfile
 
 # The export checks the graphs against the in-tree tract: replicate padding

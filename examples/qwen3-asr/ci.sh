@@ -5,7 +5,7 @@ set -ex
 [ -e .venv ] || python3 -m venv .venv
 source .venv/bin/activate
 
-pip install torch --index-url https://download.pytorch.org/whl/cpu
+pip install "torch==2.15.*" --index-url https://download.pytorch.org/whl/cpu
 pip install "torch_to_nnef>=0.24.12" "torch_to_nnef_llm>=0.24.12" qwen-asr
 
 mkdir -p assets
