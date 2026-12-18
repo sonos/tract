@@ -1,7 +1,9 @@
 //! Canonical machine identity. Inference does not read this module.
 
+mod cgroup;
 mod identity;
 
+pub use cgroup::current as current_cgroup;
 pub use identity::Cgroup;
 pub use identity::CoreProfile;
 pub use identity::DetectError;
