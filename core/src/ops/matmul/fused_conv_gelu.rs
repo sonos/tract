@@ -1,15 +1,15 @@
-//! Fused chain of two f16 1x1 convolutions (matmuls) around a GELU.
+//! Fused chain of two f16 1x1 convolutions (matmuls) with an optional activation between them.
 //!
-//! A pair `MatMulPack -> OptMatMul -> GeluApproximate -> OptMatMulPack -> OptMatMul`
-//! computes an intermediate activation that is only read again by the next matmul's
-//! activation pack. Executed as separate nodes, the intermediate is materialised as a
-//! full NCHW tensor, passed through GELU, then packed back into the kernel's panel
-//! layout: several full-tensor read/write passes over a tensor that can be many
+//! A pair `MatMulPack -> OptMatMul -> [GeluApproximate|HardSwish] -> OptMatMulPack -> OptMatMul`
+//! (or the same without an activation) computes an intermediate activation that is only read
+//! again by the next matmul's activation pack. Executed as separate nodes, the intermediate is
+//! materialised as a full NCHW tensor, passed through the activation, then packed back into the
+//! kernel's panel layout: several full-tensor read/write passes over a tensor that can be many
 //! megabytes.
 //!
 //! This op tiles the spatial (`m`) axis and keeps the intermediate in NCHW panel
-//! chunks that fit in L1/L2: the first matmul writes a small chunk, GELU runs on it in
-//! place, the chunk is packed to the kernel's panels, and the second matmul consumes
+//! chunks that fit in L1/L2: the first matmul writes a small chunk, the activation runs
+//! on it in place, the chunk is packed to the kernel's panels, and the second matmul consumes
 //! those panels directly. The intermediate never touches DRAM as a whole tensor.
 //!
 //! The computation order of every element is unchanged, so results are byte-identical
@@ -78,7 +78,6 @@ pub struct OptFusedMatMulGeluMatMul {
     pub weight_b: Box<dyn MMMInputValue>,
     pub a_epilogue: Vec<FusedEpi>,
     pub b_epilogue: Vec<FusedEpi>,
-    pub residual: Option<usize>,
     pub activation: FusedActivation,
     pub k_a: usize,
     pub n_a: usize,
@@ -105,7 +104,6 @@ impl PartialEq for OptFusedMatMulGeluMatMul {
             && self.weight_b.mn() == other.weight_b.mn()
             && self.a_epilogue == other.a_epilogue
             && self.b_epilogue == other.b_epilogue
-            && self.residual == other.residual
             && self.activation == other.activation
             && self.k_a == other.k_a
             && self.n_a == other.n_a
@@ -128,7 +126,7 @@ impl Op for OptFusedMatMulGeluMatMul {
 
     fn info(&self) -> TractResult<Vec<String>> {
         Ok(vec![format!(
-            "fused 1x1 conv chain: k_a={} n_a={} {} k_b={} n_b={} mn={} chunk={} residual={} in={} out={}",
+            "fused 1x1 conv chain: k_a={} n_a={} {} k_b={} n_b={} mn={} chunk={} in={} out={}",
             self.k_a,
             self.n_a,
             match self.activation {
@@ -140,7 +138,6 @@ impl Op for OptFusedMatMulGeluMatMul {
             self.n_b,
             self.mn,
             self.chunk,
-            self.residual.is_some(),
             if self.nhwc_input { "nhwc" } else { "nchw" },
             if self.nhwc_output { "nhwc" } else { "nchw" }
         )])
@@ -208,19 +205,6 @@ impl EvalOp for OptFusedMatMulGeluMatMul {
                 }
             }
         }
-        if let Some(idx) = self.residual {
-            let t = inputs.get(idx).context("residual input missing")?;
-            ensure!(
-                t.datum_type() == f16::datum_type()
-                    && t.is_plain_ram()
-                    && t.shape() == shape.as_slice()
-                    && t.strides().iter().eq(Tensor::natural_strides(t.shape()).iter()),
-                "unexpected fused residual input {idx}: {:?} {:?}",
-                t.datum_type(),
-                t.shape()
-            );
-        }
-
         let mn = self.mn;
         let chunk = self.chunk.min(mn).max(1);
         ensure!(self.chunk >= 1);
@@ -327,17 +311,6 @@ impl EvalOp for OptFusedMatMulGeluMatMul {
                     packing: self.b_packing,
                 });
                 push_epilogue(&mut specs, &self.b_epilogue, &inputs);
-                if let Some(idx) = self.residual {
-                    let residual = &inputs[idx];
-                    let mut coords = vec![0usize; out_rank];
-                    if self.nhwc_output {
-                        coords[out_rank - 2] = start;
-                    } else {
-                        coords[out_rank - 1] = start;
-                    }
-                    let view = unsafe { residual.view_offsetting_unchecked(&coords) };
-                    specs.push(FusedSpec::AddUnicast(unsafe { store.wrap_read(&view) }));
-                }
                 specs.push(FusedSpec::Store(unsafe { store.wrap(&mut out_view) }));
                 unsafe {
                     self.b_mmm.run_with_scratch_space(valid, self.n_b, &mut *scratch_b, &specs)?;
@@ -557,10 +530,11 @@ fn scalar_input_ok(model: &TypedModel, node: &TypedNode, idx: usize) -> TractRes
             == Some(1))
 }
 
-/// Match `OptMatMul(pack_a) -> [GeluApproximate] -> OptMatMulPack -> OptMatMul -> [Add]`
+/// Match `OptMatMul(pack_a) -> [GeluApproximate|HardSwish] -> OptMatMulPack -> OptMatMul`
 /// starting at `node` (the first OptMatMul) and replace the whole chain by a single
 /// fused op. The activation is optional (channels-first activation epilogues stay in
-/// the first matmul), and a trailing residual add is absorbed into the second store.
+/// the first matmul), and the per-channel bias and scalar epilogues of both matmuls are
+/// carried over to the fused op.
 pub fn fuse_conv_gelu_conv(
     model: &TypedModel,
     node: &TypedNode,
@@ -722,7 +696,6 @@ pub fn fuse_conv_gelu_conv(
         }
     }
 
-    let residual_outlet: Option<OutletId> = None;
     let shunt_id = conv_b_id;
 
     // Spatial chunk: multiple of both kernels' A panel width and 8 so the GELU
@@ -768,13 +741,6 @@ pub fn fuse_conv_gelu_conv(
     };
     let a_epilogue = map_epi(&part_a, node, &mut taps, &mut patch)?;
     let b_epilogue = map_epi(&part_b, conv_b_node, &mut taps, &mut patch)?;
-    let residual = if let Some(outlet) = residual_outlet {
-        let idx = taps.len();
-        taps.push(patch.tap_model(model, outlet)?);
-        Some(idx)
-    } else {
-        None
-    };
     let fused = OptFusedMatMulGeluMatMul {
         c_fact: out_fact.clone(),
         a_mmm: part_a.mmm,
@@ -785,7 +751,6 @@ pub fn fuse_conv_gelu_conv(
         weight_b: part_b.weight,
         a_epilogue,
         b_epilogue,
-        residual,
         activation,
         k_a,
         n_a: part_a.n,
@@ -808,7 +773,7 @@ mod tests {
     use super::*;
     use crate::knobs::KnobScope;
     use crate::ops::einsum::EinSum;
-    use crate::ops::math::add;
+    use crate::ops::math::{add, max};
     use crate::ops::nn::gelu_approximate::gelu_approximate;
 
     fn f16_const(shape: &[usize], seed: usize) -> TractResult<Tensor> {
@@ -912,7 +877,6 @@ mod tests {
         n_b: usize,
         mn: usize,
         activation: FusedActivation,
-        residual: bool,
     ) -> TractResult<TypedModel> {
         let mut model = TypedModel::default();
         let x = model.add_source("x", f16::fact(tvec!(k_a, mn)))?;
@@ -939,13 +903,7 @@ mod tests {
         )?[0];
         let b2 = model.add_const("b2", f16_const(&[n_b, 1], 4)?)?;
         let cur = model.wire_node("bias2", add(), &[cur, b2])?[0];
-        if residual {
-            let res = model.add_source("res", f16::fact(tvec!(n_b, mn)))?;
-            let cur = model.wire_node("res_add", add(), &[cur, res])?[0];
-            model.select_output_outlets(&[cur])?;
-        } else {
-            model.select_output_outlets(&[cur])?;
-        }
+        model.select_output_outlets(&[cur])?;
         Ok(model)
     }
 
@@ -955,9 +913,8 @@ mod tests {
         n_b: usize,
         mn: usize,
         activation: FusedActivation,
-        residual: bool,
     ) -> TractResult<()> {
-        let mut base = build_variant(k_a, n_a, n_b, mn, activation, residual)?;
+        let mut base = build_variant(k_a, n_a, n_b, mn, activation)?;
         let off = KnobScope::new([("TRACT_DISABLE_FUSED_MATMUL_GELU", "1")])?;
         off.enter(|| base.optimize())?;
         assert_eq!(
@@ -965,7 +922,7 @@ mod tests {
             0
         );
         let base_plan = base.into_runnable()?;
-        let mut fused = build_variant(k_a, n_a, n_b, mn, activation, residual)?;
+        let mut fused = build_variant(k_a, n_a, n_b, mn, activation)?;
         fused.optimize()?;
         let fused_count =
             fused.nodes().iter().filter(|n| n.op_is::<OptFusedMatMulGeluMatMul>()).count();
@@ -978,15 +935,7 @@ mod tests {
         let data: Vec<f32> = (0..in_len).map(|i| ((i * 17) % 23) as f32 / 4.0 - 2.5).collect();
         let input =
             Tensor::from_shape(&[k_a, mn], &data)?.cast_to_dt(f16::datum_type())?.into_owned();
-        let res_data: Vec<f32> =
-            (0..n_b * mn).map(|i| ((i * 13 + 5) % 19) as f32 / 8.0 - 1.0).collect();
-        let res =
-            Tensor::from_shape(&[n_b, mn], &res_data)?.cast_to_dt(f16::datum_type())?.into_owned();
-        let args = if residual {
-            tvec!(input.into_tvalue(), res.into_tvalue())
-        } else {
-            tvec!(input.into_tvalue())
-        };
+        let args = tvec!(input.into_tvalue());
         let a = base_plan.run(args.clone())?;
         let b = fused_plan.run(args)?;
         assert_eq!(a[0].shape(), b[0].shape());
@@ -996,21 +945,145 @@ mod tests {
 
     #[test]
     fn fused_hardswish_chain_matches_separate_ops() -> TractResult<()> {
-        check_variant(48, 64, 32, 73, FusedActivation::HardSwish, false)
+        check_variant(48, 64, 32, 73, FusedActivation::HardSwish)
     }
 
     #[test]
     fn fused_noact_chain_matches_separate_ops() -> TractResult<()> {
-        check_variant(32, 64, 32, 300, FusedActivation::None, false)
+        check_variant(32, 64, 32, 300, FusedActivation::None)
+    }
+
+    fn build_rank3(
+        k_a: usize,
+        n_a: usize,
+        n_b: usize,
+        mn: usize,
+        nhwc_input: bool,
+        nhwc_output: bool,
+    ) -> TractResult<TypedModel> {
+        let mut model = TypedModel::default();
+        let in_shape = if nhwc_input { tvec!(1, mn, k_a) } else { tvec!(1, k_a, mn) };
+        let x = model.add_source("x", f16::fact(in_shape))?;
+        let w1 = model.add_const("w1", f16_const(&[k_a, n_a], 1)?)?;
+        let expr1 = if nhwc_input { "bsc,co->bos" } else { "bcs,co->bos" };
+        let y1 =
+            model.wire_node("conv1", EinSum::new(expr1.parse()?, f16::datum_type()), &[x, w1])?;
+        let b1 = model.add_const("b1", f16_const(&[1, n_a, 1], 2)?)?;
+        let cur = model.wire_node("bias1", add(), &[y1[0], b1])?[0];
+        let cur = model.wire_node("gelu", gelu_approximate(false), &[cur])?[0];
+        let w2 = model.add_const("w2", f16_const(&[n_a, n_b], 3)?)?;
+        let expr2 = if nhwc_output { "bos,op->bsp" } else { "bos,op->bps" };
+        let cur =
+            model.wire_node("conv2", EinSum::new(expr2.parse()?, f16::datum_type()), &[cur, w2])?
+                [0];
+        let b2_shape = if nhwc_output { [1, 1, n_b] } else { [1, n_b, 1] };
+        let b2 = model.add_const("b2", f16_const(&b2_shape, 4)?)?;
+        let cur = model.wire_node("bias2", add(), &[cur, b2])?[0];
+        model.select_output_outlets(&[cur])?;
+        Ok(model)
     }
 
     #[test]
-    fn fused_chain_absorbs_residual() -> TractResult<()> {
-        check_variant(32, 64, 32, 300, FusedActivation::Gelu, true)
+    fn fused_chain_matches_separate_ops_rank3_leading_unit_axes() -> TractResult<()> {
+        for (nhwc_input, nhwc_output) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let mut base = build_rank3(48, 64, 32, 73, nhwc_input, nhwc_output)?;
+            let off = KnobScope::new([("TRACT_DISABLE_FUSED_MATMUL_GELU", "1")])?;
+            off.enter(|| base.optimize())?;
+            assert_eq!(
+                base.nodes().iter().filter(|n| n.op_is::<OptFusedMatMulGeluMatMul>()).count(),
+                0
+            );
+            let base_plan = base.into_runnable()?;
+
+            let mut fused = build_rank3(48, 64, 32, 73, nhwc_input, nhwc_output)?;
+            fused.optimize()?;
+            let fused_count =
+                fused.nodes().iter().filter(|n| n.op_is::<OptFusedMatMulGeluMatMul>()).count();
+            if fused_count == 0 {
+                continue;
+            }
+            assert_eq!(fused_count, 1);
+            let fused_plan = fused.into_runnable()?;
+
+            let in_shape = if nhwc_input { tvec!(1, 73, 48) } else { tvec!(1, 48, 73) };
+            let data: Vec<f32> = (0..48 * 73).map(|i| ((i * 17) % 23) as f32 / 4.0 - 2.5).collect();
+            let input =
+                Tensor::from_shape(&in_shape, &data)?.cast_to_dt(f16::datum_type())?.into_owned();
+            let a = base_plan.run(tvec!(input.clone().into_tvalue()))?;
+            let b = fused_plan.run(tvec!(input.into_tvalue()))?;
+            assert_eq!(a[0].shape(), b[0].shape());
+            assert_eq!(a[0].as_bytes(), b[0].as_bytes());
+        }
+        Ok(())
+    }
+
+    fn build_scalar_epilogue(
+        k_a: usize,
+        n_a: usize,
+        n_b: usize,
+        mn: usize,
+    ) -> TractResult<TypedModel> {
+        let mut model = TypedModel::default();
+        let x = model.add_source("x", f16::fact(tvec!(k_a, mn)))?;
+        let w1 = model.add_const("w1", f16_const(&[k_a, n_a], 1)?)?;
+        let y1 = model.wire_node(
+            "conv1",
+            EinSum::new("cs,co->os".parse()?, f16::datum_type()),
+            &[x, w1],
+        )?;
+        let b1 = model.add_const("b1", f16_const(&[n_a, 1], 2)?)?;
+        let cur = model.wire_node("bias1", add(), &[y1[0], b1])?[0];
+        let zero = model.add_const("zero", f16_const(&[1, 1], 5)?)?;
+        let cur = model.wire_node("relu1", max(), &[cur, zero])?[0];
+        let cur = model.wire_node("gelu", gelu_approximate(false), &[cur])?[0];
+        let w2 = model.add_const("w2", f16_const(&[n_a, n_b], 3)?)?;
+        let cur = model.wire_node(
+            "conv2",
+            EinSum::new("os,op->ps".parse()?, f16::datum_type()),
+            &[cur, w2],
+        )?[0];
+        let b2 = model.add_const("b2", f16_const(&[n_b, 1], 4)?)?;
+        let cur = model.wire_node("bias2", add(), &[cur, b2])?[0];
+        model.select_output_outlets(&[cur])?;
+        Ok(model)
     }
 
     #[test]
-    fn fused_hardswish_chain_absorbs_residual() -> TractResult<()> {
-        check_variant(48, 64, 32, 73, FusedActivation::HardSwish, true)
+    fn fused_chain_with_scalar_epilogue_matches_separate_ops() -> TractResult<()> {
+        let mut base = build_scalar_epilogue(32, 64, 32, 300)?;
+        let off = KnobScope::new([("TRACT_DISABLE_FUSED_MATMUL_GELU", "1")])?;
+        off.enter(|| base.optimize())?;
+        assert_eq!(
+            base.nodes().iter().filter(|n| n.op_is::<OptFusedMatMulGeluMatMul>()).count(),
+            0
+        );
+        let base_plan = base.into_runnable()?;
+
+        let mut fused = build_scalar_epilogue(32, 64, 32, 300)?;
+        fused.optimize()?;
+        let fused_count =
+            fused.nodes().iter().filter(|n| n.op_is::<OptFusedMatMulGeluMatMul>()).count();
+        if fused_count == 0 {
+            return Ok(());
+        }
+        assert_eq!(fused_count, 1);
+        let fused_op = fused
+            .nodes()
+            .iter()
+            .find_map(|n| n.op_as::<OptFusedMatMulGeluMatMul>())
+            .context("fused op missing")?;
+        assert!(fused_op.a_epilogue.iter().any(|e| matches!(e, FusedEpi::Scalar(..))));
+        let fused_plan = fused.into_runnable()?;
+
+        let data: Vec<f32> = (0..32 * 300).map(|i| ((i * 17) % 23) as f32 / 4.0 - 2.5).collect();
+        let input =
+            Tensor::from_shape(&[32, 300], &data)?.cast_to_dt(f16::datum_type())?.into_owned();
+        let a = base_plan.run(tvec!(input.clone().into_tvalue()))?;
+        let b = fused_plan.run(tvec!(input.into_tvalue()))?;
+        assert_eq!(a[0].shape(), b[0].shape());
+        assert_eq!(a[0].as_bytes(), b[0].as_bytes());
+        Ok(())
     }
 }
