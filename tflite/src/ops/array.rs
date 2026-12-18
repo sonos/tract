@@ -201,7 +201,7 @@ fn de_strided_slice(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
         optional_axes_input: None,
         optional_steps_input: Some(3),
     };
-    op.ctx.target.wire_node(op.prefix, slice, op.inputs)
+    slice.wire(op.prefix, op.ctx.target, op.inputs)
 }
 
 fn de_transpose(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {

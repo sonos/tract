@@ -8,6 +8,7 @@ mod conv_transpose;
 mod convolution;
 mod global_lp_pool;
 mod selu;
+mod slice;
 mod swish;
 
 pub fn suite() -> TestSuite {
@@ -18,6 +19,7 @@ pub fn suite() -> TestSuite {
         .with("global_lp_pool", global_lp_pool::suite())
         .with("celu", celu::suite())
         .with("selu", selu::suite())
+        .with("slice", slice::suite())
         .with("swish", swish::suite())
 }
 
