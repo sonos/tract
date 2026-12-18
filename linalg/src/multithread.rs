@@ -16,8 +16,9 @@ use crate::BinFn;
 pub enum Executor {
     #[default]
     SingleThread,
+    /// A private rayon pool and the costs resolved once, when the pool was built.
     #[cfg(feature = "multithread-mm")]
-    MultiThread(Arc<ThreadPool>),
+    MultiThread { pool: Arc<ThreadPool>, costs: Arc<crate::wisdom::ParallelCosts> },
     /// Use rayon's GLOBAL thread pool — the one set up by
     /// `wasm_bindgen_rayon::init_thread_pool` on `wasm32-unknown-unknown`,
     /// or rayon's auto-initialised default on native.
@@ -50,9 +51,28 @@ impl Executor {
             .num_threads(n)
             .build()
         {
-            Ok(pool) => Executor::MultiThread(Arc::new(pool)),
-            Err(_) if cfg!(target_family = "wasm") => Executor::RayonGlobal,
+            Ok(pool) => {
+                let pool = Arc::new(pool);
+                let threads = pool.current_num_threads();
+                crate::wisdom::consider_auto_rayon(threads);
+                let costs = Arc::new(crate::wisdom::resolve_rayon(threads));
+                Executor::MultiThread { pool, costs }
+            }
+            Err(_) if cfg!(target_family = "wasm") => {
+                log::debug!("wisdom: rayon's global pool has no per-machine section");
+                Executor::RayonGlobal
+            }
             Err(e) => panic!("Failed to build a {n}-thread pool: {e}"),
+        }
+    }
+
+    /// Costs resolved when this pool was built. Rayon's global pool and the
+    /// single-thread executor have none: the global pool has no wisdom section.
+    pub fn parallel_costs(&self) -> Option<&crate::wisdom::ParallelCosts> {
+        match self {
+            #[cfg(feature = "multithread-mm")]
+            Executor::MultiThread { costs, .. } => Some(costs),
+            _ => None,
         }
     }
 }
@@ -75,7 +95,7 @@ pub fn current_executor_threads() -> usize {
     match current_tract_executor() {
         Executor::SingleThread => 1,
         #[cfg(feature = "multithread-mm")]
-        Executor::MultiThread(pool) => pool.current_num_threads().max(1),
+        Executor::MultiThread { pool, .. } => pool.current_num_threads().max(1),
         #[cfg(feature = "multithread-mm")]
         Executor::RayonGlobal => rayon::current_num_threads().max(1),
     }
@@ -159,16 +179,35 @@ pub fn set_threading_mac_threshold(macs: usize) {
 /// per-dispatch overhead exceeds the parallel speedup. Distinct from
 /// `THREADING_PANEL_THRESHOLD`: this counts elements of work, not MMM panels.
 ///
-/// Default `32768`. `0` disables the gate entirely (always thread).
-static THREADING_ELEMENT_THRESHOLD: AtomicUsize = AtomicUsize::new(32768);
+/// Default [`DEFAULT_THREADING_ELEMENT_THRESHOLD`]. `0` disables the gate entirely (always thread).
+pub const DEFAULT_THREADING_ELEMENT_THRESHOLD: usize = 32768;
 
-/// Read the current element-count threshold for the row-parallel path.
-pub fn current_threading_element_threshold() -> usize {
+static THREADING_ELEMENT_THRESHOLD: AtomicUsize =
+    AtomicUsize::new(DEFAULT_THREADING_ELEMENT_THRESHOLD);
+
+/// The element threshold set with [`set_threading_element_threshold`], ignoring wisdom.
+pub fn configured_threading_element_threshold() -> usize {
     THREADING_ELEMENT_THRESHOLD.load(Ordering::Relaxed)
 }
 
+/// Element threshold for gates that wait for two thresholds of work.
+///
+/// An explicit [`set_threading_element_threshold`] other than the compiled default
+/// wins. Otherwise a private rayon pool with both `launch_ns.hot` and an L2
+/// stream supplies its own split. A missing measure, a one-thread pool, and
+/// rayon's global pool keep the compiled default.
+pub fn current_threading_element_threshold() -> usize {
+    let configured = configured_threading_element_threshold();
+    if configured != DEFAULT_THREADING_ELEMENT_THRESHOLD {
+        return configured;
+    }
+    let executor = current_tract_executor();
+    executor.parallel_costs().and_then(|costs| costs.row_split_threshold()).unwrap_or(configured)
+}
+
 /// Set the element-count threshold for the row-parallel path. Default is
-/// `32768`. Pass `0` to thread regardless of size.
+/// [`DEFAULT_THREADING_ELEMENT_THRESHOLD`]. Pass `0` to thread regardless of size.
+/// Any other explicit value replaces the wisdom split.
 #[cfg(feature = "multithread-mm")]
 pub fn set_threading_element_threshold(elements: usize) {
     THREADING_ELEMENT_THRESHOLD.store(elements, Ordering::Relaxed);
@@ -233,7 +272,7 @@ pub fn par_chunks_mut<T: Send>(
                 .try_for_each(|(i, chunk)| f(i * chunk_rows, chunk))
         };
         match current_tract_executor() {
-            Executor::MultiThread(pool) if pool.current_num_threads() > 1 => {
+            Executor::MultiThread { pool, .. } if pool.current_num_threads() > 1 => {
                 pool.install(|| run(out))
             }
             Executor::RayonGlobal => run(out),
@@ -339,7 +378,7 @@ pub fn par_bin(
         if threshold == 0 || a.len() / threshold >= 2 {
             let executor = current_tract_executor();
             let nth = match &executor {
-                Executor::MultiThread(pool) => pool.current_num_threads(),
+                Executor::MultiThread { pool, .. } => pool.current_num_threads(),
                 Executor::RayonGlobal => rayon::current_num_threads(),
                 Executor::SingleThread => 1,
             };
@@ -364,7 +403,7 @@ pub fn par_bin(
                         )
                     };
                     return match executor {
-                        Executor::MultiThread(pool) => pool.install(|| run(a_bytes)),
+                        Executor::MultiThread { pool, .. } => pool.install(|| run(a_bytes)),
                         _ => run(a_bytes),
                     };
                 }
@@ -388,11 +427,11 @@ fn chain_workers(len: usize) -> usize {
     #[cfg(feature = "multithread-mm")]
     {
         // Threshold first: reading the executor takes a global lock.
-        if len < current_threading_element_threshold() {
+        if len < configured_threading_element_threshold() {
             return 1;
         }
         match current_tract_executor() {
-            Executor::MultiThread(pool) => pool.current_num_threads(),
+            Executor::MultiThread { pool, .. } => pool.current_num_threads(),
             Executor::RayonGlobal => rayon::current_num_threads(),
             Executor::SingleThread => 1,
         }
@@ -542,10 +581,10 @@ pub fn par_bin_chain(steps: &[BinChainStep], a: &mut Tensor) -> TractResult<()> 
     {
         use rayon::prelude::*;
         let n_chunks = a_len / chunk;
-        if a_len >= current_threading_element_threshold() && n_chunks > 1 {
+        if a_len >= configured_threading_element_threshold() && n_chunks > 1 {
             let executor = current_tract_executor();
             let nth = match &executor {
-                Executor::MultiThread(pool) => pool.current_num_threads(),
+                Executor::MultiThread { pool, .. } => pool.current_num_threads(),
                 Executor::RayonGlobal => rayon::current_num_threads(),
                 Executor::SingleThread => 1,
             };
@@ -562,7 +601,7 @@ pub fn par_bin_chain(steps: &[BinChainStep], a: &mut Tensor) -> TractResult<()> 
                     )
                 };
                 return match executor {
-                    Executor::MultiThread(pool) => pool.install(|| run(a_bytes)),
+                    Executor::MultiThread { pool, .. } => pool.install(|| run(a_bytes)),
                     _ => run(a_bytes),
                 };
             }
@@ -704,37 +743,41 @@ mod chunk_tests {
     /// the caller. Cutting it into `4 * threads` pieces was slower than the work.
     #[test]
     fn one_threshold_stays_inline() {
-        let threshold = current_threading_element_threshold();
-        let mut data = vec![0u8; threshold + 1024];
-        let len = data.len();
         let calls = AtomicUsize::new(0);
+        let mut filled = false;
         multithread_tract_scope(pool(), || {
+            let threshold = current_threading_element_threshold();
+            let mut data = vec![0u8; threshold + 1024];
+            let len = data.len();
             par_chunks_mut(&mut data, 1, len, |_first, chunk| {
                 calls.fetch_add(1, Ordering::Relaxed);
                 chunk.fill(1);
                 Ok(())
             })
             .unwrap();
+            filled = data.iter().all(|b| *b == 1);
         });
         assert_eq!(calls.load(Ordering::Relaxed), 1);
-        assert!(data.iter().all(|b| *b == 1));
+        assert!(filled);
     }
 
     /// Two thresholds of work on four threads still gives every thread a chunk.
     /// Splitting by work alone left half the cores idle once the launch was paid.
     #[test]
     fn two_thresholds_fill_every_thread() {
-        let threshold = current_threading_element_threshold();
-        let mut data = vec![0u8; threshold * 2];
-        let len = data.len();
         let calls = AtomicUsize::new(0);
         let seen = AtomicUsize::new(0);
         let executor = pool();
         let threads = match &executor {
-            Executor::MultiThread(pool) => pool.current_num_threads(),
+            Executor::MultiThread { pool, .. } => pool.current_num_threads(),
             _ => rayon::current_num_threads(),
         };
+        let mut filled = false;
+        let mut len = 0usize;
         multithread_tract_scope(executor, || {
+            let threshold = current_threading_element_threshold();
+            let mut data = vec![0u8; threshold * 2];
+            len = data.len();
             par_chunks_mut(&mut data, 1, len, |_first, chunk| {
                 calls.fetch_add(1, Ordering::Relaxed);
                 seen.fetch_add(chunk.len(), Ordering::Relaxed);
@@ -742,22 +785,25 @@ mod chunk_tests {
                 Ok(())
             })
             .unwrap();
+            filled = data.iter().all(|b| *b == 1);
         });
         assert_eq!(calls.load(Ordering::Relaxed), threads.max(2));
         assert_eq!(seen.load(Ordering::Relaxed), len);
-        assert!(data.iter().all(|b| *b == 1));
+        assert!(filled);
     }
 
     /// Eight thresholds of work gives eight chunks, and every element is
     /// visited once. The split is bounded by the work present, not threads.
     #[test]
     fn several_thresholds_split_once_per_thread() {
-        let threshold = current_threading_element_threshold();
-        let mut data = vec![0u8; threshold * 8];
-        let len = data.len();
         let calls = AtomicUsize::new(0);
         let seen = AtomicUsize::new(0);
+        let mut filled = false;
+        let mut len = 0usize;
         multithread_tract_scope(pool(), || {
+            let threshold = current_threading_element_threshold();
+            let mut data = vec![0u8; threshold * 8];
+            len = data.len();
             par_chunks_mut(&mut data, 1, len, |_first, chunk| {
                 calls.fetch_add(1, Ordering::Relaxed);
                 seen.fetch_add(chunk.len(), Ordering::Relaxed);
@@ -766,9 +812,10 @@ mod chunk_tests {
                 Ok(())
             })
             .unwrap();
+            filled = data.iter().all(|b| *b == 1);
         });
         assert_eq!(calls.load(Ordering::Relaxed), 8);
         assert_eq!(seen.load(Ordering::Relaxed), len);
-        assert!(data.iter().all(|b| *b == 1));
+        assert!(filled);
     }
 }

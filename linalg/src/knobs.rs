@@ -96,6 +96,41 @@ tract_data::declare_knob!(
 );
 
 tract_data::declare_knob!(
+    global TRACT_WISDOM_DIR,
+    Option<String>,
+    None,
+    "Directory of the wisdom cache files. Unset uses the OS cache directory. An empty or relative path disables the persistent cache instead of falling through."
+);
+
+tract_data::declare_knob!(
+    global TRACT_DISABLE_WISDOM,
+    bool,
+    false,
+    "Skip the wisdom layer when an executor resolves its costs. Explicit load, store, and clear of the cache file still run. Also suppresses automatic calibration."
+);
+
+tract_data::declare_knob!(
+    global TRACT_WISDOM_AUTO,
+    bool,
+    false,
+    "When a private rayon pool is created, try once to fill a missing wisdom entry for that pool. Off by default, so pool creation does not calibrate. TRACT_DISABLE_WISDOM suppresses this. Explicit calibrate, show, and clear are unchanged, and the element threshold stays the compiled constant."
+);
+
+tract_data::declare_knob!(
+    global TRACT_WISDOM_RECALIBRATE,
+    bool,
+    false,
+    "With TRACT_WISDOM_AUTO, allow that one automatic attempt even when the entry is already accepted or rejected. Off, an accepted or rejected entry is left alone."
+);
+
+tract_data::declare_knob!(
+    global TRACT_LOOP_LAUNCH_NS,
+    Option<usize>,
+    None,
+    "Force the recorded launch cost, in nanoseconds, for every executor. Unset uses a wisdom measure for that executor when one is stored. This does not change the element threshold."
+);
+
+tract_data::declare_knob!(
     global TRACT_RISCV64_TLB_REFRESH_FMAS,
     Option<usize>,
     None,
