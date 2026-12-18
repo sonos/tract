@@ -68,3 +68,37 @@
 
     jmp {{L}}non_linear_loop
 {% endmacro %}
+
+{% macro store_m_contiguous(strided_label, mr, nr) %}
+    cmp     rsi,    4
+    jne     {{L}}{{strided_label}}
+{% set words = mr // 16 %}
+{% for col in range(0, nr) %}
+    {% for word in range(0, words) %}
+    vmovups         zmmword ptr [r8 + {{ word * 64 }}], zmm{{ col * words + word }}
+    {% endfor %}
+    {% if col < nr - 1 %}
+    add             r8, rbx
+    {% endif %}
+{% endfor %}
+    jmp     {{L}}non_linear_loop
+
+{{L}}{{strided_label}}:
+{% endmacro %}
+
+{% macro add_unicast_m_contiguous(strided_label, mr, nr) %}
+    cmp     rsi,    4
+    jne     {{L}}{{strided_label}}
+{% set words = mr // 16 %}
+{% for col in range(0, nr) %}
+    {% for word in range(0, words) %}
+    vaddps          zmm{{ col * words + word }}, zmm{{ col * words + word }}, zmmword ptr [r10 + {{ word * 64 }}]
+    {% endfor %}
+    {% if col < nr - 1 %}
+    add             r10, rbx
+    {% endif %}
+{% endfor %}
+    jmp     {{L}}non_linear_loop
+
+{{L}}{{strided_label}}:
+{% endmacro %}
