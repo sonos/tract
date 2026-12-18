@@ -70,6 +70,8 @@ pub struct SectionBody {
     pub spread: Option<f64>,
     /// `None` means the field was present and unusable. Absent means not present.
     pub values: BTreeMap<String, Option<f64>>,
+    /// Kernel names and other stored strings. Same absent / unusable rule as `values`.
+    pub texts: BTreeMap<String, Option<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -138,7 +140,47 @@ pub(crate) fn known_section(name: &str) -> bool {
             && !threads.contains('.')
             && !window.contains('.');
     }
-    false
+    mmm_section(name)
+}
+
+pub(crate) fn mmm_section(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("mmm.") else { return false };
+    let mut parts = rest.split('.');
+    let Some(datum) = parts.next() else { return false };
+    if !matches!(datum, "f32" | "f16" | "i32") {
+        return false;
+    }
+    let Some(m) = parts.next() else { return false };
+    let Some(k) = parts.next() else { return false };
+    let Some(n) = parts.next() else { return false };
+    let Some(threads) = parts.next() else { return false };
+    if parts.next().is_some() {
+        return false;
+    }
+    let Some(threads) = threads.strip_prefix('t') else { return false };
+    canonical_dim(m) && canonical_dim(k) && canonical_dim(n) && canonical_dim(threads)
+}
+
+pub(crate) fn mmm_section_name(
+    datum: &str,
+    m: usize,
+    k: usize,
+    n: usize,
+    threads: usize,
+) -> Option<String> {
+    if !matches!(datum, "f32" | "f16" | "i32") || m == 0 || k == 0 || n == 0 || threads == 0 {
+        return None;
+    }
+    Some(format!("mmm.{datum}.{m}.{k}.{n}.t{threads}"))
+}
+
+fn canonical_dim(text: &str) -> bool {
+    canonical_u64(text).is_some_and(|value| value > 0)
+}
+
+pub(crate) fn kernel_name(text: &str) -> bool {
+    !text.is_empty()
+        && text.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 fn canonical_u64(text: &str) -> Option<u64> {
@@ -290,11 +332,17 @@ fn interpret(name: String, known: bool, pairs: Vec<(String, String)>) -> Section
     if !known {
         return Section { name, known, body: None, unknown: pairs };
     }
-    let mut body = SectionBody { rejected: false, spread: None, values: BTreeMap::new() };
+    let mut body = SectionBody {
+        rejected: false,
+        spread: None,
+        values: BTreeMap::new(),
+        texts: BTreeMap::new(),
+    };
     let mut unknown = Vec::new();
     let mut poison = false;
     let mut rejected_seen = false;
     let mut spread_seen = false;
+    let mmm = mmm_section(&name);
     for (key, value) in pairs {
         if key == "rejected" {
             if rejected_seen {
@@ -324,6 +372,16 @@ fn interpret(name: String, known: bool, pairs: Vec<(String, String)>) -> Section
                 Entry::Vacant(entry) => {
                     let parsed = value.parse::<f64>().ok().filter(|n| n.is_finite() && *n > 0.0);
                     entry.insert(parsed);
+                }
+            }
+        } else if mmm && key == "kernel" {
+            match body.texts.entry(key) {
+                Entry::Occupied(mut entry) => {
+                    entry.insert(None);
+                    continue;
+                }
+                Entry::Vacant(entry) => {
+                    entry.insert(kernel_name(&value).then_some(value));
                 }
             }
         } else {
@@ -362,6 +420,11 @@ pub fn render(doc: &Parsed) -> String {
                     push_pair(&mut out, key, &format_f64(*value));
                 }
             }
+            for (key, value) in &body.texts {
+                if let Some(value) = value {
+                    push_pair(&mut out, key, value);
+                }
+            }
         }
         for (key, value) in &section.unknown {
             push_pair(&mut out, key, value);
@@ -389,6 +452,7 @@ pub struct SectionUpdate {
     pub rejected: bool,
     pub spread: Option<f64>,
     pub values: Vec<(String, f64)>,
+    pub texts: Vec<(String, String)>,
 }
 
 pub fn apply(doc: &mut Parsed, update: &SectionUpdate) -> Result<(), LoadError> {
@@ -405,20 +469,28 @@ pub fn apply(doc: &mut Parsed, update: &SectionUpdate) -> Result<(), LoadError> 
     {
         return Err(LoadError::BadStructure);
     }
+    let mmm = mmm_section(&update.name);
+    for (key, value) in &update.texts {
+        if !mmm || key != "kernel" || !kernel_name(value) {
+            return Err(LoadError::BadStructure);
+        }
+    }
     let accepted = doc.sections.iter().any(|section| {
         section.name == update.name
             && section.body.as_ref().is_some_and(|body| {
-                !body.rejected && body.values.values().any(|value| value.is_some())
+                !body.rejected
+                    && (body.values.values().any(|value| value.is_some())
+                        || body.texts.values().any(|value| value.is_some()))
             })
     });
-    if update.rejected && update.values.is_empty() && accepted {
+    if update.rejected && update.values.is_empty() && update.texts.is_empty() && accepted {
         return Ok(());
     }
-    let unknown = doc
-        .sections
-        .iter()
-        .find(|section| section.name == update.name)
-        .map(|section| section.unknown.clone())
+    let previous = doc.sections.iter().find(|section| section.name == update.name);
+    let unknown = previous.map(|section| section.unknown.clone()).unwrap_or_default();
+    let previous_texts = previous
+        .and_then(|section| section.body.as_ref())
+        .map(|body| body.texts.clone())
         .unwrap_or_default();
     let insert_at = doc.sections.iter().position(|section| section.name == update.name);
     doc.sections.retain(|section| section.name != update.name);
@@ -428,13 +500,18 @@ pub fn apply(doc: &mut Parsed, update: &SectionUpdate) -> Result<(), LoadError> 
             values.insert(key.clone(), Some(*value));
         }
     }
+    let mut texts = if update.texts.is_empty() { previous_texts } else { BTreeMap::new() };
+    for (key, value) in &update.texts {
+        texts.insert(key.clone(), Some(value.clone()));
+    }
     let section = Section {
         name: update.name.clone(),
         known: true,
         body: Some(SectionBody {
-            rejected: update.rejected && update.values.is_empty(),
+            rejected: update.rejected && update.values.is_empty() && update.texts.is_empty(),
             spread: update.spread,
             values,
+            texts,
         }),
         unknown,
     };
@@ -553,6 +630,7 @@ mod tests {
             rejected: false,
             spread: None,
             values: vec![("launch_ns.hot".to_string(), 8.0)],
+            texts: Vec::new(),
         };
         apply(&mut parsed, &update).unwrap();
         update.rejected = true;
@@ -585,5 +663,35 @@ mod tests {
         assert!(known_section("executor.spin.4.spin_us.0"));
         assert!(known_section("executor.spin.4.spin_us.500"));
         assert!(!known_section("executor.spin.4.spin_us.0500"));
+        assert!(known_section("mmm.f32.12544.16.96.t4"));
+        assert!(!known_section("mmm.f32.12544.16.96.t04"));
+        assert!(!known_section("mmm.f32.12544.16.96.4"));
+        assert!(!known_section("mmm.bf16.12544.16.96.t4"));
+    }
+
+    #[test]
+    fn an_mmm_section_keeps_a_kernel_name_and_drops_a_bad_one() {
+        let (_, text) = sample();
+        let text = format!(
+            "{text}\n[mmm.f32.12544.16.96.t4]\nkernel = apple_amx_mmm_f32_32x32\nnote = keep\n"
+        );
+        let parsed = parse(&text).unwrap();
+        let body = parsed.sections[0].body.as_ref().unwrap();
+        assert_eq!(body.texts["kernel"].as_deref(), Some("apple_amx_mmm_f32_32x32"));
+        assert_eq!(parsed.sections[0].unknown, vec![("note".to_string(), "keep".to_string())]);
+        let again = parse(&render(&parsed)).unwrap();
+        assert_eq!(
+            again.sections[0].body.as_ref().unwrap().texts["kernel"].as_deref(),
+            Some("apple_amx_mmm_f32_32x32")
+        );
+        let bad = format!("{}\n[mmm.f32.12544.16.96.t4]\nkernel = Apple-AMX\n", sample().1);
+        let parsed = parse(&bad).unwrap();
+        assert_eq!(parsed.sections[0].body.as_ref().unwrap().texts["kernel"], None);
+        let dup = format!(
+            "{}\n[mmm.f32.12544.16.96.t4]\nkernel = sme_mmm_f32_32x32\nkernel = apple_amx_mmm_f32_32x32\n",
+            sample().1
+        );
+        let parsed = parse(&dup).unwrap();
+        assert_eq!(parsed.sections[0].body.as_ref().unwrap().texts["kernel"], None);
     }
 }

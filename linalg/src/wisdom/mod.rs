@@ -7,6 +7,8 @@
 //! hot launch, L2 stream, and measured scaling. Matmul gates keep their compiled
 //! constants. An
 //! explicit element threshold still wins, and a missing measure leaves `32768`.
+//! A stored matmul kernel is used only for the shape and executor width it was
+//! raced at.
 
 mod auto;
 mod cgroup;
@@ -14,6 +16,7 @@ mod file;
 mod format;
 mod host;
 mod identity;
+pub(crate) mod mmm;
 mod probes;
 mod resolve;
 

@@ -55,6 +55,16 @@ impl Wisdom {
         body.values.get(key).copied().flatten()
     }
 
+    /// A stored string, or `None` when that field cannot be used.
+    pub fn text(&self, section: &str, key: &str) -> Option<&str> {
+        let section = self.sections.iter().find(|item| item.name == section)?;
+        let body = section.body.as_ref()?;
+        if body.rejected {
+            return None;
+        }
+        body.texts.get(key).and_then(|value| value.as_deref())
+    }
+
     pub fn section_rejected(&self, section: &str) -> bool {
         self.sections.iter().any(|item| {
             item.name == section && item.body.as_ref().is_some_and(|body| body.rejected)
@@ -70,13 +80,17 @@ impl Wisdom {
         self.sections
             .iter()
             .map(|section| {
-                let (rejected, unavailable, spread, values) = match &section.body {
-                    None => (false, section.known, None, Vec::new()),
+                let (rejected, unavailable, spread, values, texts) = match &section.body {
+                    None => (false, section.known, None, Vec::new(), Vec::new()),
                     Some(body) => (
                         body.rejected,
                         false,
                         body.spread,
                         body.values.iter().map(|(key, value)| (key.clone(), *value)).collect(),
+                        body.texts
+                            .iter()
+                            .map(|(key, value)| (key.clone(), value.clone()))
+                            .collect(),
                     ),
                 };
                 SectionView {
@@ -85,6 +99,7 @@ impl Wisdom {
                     unavailable,
                     spread,
                     values,
+                    texts,
                     unknown: section.unknown.clone(),
                 }
             })
@@ -100,6 +115,7 @@ pub struct SectionView {
     pub unavailable: bool,
     pub spread: Option<f64>,
     pub values: Vec<(String, Option<f64>)>,
+    pub texts: Vec<(String, Option<String>)>,
     pub unknown: Vec<(String, String)>,
 }
 
@@ -511,6 +527,7 @@ mod tests {
             rejected: false,
             spread: Some(0.01),
             values: vec![("launch_ns.hot".to_string(), value)],
+            texts: Vec::new(),
         }
     }
 

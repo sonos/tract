@@ -292,6 +292,7 @@ mod tests {
                     rejected: true,
                     spread: None,
                     values: vec![],
+                    texts: Vec::new(),
                 }],
                 Duration::from_millis(500),
             )
@@ -443,6 +444,7 @@ mod tests {
                 rejected: false,
                 spread: Some(0.0),
                 values: values.iter().map(|(key, value)| (key.to_string(), *value)).collect(),
+                texts: Vec::new(),
             }],
             Duration::from_millis(500),
         )

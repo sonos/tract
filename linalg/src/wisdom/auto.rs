@@ -308,6 +308,7 @@ mod tests {
             rejected: false,
             spread: Some(0.0),
             values: values.iter().map(|(key, value)| (key.to_string(), *value)).collect(),
+            texts: Vec::new(),
         });
     }
 
@@ -317,6 +318,7 @@ mod tests {
             rejected: true,
             spread: None,
             values: Vec::new(),
+            texts: Vec::new(),
         });
     }
 

@@ -111,6 +111,12 @@ fn print_section(section: &SectionView) {
             None => println!("  {key} = unusable"),
         }
     }
+    for (key, value) in &section.texts {
+        match value {
+            Some(value) => println!("  {key} = {value}"),
+            None => println!("  {key} = unusable"),
+        }
+    }
     for (key, value) in &section.unknown {
         println!("  {key} = {value}");
     }
