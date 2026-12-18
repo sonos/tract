@@ -69,6 +69,7 @@ pub fn uses_matrix_unit(isa: IsaReq) -> bool {
             Isa::Aarch64AppleAmx
                 | Isa::Aarch64Sme
                 | Isa::Aarch64Sme2
+                | Isa::Aarch64SmeF16F16
                 | Isa::X86_64AmxInt8
                 | Isa::X86_64AmxBf16
         )
