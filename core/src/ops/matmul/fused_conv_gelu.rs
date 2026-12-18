@@ -343,7 +343,7 @@ fn pack_into(
 ) {
     let blob = Arc::get_mut(&mut dst.packed).expect("packed scratch buffer must be unique");
     let bytes = blob.as_bytes_mut();
-    if valid % format.r != 0 {
+    if !valid.is_multiple_of(format.r) {
         let last_panel = valid / format.r;
         let start = last_panel * dst.panel_bytes;
         let end = (start + dst.panel_bytes).min(bytes.len());
@@ -366,6 +366,7 @@ fn pack_into(
 
 /// Pack `k` channels of spatial columns `start..start+valid` from a k-contiguous
 /// activation (`[mn, k]` row-major, e.g. NHWC) into `dst`'s `PackedFormat` panels.
+#[allow(clippy::too_many_arguments)]
 fn pack_into_k_contig(
     dst: &mut EagerPackedInput,
     format: &PackedFormat,
@@ -378,7 +379,7 @@ fn pack_into_k_contig(
 ) {
     let blob = Arc::get_mut(&mut dst.packed).expect("packed scratch buffer must be unique");
     let bytes = blob.as_bytes_mut();
-    if valid % format.r != 0 {
+    if !valid.is_multiple_of(format.r) {
         let last_panel = valid / format.r;
         let begin = last_panel * dst.panel_bytes;
         let end = (begin + dst.panel_bytes).min(bytes.len());
@@ -707,10 +708,10 @@ pub fn fuse_conv_gelu_conv(
     if chunk > mn {
         chunk = mn;
     }
-    if (part_a.n * chunk) % 8 != 0 {
+    if !(part_a.n * chunk).is_multiple_of(8) {
         return Ok(None);
     }
-    if activation == FusedActivation::HardSwish && (part_a.n * chunk) % 16 != 0 {
+    if activation == FusedActivation::HardSwish && !(part_a.n * chunk).is_multiple_of(16) {
         return Ok(None);
     }
 
@@ -773,7 +774,8 @@ mod tests {
     use super::*;
     use crate::knobs::KnobScope;
     use crate::ops::einsum::EinSum;
-    use crate::ops::math::{add, max};
+    use crate::ops::math::add;
+    use crate::ops::math::max;
     use crate::ops::nn::gelu_approximate::gelu_approximate;
 
     fn f16_const(shape: &[usize], seed: usize) -> TractResult<Tensor> {
