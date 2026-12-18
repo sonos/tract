@@ -1086,9 +1086,9 @@ pub fn post_supported<T>(post: &PostOp<'_, T>) -> bool {
 #[inline]
 unsafe fn panel_column_sums(panel: &[i8], out: &mut [f32], cols: usize) {
     // out has 8 entries; column c in 0..cols gets the sum over k of its quantised ints.
-    let mut lo = vdupq_n_s32(0);
-    let mut hi = vdupq_n_s32(0);
     unsafe {
+        let mut lo = vdupq_n_s32(0);
+        let mut hi = vdupq_n_s32(0);
         for blk in panel.chunks_exact(32) {
             let p = blk.as_ptr();
             updated_sums(&mut lo, &mut hi, p);
@@ -1181,19 +1181,23 @@ unsafe fn pack_block<T: LeanStore>(
             if valid == 8 && k % 4 == 0 {
                 let qs: &[f32; 8] = (&cols.qs[p * 8..][..8]).try_into().unwrap();
                 let zp: &[f32; 8] = (&cols.zp[p * 8..][..8]).try_into().unwrap();
-                T::lean_quantize_panel8(x, row_stride, first, k, qs, zp, panel);
+                unsafe {
+                    T::lean_quantize_panel8(x, row_stride, first, k, qs, zp, panel);
+                }
             } else if valid == 8 {
                 panel.fill(0);
                 let qs: &[f32; 8] = (&cols.qs[p * 8..][..8]).try_into().unwrap();
                 let zp: &[f32; 8] = (&cols.zp[p * 8..][..8]).try_into().unwrap();
-                T::lean_quantize_panel8(x, row_stride, first, k_full, qs, zp, panel);
+                unsafe {
+                    T::lean_quantize_panel8(x, row_stride, first, k_full, qs, zp, panel);
+                }
                 let kb = k / 4;
                 for kk in k_full..k {
                     let kr = kk % 4;
                     for c in 0..8 {
                         let v = x[kk * row_stride + first + c];
                         panel[kb * 32 + c * 4 + kr] =
-                            quantize_scalar(v, cols.qs[p * 8 + c], cols.zp[p * 8 + c]);
+                            unsafe { quantize_scalar(v, cols.qs[p * 8 + c], cols.zp[p * 8 + c]) };
                     }
                 }
             } else {
@@ -1206,8 +1210,9 @@ unsafe fn pack_block<T: LeanStore>(
                         }
                         for c in 0..valid {
                             let v = x[kk * row_stride + first + c];
-                            panel[kb * 32 + c * 4 + kr] =
-                                quantize_scalar(v, cols.qs[p * 8 + c], cols.zp[p * 8 + c]);
+                            panel[kb * 32 + c * 4 + kr] = unsafe {
+                                quantize_scalar(v, cols.qs[p * 8 + c], cols.zp[p * 8 + c])
+                            };
                         }
                     }
                 }
@@ -1230,24 +1235,22 @@ macro_rules! sdot_block16 {
      $c8:ident,$c9:ident,$c10:ident,$c11:ident,$c12:ident,$c13:ident,$c14:ident,$c15:ident,
      $a0:expr,$a1:expr,$b0:expr,$b1:expr) => {{
         let (a0, a1, b0, b1) = ($a0, $a1, $b0, $b1);
-        unsafe {
-            $c0 = vdotq_laneq_s32($c0, a0, b0, 0);
-            $c1 = vdotq_laneq_s32($c1, a1, b0, 0);
-            $c2 = vdotq_laneq_s32($c2, a0, b0, 1);
-            $c3 = vdotq_laneq_s32($c3, a1, b0, 1);
-            $c4 = vdotq_laneq_s32($c4, a0, b0, 2);
-            $c5 = vdotq_laneq_s32($c5, a1, b0, 2);
-            $c6 = vdotq_laneq_s32($c6, a0, b0, 3);
-            $c7 = vdotq_laneq_s32($c7, a1, b0, 3);
-            $c8 = vdotq_laneq_s32($c8, a0, b1, 0);
-            $c9 = vdotq_laneq_s32($c9, a1, b1, 0);
-            $c10 = vdotq_laneq_s32($c10, a0, b1, 1);
-            $c11 = vdotq_laneq_s32($c11, a1, b1, 1);
-            $c12 = vdotq_laneq_s32($c12, a0, b1, 2);
-            $c13 = vdotq_laneq_s32($c13, a1, b1, 2);
-            $c14 = vdotq_laneq_s32($c14, a0, b1, 3);
-            $c15 = vdotq_laneq_s32($c15, a1, b1, 3);
-        }
+        $c0 = vdotq_laneq_s32($c0, a0, b0, 0);
+        $c1 = vdotq_laneq_s32($c1, a1, b0, 0);
+        $c2 = vdotq_laneq_s32($c2, a0, b0, 1);
+        $c3 = vdotq_laneq_s32($c3, a1, b0, 1);
+        $c4 = vdotq_laneq_s32($c4, a0, b0, 2);
+        $c5 = vdotq_laneq_s32($c5, a1, b0, 2);
+        $c6 = vdotq_laneq_s32($c6, a0, b0, 3);
+        $c7 = vdotq_laneq_s32($c7, a1, b0, 3);
+        $c8 = vdotq_laneq_s32($c8, a0, b1, 0);
+        $c9 = vdotq_laneq_s32($c9, a1, b1, 0);
+        $c10 = vdotq_laneq_s32($c10, a0, b1, 1);
+        $c11 = vdotq_laneq_s32($c11, a1, b1, 1);
+        $c12 = vdotq_laneq_s32($c12, a0, b1, 2);
+        $c13 = vdotq_laneq_s32($c13, a1, b1, 2);
+        $c14 = vdotq_laneq_s32($c14, a0, b1, 3);
+        $c15 = vdotq_laneq_s32($c15, a1, b1, 3);
     }};
 }
 

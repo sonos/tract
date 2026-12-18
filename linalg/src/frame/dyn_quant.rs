@@ -1602,8 +1602,8 @@ mod neon_f16 {
         let chunks = buf.len() / 8;
         if chunks > 0 {
             unsafe {
-                let mut ptr = buf.as_mut_ptr() as *mut u16;
-                let mut len = chunks;
+                let ptr = buf.as_mut_ptr() as *mut u16;
+                let len = chunks;
                 asm!(
                     "dup v0.8h, {three:v}.h[0]",
                     "dup v1.8h, {six:v}.h[0]",
@@ -1649,9 +1649,9 @@ mod neon_f16 {
         let chunks = n / 8;
         if chunks > 0 {
             unsafe {
-                let mut p = dst.as_mut_ptr() as *mut u16;
-                let mut q = other.as_ptr() as *const u16;
-                let mut len = chunks;
+                let p = dst.as_mut_ptr() as *mut u16;
+                let q = other.as_ptr() as *const u16;
+                let len = chunks;
                 asm!(
                     "2:",
                     "ldr q4, [{p}]",
