@@ -160,7 +160,7 @@ fn is_name(text: &str) -> bool {
 }
 
 /// Parse one complete document. Does not check that `identity` is this host;
-/// the cache does that when the file is bound to a [`MachineId`].
+/// [`super::file`] does that when the file is bound to a [`MachineId`].
 pub fn parse(text: &str) -> Result<Parsed, LoadError> {
     let mut lines = text.split('\n');
     let Some(first) = lines.next() else { return Err(LoadError::BadStructure) };
