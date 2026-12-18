@@ -9,6 +9,7 @@ mod file;
 mod format;
 mod host;
 mod identity;
+mod probes;
 
 pub use cgroup::current as current_cgroup;
 pub use file::StoreError;
@@ -29,6 +30,11 @@ pub use identity::Cgroup;
 pub use identity::CoreProfile;
 pub use identity::DetectError;
 pub use identity::MachineId;
+pub use probes::ExecutorKind;
+pub use probes::Power;
+pub use probes::current_power;
+pub use probes::default_widths;
+pub use probes::parse_width_list;
 
 /// First line of every wisdom file. Bump the number when the canonical
 /// identity encoding or the meaning of a stored field changes.
