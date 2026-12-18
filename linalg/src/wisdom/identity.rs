@@ -19,6 +19,44 @@ pub fn fnv1a64(bytes: &[u8]) -> u64 {
     hash
 }
 
+pub fn hex_encode(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0xf) as usize] as char);
+    }
+    out
+}
+
+/// Lowercase even-length hex. Uppercase and odd lengths are rejected so one
+/// identity has one spelling.
+pub fn hex_decode(text: &str) -> Option<Vec<u8>> {
+    if text.len() % 2 != 0
+        || !text.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return None;
+    }
+    let mut out = Vec::with_capacity(text.len() / 2);
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let hi = hex_val(bytes[i])?;
+        let lo = hex_val(bytes[i + 1])?;
+        out.push((hi << 4) | lo);
+        i += 2;
+    }
+    Some(out)
+}
+
+fn hex_val(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        _ => None,
+    }
+}
+
 /// One homogeneous group of cores inside a shared L2. OS cpu ids never appear.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct CoreProfile {
@@ -303,11 +341,19 @@ mod tests {
     }
 
     #[test]
+    fn hex_round_trip_rejects_uppercase_and_odd_length() {
+        let bytes = b"tract";
+        let hex = hex_encode(bytes);
+        assert_eq!(hex_decode(&hex).as_deref(), Some(bytes.as_slice()));
+        assert!(hex_decode("ABC").is_none());
+        assert!(hex_decode("abc").is_none());
+    }
+
+    #[test]
     fn golden_bytes_and_fingerprint_are_fixed() {
         const HEX: &str = "04000000617263680700000061617263683634050000006361636865310000006c31643d3133313037322c6c31776179733d382c6c323d31363737373231362c6c32736861726572733d342c6c6c633d30060000006367726f75701a00000071756f74613d3130303030302c706572696f643d313030303030030000006370751d00000066616d696c793d362c6d6f64656c3d3138332c7374657070696e673d310300000069736114000000616172636836342c646f7470726f642c66703136060000006b65726e656c05000000362e382e30020000006f73050000006c696e757808000000746f706f6c6f67791d00000070302f736d74322f6c3273342a342c70312f736d74322f6c3273342a320a0000007472616e736c617465640500000066616c7365";
         let id = golden();
-        let hex: String = id.canonical_bytes().iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(hex, HEX);
+        assert_eq!(hex_encode(&id.canonical_bytes()), HEX);
         assert_eq!(id.fingerprint(), "9afe7fe6bf4c1c58");
         assert_eq!(id.canonical_bytes().len(), 294);
     }

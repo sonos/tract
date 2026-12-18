@@ -1,10 +1,18 @@
 //! Canonical machine identity. Inference does not read this module.
 
 mod cgroup;
+mod format;
 mod host;
 mod identity;
 
 pub use cgroup::current as current_cgroup;
+pub use format::EPOCH_ZERO;
+pub use format::LoadError;
+pub use format::Parsed;
+pub use format::SectionUpdate;
+pub use format::apply;
+pub use format::parse;
+pub use format::render;
 pub use identity::Cgroup;
 pub use identity::CoreProfile;
 pub use identity::DetectError;
