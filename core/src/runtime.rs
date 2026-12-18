@@ -212,14 +212,34 @@ impl TypedSimplePlan {
     pub fn report_run(&self, elapsed: std::time::Duration) {
         self.meters().run.record(elapsed);
     }
+
+    /// Call `f` as one run of this plan and report its duration through
+    /// [`report_run`](Self::report_run). `wasm32-unknown-unknown` has no clock
+    /// (`Instant::now` panics there): `f` runs untimed and nothing is reported.
+    pub fn timed_run<R>(&self, f: impl FnOnce() -> R) -> R {
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        {
+            let start = std::time::Instant::now();
+            let result = f();
+            self.report_run(start.elapsed());
+            result
+        }
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        f()
+    }
 }
 
 impl State for TypedSimpleState {
     fn run(&mut self, inputs: TVec<TValue>) -> TractResult<TVec<TValue>> {
-        let start = std::time::Instant::now();
-        let outputs = self.run(inputs);
-        self.plan.report_run(start.elapsed());
-        outputs
+        #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+        {
+            let start = std::time::Instant::now();
+            let outputs = self.run(inputs);
+            self.plan.report_run(start.elapsed());
+            outputs
+        }
+        #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+        self.run(inputs)
     }
 
     fn resolve_symbol(&mut self, symbol: &Symbol, value: i64) -> TractResult<()> {
