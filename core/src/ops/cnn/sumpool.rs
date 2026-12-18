@@ -142,7 +142,9 @@ impl EvalOp for OptSumPool {
     fn eval(&self, _ctx: &EvalContext, inputs: TVec<TValue>) -> TractResult<TVec<TValue>> {
         let input = args_1!(inputs);
         let geo = self.geometry.to_concrete(input.shape())?;
-        let values = if input.datum_type().is_float() {
+        let values = if let Some(values) = self.try_fast_contiguous(&input, geo.as_ref())? {
+            values
+        } else if input.datum_type().is_float() {
             let mut values =
                 unsafe { Tensor::uninitialized_dt(input.datum_type(), &geo.output_shape.shape)? };
             dispatch_floatlike!(Self::eval_t(input.datum_type())(
@@ -209,6 +211,190 @@ fn padded_window_len(patch: &Patch, output_coords: &[usize]) -> usize {
 }
 
 impl OptSumPool {
+    /// Direct indexed sums over rank-2 pools on a contiguous NCHW/NHWC tensor. f16 inputs are
+    /// widened with the NEON conversion, pooled in f32 and narrowed once.
+    fn try_fast_contiguous(
+        &self,
+        input: &Tensor,
+        geo: &ConcretePoolGeometry,
+    ) -> TractResult<Option<Tensor>> {
+        if geo.patch.rank() != 2 {
+            return Ok(None);
+        }
+        let shape = &geo.output_shape.shape;
+        match input.datum_type() {
+            DatumType::F32 => {
+                let src = input.try_as_plain_ram()?;
+                let src = src.as_slice::<f32>()?;
+                let mut output = Tensor::zero::<f32>(shape)?;
+                let mut out_plain = output.try_as_plain_ram_mut()?;
+                let dst = out_plain.as_slice_mut::<f32>()?;
+                if !self.fast_contiguous_f32(src, dst, geo)? {
+                    return Ok(None);
+                }
+                drop(out_plain);
+                Ok(Some(output))
+            }
+            DatumType::F16 => {
+                let src = input.try_as_plain_ram()?;
+                let src = src.as_slice::<f16>()?;
+                let mut wide = vec![0f32; src.len()];
+                tract_linalg::half_slice::f16_to_f32(src, &mut wide);
+                let out_len = shape.iter().product::<usize>();
+                let mut out_wide = vec![0f32; out_len];
+                if !self.fast_contiguous_f32(&wide, &mut out_wide, geo)? {
+                    return Ok(None);
+                }
+                let mut output = Tensor::zero::<f16>(shape)?;
+                {
+                    let mut out_plain = output.try_as_plain_ram_mut()?;
+                    tract_linalg::half_slice::f32_to_f16(&out_wide, out_plain.as_slice_mut()?);
+                }
+                Ok(Some(output))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn fast_contiguous_f32(
+        &self,
+        src: &[f32],
+        dst: &mut [f32],
+        geo: &ConcretePoolGeometry,
+    ) -> TractResult<bool> {
+        let patch = &geo.patch;
+        let spec = &patch.spec;
+        let ish = &geo.input_shape;
+        let (h, w) = (ish.hw_dims()[0], ish.hw_dims()[1]);
+        let c = *ish.c();
+        let n = *ish.n().unwrap_or(&1);
+        let (oh, ow) = (patch.output_shape[0], patch.output_shape[1]);
+        let (kh, kw) = (spec.kernel_shape[0], spec.kernel_shape[1]);
+        let dense_2x2 = spec.kernel_shape[..] == [2, 2]
+            && spec.strides[..] == [2, 2]
+            && spec.dilations[..] == [1, 1]
+            && !patch.padded
+            && oh * 2 <= h
+            && ow * 2 <= w;
+        if dense_2x2 {
+            let scale = if self.normalize { 0.25f32 } else { 1.0f32 };
+            if self.pool_spec.data_format.c_is_last() {
+                for ni in 0..n {
+                    let ip = &src[ni * h * w * c..][..h * w * c];
+                    let op = &mut dst[ni * oh * ow * c..][..oh * ow * c];
+                    for oy in 0..oh {
+                        for ox in 0..ow {
+                            let b00 = ((oy * 2) * w + ox * 2) * c;
+                            let p00 = &ip[b00..][..c];
+                            let p01 = &ip[b00 + c..][..c];
+                            let p10 = &ip[b00 + w * c..][..c];
+                            let p11 = &ip[b00 + w * c + c..][..c];
+                            let d = &mut op[(oy * ow + ox) * c..][..c];
+                            let taps = p00.iter().zip(p01).zip(p10).zip(p11);
+                            for (d, (((&a, &b), &e), &f)) in d.iter_mut().zip(taps) {
+                                *d = (((a + b) + e) + f) * scale;
+                            }
+                        }
+                    }
+                }
+            } else {
+                for ni in 0..n {
+                    for ci in 0..c {
+                        let ip = &src[(ni * c + ci) * h * w..][..h * w];
+                        let op = &mut dst[(ni * c + ci) * oh * ow..][..oh * ow];
+                        for oy in 0..oh {
+                            let r0 = &ip[(oy * 2) * w..][..w];
+                            let r1 = &ip[(oy * 2 + 1) * w..][..w];
+                            let orow = &mut op[oy * ow..][..ow];
+                            let pairs = r0.chunks_exact(2).zip(r1.chunks_exact(2));
+                            for (o, (a, b)) in orow.iter_mut().zip(pairs) {
+                                *o = (((a[0] + a[1]) + b[0]) + b[1]) * scale;
+                            }
+                        }
+                    }
+                }
+            }
+            return Ok(true);
+        }
+        let (sh, sw) = (spec.strides[0], spec.strides[1]);
+        let (dh, dw) = (spec.dilations[0], spec.dilations[1]);
+        let (pt, pl) = (patch.pad_before[0] as isize, patch.pad_before[1] as isize);
+        let y_rows: Vec<Vec<usize>> = (0..oh)
+            .map(|oy| {
+                (0..kh)
+                    .filter_map(|ky| {
+                        let pos = (oy * sh + ky * dh) as isize - pt;
+                        (pos >= 0 && (pos as usize) < h).then_some(pos as usize)
+                    })
+                    .collect()
+            })
+            .collect();
+        let x_cols: Vec<Vec<usize>> = (0..ow)
+            .map(|ox| {
+                (0..kw)
+                    .filter_map(|kx| {
+                        let pos = (ox * sw + kx * dw) as isize - pl;
+                        (pos >= 0 && (pos as usize) < w).then_some(pos as usize)
+                    })
+                    .collect()
+            })
+            .collect();
+        let divisor = |oy: usize, ox: usize, rows: usize, cols: usize| -> usize {
+            if self.count_include_pad { padded_window_len(patch, &[oy, ox]) } else { rows * cols }
+        };
+        if self.pool_spec.data_format.c_is_last() {
+            let mut acc = vec![0f32; c];
+            for ni in 0..n {
+                let ip = &src[ni * h * w * c..][..h * w * c];
+                let op = &mut dst[ni * oh * ow * c..][..oh * ow * c];
+                for oy in 0..oh {
+                    let rows = &y_rows[oy];
+                    for ox in 0..ow {
+                        let cols = &x_cols[ox];
+                        acc.fill(0.0);
+                        for &iy in rows {
+                            for &ix in cols {
+                                let base = (iy * w + ix) * c;
+                                for (a, v) in acc.iter_mut().zip(&ip[base..base + c]) {
+                                    *a += v;
+                                }
+                            }
+                        }
+                        let recip = 1.0 / divisor(oy, ox, rows.len(), cols.len()) as f32;
+                        let opix = &mut op[(oy * ow + ox) * c..][..c];
+                        for (o, &a) in opix.iter_mut().zip(&acc) {
+                            *o = if self.normalize { a * recip } else { a };
+                        }
+                    }
+                }
+            }
+        } else {
+            for ni in 0..n {
+                for ci in 0..c {
+                    let ip = &src[(ni * c + ci) * h * w..][..h * w];
+                    let op = &mut dst[(ni * c + ci) * oh * ow..][..oh * ow];
+                    for oy in 0..oh {
+                        let rows = &y_rows[oy];
+                        let op_row = &mut op[oy * ow..][..ow];
+                        for ox in 0..ow {
+                            let cols = &x_cols[ox];
+                            let mut sum = 0f32;
+                            for &iy in rows {
+                                let row = &ip[iy * w..][..w];
+                                for &ix in cols {
+                                    sum += row[ix];
+                                }
+                            }
+                            let recip = 1.0 / divisor(oy, ox, rows.len(), cols.len()) as f32;
+                            op_row[ox] = if self.normalize { sum * recip } else { sum };
+                        }
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+
     fn eval_t<T: Copy + Datum + Sum + num_traits::Float>(
         &self,
         input: &Tensor,
@@ -610,6 +796,137 @@ mod tests {
 
         let opt = optimized.into_runnable().unwrap().run(input).unwrap();
         assert_eq!(*opt[0], *plain[0]);
+    }
+
+    #[test]
+    fn fast_contiguous_matches_scalar_reference() {
+        for dt in [f32::datum_type(), f16::datum_type()] {
+            for (fmt, shape) in
+                [(DataFormat::NCHW, [1usize, 3, 5, 7]), (DataFormat::NHWC, [1usize, 5, 7, 3])]
+            {
+                for (kernel, stride, padding, count_include_pad) in [
+                    (tvec![2, 2], tvec![2, 2], PaddingSpec::Valid, true),
+                    (tvec![2, 2], tvec![2, 2], PaddingSpec::Valid, false),
+                    (tvec![3, 3], tvec![1, 1], PaddingSpec::SameUpper, false),
+                    (tvec![3, 3], tvec![2, 2], PaddingSpec::SameUpper, true),
+                ] {
+                    let pool_spec = PoolSpec::new(
+                        fmt,
+                        kernel.clone(),
+                        padding,
+                        None,
+                        Some(stride.clone()),
+                        3,
+                        3,
+                    );
+                    let dims: Vec<TDim> = shape.iter().map(|&d| d.to_dim()).collect();
+                    let op = OptSumPool {
+                        pool_spec: pool_spec.clone(),
+                        count_include_pad,
+                        normalize: true,
+                        geometry: pool_spec.compute_geo(&dims).unwrap(),
+                    };
+                    let host: Vec<f32> = (0..shape.iter().product::<usize>())
+                        .map(|i| (i as f32 * 0.31).sin())
+                        .collect();
+                    let input = Tensor::from_shape(&shape[..], &host)
+                        .unwrap()
+                        .cast_to_dt(dt)
+                        .unwrap()
+                        .into_owned();
+                    let got = op
+                        .eval(&EvalContext::out_of_plan(), tvec!(input.clone().into_tvalue()))
+                        .unwrap();
+                    let geo = op.geometry.to_concrete(input.shape()).unwrap();
+                    let (oh, ow) = (geo.patch.output_shape[0], geo.patch.output_shape[1]);
+                    let c = *geo.input_shape.c();
+                    let wanted: Vec<f32> = if fmt.c_is_last() {
+                        (0..oh * ow * c)
+                            .map(|i| {
+                                let oy = i / (ow * c);
+                                let ox = (i / c) % ow;
+                                let ch = i % c;
+                                pool_value(
+                                    &host,
+                                    fmt,
+                                    &shape,
+                                    &pool_spec,
+                                    oy,
+                                    ox,
+                                    ch,
+                                    count_include_pad,
+                                )
+                            })
+                            .collect()
+                    } else {
+                        (0..c * oh * ow)
+                            .map(|i| {
+                                let oy = (i / ow) % oh;
+                                let ox = i % ow;
+                                let ch = i / (oh * ow);
+                                pool_value(
+                                    &host,
+                                    fmt,
+                                    &shape,
+                                    &pool_spec,
+                                    oy,
+                                    ox,
+                                    ch,
+                                    count_include_pad,
+                                )
+                            })
+                            .collect()
+                    };
+                    let got_f32 = got[0].cast_to::<f32>().unwrap();
+                    let got_slice = got_f32.try_as_plain_ram().unwrap();
+                    let got_slice = got_slice.as_slice::<f32>().unwrap();
+                    for (g, w) in got_slice.iter().zip(&wanted) {
+                        assert!((g - w).abs() < 2e-2, "{dt:?} {fmt:?} {kernel:?}: {g} vs {w}");
+                    }
+                }
+            }
+        }
+    }
+
+    fn pool_value(
+        host: &[f32],
+        fmt: DataFormat,
+        shape: &[usize],
+        spec: &PoolSpec,
+        oy: usize,
+        ox: usize,
+        ch: usize,
+        count_include_pad: bool,
+    ) -> f32 {
+        let (h, w, c) = if fmt.c_is_last() {
+            (shape[1], shape[2], shape[3])
+        } else {
+            (shape[2], shape[3], shape[1])
+        };
+        let (kh, kw) = (spec.kernel_shape[0], spec.kernel_shape[1]);
+        let (sh, sw) = (spec.stride(0), spec.stride(1));
+        let coords = |oy: usize, ox: usize| -> Vec<(usize, usize)> {
+            let padded = spec.computed_padding(&[h, w]);
+            let (pt, pl) = (padded[0].pad_before, padded[1].pad_before);
+            let mut out = vec![];
+            for ky in 0..kh {
+                for kx in 0..kw {
+                    let y = (oy * sh + ky) as isize - pt as isize;
+                    let x = (ox * sw + kx) as isize - pl as isize;
+                    if y >= 0 && y < h as isize && x >= 0 && x < w as isize {
+                        out.push((y as usize, x as usize));
+                    }
+                }
+            }
+            out
+        };
+        let taps = coords(oy, ox);
+        let idx = |y: usize, x: usize| {
+            if fmt.c_is_last() { (y * w + x) * c + ch } else { ch * h * w + y * w + x }
+        };
+        let sum: f32 = taps.iter().map(|&(y, x)| host[idx(y, x)]).sum();
+        let count = if count_include_pad { kh * kw } else { taps.len() };
+        sum / count as f32
     }
 
     #[test]
