@@ -63,6 +63,7 @@ pub mod avxvnni;
 pub mod by_scalar;
 pub mod conv_w4;
 pub mod depthwise;
+#[cfg(target_arch = "x86_64")]
 pub mod direct_conv;
 pub mod erf;
 pub mod exp;

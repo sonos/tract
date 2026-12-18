@@ -1985,8 +1985,11 @@ mod test {
         if half {
             crate::transform::get_transform("f32_to_f16")?.unwrap().transform(&mut model)?;
         }
+        #[cfg(target_arch = "x86_64")]
         let model = tract_data::knobs::KnobScope::new([("TRACT_DISABLE_DIRECT_CONV", "true")])?
             .enter(|| model.into_optimized())?;
+        #[cfg(not(target_arch = "x86_64"))]
+        let model = model.into_optimized()?;
         let input = if half { input.cast_to::<f16>()?.into_owned() } else { input.clone() };
         let out = model.clone().into_runnable()?.run(tvec!(input.into_tvalue()))?;
         Ok((model, out[0].cast_to::<f32>()?.into_owned()))
