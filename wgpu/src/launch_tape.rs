@@ -75,9 +75,7 @@ impl TapedRunnable {
         let key: InputKey = inputs.iter().map(|t| (t.datum_type(), t.shape().into())).collect();
         match with_wgpu_queue(|q| Ok(q.take_tape_slot(&self.token)))? {
             Some(TapeSlot::Taped(taped, tape)) if taped == key => {
-                let start = std::time::Instant::now();
-                let outputs = tape.replay(&inputs);
-                self.plan.report_run(start.elapsed());
+                let outputs = self.plan.timed_run(|| tape.replay(&inputs));
                 self.set_slot(TapeSlot::Taped(taped, tape))?;
                 outputs
             }
