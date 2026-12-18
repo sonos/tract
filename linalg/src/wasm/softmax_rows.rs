@@ -1,11 +1,13 @@
-/// Softmax in place over each `row_len` row of `buf`, `row_len` a non-zero multiple of 4. Per
-/// row: the row max, `exp(x - max)` with the same arithmetic as the generic `Softmax2` kernel's
-/// simd128 path, summed in its order, then a multiply by `1 / sum`; a row holding a NaN comes out
-/// all NaN, as through the per-row kernels.
+/// Softmax in place over each `row_len` row of `buf`, `row_len` non-zero. Per row: the row max,
+/// `exp(x - max)` with the same arithmetic as the generic `Softmax2` kernel's simd128 path,
+/// summed in its order, then a multiply by `1 / sum`; a row holding a NaN comes out all NaN, as
+/// through the per-row kernels.
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub fn softmax_rows_f32(buf: &mut [f32], row_len: usize) {
     use std::arch::wasm32::*;
-    debug_assert!(row_len > 0 && row_len.is_multiple_of(4));
+    debug_assert!(row_len > 0);
+    let body = row_len & !3;
+    let tail = row_len - body;
 
     #[inline(never)]
     fn exp_ps(x: v128) -> v128 {
@@ -31,8 +33,10 @@ pub fn softmax_rows_f32(buf: &mut [f32], row_len: usize) {
         use std::arch::wasm32::*;
         let mut acc = f32x4_splat(f32::NEG_INFINITY);
 
+        let body = row_len & !3;
+        let tail = row_len - body;
         let mut i = 0;
-        while i + 8 <= row_len {
+        while i + 8 <= body {
             unsafe {
                 acc = f32x4_pmax(acc, v128_load(p.add(i) as *const v128));
                 acc = f32x4_pmax(acc, v128_load(p.add(i + 4) as *const v128));
@@ -40,9 +44,18 @@ pub fn softmax_rows_f32(buf: &mut [f32], row_len: usize) {
             i += 8;
         }
 
-        if i < row_len {
+        while i + 4 <= body {
             unsafe {
                 acc = f32x4_pmax(acc, v128_load(p.add(i) as *const v128));
+            }
+            i += 4;
+        }
+
+        if tail > 0 {
+            let mut t = [f32::NEG_INFINITY; 4];
+            unsafe {
+                std::ptr::copy_nonoverlapping(p.add(body), t.as_mut_ptr(), tail);
+                acc = f32x4_pmax(acc, v128_load(t.as_ptr() as *const v128));
             }
         }
 
@@ -56,10 +69,12 @@ pub fn softmax_rows_f32(buf: &mut [f32], row_len: usize) {
     fn exp_sum_pass(p: *mut f32, row_len: usize, m: f32) -> f32 {
         use std::arch::wasm32::*;
         let vm = f32x4_splat(m);
+        let body = row_len & !3;
+        let tail = row_len - body;
         let mut vsum = f32x4_splat(0.0);
 
         let mut i = 0;
-        while i + 8 <= row_len {
+        while i + 8 <= body {
             unsafe {
                 let y0 = exp_ps(f32x4_sub(v128_load(p.add(i) as *const v128), vm));
                 let y1 = exp_ps(f32x4_sub(v128_load(p.add(i + 4) as *const v128), vm));
@@ -71,27 +86,39 @@ pub fn softmax_rows_f32(buf: &mut [f32], row_len: usize) {
             i += 8;
         }
 
-        if i < row_len {
+        while i + 4 <= body {
             unsafe {
                 let y = exp_ps(f32x4_sub(v128_load(p.add(i) as *const v128), vm));
                 v128_store(p.add(i) as *mut v128, y);
                 vsum = f32x4_add(vsum, y);
             }
+            i += 4;
         }
 
-        f32x4_extract_lane::<0>(vsum)
+        let mut sum = f32x4_extract_lane::<0>(vsum)
             + f32x4_extract_lane::<1>(vsum)
             + f32x4_extract_lane::<2>(vsum)
-            + f32x4_extract_lane::<3>(vsum)
+            + f32x4_extract_lane::<3>(vsum);
+        if tail > 0 {
+            unsafe {
+                for j in body..row_len {
+                    let y = crate::generic::reduce::softmax_l2::accurate_exp_f32(*p.add(j) - m);
+                    *p.add(j) = y;
+                    sum += y;
+                }
+            }
+        }
+        sum
     }
 
     #[inline(never)]
     fn scale_pass(p: *mut f32, row_len: usize, r: f32) {
         use std::arch::wasm32::*;
         let vr = f32x4_splat(r);
+        let body = row_len & !3;
 
         let mut i = 0;
-        while i + 8 <= row_len {
+        while i + 8 <= body {
             unsafe {
                 v128_store(
                     p.add(i) as *mut v128,
@@ -105,12 +132,19 @@ pub fn softmax_rows_f32(buf: &mut [f32], row_len: usize) {
             i += 8;
         }
 
-        if i < row_len {
+        while i + 4 <= body {
             unsafe {
                 v128_store(
                     p.add(i) as *mut v128,
                     f32x4_mul(v128_load(p.add(i) as *const v128), vr),
                 );
+            }
+            i += 4;
+        }
+
+        for j in body..row_len {
+            unsafe {
+                *p.add(j) *= r;
             }
         }
     }

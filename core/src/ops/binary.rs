@@ -643,6 +643,7 @@ fn find_most_efficient_config(
     if let &[a, b] = &*model.node_input_facts(node.id)? {
         let a_shape = if swap_input { b.shape.clone() } else { a.shape.clone() };
         let b_shape = if swap_input { a.shape.clone() } else { b.shape.clone() };
+        let b_padded = OptBinUnicast::pad_b(&a_shape, &b_shape);
 
         let by_scalar_is_possible = OptBinByScalar::check_input_shapes(&a_shape, &b_shape);
         let num_by_scalar_elements = if by_scalar_is_possible {
@@ -658,10 +659,10 @@ fn find_most_efficient_config(
         };
 
         let unicast_is_possible = OptBinUnicast::check_input_shapes(&a_shape, &b_shape);
-        let num_unicast_elements = if unicast_is_possible {
+        let num_unicast_elements = if let (true, Some(b_padded)) = (unicast_is_possible, b_padded) {
             a_shape
                 .iter()
-                .zip(b_shape.iter())
+                .zip(b_padded.iter())
                 .rev()
                 .take_while(|(a_dim, b_dim)| a_dim == b_dim)
                 .map(|(a_dim, _)| a_dim)
@@ -818,40 +819,26 @@ impl Debug for OptBinUnicast {
 }
 
 impl OptBinUnicast {
-    fn check_b_alignement(a_shape: &[TDim], b_shape: &[TDim]) -> bool {
-        let num_iterations: TDim = a_shape
-            .iter()
-            .zip(b_shape.iter())
-            .take_while(|(_, b_dim)| **b_dim == 1.to_dim())
-            .map(|(a_dim, _)| a_dim)
-            .product();
-
-        if num_iterations.is_one() {
-            return true;
+    /// Rank-left-pads `b` with ones so a lower-rank operand of a broadcast binary op
+    /// (for example a per-channel scale against `[N, H, W, C]`) can be compared to `a`.
+    fn pad_b(a_shape: &[TDim], b_shape: &[TDim]) -> Option<TVec<TDim>> {
+        if b_shape.len() > a_shape.len() {
+            return None;
         }
-
-        let elements_per_iteration: TDim = a_shape
-            .iter()
-            .zip(b_shape.iter())
-            .skip_while(|(_, b_dim)| **b_dim == 1.to_dim())
-            .map(|(_, b_dim)| b_dim)
-            .product();
-
-        (elements_per_iteration.gcd() as usize).is_multiple_of(vector_size())
+        let mut padded = tvec![1.to_dim(); a_shape.len() - b_shape.len()];
+        padded.extend(b_shape.iter().cloned());
+        Some(padded)
     }
     fn check_input_shapes(a_shape: &[TDim], b_shape: &[TDim]) -> bool {
-        if a_shape.len() != b_shape.len() {
+        let Some(b_shape) = Self::pad_b(a_shape, b_shape) else {
             return false;
         };
 
-        let unicast_possible = a_shape
+        a_shape
             .iter()
             .zip(b_shape.iter())
             .skip_while(|(_, b_dim)| **b_dim == 1.to_dim())
-            .all(|(a_dim, b_dim)| a_dim == b_dim);
-        let unicast_is_aligned = Self::check_b_alignement(a_shape, b_shape);
-
-        unicast_possible && unicast_is_aligned
+            .all(|(a_dim, b_dim)| a_dim == b_dim)
     }
 }
 
@@ -897,9 +884,12 @@ impl EvalOp for OptBinUnicast {
         let mut a = a.into_tensor();
         // b's leading unary axes are the ones a repeats over; past them b matches
         // a exactly (check_input_shapes), so one kernel call covers b.len()
-        // elements of a and b is consumed in lockstep within each.
+        // elements of a and b is consumed in lockstep within each. A lower-rank b
+        // is rank-left-padded with ones by check_input_shapes.
+        let mut b_shape: TVec<usize> = tvec![1; a.shape().len().saturating_sub(b.shape().len())];
+        b_shape.extend_from_slice(b.shape());
         debug_assert!(
-            b.shape().iter().zip(a.shape()).skip_while(|(b, _)| **b == 1).all(|(b, a)| b == a),
+            b_shape.iter().zip(a.shape()).skip_while(|(b, _)| **b == 1).all(|(b, a)| b == a),
             "unicast b {:?} does not line up with a {:?}",
             b.shape(),
             a.shape()
@@ -1648,6 +1638,42 @@ mod tests {
         let out_slice = plain.as_slice::<f32>().unwrap();
         for (i, v) in out_slice.iter().enumerate() {
             assert_eq!(*v, i as f32 + 1.0, "mismatch at {i}");
+        }
+    }
+
+    /// A lower-rank right operand broadcasts over the leading axes of `a`
+    /// (a per-channel scale against `[N, H, W, C]`): the unicast shape check
+    /// rank-pads `b` with leading ones and the kernel repeats the matching
+    /// suffix of `a` in lockstep.
+    #[test]
+    fn unicast_accepts_lower_rank_trailing_broadcast() {
+        let check = |a: &[i64], b: &[i64]| {
+            let a: Vec<TDim> = a.iter().map(|&v| TDim::Val(v)).collect();
+            let b: Vec<TDim> = b.iter().map(|&v| TDim::Val(v)).collect();
+            OptBinUnicast::check_input_shapes(&a, &b)
+        };
+        assert!(check(&[4, 6, 32], &[32]));
+        assert!(check(&[1, 4, 6, 32], &[1, 1, 32]));
+        assert!(check(&[4, 3, 120], &[1, 1, 120]));
+        assert!(!check(&[4, 6, 32], &[4, 32]));
+        assert!(!check(&[4, 32], &[4, 6, 32]));
+
+        let a =
+            Tensor::from_shape(&[4, 6, 32], &(0..4 * 6 * 32).map(|i| i as f32).collect::<Vec<_>>())
+                .unwrap();
+        let b: Vec<f32> = (0..32).map(|i| (i as f32) * 0.5 - 3.0).collect();
+        let b = Tensor::from_shape(&[32], &b).unwrap();
+        let linalg_fn = Func::BinUnicast(BinOp::Mul)
+            .bin(f32::datum_type())
+            .expect("f32 unicast Mul kernel available");
+        let op = OptBinUnicast { binop: Box::new(Mul), eval_fn: Arc::from(linalg_fn) };
+        let out =
+            op.eval(&EvalContext::out_of_plan(), tvec!(a.into_tvalue(), b.into_tvalue())).unwrap();
+        assert_eq!(out[0].shape(), &[4, 6, 32]);
+        let plain = out[0].try_as_plain_ram().unwrap();
+        for (i, v) in plain.as_slice::<f32>().unwrap().iter().enumerate() {
+            let want = (i as f32) * ((i % 32) as f32 * 0.5 - 3.0);
+            assert_eq!(*v, want, "mismatch at {i}");
         }
     }
 

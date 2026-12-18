@@ -170,7 +170,6 @@ impl Softmax {
                 // f32/f16 here; keeps this core path free of new `unsafe`.
                 if T::datum_type() == f32::datum_type()
                     && kind == SoftmaxKind::Softmax
-                    && row_len.is_multiple_of(4)
                     && let Some(rows_kernel) = tract_linalg::routines::softmax_rows_f32()
                 {
                     let data = output_plain.as_slice_mut::<f32>()?;
@@ -194,8 +193,7 @@ impl Softmax {
                     // their sum in f32, rounded to f16 once at the end.
                     let data = output_plain.as_slice_mut::<f16>()?;
                     let total = data.len();
-                    let rows_kernel = tract_linalg::routines::softmax_rows_f32()
-                        .filter(|_| row_len.is_multiple_of(4));
+                    let rows_kernel = tract_linalg::routines::softmax_rows_f32();
                     let kernels = F32Kernels::new()?;
                     tract_linalg::multithread::par_chunks_mut(data, row_len, total, |_, chunk| {
                         let mut wide = vec![0f32; row_len];
