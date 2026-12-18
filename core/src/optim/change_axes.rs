@@ -158,6 +158,7 @@ pub fn change_axes(
                     trace!("       replace op by {op:?}");
                     changed_ops.insert(node.id, op);
                 }
+                let mut inputs_per_group: Option<HashMap<TVec<OutletId>, usize>> = None;
                 for (wire, op) in wire_changes.iter().cloned() {
                     let outlet = wire.as_outlet(node);
                     // stop upstram propagation to a scalar constant: we will clone it and alter it
@@ -175,11 +176,27 @@ pub fn change_axes(
                     match changed_wires.entry(outlet_group.clone()) {
                         Entry::Vacant(entry) => {
                             // The emitter is not revisited: its other inputs fed by these
-                            // outlets must have accepted the same change.
-                            if node.inputs.iter().enumerate().any(|(slot, input)| {
-                                outlet_group.contains(input)
-                                    && !wire_changes.contains(&(InOut::In(slot), op.clone()))
-                            }) {
+                            // outlets must have accepted the same change. An input wire whose
+                            // outlets feed no other input of the node has nothing to check.
+                            let shared = match wire {
+                                InOut::In(_) => inputs_per_group
+                                    .get_or_insert_with(|| {
+                                        let mut counts = HashMap::new();
+                                        for input in &node.inputs {
+                                            *counts.entry(bound_outlets(*input)).or_default() += 1;
+                                        }
+                                        counts
+                                    })
+                                    .get(&outlet_group)
+                                    .is_some_and(|&count| count > 1),
+                                InOut::Out(_) => true,
+                            };
+                            if shared
+                                && node.inputs.iter().enumerate().any(|(slot, input)| {
+                                    outlet_group.contains(input)
+                                        && !wire_changes.contains(&(InOut::In(slot), op.clone()))
+                                })
+                            {
                                 if let InOut::In(inlet) = wire
                                     && let Some(konst) = model.node(outlet.node).op_as::<Const>()
                                     && konst.val().is_plain_ram()
