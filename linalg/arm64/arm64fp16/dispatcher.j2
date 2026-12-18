@@ -7,12 +7,9 @@
     add         x0, x0, 40
     ldr         x2, [x0]
 
-    mov         x4, #{{ jump_table | length }}
-
+.dispatch_loaded:
     cmp         x2, #{{ jump_table | length }}
-    csel        x2, x2, x4, lt
-    cmp         x2, #0
-    csel        x2, x4, x2, lt
+    b.hs        .unsupported
 
     adr         x3, .jmp_table
     add         x3, x3, x2, LSL#2
