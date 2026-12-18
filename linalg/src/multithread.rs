@@ -743,29 +743,28 @@ mod chunk_tests {
     /// the caller. Cutting it into `4 * threads` pieces was slower than the work.
     #[test]
     fn one_threshold_stays_inline() {
-        let threshold = current_threading_element_threshold();
-        let mut data = vec![0u8; threshold + 1024];
-        let len = data.len();
         let calls = AtomicUsize::new(0);
+        let mut filled = false;
         multithread_tract_scope(pool(), || {
+            let threshold = current_threading_element_threshold();
+            let mut data = vec![0u8; threshold + 1024];
+            let len = data.len();
             par_chunks_mut(&mut data, 1, len, |_first, chunk| {
                 calls.fetch_add(1, Ordering::Relaxed);
                 chunk.fill(1);
                 Ok(())
             })
             .unwrap();
+            filled = data.iter().all(|b| *b == 1);
         });
         assert_eq!(calls.load(Ordering::Relaxed), 1);
-        assert!(data.iter().all(|b| *b == 1));
+        assert!(filled);
     }
 
     /// Two thresholds of work on four threads still gives every thread a chunk.
     /// Splitting by work alone left half the cores idle once the launch was paid.
     #[test]
     fn two_thresholds_fill_every_thread() {
-        let threshold = current_threading_element_threshold();
-        let mut data = vec![0u8; threshold * 2];
-        let len = data.len();
         let calls = AtomicUsize::new(0);
         let seen = AtomicUsize::new(0);
         let executor = pool();
@@ -773,7 +772,12 @@ mod chunk_tests {
             Executor::MultiThread { pool, .. } => pool.current_num_threads(),
             _ => rayon::current_num_threads(),
         };
+        let mut filled = false;
+        let mut len = 0usize;
         multithread_tract_scope(executor, || {
+            let threshold = current_threading_element_threshold();
+            let mut data = vec![0u8; threshold * 2];
+            len = data.len();
             par_chunks_mut(&mut data, 1, len, |_first, chunk| {
                 calls.fetch_add(1, Ordering::Relaxed);
                 seen.fetch_add(chunk.len(), Ordering::Relaxed);
@@ -781,22 +785,25 @@ mod chunk_tests {
                 Ok(())
             })
             .unwrap();
+            filled = data.iter().all(|b| *b == 1);
         });
         assert_eq!(calls.load(Ordering::Relaxed), threads.max(2));
         assert_eq!(seen.load(Ordering::Relaxed), len);
-        assert!(data.iter().all(|b| *b == 1));
+        assert!(filled);
     }
 
     /// Eight thresholds of work gives eight chunks, and every element is
     /// visited once. The split is bounded by the work present, not threads.
     #[test]
     fn several_thresholds_split_once_per_thread() {
-        let threshold = current_threading_element_threshold();
-        let mut data = vec![0u8; threshold * 8];
-        let len = data.len();
         let calls = AtomicUsize::new(0);
         let seen = AtomicUsize::new(0);
+        let mut filled = false;
+        let mut len = 0usize;
         multithread_tract_scope(pool(), || {
+            let threshold = current_threading_element_threshold();
+            let mut data = vec![0u8; threshold * 8];
+            len = data.len();
             par_chunks_mut(&mut data, 1, len, |_first, chunk| {
                 calls.fetch_add(1, Ordering::Relaxed);
                 seen.fetch_add(chunk.len(), Ordering::Relaxed);
@@ -805,9 +812,10 @@ mod chunk_tests {
                 Ok(())
             })
             .unwrap();
+            filled = data.iter().all(|b| *b == 1);
         });
         assert_eq!(calls.load(Ordering::Relaxed), 8);
         assert_eq!(seen.load(Ordering::Relaxed), len);
-        assert!(data.iter().all(|b| *b == 1));
+        assert!(filled);
     }
 }
