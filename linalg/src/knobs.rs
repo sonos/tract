@@ -96,6 +96,20 @@ tract_data::declare_knob!(
 );
 
 tract_data::declare_knob!(
+    global TRACT_WISDOM_DIR,
+    Option<String>,
+    None,
+    "Directory of the wisdom cache files. Unset uses the OS cache directory. An empty or relative path disables the persistent cache instead of falling through."
+);
+
+tract_data::declare_knob!(
+    global TRACT_DISABLE_WISDOM,
+    bool,
+    false,
+    "Skip the wisdom layer when an executor resolves its costs. Explicit load, store, and clear of the cache file still run."
+);
+
+tract_data::declare_knob!(
     global TRACT_RISCV64_TLB_REFRESH_FMAS,
     Option<usize>,
     None,
