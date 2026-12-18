@@ -2,6 +2,54 @@
 //!
 //! A battery supply refuses the whole run before any sample or write.
 
+/// (Q3 − Q1) / median above this omits the field. The design's pilot hypothesis.
+const SPREAD_LIMIT: f64 = 0.25;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Stats {
+    pub median: f64,
+    pub spread: f64,
+}
+
+/// Median and (Q3 − Q1) / median. Non-finite and non-positive samples are dropped.
+fn summarize(values: &[f64]) -> Option<Stats> {
+    let mut kept: Vec<f64> = values.iter().copied().filter(|n| n.is_finite() && *n > 0.0).collect();
+    if kept.is_empty() {
+        return None;
+    }
+    kept.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let median = quantile(&kept, 0.5);
+    if median <= 0.0 {
+        return None;
+    }
+    let spread = (quantile(&kept, 0.75) - quantile(&kept, 0.25)) / median;
+    Some(Stats { median, spread })
+}
+
+fn quantile(sorted: &[f64], p: f64) -> f64 {
+    if sorted.len() == 1 {
+        return sorted[0];
+    }
+    let x = p * (sorted.len() - 1) as f64;
+    let lo = x.floor() as usize;
+    let hi = x.ceil() as usize;
+    let t = x - lo as f64;
+    sorted[lo] * (1.0 - t) + sorted[hi] * t
+}
+
+fn gate(stats: Stats, min: f64, max: f64) -> Option<f64> {
+    if stats.spread <= SPREAD_LIMIT && stats.median >= min && stats.median <= max {
+        Some(stats.median)
+    } else {
+        None
+    }
+}
+
+/// Median of samples that stay inside the spread limit and the accepted range.
+pub fn accepted_sample(values: &[f64], min: f64, max: f64) -> Option<f64> {
+    gate(summarize(values)?, min, max)
+}
+
 /// Power source of this process. Calibration refuses [`Power::Battery`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Power {
@@ -144,9 +192,24 @@ fn power_from_sysfs() -> Power {
 
 #[cfg(test)]
 mod tests {
+    use super::gate;
     use super::power_from_pmset;
     use super::power_from_supplies;
+    use super::summarize;
     use super::*;
+
+    #[test]
+    fn median_and_spread_use_the_middle_half() {
+        let stats = summarize(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0]).unwrap();
+        assert_eq!(stats.median, 4.0);
+        assert!((stats.spread - 0.75).abs() < 1e-9);
+        assert!(summarize(&[f64::NAN, 0.0, -1.0]).is_none());
+        let flat = summarize(&[10.0, 10.0, 10.0, 10.0]).unwrap();
+        assert_eq!(flat.spread, 0.0);
+        assert_eq!(gate(flat, 1.0, 50_000_000.0), Some(10.0));
+        assert!(gate(stats, 1.0, 50_000_000.0).is_none());
+        assert_eq!(accepted_sample(&[10.0, 10.0, 10.0, 10.0], 1.0, 50_000_000.0), Some(10.0));
+    }
 
     #[test]
     fn width_list_rejects_padding_and_duplicates() {

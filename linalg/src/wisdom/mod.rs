@@ -32,6 +32,7 @@ pub use identity::DetectError;
 pub use identity::MachineId;
 pub use probes::ExecutorKind;
 pub use probes::Power;
+pub use probes::accepted_sample;
 pub use probes::current_power;
 pub use probes::default_widths;
 pub use probes::parse_width_list;
