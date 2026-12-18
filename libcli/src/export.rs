@@ -67,6 +67,17 @@ pub struct AuditModel {
     inputs: Vec<AuditModelIo>,
     outputs: Vec<AuditModelIo>,
     nodes: Vec<AuditNode>,
+    /// Costs recorded on the current rayon pool. Empty when that pool has none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    threading: Vec<AuditResolved>,
+}
+
+#[derive(Serialize)]
+struct AuditResolved {
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value: Option<f64>,
+    layer: String,
 }
 
 #[derive(Serialize)]
@@ -185,7 +196,24 @@ pub fn audit_json(
         })
         .collect();
 
-    let audit = AuditModel { properties, assertions, inputs, outputs, nodes };
+    let threading = threading_audit();
+    let audit = AuditModel { properties, assertions, inputs, outputs, nodes, threading };
     serde_json::to_writer_pretty(writer, &audit)?;
     Ok(())
+}
+
+fn threading_audit() -> Vec<AuditResolved> {
+    let executor = tract_core::prelude::tract_linalg::multithread::current_tract_executor();
+    let Some(costs) = executor.parallel_costs() else {
+        return Vec::new();
+    };
+    costs
+        .fields()
+        .into_iter()
+        .map(|(name, cost)| AuditResolved {
+            name: name.to_string(),
+            value: cost.value,
+            layer: cost.layer.to_string(),
+        })
+        .collect()
 }
