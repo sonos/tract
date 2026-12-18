@@ -194,6 +194,14 @@ for the classical CV and wake-word models that originally drove its design
 (Inception v3, Snips wake words, ...). TensorFlow 2 is not directly
 supported — convert to ONNX first.
 
+## Supported versions
+
+0.23.x is the current release line. 0.22.x and 0.21.x get security fixes only,
+and **0.21.x reaches its end of life on 2027-03-31**: users of 0.21 should move
+to 0.23 before then (see the migration notes in [CHANGELOG.md](CHANGELOG.md)).
+[SECURITY.md](SECURITY.md) lists the supported lines and how to report a
+vulnerability.
+
 ## License
 
 Files in `tensorflow/protos` are copied from the

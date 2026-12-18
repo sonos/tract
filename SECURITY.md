@@ -20,14 +20,15 @@ tract has no bug bounty and offers no payment for reports.
 
 ## Supported versions
 
-| Version | Supported                |
-| ------- | ------------------------ |
-| 0.23.x  | yes                      |
-| 0.22.x  | yes, security fixes only |
-| 0.21.x  | yes, security fixes only |
-| < 0.21  | no                       |
+| Version | Supported                             |
+| ------- | ------------------------------------- |
+| 0.23.x  | yes                                   |
+| 0.22.x  | yes, security fixes only              |
+| 0.21.x  | security fixes only, until 2027-03-31 |
+| < 0.21  | no                                    |
 
-Fixes ship as a new patch release on each supported line.
+Fixes ship as a new patch release on each supported line. 0.21.x reaches its
+end of life on 2027-03-31 and gets no release after that date.
 
 ## Security model
 

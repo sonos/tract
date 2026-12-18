@@ -9,7 +9,34 @@
 
 For normal usage we recommend adopting the **`tract` facade crate** (the public API at `api/rs`) instead of wiring `tract-core`, `tract-nnef`, `tract-onnx`, `tract-pulse`, `tract-cuda`, `tract-metal`, etc. directly. The facade exposes one stable surface — `nnef()`, `onnx()`, `runtime_for_name("cpu" | "gpu" | "gpu-or-cpu" | "cuda" | "metal" | ...)`, plus `Model`, `Runnable`, `State`, `Tensor`, `TDim`, and a `SetSymbols` transform builder — with all the backends curated behind it. `impl_ndarray_interop!()` (0.23.0-dev.5) keeps `ndarray` interop opt-in without leaking an `ndarray` version into the public API. Downstream code that pinned `tract-core` + `tract-onnx` directly can usually drop those deps in favour of `tract = "0.23"` and `use tract::prelude::*;`. Examples are now organised around this facade — see `examples/onnx-mobilenet-v2`, `examples/nnef-mobilenet-v2`, and `examples/causal_llm`.
 
-# 0.23.12 - unreleased
+# 0.23.12 - 2026-12-18
+
+**0.21.x reaches its end of life on 2027-03-31.** Until then it gets security fixes only, like 0.22.x; after that date it gets no more releases. Users of 0.21 should move to 0.23. See [SECURITY.md](SECURITY.md) for the supported lines.
+
+### Security
+
+- Fixes: Scan outputs are zero-initialized, so the slots of iterations skipped by `skip` no longer return uninitialized memory; a matmul whose operands do not fit its product, or that contracts over an empty axis, no longer reads past its packed operands; tree ensemble tables are validated when the ensemble is built; quantized element-wise ops and softmax refuse an output type of a different size; OneHot, and the LSTM and GRU epilogues, refuse operands of different datum types. (Contributed by Nandor Kracser.) 0.21.21 and 0.22.7 carry the same fixes, except the LSTM and GRU epilogue checks: those ops are new in 0.23.
+
+### CNN layouts
+
+- **One layout planner for every backend: the minimum cut.** CPU, CUDA, Metal and wgpu decide which convolutions run channels-last (NHWC) by a minimum cut over the cost of each layout and of the transposes between them, instead of a per-convolution vote that could not place a transpose where it is cheap. Declutter stays layout-neutral.
+- Depthwise convolutions prefer NHWC from 64 channels instead of 128: PP-OCR's recognizer matches the all-NHWC layout on Apple M1, Cortex-A76 gains 7 to 10% on PP-HumanSeg, LP-XS and RVM (multi-thread), at a 3 to 5% cost on MobileNetV2 on Cortex-A76.
+- `TRACT_CNN_LAYOUT=nhwc` (every depthwise convolution NHWC) and `nchw` (every convolution NCHW) force a layout whatever the transposes cost. **The `conv_nhwc` model transform is removed**: `TRACT_CNN_LAYOUT=nhwc` replaces it.
+
+### ggml block formats
+
+- **Q8_0, Q4_K, Q5_K and Q6_K weights run on every backend**: on the CPU through the arch matmul kernels (each native f32 and f16 packing gets an extractor from these formats, IQ2_S too) with fused matvecs in the x86 FMA and arm64 32x1 kernels, and a NEON Q4_K extractor into the Apple AMX packing; dedicated matmul and matvec kernels on CUDA and Metal; block-quant matmuls on wgpu. Q2_0_T gets fused matvecs on x86 and arm64.
+- The `block_quant` transform quantizes to any of these formats: `block_quant(format: "Q4_K")`, one of Q4_0, Q8_0, Q4_K, Q5_K, Q6_K or IQ2_S (Q4_0 when left out).
+- Fixes: a matmul with one of these weights failed codegen (contributed by Ckristian Zoli); CUDA gathers Q4_0 embeddings on the device, so a model with tied embedding and LM head holds the weight once.
+
+### Core
+
+- **f16 matmuls accumulate in f32 when evaluated.** `PrefixMatMul` and the generic EinSum evaluation summed f16 products in f16 (bf16 too, for the latter), losing about 1% relative precision at K = 512 and 8% at K = 4096; both now accumulate in f32 and round once. See [`doc/precision-policy.md`](doc/precision-policy.md), the numerical precision policy tract now follows.
+- **ONNX LSTM runs as one `LstmSeq` op** instead of a Scan dispatching seven body nodes per timestep: the input-side product is taken once over the sequence, the recurrent weights packed once at codegen and the state repacked in place, like GruSeq. (Contributed by Ckristian Zoli.)
+- **`Istft`**: inverse STFT with overlap-add, periodic Hann, sqrt-Hann and Vorbis windows, in NNEF (`tract_core_istft`) and pulsed along the frames axis. (Contributed by Ckristian Zoli.)
+- A session's op states move to another session of the same plan: `SimpleState::export_state`, `import_state` and `reset_state` in `tract-core`, for GruSeq, Scan and the pulse ops. (Contributed by Ckristian Zoli.)
+- **Host tensor buffers are reused within a run**: a plan run keeps the buffers its thread frees for its next allocations, by size class, below `TRACT_BUFFER_CACHE_MAX_BLOCK` (32 KiB; 0 disables it). `TRACT_BLOB_CACHE_BYTES` opts in to a process-wide cache of freed buffers of 256 KiB and more, which helps where the allocator returns large buffers to the system between runs at the cost of resident memory.
+- EinSum, PrefixMatMul and Sdpa name their accumulation type `compute_dt` (formerly `operating_dt`, and `acc_datum_type` on Sdpa) and their output type `out_dt`, which may be left unspecified and inferred at lowering.
 
 ### bf16
 
@@ -27,7 +54,25 @@ For normal usage we recommend adopting the **`tract` facade crate** (the public 
 
 - **CUDA's GDN recurrence runs a whole sequence in one launch**, its state in registers, and takes batch, grouped heads (GQA), widths up to 1024 and f32 inputs: on a 5090, a 512-token Qwen3.5-sized prefill takes 1.5 ms instead of 6 ms, and grouped models no longer fall back to the CPU. CUDA folds the beta sigmoid into the op, like Metal (`TRACT_GPU_DISABLE_GDN_BETA_SIGMOID`, formerly `TRACT_METAL_DISABLE_GDN_BETA_SIGMOID`).
 - ClampedSwiGlu runs on the device on CUDA, and in f16 on Metal; the GDN recurrence and causal conv update take f32 on Metal, and the causal conv update on CUDA.
+- CUDA: a direct kernel for channels-last depthwise convolutions instead of cuDNN's grouped call (about 30 us whatever the size); SiLU fused into the multiply it gates; flash attention for head dim 256 and on strided Q, K and V; unit spatial axes dropped from convolutions.
 - Fix: CUDA accepted GDN widths other than 128 and failed at run time.
+
+### WebGPU (wgpu)
+
+- **Shaders compile in the background**: on native, each on a worker thread (`TRACT_DISABLE_WGPU_PARALLEL_COMPILE` turns it off), and only when a kernel first needs it instead of all at device open; `compile_pipelines` compiles a run's pipelines without running it, concurrently in a browser, so a page can do it while loading. (Contributed by Ckristian Zoli.)
+- `TRACT_WGPU_LAUNCH_TAPE` records the launches of a stateless model's second run and replays them from the third on, for models run over and over on one input shape. (Contributed by Ckristian Zoli.)
+- `Tensor::from_video_frame` imports a browser `VideoFrame` with `importExternalTexture` and samples a crop of it into a normalized NCHW tensor in one dispatch. (Contributed by Ckristian Zoli.)
+- A lost device can be replaced: `clear_wgpu_context` and `wgpu_context_rebind`. (Contributed by Ckristian Zoli.)
+- Flash attention runs grouped-query, boolean-mask, additive-mask and causal attention, and f16 for head dims 64 and 128; cooperative reductions, softmax and max pool, vec4 loads across element-wise, copy, layer norm and RoPE kernels, and a fused one-split group norm. (Largely contributed by Ckristian Zoli.)
+- wgpu 31.0.1.
+- On Linux, the NVIDIA Vulkan driver's shader disk cache can put a wgpu process in a slow mode (a third slower on Stable Diffusion's UNet, from one process to the next): `__GL_SHADER_DISK_CACHE=0` avoids it.
+
+### CPU / linalg
+
+- **Fix: int8 matmuls ran more than ten times slower than they should on AMD Zen 2 and Zen 3**: the AVX2 i8 kernel loaded A with a legacy SSE `movq`, which stalls next to live AVX registers (a quantized CLIP ViT-B/32 on a Zen 2: 5.1 s to 0.4 s). Reported by TerrorSquad.
+- Fix: Apple AMX was reported on every Mac, and its kernels died with SIGILL on the M6; it is now used on the M1 to M4 only.
+- An SME2 f32 GEMV for matrix-vector products on SME hosts without Apple AMX, and f16 matmuls of 32 columns and more go to the SME tile rather than the AMX one on hosts with both (M4, 4096x4096x128: 2.9 instead of 5.6 ms).
+- AMD cache sizes missing from Linux are read through CPUID (contributed by Ckristian Zoli); f16 GELU and HardSwish run vectorized on arm64 (contributed by Nikolai V.); a packed AVX2 Winograd F(6,3) for the convolution geometry validated on EPYC (contributed by Ckristian Zoli).
 
 ### Named weights and lazy loading
 
@@ -43,10 +88,24 @@ For normal usage we recommend adopting the **`tract` facade crate** (the public 
 - **Knobs in the public API.** `RunOptions::knob` sets a knob for one model, while it is prepared and when it is autobatched; `set_global_knob` sets one for the process. Both work in Rust, C (`tract_set_global_knob`) and Python, so hosts without an environment, such as the browser, can tune tract. A model's knobs beat the environment, which beats a deployment config (`TRACT_CONFIG`), which beats `set_global_knob`; knob scopes nest. Knob names are not covered by semver.
 - Every knob declares when it is read (`global`, `load` or `prepare`), and `RunOptions` refuses the knobs it cannot reach. `list-knobs` shows each knob's reach and where its current value comes from.
 - Fix: `TRACT_DISABLE_WGPU_CONV_VEC4` and `TRACT_WGPU_FRAME_BUDGET_MB` now hold per model; `TRACT_DISABLE_WGPU_SUBGROUPS` and `TRACT_DISABLE_WGPU_PARALLEL_COMPILE` are process-wide.
+- **Plan runs are reported through `metrics`**: a model run through `State::run`, on any runtime, records its duration in the `tract_plan_run_seconds` histogram (whose count is the run count), labelled `runnable` with the model's `tract.name`, next to the pool's and autobatch's metrics. Runtimes register it when preparing. Not on `wasm32-unknown-unknown`, which has no clock.
+
+### NNEF / ONNX / TFLite
+
+- ONNX fixes: the Attention causal mask now offsets by the past key length, and unannotated Attention outputs are inferred from the query and value shapes; Swish honours a non-default alpha; binary tree ensembles select class labels from the raw score; GlobalLpPool computes over absolute powers without averaging; pre-opset-7 arithmetic honours the explicit broadcast axis; batch-first bidirectional recurrent outputs join along the direction axis (contributed by JarvisDing-sdu). Single-direction reverse recurrences run in reverse (contributed by Nakamura). LogSoftmax uses the stable log-sum-exp kernel, OneHot leaves rows with an out-of-range index off, and Resize inverts its coordinate transform with the exact size ratio (contributed by sohailshk). A Range with a negative delta infers its length; ConvTranspose infers its output shape from a symbolic input; MatMulNBits accepts a weight that is a constant expression (contributed by Ckristian Zoli).
+- TFLite fixes: quantized Softmax, Logistic, Tanh and ReLU6 honour their output quantization, and quantized fully-connected layers their int32 bias (contributed by Nakamura and JarvisDing-sdu); quantized arithmetic loads with a scale per tensor (contributed by Ckristian Zoli).
+- Quantization fixes: lookup-table folding is limited to pointwise operators, so softmax keeps its axis (contributed by Ravi); quantizing casts round before adding the zero point (contributed by Julien Balian).
+- `TempBuffer`'s fields are private, so a safe caller can no longer hand it a mismatched pointer and layout (contributed by Bhargav Kumar Nath).
 
 ### Examples and web demos
 
 - The README points to [demo.tract.rs](https://demo.tract.rs), the browser demos built from the examples.
+- New examples: Nemotron 3 Nano Omni; Cohere Transcribe 2 speech recognition, with its web demo (450M and 2B); tyger-voicechat, a full-duplex voice agent. `causal_llm` prefills a fixed prompt prefix ahead of generation (`CausalLlmState::prefill`). Pixel Lab reads camera frames in place on the GPU and gains MediaPipe's multiclass selfie model (contributed by Ckristian Zoli).
+
+### Dependencies
+
+- serde_json bumped for RUSTSEC-2026-0650, pin-project-lite off a yanked version, walkdir 3 (contributed by Paul Mabileau).
+
 
 # 0.23.11 - 2026-11-27
 
