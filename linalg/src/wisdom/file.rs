@@ -64,6 +64,43 @@ impl Wisdom {
     pub fn section_unavailable(&self, section: &str) -> bool {
         self.sections.iter().any(|item| item.name == section && item.known && item.body.is_none())
     }
+
+    /// Every stored section, in file order. Unknown keys are kept for display.
+    pub fn sections(&self) -> Vec<SectionView> {
+        self.sections
+            .iter()
+            .map(|section| {
+                let (rejected, unavailable, spread, values) = match &section.body {
+                    None => (false, section.known, None, Vec::new()),
+                    Some(body) => (
+                        body.rejected,
+                        false,
+                        body.spread,
+                        body.values.iter().map(|(key, value)| (key.clone(), *value)).collect(),
+                    ),
+                };
+                SectionView {
+                    name: section.name.clone(),
+                    rejected,
+                    unavailable,
+                    spread,
+                    values,
+                    unknown: section.unknown.clone(),
+                }
+            })
+            .collect()
+    }
+}
+
+/// One section as `show` prints it. `unavailable` is a poisoned known section.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SectionView {
+    pub name: String,
+    pub rejected: bool,
+    pub unavailable: bool,
+    pub spread: Option<f64>,
+    pub values: Vec<(String, Option<f64>)>,
+    pub unknown: Vec<(String, String)>,
 }
 
 #[derive(Debug, PartialEq, Eq)]

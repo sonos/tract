@@ -2,11 +2,24 @@
 //!
 //! `launch_ns.hot` is the cost of one region of `t` tasks, not a per-thread delta.
 //! `launch_ns.cold` is that region after [`RAYON_COLD_IDLE`]; worker park state is
-//! not visible, so cold means "after this wait". Nothing here writes the cache.
+//! not visible, so cold means "after this wait". A battery supply refuses the
+//! whole run before any sample or write.
 
 use std::time::Duration;
 #[cfg(feature = "multithread-mm")]
 use std::time::Instant;
+
+use super::file::StoreError;
+#[cfg(feature = "multithread-mm")]
+use super::file::Wisdom;
+#[cfg(feature = "multithread-mm")]
+use super::file::load;
+use super::file::store;
+#[cfg(feature = "multithread-mm")]
+use super::format::EPOCH_ZERO;
+use super::format::SectionUpdate;
+use super::identity::DetectError;
+use super::identity::MachineId;
 
 /// Repetitions per field. The design's pilot hypothesis, not an acceptance freeze.
 #[cfg_attr(not(feature = "multithread-mm"), allow(dead_code))]
@@ -327,8 +340,302 @@ fn touch(buf: &mut [u8]) {
     std::hint::black_box(acc);
 }
 
+/// Whole explicit calibration. Exceeding it publishes nothing and writes no rejection.
+/// The design's pilot hypothesis, not an acceptance freeze.
+#[cfg_attr(not(feature = "multithread-mm"), allow(dead_code))]
+const CALIBRATE_BUDGET: Duration = Duration::from_secs(15);
+
+#[cfg_attr(not(feature = "multithread-mm"), allow(dead_code))]
+const LAUNCH_MIN_NS: f64 = 20.0;
+#[cfg_attr(not(feature = "multithread-mm"), allow(dead_code))]
+const LAUNCH_MAX_NS: f64 = 50_000_000.0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CalibrateRequest {
+    pub kind: ExecutorKind,
+    pub widths: Vec<usize>,
+    pub force: bool,
+    pub power: Power,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FieldNote {
+    pub section: String,
+    pub key: String,
+    pub value: Option<f64>,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CalibrateReport {
+    pub fingerprint: String,
+    pub stored: bool,
+    pub elapsed: Duration,
+    pub peak_bytes: usize,
+    pub notes: Vec<FieldNote>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum ProbeError {
+    Battery,
+    Widths,
+    /// This binary has no spin-pool executor.
+    NoSpin,
+    /// Rayon pools were not compiled in.
+    NoPool,
+    Identity(DetectError),
+    Changed,
+    Budget,
+    Store(StoreError),
+}
+
+impl std::fmt::Display for ProbeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProbeError::Battery => f.write_str("wisdom calibration is refused on battery"),
+            ProbeError::Widths => f.write_str("wisdom calibration needs at least one thread count"),
+            ProbeError::NoSpin => {
+                f.write_str("this build has no spin pool; calibrate rayon instead")
+            }
+            ProbeError::NoPool => f.write_str("tract is compiled without multithread support"),
+            ProbeError::Identity(err) => write!(f, "{err}"),
+            ProbeError::Changed => {
+                f.write_str("machine identity changed during calibration; nothing was stored")
+            }
+            ProbeError::Budget => {
+                f.write_str("wisdom calibration ran out of time; nothing was stored")
+            }
+            ProbeError::Store(err) => write!(f, "{err}"),
+        }
+    }
+}
+
+impl std::error::Error for ProbeError {}
+
+/// Measure and, when the samples pass, store them. A battery, a spin request,
+/// or a budget overrun writes nothing.
+pub fn calibrate(request: CalibrateRequest) -> Result<CalibrateReport, ProbeError> {
+    if request.power == Power::Battery {
+        return Err(ProbeError::Battery);
+    }
+    if request.kind == ExecutorKind::Spin {
+        return Err(ProbeError::NoSpin);
+    }
+    if request.widths.is_empty() || request.widths.contains(&0) {
+        return Err(ProbeError::Widths);
+    }
+    #[cfg(feature = "multithread-mm")]
+    {
+        calibrate_rayon(request)
+    }
+    #[cfg(not(feature = "multithread-mm"))]
+    {
+        let _ = request;
+        Err(ProbeError::NoPool)
+    }
+}
+
+#[cfg_attr(not(feature = "multithread-mm"), allow(dead_code))]
+pub(crate) fn commit_updates(
+    start: &MachineId,
+    end: &MachineId,
+    epoch: &str,
+    updates: &[SectionUpdate],
+) -> Result<(), ProbeError> {
+    if start.canonical_bytes() != end.canonical_bytes() {
+        return Err(ProbeError::Changed);
+    }
+    if updates.is_empty() {
+        return Ok(());
+    }
+    store(start, epoch, updates, Duration::from_millis(500)).map_err(ProbeError::Store)
+}
+
+#[cfg(feature = "multithread-mm")]
+fn usable(doc: &Wisdom, section: &str, keys: &[&str]) -> bool {
+    keys.iter().any(|key| doc.measure(section, key).is_some())
+}
+
+#[cfg(feature = "multithread-mm")]
+fn rayon_section(threads: usize) -> String {
+    format!("executor.rayon.{threads}")
+}
+
+#[cfg(feature = "multithread-mm")]
+fn note(section: &str, key: &str, value: Option<f64>, detail: &str) -> FieldNote {
+    FieldNote {
+        section: section.to_string(),
+        key: key.to_string(),
+        value,
+        detail: detail.to_string(),
+    }
+}
+
+#[cfg(feature = "multithread-mm")]
+fn budget(started: &Instant) -> Result<(), ProbeError> {
+    if started.elapsed() > CALIBRATE_BUDGET { Err(ProbeError::Budget) } else { Ok(()) }
+}
+
+#[cfg(feature = "multithread-mm")]
+fn cache_bytes(pick: impl FnOnce(&crate::cache::CacheInfo) -> usize) -> u64 {
+    pick(&crate::cache::cache_info()) as u64
+}
+
+#[cfg(feature = "multithread-mm")]
+fn section_update(name: &str, values: &[(String, f64)], spreads: &[f64]) -> SectionUpdate {
+    let spread = spreads.iter().copied().filter(|n| n.is_finite()).reduce(f64::max);
+    SectionUpdate { name: name.to_string(), rejected: false, spread, values: values.to_vec() }
+}
+
+#[cfg(feature = "multithread-mm")]
+fn push_accepted(
+    values: &mut Vec<(String, f64)>,
+    notes: &mut Vec<FieldNote>,
+    section: &str,
+    key: &str,
+    sample: Option<f64>,
+) {
+    if let Some(value) = sample {
+        values.push((key.to_string(), value));
+        notes.push(note(section, key, Some(value), "accepted"));
+    } else {
+        notes.push(note(section, key, None, "omitted"));
+    }
+}
+
+#[cfg(feature = "multithread-mm")]
+fn calibrate_rayon(request: CalibrateRequest) -> Result<CalibrateReport, ProbeError> {
+    let started = Instant::now();
+    let mut peak_bytes = 0usize;
+    let start_id = MachineId::detect().map_err(ProbeError::Identity)?;
+    let existing = load(&start_id).map_err(StoreError::Load).map_err(ProbeError::Store)?;
+    let epoch =
+        existing.as_ref().map(|doc| doc.epoch.clone()).unwrap_or_else(|| EPOCH_ZERO.to_string());
+    let mut notes = Vec::new();
+    let mut updates = Vec::new();
+
+    let mut machine_values = Vec::new();
+    let machine_kept = existing.as_ref().is_some_and(|doc| {
+        !request.force
+            && usable(doc, "machine.params", &["stream_ns_per_byte.l2", "stream_ns_per_byte.llc"])
+    });
+    if machine_kept {
+        notes.push(note("machine.params", "", None, "kept"));
+    } else {
+        budget(&started)?;
+        let l2 = cache_bytes(|c| c.l2);
+        peak_bytes = peak_bytes.max(l2.min(64 * 1024 * 1024) as usize);
+        let l2_sample = sample_stream(1, l2 / 2).and_then(|samples| accepted_stream(&samples));
+        push_accepted(
+            &mut machine_values,
+            &mut notes,
+            "machine.params",
+            "stream_ns_per_byte.l2",
+            l2_sample,
+        );
+        let llc = cache_bytes(|c| c.l3);
+        if llc == 0 {
+            notes.push(note("machine.params", "stream_ns_per_byte.llc", None, "llc unknown"));
+        } else {
+            budget(&started)?;
+            peak_bytes = peak_bytes.max((llc / 2).min(64 * 1024 * 1024) as usize);
+            let llc_sample =
+                sample_stream(1, llc / 2).and_then(|samples| accepted_stream(&samples));
+            push_accepted(
+                &mut machine_values,
+                &mut notes,
+                "machine.params",
+                "stream_ns_per_byte.llc",
+                llc_sample,
+            );
+        }
+    }
+    if !machine_values.is_empty() {
+        updates.push(section_update("machine.params", &machine_values, &[]));
+    }
+
+    for threads in &request.widths {
+        let section = rayon_section(*threads);
+        if existing.as_ref().is_some_and(|doc| {
+            !request.force
+                && usable(
+                    doc,
+                    &section,
+                    &["launch_ns.hot", "launch_ns.cold", "stream_ns_per_byte.dram"],
+                )
+        }) {
+            notes.push(note(&section, "", None, "kept"));
+            continue;
+        }
+        budget(&started)?;
+        let Some((hot, cold)) = sample_launch(*threads) else {
+            return Err(ProbeError::NoPool);
+        };
+        let mut values = Vec::new();
+        push_accepted(
+            &mut values,
+            &mut notes,
+            &section,
+            "launch_ns.hot",
+            accepted_sample(&hot, LAUNCH_MIN_NS, LAUNCH_MAX_NS),
+        );
+        push_accepted(
+            &mut values,
+            &mut notes,
+            &section,
+            "launch_ns.cold",
+            accepted_sample(&cold, LAUNCH_MIN_NS, LAUNCH_MAX_NS),
+        );
+        budget(&started)?;
+        let l2 = cache_bytes(|c| c.l2);
+        let llc = cache_bytes(|c| c.l3);
+        let cache_bytes_n = if l2 >= 8192 { l2 / 2 } else { 256 * 1024 };
+        let big = if llc > 0 {
+            (llc.saturating_mul(4)).clamp(8 * 1024 * 1024, 64 * 1024 * 1024)
+        } else {
+            32 * 1024 * 1024
+        };
+        peak_bytes = peak_bytes.max(big.min(64 * 1024 * 1024) as usize);
+        let cache = sample_stream(*threads, cache_bytes_n).and_then(|s| accepted_stream(&s));
+        let large = sample_stream(*threads, big).and_then(|s| accepted_stream(&s));
+        match (cache, large) {
+            (Some(cache), Some(large)) if dram_from_pair(cache, large).is_some() => {
+                push_accepted(
+                    &mut values,
+                    &mut notes,
+                    &section,
+                    "stream_ns_per_byte.dram",
+                    Some(large),
+                );
+            }
+            _ => notes.push(note(&section, "stream_ns_per_byte.dram", None, "no cache transition")),
+        }
+        if !values.is_empty() {
+            updates.push(section_update(&section, &values, &[]));
+        }
+    }
+
+    let end_id = MachineId::detect().map_err(ProbeError::Identity)?;
+    let stored = !updates.is_empty();
+    commit_updates(&start_id, &end_id, &epoch, &updates)?;
+    Ok(CalibrateReport {
+        fingerprint: start_id.fingerprint(),
+        stored,
+        elapsed: started.elapsed(),
+        peak_bytes,
+        notes,
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
+    use super::super::file::load;
+    use super::super::format::EPOCH_ZERO;
+    use super::super::format::SectionUpdate;
+    use super::super::identity::MachineId;
+    use super::commit_updates;
     use super::dram_from_pair;
     use super::gate;
     use super::power_from_pmset;
@@ -396,5 +703,112 @@ mod tests {
         assert_eq!(power_from_supplies(&[("Battery", "Discharging")]), Power::Battery);
         assert_eq!(power_from_supplies(&[("Battery", "Charging")]), Power::Ac);
         assert_eq!(power_from_supplies(&[("Mains", "online")]), Power::Unknown);
+    }
+
+    #[test]
+    fn spin_and_bad_widths_write_nothing() {
+        let spin = calibrate(CalibrateRequest {
+            kind: ExecutorKind::Spin,
+            widths: vec![1],
+            force: true,
+            power: Power::Unknown,
+        });
+        assert_eq!(spin, Err(ProbeError::NoSpin));
+        let empty = calibrate(CalibrateRequest {
+            kind: ExecutorKind::Rayon,
+            widths: vec![],
+            force: true,
+            power: Power::Ac,
+        });
+        assert_eq!(empty, Err(ProbeError::Widths));
+        let zero = calibrate(CalibrateRequest {
+            kind: ExecutorKind::Rayon,
+            widths: vec![0],
+            force: true,
+            power: Power::Ac,
+        });
+        assert_eq!(zero, Err(ProbeError::Widths));
+    }
+
+    #[cfg(not(feature = "multithread-mm"))]
+    #[test]
+    fn rayon_without_a_pool_writes_nothing() {
+        let err = calibrate(CalibrateRequest {
+            kind: ExecutorKind::Rayon,
+            widths: vec![1],
+            force: true,
+            power: Power::Unknown,
+        });
+        assert_eq!(err, Err(ProbeError::NoPool));
+    }
+
+    #[test]
+    fn battery_writes_nothing() {
+        let root = temp_dir();
+        scoped(&root, || {
+            let err = calibrate(CalibrateRequest {
+                kind: ExecutorKind::Rayon,
+                widths: vec![1],
+                force: true,
+                power: Power::Battery,
+            });
+            assert_eq!(err, Err(ProbeError::Battery));
+            assert!(root.read_dir().unwrap().next().is_none());
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_changed_identity_does_not_store() {
+        let root = temp_dir();
+        scoped(&root, || {
+            let id = MachineId::detect().expect("host");
+            let mut other = id.clone();
+            other.kernel.push('x');
+            let update = SectionUpdate {
+                name: "executor.rayon.1".to_string(),
+                rejected: false,
+                spread: Some(0.01),
+                values: vec![("launch_ns.hot".to_string(), 1000.0)],
+            };
+            assert_eq!(
+                commit_updates(&id, &other, EPOCH_ZERO, std::slice::from_ref(&update)),
+                Err(ProbeError::Changed)
+            );
+            assert!(load(&id).unwrap().is_none());
+            commit_updates(&id, &id, EPOCH_ZERO, std::slice::from_ref(&update)).unwrap();
+            let doc = load(&id).unwrap().unwrap();
+            assert_eq!(doc.measure("executor.rayon.1", "launch_ns.hot"), Some(1000.0));
+            let view = doc
+                .sections()
+                .into_iter()
+                .find(|section| section.name == "executor.rayon.1")
+                .unwrap();
+            assert_eq!(view.values, vec![("launch_ns.hot".to_string(), Some(1000.0))]);
+            assert!(!view.rejected);
+            assert!(!view.unavailable);
+        });
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn temp_dir() -> PathBuf {
+        use std::sync::atomic::AtomicU64;
+        use std::sync::atomic::Ordering;
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "tract-wisdom-probe-{}-{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn scoped(path: &std::path::Path, body: impl FnOnce()) {
+        let scope =
+            tract_data::knobs::KnobScope::for_tests([("TRACT_WISDOM_DIR", path.to_str().unwrap())])
+                .unwrap();
+        scope.enter(body);
     }
 }
