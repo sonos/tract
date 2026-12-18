@@ -335,6 +335,23 @@ pub unsafe fn add_f16(a: f16, b: f16) -> f16 {
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "fp16")]
 #[inline]
+pub unsafe fn fma_f16(a: f16, b: f16, c: f16) -> f16 {
+    unsafe {
+        let result: u16;
+        std::arch::asm!(
+        "fmadd {0:h}, {1:h}, {2:h}, {3:h}",
+        lateout(vreg) result,
+        in(vreg) a.to_bits(),
+        in(vreg) b.to_bits(),
+        in(vreg) c.to_bits(),
+        options(pure, nomem, nostack, preserves_flags));
+        f16::from_bits(result)
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "fp16")]
+#[inline]
 pub unsafe fn mul_f16(a: f16, b: f16) -> f16 {
     unsafe {
         let result: u16;

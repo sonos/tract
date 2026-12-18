@@ -3,10 +3,10 @@ use crate::ops::cnn::Patch;
 use crate::ops::cnn::patches::{Zone, ZoneScanner};
 use crate::ops::nn::DataShape;
 
-/// A group-1 NCHW f32 convolution computed as a filter along W, four output channels at a time,
-/// instead of im2col and a matrix product. `Conv` builds it at codegen on hosts that have the
-/// `conv_w4` kernel, and the `depthwise_w` one too when the output channels are not a multiple
-/// of four.
+/// A group-1 NCHW f32 or f16 convolution computed as a filter along W, four output channels at a
+/// time, instead of im2col and a matrix product. `Conv` builds it at codegen on hosts that have
+/// the `conv_w4` kernel for the input type, and for f32 the `depthwise_w` one too when the
+/// output channels are not a multiple of four.
 #[derive(Debug, Clone, new, Hash, PartialEq, Eq)]
 pub struct DirectSpatialConv {
     patch: Patch,
@@ -35,8 +35,13 @@ impl EvalOp for DirectSpatialConv {
 
     fn eval(&self, _ctx: &EvalContext, inputs: TVec<TValue>) -> TractResult<TVec<TValue>> {
         let (img, kernel, bias) = args_3!(inputs);
-        ensure!(img.datum_type() == f32::datum_type(), "DirectSpatialConv is f32 only");
-        let output = unsafe { self.eval_f32(&img, &kernel, &bias)? };
+        let output = if img.datum_type() == f32::datum_type() {
+            unsafe { self.eval_f32(&img, &kernel, &bias)? }
+        } else if img.datum_type() == f16::datum_type() {
+            unsafe { self.eval_f16(&img, &kernel, &bias)? }
+        } else {
+            bail!("DirectSpatialConv does not support {:?}", img.datum_type());
+        };
         Ok(tvec!(output.into_tvalue()))
     }
 }
@@ -81,6 +86,45 @@ unsafe fn one_run(
                     taps.iter().zip(offsets).fold(b[g], |sum, (t, off)| sum + t * *ip.offset(*off));
                 *op.offset(g as isize * oc_stride + i * out_stride) = sum;
             }
+        }
+    }
+}
+
+/// f16 counterpart of [`one_run`], accumulating in f16.
+///
+/// # Safety
+/// As [`one_run`], with f16 pointers.
+#[allow(clippy::too_many_arguments)]
+unsafe fn one_run_f16(
+    conv_w4: tract_linalg::routines::ConvW4F16,
+    ip: *const f16,
+    op: *mut f16,
+    taps: &[f16],
+    offsets: &[isize],
+    b: &[f16; 4],
+    len: usize,
+    in_stride: isize,
+    out_stride: isize,
+    oc_stride: isize,
+    end: *const f16,
+) {
+    unsafe {
+        if out_stride == 1 && in_stride >= 1 {
+            conv_w4(ip, op, taps, offsets, b, len, in_stride, oc_stride, end);
+            return;
+        }
+        for i in 0..len as isize {
+            conv_w4(
+                ip.offset(i * in_stride),
+                op.offset(i * out_stride),
+                taps,
+                offsets,
+                b,
+                1,
+                1,
+                oc_stride,
+                end,
+            );
         }
     }
 }
@@ -255,6 +299,146 @@ impl DirectSpatialConv {
                         });
                     }
                     o += group;
+                }
+            }
+        }
+        Ok(output)
+    }
+
+    unsafe fn eval_f16(&self, img: &Tensor, kernel: &Tensor, bias: &Tensor) -> TractResult<Tensor> {
+        let conv_w4 = tract_linalg::routines::conv_w4_f16()
+            .context("DirectSpatialConv needs a conv_w4_f16 kernel")?;
+        let ic = *self.input_shape.c();
+        let oc = *self.output_shape.c();
+        ensure!(
+            oc.is_multiple_of(4),
+            "DirectSpatialConv f16 needs a multiple of four output channels"
+        );
+        let kvol = self.patch.spec.kernel_shape.iter().product::<usize>();
+        let n = *self.input_shape.n().unwrap_or(&1);
+        let n_stride_i = *self.input_shape.n_stride().unwrap_or(&0) as isize;
+        let n_stride_o = *self.output_shape.n_stride().unwrap_or(&0) as isize;
+        let c_stride_i = *self.input_shape.c_stride() as isize;
+        let c_stride_o = *self.output_shape.c_stride() as isize;
+        let mut output = unsafe { Tensor::uninitialized::<f16>(&self.output_shape.shape)? };
+        let zone_offsets: Vec<Vec<isize>> = self
+            .patch
+            .zones
+            .iter()
+            .map(|zone| {
+                let mut offsets = Vec::with_capacity(ic * kvol);
+                for c in 0..ic as isize {
+                    offsets.extend(zone.values_offsets.iter().map(|(_, off)| c * c_stride_i + off));
+                }
+                offsets
+            })
+            .collect();
+        unsafe {
+            let iptr = img.as_ptr::<f16>()?;
+            let input_len = img.len();
+            let input_end = iptr.add(input_len);
+            let kptr = kernel.as_ptr::<f16>()?;
+            let bptr = bias.as_ptr::<f16>()?;
+            let total = output.len();
+            let planes = n * oc;
+            let plane = total.checked_div(planes).unwrap_or(0);
+            let groups = oc / 4;
+            if groups > 0
+                && plane > 0
+                && plane * planes == total
+                && *self.output_shape.w_stride() == 1
+                && c_stride_o == plane as isize
+                && n_stride_o == (oc * plane) as isize
+            {
+                let (i_base, k_base, b_base) = (iptr as usize, kptr as usize, bptr as usize);
+                let zones = &self.patch.zones;
+                let offsets_per_zone = &zone_offsets;
+                tract_linalg::multithread::par_chunks_mut(
+                    output.as_slice_mut_unchecked::<f16>(),
+                    4 * plane,
+                    total,
+                    |first, chunk| {
+                        let input_end = (i_base as *const f16).add(input_len);
+                        let mut taps = Vec::with_capacity(4 * ic * kvol);
+                        for (ix, unit_out) in chunk.chunks_mut(4 * plane).enumerate() {
+                            let unit = first + ix;
+                            let ni = (unit / groups) as isize;
+                            let o = (unit % groups) * 4;
+                            let iptr = (i_base as *const f16).offset(n_stride_i * ni);
+                            let optr = unit_out.as_mut_ptr();
+                            let b4 = [
+                                *(b_base as *const f16).add(o),
+                                *(b_base as *const f16).add(o + 1),
+                                *(b_base as *const f16).add(o + 2),
+                                *(b_base as *const f16).add(o + 3),
+                            ];
+                            for (zone_ix, zone) in zones.iter().enumerate() {
+                                let offsets = &offsets_per_zone[zone_ix];
+                                taps.clear();
+                                for g in o..o + 4 {
+                                    for c in 0..ic {
+                                        let k = (k_base as *const f16).add((g * ic + c) * kvol);
+                                        taps.extend(
+                                            zone.values_offsets.iter().map(|(ix, _)| *k.add(*ix)),
+                                        );
+                                    }
+                                }
+                                self.runs(zone, |center, out, len, in_stride, out_stride| {
+                                    one_run_f16(
+                                        conv_w4,
+                                        iptr.offset(center),
+                                        optr.offset(out),
+                                        &taps,
+                                        offsets,
+                                        &b4,
+                                        len,
+                                        in_stride,
+                                        out_stride,
+                                        c_stride_o,
+                                        input_end,
+                                    )
+                                });
+                            }
+                        }
+                        Ok(())
+                    },
+                )?;
+                return Ok(output);
+            }
+            let optr = output.as_ptr_mut::<f16>()?;
+            let mut taps = Vec::with_capacity(4 * ic * kvol);
+            for (zone_ix, zone) in self.patch.zones.iter().enumerate() {
+                let offsets = &zone_offsets[zone_ix];
+                let mut o = 0;
+                while o < oc {
+                    taps.clear();
+                    for g in o..o + 4 {
+                        for c in 0..ic {
+                            let k = kptr.add((g * ic + c) * kvol);
+                            taps.extend(zone.values_offsets.iter().map(|(ix, _)| *k.add(*ix)));
+                        }
+                    }
+                    let b = [*bptr.add(o), *bptr.add(o + 1), *bptr.add(o + 2), *bptr.add(o + 3)];
+                    for ni in 0..n as isize {
+                        let iptr = iptr.offset(n_stride_i * ni);
+                        let optr = optr.offset(n_stride_o * ni + c_stride_o * o as isize);
+                        self.runs(zone, |center, out, len, in_stride, out_stride| {
+                            one_run_f16(
+                                conv_w4,
+                                iptr.offset(center),
+                                optr.offset(out),
+                                &taps,
+                                offsets,
+                                &b,
+                                len,
+                                in_stride,
+                                out_stride,
+                                c_stride_o,
+                                input_end,
+                            )
+                        });
+                    }
+                    o += 4;
                 }
             }
         }
