@@ -1,6 +1,7 @@
 use tract_data::half::f16;
 
 mod by_scalar;
+mod conv_w4;
 mod depthwise;
 mod hardswish;
 mod leaky_relu;
@@ -9,6 +10,7 @@ pub mod panel_extract;
 mod sum;
 mod unicast;
 pub use by_scalar::*;
+pub use conv_w4::conv_w4_f16;
 pub use hardswish::*;
 pub use leaky_relu::*;
 pub use max::*;
