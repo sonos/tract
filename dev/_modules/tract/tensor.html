@@ -254,6 +254,7 @@
     <span class="n">F16</span> <span class="o">=</span> <span class="mh">0x32</span>
     <span class="n">F32</span> <span class="o">=</span> <span class="mh">0x34</span>
     <span class="n">F64</span> <span class="o">=</span> <span class="mh">0x38</span>
+    <span class="n">BF16</span> <span class="o">=</span> <span class="mh">0x62</span>
     <span class="n">COMPLEX_I16</span> <span class="o">=</span> <span class="mh">0x42</span>
     <span class="n">COMPLEX_I32</span> <span class="o">=</span> <span class="mh">0x44</span>
     <span class="n">COMPLEX_I64</span> <span class="o">=</span> <span class="mh">0x48</span>
@@ -271,7 +272,7 @@
         <span class="k">return</span> <span class="bp">self</span> <span class="o">!=</span> <span class="bp">self</span><span class="o">.</span><span class="n">BOOL</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">is_float</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
-        <span class="k">return</span> <span class="bp">self</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">F16</span> <span class="ow">or</span> <span class="bp">self</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">F32</span> <span class="ow">or</span> <span class="bp">self</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">F64</span>
+        <span class="k">return</span> <span class="bp">self</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">F16</span> <span class="ow">or</span> <span class="bp">self</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">BF16</span> <span class="ow">or</span> <span class="bp">self</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">F32</span> <span class="ow">or</span> <span class="bp">self</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">F64</span>
 
     <span class="k">def</span><span class="w"> </span><span class="nf">is_signed</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">bool</span><span class="p">:</span>
         <span class="k">return</span> <span class="bp">self</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">I8</span> <span class="ow">or</span> <span class="bp">self</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">I16</span> <span class="ow">or</span> <span class="bp">self</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">I32</span> <span class="ow">or</span> <span class="bp">self</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">I64</span>
@@ -284,7 +285,7 @@
             <span class="k">return</span> <span class="n">c_bool</span>
         <span class="k">if</span> <span class="bp">self</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">U8</span><span class="p">:</span>
             <span class="k">return</span> <span class="n">c_uint8</span>
-        <span class="k">if</span> <span class="bp">self</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">U16</span> <span class="ow">or</span> <span class="bp">self</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">F16</span><span class="p">:</span>
+        <span class="k">if</span> <span class="bp">self</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">U16</span> <span class="ow">or</span> <span class="bp">self</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">F16</span> <span class="ow">or</span> <span class="bp">self</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">BF16</span><span class="p">:</span>
             <span class="k">return</span> <span class="n">c_uint16</span>
         <span class="k">if</span> <span class="bp">self</span> <span class="o">==</span> <span class="bp">self</span><span class="o">.</span><span class="n">U32</span><span class="p">:</span>
             <span class="k">return</span> <span class="n">c_uint32</span>
@@ -395,6 +396,8 @@
     <span class="k">def</span><span class="w"> </span><span class="nf">to_numpy</span><span class="p">(</span><span class="bp">self</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">numpy</span><span class="o">.</span><span class="n">array</span><span class="p">:</span>
 <span class="w">        </span><span class="sd">"""Builds a numpy array equivalent to the data in this tensor."""</span>
         <span class="p">(</span><span class="n">dt</span><span class="p">,</span> <span class="n">shape</span><span class="p">,</span> <span class="n">data</span><span class="p">)</span> <span class="o">=</span> <span class="bp">self</span><span class="o">.</span><span class="n">_parts</span><span class="p">()</span>
+        <span class="k">if</span> <span class="n">dt</span> <span class="o">==</span> <span class="n">DatumType</span><span class="o">.</span><span class="n">BF16</span><span class="p">:</span>
+            <span class="k">raise</span> <span class="n">TractError</span><span class="p">(</span><span class="s2">"numpy has no bfloat16 type: convert_to(DatumType.F32) first"</span><span class="p">)</span>
         <span class="n">data</span> <span class="o">=</span> <span class="n">cast</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">POINTER</span><span class="p">(</span><span class="n">dt</span><span class="o">.</span><span class="n">ctype</span><span class="p">()))</span>
         <span class="n">array</span> <span class="o">=</span> <span class="n">numpy</span><span class="o">.</span><span class="n">ctypeslib</span><span class="o">.</span><span class="n">as_array</span><span class="p">(</span><span class="n">data</span><span class="p">,</span> <span class="n">shape</span><span class="p">)</span><span class="o">.</span><span class="n">copy</span><span class="p">()</span>
         <span class="k">if</span> <span class="n">dt</span> <span class="o">==</span> <span class="n">DatumType</span><span class="o">.</span><span class="n">F16</span><span class="p">:</span>
