@@ -86,7 +86,7 @@ impl CacheProfile {
     }
 }
 
-/// Why a persistent-cache key cannot be formed.
+/// Why [`MachineId::detect`] will not hand out a persistent-cache key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DetectError {
     /// No stable processor id.
@@ -137,6 +137,12 @@ pub struct MachineId {
 }
 
 impl MachineId {
+    /// This process's identity. Fails when a required input is missing, in
+    /// which case the persistent cache is unavailable.
+    pub fn detect() -> Result<MachineId, DetectError> {
+        super::host::detect()
+    }
+
     /// Length-prefixed UTF-8 pairs, keys sorted lexicographically.
     /// Integers are canonical decimals. Core profiles are sorted by value and
     /// identical profiles are kept, one per cache group.
