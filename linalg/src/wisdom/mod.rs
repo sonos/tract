@@ -33,9 +33,15 @@ pub use identity::MachineId;
 pub use probes::ExecutorKind;
 pub use probes::Power;
 pub use probes::accepted_sample;
+pub use probes::accepted_stream;
 pub use probes::current_power;
 pub use probes::default_widths;
+pub use probes::dram_from_pair;
 pub use probes::parse_width_list;
+#[cfg(feature = "multithread-mm")]
+pub use probes::sample_launch;
+#[cfg(feature = "multithread-mm")]
+pub use probes::sample_stream;
 
 /// First line of every wisdom file. Bump the number when the canonical
 /// identity encoding or the meaning of a stored field changes.

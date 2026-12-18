@@ -1,6 +1,33 @@
 //! Launch and streaming probes. Inference does not call this module.
 //!
-//! A battery supply refuses the whole run before any sample or write.
+//! `launch_ns.hot` is the cost of one region of `t` tasks, not a per-thread delta.
+//! `launch_ns.cold` is that region after [`RAYON_COLD_IDLE`]; worker park state is
+//! not visible, so cold means "after this wait". Nothing here writes the cache.
+
+use std::time::Duration;
+#[cfg(feature = "multithread-mm")]
+use std::time::Instant;
+
+/// Repetitions per field. The design's pilot hypothesis, not an acceptance freeze.
+#[cfg_attr(not(feature = "multithread-mm"), allow(dead_code))]
+const REPEATS: usize = 7;
+
+/// Wait before each cold sample. Cold is defined as "after this idle".
+/// The design's pilot hypothesis, not an acceptance freeze.
+#[cfg_attr(not(feature = "multithread-mm"), allow(dead_code))]
+const RAYON_COLD_IDLE: Duration = Duration::from_millis(20);
+
+/// Hot samples time this many regions and divide, so the timer is a small part of the sample.
+/// The design's pilot hypothesis, not an acceptance freeze.
+#[cfg_attr(not(feature = "multithread-mm"), allow(dead_code))]
+const HOT_REGIONS: usize = 64;
+
+#[cfg_attr(not(feature = "multithread-mm"), allow(dead_code))]
+const STREAM_MIN_NS: f64 = 1e-4;
+#[cfg_attr(not(feature = "multithread-mm"), allow(dead_code))]
+const STREAM_MAX_NS: f64 = 100.0;
+#[cfg_attr(not(feature = "multithread-mm"), allow(dead_code))]
+const DRAM_STEP: f64 = 1.5;
 
 /// (Q3 − Q1) / median above this omits the field. The design's pilot hypothesis.
 const SPREAD_LIMIT: f64 = 0.25;
@@ -190,12 +217,125 @@ fn power_from_sysfs() -> Power {
     power_from_supplies(&borrowed)
 }
 
+/// DRAM ns/byte when the big buffer is slower than the in-cache control by [`DRAM_STEP`].
+pub fn dram_from_pair(cache_ns_per_byte: f64, big_ns_per_byte: f64) -> Option<f64> {
+    if cache_ns_per_byte > 0.0 && big_ns_per_byte >= cache_ns_per_byte * DRAM_STEP {
+        Some(big_ns_per_byte)
+    } else {
+        None
+    }
+}
+
+/// Median stream cost when the samples stay inside the spread limit and range.
+pub fn accepted_stream(samples: &[f64]) -> Option<f64> {
+    accepted_sample(samples, STREAM_MIN_NS, STREAM_MAX_NS)
+}
+
+/// Hot and cold launch samples for one rayon width. Does not write the cache.
+#[cfg(feature = "multithread-mm")]
+pub fn sample_launch(threads: usize) -> Option<(Vec<f64>, Vec<f64>)> {
+    use std::sync::atomic::AtomicU64;
+    use std::sync::atomic::Ordering;
+    if threads == 0 {
+        return None;
+    }
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().ok()?;
+    let slots: Vec<AtomicU64> = (0..threads).map(|_| AtomicU64::new(0)).collect();
+    let mut generation = 1u64;
+    let mut once = |idle: bool| -> Option<f64> {
+        if idle {
+            std::thread::sleep(RAYON_COLD_IDLE);
+        }
+        let reps = if idle { 1 } else { HOT_REGIONS };
+        let mut ns = 0.0;
+        for _ in 0..reps {
+            generation = generation.wrapping_add(1);
+            let generation = generation;
+            let start = Instant::now();
+            pool.scope(|scope| {
+                for slot in &slots {
+                    scope.spawn(move |_| {
+                        slot.store(generation, Ordering::Release);
+                    });
+                }
+            });
+            ns += start.elapsed().as_secs_f64() * 1e9;
+            if slots.iter().any(|slot| slot.load(Ordering::Acquire) != generation) {
+                return None;
+            }
+        }
+        Some(ns / reps as f64)
+    };
+    let _ = once(false);
+    let mut hot = Vec::new();
+    let mut cold = Vec::new();
+    for _ in 0..REPEATS {
+        if let Some(sample) = once(false) {
+            hot.push(sample);
+        }
+        if let Some(sample) = once(true) {
+            cold.push(sample);
+        }
+    }
+    Some((hot, cold))
+}
+
+/// Streaming samples in ns/byte for one buffer. Does not write the cache.
+#[cfg(feature = "multithread-mm")]
+pub fn sample_stream(threads: usize, bytes: u64) -> Option<Vec<f64>> {
+    if threads == 0 || bytes < 4096 {
+        return None;
+    }
+    let bytes = bytes.min(64 * 1024 * 1024) as usize;
+    let mut buf = vec![1u8; bytes];
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().ok()?;
+    let mut samples = Vec::new();
+    for _ in 0..REPEATS {
+        let ns = time_stream(&pool, threads, &mut buf);
+        samples.push(ns / (2.0 * bytes as f64));
+    }
+    Some(samples)
+}
+
+#[cfg(feature = "multithread-mm")]
+fn time_stream(pool: &rayon::ThreadPool, threads: usize, buf: &mut [u8]) -> f64 {
+    use rayon::prelude::*;
+    let mut once = || {
+        pool.install(|| {
+            let chunk = (buf.len() / threads).max(1);
+            buf.par_chunks_mut(chunk).for_each(touch);
+        });
+    };
+    let start = Instant::now();
+    once();
+    let one = start.elapsed();
+    let reps = (Duration::from_millis(2).as_nanos() / one.as_nanos().max(1)).clamp(1, 1000);
+    let start = Instant::now();
+    for _ in 0..reps {
+        once();
+    }
+    start.elapsed().as_secs_f64() * 1e9 / reps as f64
+}
+
+#[cfg(feature = "multithread-mm")]
+fn touch(buf: &mut [u8]) {
+    let mut acc = 0u64;
+    for byte in buf.iter_mut() {
+        *byte = byte.wrapping_add(1);
+        acc = acc.wrapping_add(*byte as u64);
+    }
+    std::hint::black_box(acc);
+}
+
 #[cfg(test)]
 mod tests {
+    use super::dram_from_pair;
     use super::gate;
     use super::power_from_pmset;
     use super::power_from_supplies;
     use super::summarize;
+    #[cfg(feature = "multithread-mm")]
+    use super::time_stream;
     use super::*;
 
     #[test]
@@ -209,6 +349,22 @@ mod tests {
         assert_eq!(gate(flat, 1.0, 50_000_000.0), Some(10.0));
         assert!(gate(stats, 1.0, 50_000_000.0).is_none());
         assert_eq!(accepted_sample(&[10.0, 10.0, 10.0, 10.0], 1.0, 50_000_000.0), Some(10.0));
+    }
+
+    #[test]
+    fn dram_needs_a_step_above_the_cache_control() {
+        assert_eq!(dram_from_pair(0.01, 0.02), Some(0.02));
+        assert_eq!(dram_from_pair(0.01, 0.012), None);
+    }
+
+    #[cfg(feature = "multithread-mm")]
+    #[test]
+    fn stream_probe_writes_every_byte() {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        let mut buf = vec![1u8; 4096];
+        let ns = time_stream(&pool, 1, &mut buf);
+        assert!(ns.is_finite() && ns > 0.0);
+        assert!(buf.iter().all(|byte| *byte != 1));
     }
 
     #[test]
