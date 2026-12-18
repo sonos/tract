@@ -16,8 +16,9 @@ use crate::BinFn;
 pub enum Executor {
     #[default]
     SingleThread,
+    /// A private rayon pool and the costs resolved once, when the pool was built.
     #[cfg(feature = "multithread-mm")]
-    MultiThread(Arc<ThreadPool>),
+    MultiThread { pool: Arc<ThreadPool>, costs: Arc<crate::wisdom::ParallelCosts> },
     /// Use rayon's GLOBAL thread pool — the one set up by
     /// `wasm_bindgen_rayon::init_thread_pool` on `wasm32-unknown-unknown`,
     /// or rayon's auto-initialised default on native.
@@ -50,9 +51,28 @@ impl Executor {
             .num_threads(n)
             .build()
         {
-            Ok(pool) => Executor::MultiThread(Arc::new(pool)),
-            Err(_) if cfg!(target_family = "wasm") => Executor::RayonGlobal,
+            Ok(pool) => {
+                let pool = Arc::new(pool);
+                let threads = pool.current_num_threads();
+                crate::wisdom::consider_auto_rayon(threads);
+                let costs = Arc::new(crate::wisdom::resolve_rayon(threads));
+                Executor::MultiThread { pool, costs }
+            }
+            Err(_) if cfg!(target_family = "wasm") => {
+                log::debug!("wisdom: rayon's global pool has no per-machine section");
+                Executor::RayonGlobal
+            }
             Err(e) => panic!("Failed to build a {n}-thread pool: {e}"),
+        }
+    }
+
+    /// Costs resolved when this pool was built. Rayon's global pool and the
+    /// single-thread executor have none: the global pool has no wisdom section.
+    pub fn parallel_costs(&self) -> Option<&crate::wisdom::ParallelCosts> {
+        match self {
+            #[cfg(feature = "multithread-mm")]
+            Executor::MultiThread { costs, .. } => Some(costs),
+            _ => None,
         }
     }
 }
@@ -75,7 +95,7 @@ pub fn current_executor_threads() -> usize {
     match current_tract_executor() {
         Executor::SingleThread => 1,
         #[cfg(feature = "multithread-mm")]
-        Executor::MultiThread(pool) => pool.current_num_threads().max(1),
+        Executor::MultiThread { pool, .. } => pool.current_num_threads().max(1),
         #[cfg(feature = "multithread-mm")]
         Executor::RayonGlobal => rayon::current_num_threads().max(1),
     }
@@ -233,7 +253,7 @@ pub fn par_chunks_mut<T: Send>(
                 .try_for_each(|(i, chunk)| f(i * chunk_rows, chunk))
         };
         match current_tract_executor() {
-            Executor::MultiThread(pool) if pool.current_num_threads() > 1 => {
+            Executor::MultiThread { pool, .. } if pool.current_num_threads() > 1 => {
                 pool.install(|| run(out))
             }
             Executor::RayonGlobal => run(out),
@@ -339,7 +359,7 @@ pub fn par_bin(
         if threshold == 0 || a.len() / threshold >= 2 {
             let executor = current_tract_executor();
             let nth = match &executor {
-                Executor::MultiThread(pool) => pool.current_num_threads(),
+                Executor::MultiThread { pool, .. } => pool.current_num_threads(),
                 Executor::RayonGlobal => rayon::current_num_threads(),
                 Executor::SingleThread => 1,
             };
@@ -364,7 +384,7 @@ pub fn par_bin(
                         )
                     };
                     return match executor {
-                        Executor::MultiThread(pool) => pool.install(|| run(a_bytes)),
+                        Executor::MultiThread { pool, .. } => pool.install(|| run(a_bytes)),
                         _ => run(a_bytes),
                     };
                 }
@@ -392,7 +412,7 @@ fn chain_workers(len: usize) -> usize {
             return 1;
         }
         match current_tract_executor() {
-            Executor::MultiThread(pool) => pool.current_num_threads(),
+            Executor::MultiThread { pool, .. } => pool.current_num_threads(),
             Executor::RayonGlobal => rayon::current_num_threads(),
             Executor::SingleThread => 1,
         }
@@ -545,7 +565,7 @@ pub fn par_bin_chain(steps: &[BinChainStep], a: &mut Tensor) -> TractResult<()> 
         if a_len >= current_threading_element_threshold() && n_chunks > 1 {
             let executor = current_tract_executor();
             let nth = match &executor {
-                Executor::MultiThread(pool) => pool.current_num_threads(),
+                Executor::MultiThread { pool, .. } => pool.current_num_threads(),
                 Executor::RayonGlobal => rayon::current_num_threads(),
                 Executor::SingleThread => 1,
             };
@@ -562,7 +582,7 @@ pub fn par_bin_chain(steps: &[BinChainStep], a: &mut Tensor) -> TractResult<()> 
                     )
                 };
                 return match executor {
-                    Executor::MultiThread(pool) => pool.install(|| run(a_bytes)),
+                    Executor::MultiThread { pool, .. } => pool.install(|| run(a_bytes)),
                     _ => run(a_bytes),
                 };
             }
@@ -731,7 +751,7 @@ mod chunk_tests {
         let seen = AtomicUsize::new(0);
         let executor = pool();
         let threads = match &executor {
-            Executor::MultiThread(pool) => pool.current_num_threads(),
+            Executor::MultiThread { pool, .. } => pool.current_num_threads(),
             _ => rayon::current_num_threads(),
         };
         multithread_tract_scope(executor, || {
