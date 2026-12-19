@@ -601,6 +601,14 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
                                     if store.datum_type == DatumType::BF16 {
                                         *(item as *mut TI as *mut f32) =
                                             (*(src as *const bf16)).to_f32();
+                                    } else if store.datum_type == DatumType::F16
+                                        && TI::datum_type() == DatumType::F32
+                                    {
+                                        // Widen the residual just like a full tile. Reading it as
+                                        // TI would interpret two f16 values as one f32 (and can
+                                        // read past the operand at the last element).
+                                        *(item as *mut TI as *mut f32) =
+                                            (*(src as *const f16)).to_f32();
                                     } else {
                                         *item = *(src as *const TI);
                                     }
