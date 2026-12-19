@@ -64,7 +64,7 @@ impl Tensorflow {
         Ok(())
     }
 
-    #[cfg(target_family = "wasm")]
+    #[cfg(any(target_family = "wasm", target_os = "qnx", target_os = "nto"))]
     pub fn read_frozen_from_path(&self, p: impl AsRef<path::Path>) -> TractResult<GraphDef> {
         use std::io::Read;
         let mut file = fs::File::open(p)?;
@@ -74,7 +74,11 @@ impl Tensorflow {
         Ok(GraphDef::decode(b)?)
     }
 
-    #[cfg(all(any(windows, unix), not(target_os = "emscripten")))]
+    #[cfg(all(
+        any(windows, unix),
+        not(target_os = "emscripten"),
+        not(any(target_os = "qnx", target_os = "nto"))
+    ))]
     pub fn read_frozen_from_path(&self, p: impl AsRef<path::Path>) -> TractResult<GraphDef> {
         let map = unsafe { memmap2::Mmap::map(&fs::File::open(p)?)? };
         Ok(GraphDef::decode(&*map)?)
