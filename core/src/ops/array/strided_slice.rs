@@ -152,12 +152,14 @@ impl StridedSlice {
         Ok(Dim { begin, end, stride, shrink: false })
     }
 
-    fn wire(
+    /// Lower a strided slice into the target model, using its symbol scope for runtime lengths.
+    pub fn wire(
         &self,
         prefix: &str,
         target: &mut TypedModel,
         inputs: &[OutletId],
     ) -> TractResult<TVec<OutletId>> {
+        let first_new_node = target.nodes().len();
         let params: TVec<Option<Arc<Tensor>>> = inputs[1..]
             .iter()
             .map(|i| Ok(target.outlet_fact(*i)?.konst.clone()))
@@ -252,7 +254,9 @@ impl StridedSlice {
                 [wire].as_ref(),
             )?[0];
         }
-        target.rename_node(wire.node, prefix)?;
+        if wire.node >= first_new_node {
+            target.rename_node(wire.node, prefix)?;
+        }
         Ok(tvec!(wire))
     }
 }
@@ -262,7 +266,7 @@ impl Op for StridedSlice {
         "StridedSlice".into()
     }
 
-    op_as_typed_op!();
+    not_a_typed_op!();
 }
 
 impl EvalOp for StridedSlice {
@@ -293,36 +297,6 @@ impl EvalOp for StridedSlice {
         model.select_output_outlets(&output)?;
         model.into_runnable()?.run(inputs)
     }
-}
-
-impl TypedOp for StridedSlice {
-    fn output_facts(&self, inputs: &[&TypedFact]) -> TractResult<TVec<TypedFact>> {
-        let mut model = TypedModel::default();
-        let mut source = tvec!();
-        for (ix, input) in inputs.iter().enumerate() {
-            source.push(model.add_source(format!("adhoc_input.{ix}"), (*input).clone())?);
-        }
-        let output = self.wire("adhoc", &mut model, &source)?;
-        model.select_output_outlets(&output)?;
-        Ok(tvec!(model.outlet_fact(output[0])?.clone()))
-    }
-
-    fn declutter(
-        &self,
-        model: &TypedModel,
-        node: &TypedNode,
-    ) -> TractResult<Option<TypedModelPatch>> {
-        let mut patch = TypedModelPatch::default();
-        let mut source = tvec!();
-        for &input in &node.inputs {
-            source.push(patch.tap_model(model, input)?);
-        }
-        let output = self.wire(&node.name, &mut patch, &source)?;
-        patch.shunt_outside(model, node.id.into(), output[0])?;
-        Ok(Some(patch))
-    }
-
-    as_op!();
 }
 
 #[cfg(test)]

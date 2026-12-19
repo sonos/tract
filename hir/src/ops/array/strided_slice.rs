@@ -97,7 +97,16 @@ impl InferenceRulesOp for StridedSlice {
         })
     }
 
-    to_typed!();
+    fn to_typed(
+        &self,
+        _source: &InferenceModel,
+        node: &InferenceNode,
+        target: &mut TypedModel,
+        mapping: &HashMap<OutletId, OutletId>,
+    ) -> TractResult<TVec<OutletId>> {
+        let inputs = node.inputs.iter().map(|i| mapping[i]).collect::<TVec<_>>();
+        self.wire(&node.name, target, &inputs)
+    }
     as_op!();
 }
 
