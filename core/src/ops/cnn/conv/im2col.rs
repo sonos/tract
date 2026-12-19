@@ -2,7 +2,7 @@ use tract_linalg::mmm::{
     EagerPackedInput, MMMInputFormat, MMMInputValue, MatMatMul, PackedExoticFact,
     PackedMatrixStorage,
 };
-use tract_linalg::pack::{PackedFormat, PackedI8K4, PackingWriter};
+use tract_linalg::pack::{PackedFormat, PackedHalfPairs, PackedI8K4, PackingWriter};
 
 use crate::internal::*;
 use ndarray::prelude::*;
@@ -24,7 +24,8 @@ struct SymbolicGeometry {
     group: usize,
     pool_spec: PoolSpec,
     pool_geometry: PoolGeometry,
-    // The kernel's activation packing: PackedFormat (K-major) or PackedI8K4 (K=4-inner).
+    // The kernel's activation packing: PackedFormat (K-major), PackedI8K4 (K=4-inner)
+    // or PackedHalfPairs (K=2-inner).
     out_format: Box<dyn MMMInputFormat>,
     k: usize,
 }
@@ -151,8 +152,8 @@ impl EvalOp for Im2Col {
             }
             let dt = input.datum_type();
             let r = geometry.out_format.r();
-            // Buffer geometry. zero_init for PackedI8K4: the K=4-inner writer skips
-            // the K-padding lanes (k..k_aligned), which SMOPA accumulates — they must
+            // Buffer geometry. zero_init for PackedI8K4 and PackedHalfPairs: their writer skips
+            // the K-padding lanes (k..k_aligned), which the kernel accumulates — they must
             // be 0. PackedFormat has no K padding; its mn-padding lanes are computed
             // on (then discarded) by the kernel, so the partial last panel still
             // needs zeroing — garbage there decodes to denormals that stall the fp
@@ -162,6 +163,8 @@ impl EvalOp for Im2Col {
                     (pf.single_panel_len(geometry.k), pf.alignment(), false)
                 } else if let Some(p4) = geometry.out_format.downcast_ref::<PackedI8K4>() {
                     (p4.single_panel_len(geometry.k), p4.alignment(), true)
+                } else if let Some(p2) = geometry.out_format.downcast_ref::<PackedHalfPairs>() {
+                    (p2.single_panel_len(geometry.k), p2.align, true)
                 } else {
                     bail!("Im2Col: unsupported packing format {:?}", geometry.out_format)
                 };
@@ -284,6 +287,9 @@ impl Patcher {
             self.run::<T, _>(geo, input, g, pad_value, &mut w)
         } else if let Some(p4) = geo.out_format.downcast_ref::<PackedI8K4>() {
             let mut w = p4.write_with_k_outer(ptr, geo.k, geo.n);
+            self.run::<T, _>(geo, input, g, pad_value, &mut w)
+        } else if let Some(p2) = geo.out_format.downcast_ref::<PackedHalfPairs>() {
+            let mut w = p2.write_with_k_outer(ptr, geo.k, geo.n);
             self.run::<T, _>(geo, input, g, pad_value, &mut w)
         } else {
             bail!("Im2Col: unsupported packing format {:?}", geo.out_format)

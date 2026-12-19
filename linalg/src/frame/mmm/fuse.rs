@@ -3,6 +3,7 @@ use std::ops::Deref;
 
 use crate::BinOp;
 use crate::pack::PackedFormat;
+use crate::pack::PackedHalfPairs;
 
 use super::{MMMInputValue, OutputStore, OutputStoreKer};
 use tract_data::internal::*;
@@ -53,8 +54,10 @@ pub enum FusedSpec<'t> {
 impl FusedSpec<'_> {
     pub fn prefer_col_outer(&self) -> Option<bool> {
         if let FusedSpec::AddMatMul { a, b, .. } = self {
-            let a_is_eager = a.format().is::<PackedFormat>();
-            let b_is_eager = b.format().is::<PackedFormat>();
+            let is_eager = |v: &AsInputValue| {
+                v.format().is::<PackedFormat>() || v.format().is::<PackedHalfPairs>()
+            };
+            let (a_is_eager, b_is_eager) = (is_eager(a), is_eager(b));
             if a_is_eager == b_is_eager { None } else { Some(a_is_eager) }
         } else {
             None

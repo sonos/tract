@@ -973,6 +973,52 @@ pub unsafe fn even_8_of_16_x16(src: *const u16) -> [u16; 8] {
     }
 }
 
+/// Interleaves two rows of 16-bit values read every `STEP` elements, 1 or 2: `out[i] =
+/// [even[i * STEP], odd[i * STEP]]`. Panics when a row is too short for `out`. On aarch64 it goes
+/// by vectors of eight, or four under eight lanes, the last one backing up over written lanes;
+/// with a `STEP` of 2 a vector also reads the odd element after its last one, so a row that stops
+/// short of it ends on a scalar tail.
+#[inline]
+pub fn zip_rows_x16<const STEP: usize, T: Copy>(even: &[T], odd: &[T], out: &mut [[T; 2]]) {
+    const { assert!(STEP == 1 || STEP == 2) };
+    const { assert!(size_of::<T>() == 2 && align_of::<T>() == 2) };
+    let len = out.len();
+    if len == 0 {
+        return;
+    }
+    let span = (len - 1) * STEP + 1;
+    assert!(even.len() >= span && odd.len() >= span);
+    #[cfg_attr(not(target_arch = "aarch64"), allow(unused_mut))]
+    let mut done = 0;
+    #[cfg(target_arch = "aarch64")]
+    if len >= 4 {
+        use std::arch::aarch64::*;
+        let lanes = if len >= 8 { 8 } else { 4 };
+        let readable = even.len().min(odd.len());
+        while done < len {
+            let at = done.min(len - lanes);
+            if (at + lanes) * STEP > readable {
+                break;
+            }
+            unsafe {
+                let even = even.as_ptr().add(at * STEP) as *const u16;
+                let odd = odd.as_ptr().add(at * STEP) as *const u16;
+                let out = out.as_mut_ptr().add(at) as *mut u16;
+                match (lanes, STEP) {
+                    (8, 1) => vst2q_u16(out, uint16x8x2_t(vld1q_u16(even), vld1q_u16(odd))),
+                    (8, _) => vst2q_u16(out, uint16x8x2_t(vld2q_u16(even).0, vld2q_u16(odd).0)),
+                    (_, 1) => vst2_u16(out, uint16x4x2_t(vld1_u16(even), vld1_u16(odd))),
+                    (_, _) => vst2_u16(out, uint16x4x2_t(vld2_u16(even).0, vld2_u16(odd).0)),
+                }
+            }
+            done = at + lanes;
+        }
+    }
+    for (i, out) in out.iter_mut().enumerate().skip(done) {
+        *out = [even[i * STEP], odd[i * STEP]];
+    }
+}
+
 /// 4x4 transpose of 32-bit lanes: four `ld1`, eight `trn`, four `st1`.
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
@@ -1127,107 +1173,102 @@ unsafe fn transpose_4x4_neon_armv7_16(
     }
 }
 
-// K=4-inner packing writer (PackedI8K4 layout), fed in K-OUTER order (same feed
-// as KOutWriter, used by the im2col patchers): for each k, all mn. Within a panel,
-// element (k, local_mn) lands at (k/4)*r*4 + local_mn*4 + (k%4), so consecutive mn
-// for a fixed k are stride-4 stores.
+/// Packing writer for the layouts that keep `Q` consecutive K side by side in each mn lane
+/// ([`PackedI8K4`] with 4, [`PackedHalfPairs`] with 2). It is fed in K-outer order: for each k,
+/// all mn. Within a panel, element `(k, lane)` lands at `(k/Q)*r*Q + lane*Q + k%Q`. The lanes
+/// and the K padding no element lands on are left as they are.
 #[derive(Debug)]
-pub struct KOut4Writer<'p, T>
+pub struct KOutGroupsWriter<'p, T, const Q: usize>
 where
     T: Copy + std::fmt::Debug,
 {
     base: *mut T,
-    r4: usize,        // r * 4
-    panel_len: usize, // k_aligned * r
+    r: usize,
+    panel_len: usize,
     panels: usize,
-    panel_width: usize,
     last_panel_width: usize,
-    kb: usize, // k / 4
-    kr: usize, // k % 4
+    k_group: usize,
+    k_in_group: usize,
     panel: usize,
-    local_mn: usize,
+    lane: usize,
     _phantom: PhantomData<&'p T>,
 }
 
-impl<'p, T> KOut4Writer<'p, T>
+impl<'p, T, const Q: usize> KOutGroupsWriter<'p, T, Q>
 where
     T: Copy + std::fmt::Debug,
 {
-    pub fn new(base: *mut T, r: usize, panel_len: usize, mn: usize) -> KOut4Writer<'p, T> {
+    pub fn new(base: *mut T, r: usize, panel_len: usize, mn: usize) -> KOutGroupsWriter<'p, T, Q> {
         let panels = mn.divceil(r).max(1);
         let last_panel_width = mn - (panels - 1) * r;
-        KOut4Writer {
+        KOutGroupsWriter {
             base,
-            r4: r * 4,
+            r,
             panel_len,
             panels,
-            panel_width: r,
             last_panel_width,
-            kb: 0,
-            kr: 0,
+            k_group: 0,
+            k_in_group: 0,
             panel: 0,
-            local_mn: 0,
+            lane: 0,
             _phantom: PhantomData,
         }
     }
+
     #[inline(always)]
     fn panel_width(&self) -> usize {
-        if self.panel == self.panels - 1 { self.last_panel_width } else { self.panel_width }
+        if self.panel == self.panels - 1 { self.last_panel_width } else { self.r }
     }
+
+    #[inline(always)]
+    fn at(&self) -> *mut T {
+        unsafe {
+            self.base.add(
+                self.panel * self.panel_len
+                    + (self.k_group * self.r + self.lane) * Q
+                    + self.k_in_group,
+            )
+        }
+    }
+
     #[inline(always)]
     fn advance(&mut self, by: usize) {
-        self.local_mn += by;
-        if self.local_mn >= self.panel_width() {
-            self.local_mn = 0;
+        self.lane += by;
+        if self.lane >= self.panel_width() {
+            self.lane = 0;
             self.panel += 1;
             if self.panel == self.panels {
                 self.panel = 0;
-                self.kr += 1;
-                if self.kr == 4 {
-                    self.kr = 0;
-                    self.kb += 1;
+                self.k_in_group += 1;
+                if self.k_in_group == Q {
+                    self.k_in_group = 0;
+                    self.k_group += 1;
                 }
             }
         }
     }
 }
 
-impl<T> PackingWriter<T> for KOut4Writer<'_, T>
+impl<T, const Q: usize> PackingWriter<T> for KOutGroupsWriter<'_, T, Q>
 where
     T: Copy + std::fmt::Debug,
 {
     #[inline(always)]
     fn write(&mut self, t: T) {
-        unsafe {
-            let off = self.panel * self.panel_len + self.kb * self.r4 + self.local_mn * 4 + self.kr;
-            *self.base.add(off) = t;
-        }
+        unsafe { *self.at() = t };
         self.advance(1);
     }
 
     #[inline]
-    fn write_slice(&mut self, ts: &[T]) {
-        let n = ts.len();
-        if n == 0 {
-            return;
-        }
-        let pw = self.panel_width();
-        if self.local_mn + n <= pw {
-            // Whole slice stays inside the current (panel, k): tight stride-4 store.
-            unsafe {
-                let mut d = self.base.add(
-                    self.panel * self.panel_len + self.kb * self.r4 + self.local_mn * 4 + self.kr,
-                );
-                for &t in ts {
-                    *d = t;
-                    d = d.add(4);
-                }
+    fn write_slice(&mut self, mut ts: &[T]) {
+        while !ts.is_empty() {
+            let (run, rest) = ts.split_at(ts.len().min(self.panel_width() - self.lane));
+            let dst = self.at();
+            for (ix, t) in run.iter().enumerate() {
+                unsafe { *dst.add(ix * Q) = *t };
             }
-            self.advance(n);
-        } else {
-            for &t in ts {
-                self.write(t);
-            }
+            self.advance(run.len());
+            ts = rest;
         }
     }
 }
@@ -1262,8 +1303,8 @@ impl PackedI8K4 {
         pb: *mut T,
         k: usize,
         mn: usize,
-    ) -> KOut4Writer<'p, T> {
-        KOut4Writer::new(pb, self.r, self.panel(k), mn)
+    ) -> KOutGroupsWriter<'p, T, 4> {
+        KOutGroupsWriter::new(pb, self.r, self.panel(k), mn)
     }
     // K=4-inner pack from a (possibly strided) view: out[(k/4)*r*4 + m*4 + (k%4)] = src[m,k].
     pub fn pack_view(
@@ -1378,6 +1419,16 @@ impl PackedHalfPairs {
 
     pub fn single_panel_len(&self, k: usize) -> usize {
         k.div_ceil(2) * 2 * self.r
+    }
+
+    /// A writer fed, for each k, all mn. The K padding of an odd `k` is for the caller to zero.
+    pub fn write_with_k_outer<'p, T: Copy + std::fmt::Debug>(
+        &self,
+        pb: *mut T,
+        k: usize,
+        mn: usize,
+    ) -> KOutGroupsWriter<'p, T, 2> {
+        KOutGroupsWriter::new(pb, self.r, self.single_panel_len(k), mn)
     }
 
     pub fn pack_view(
@@ -1758,6 +1809,53 @@ mod test {
         }
     }
 
+    /// The K-outer writer lays rows out as `pack_view` does, whatever the slices they come in.
+    #[test]
+    fn half_pairs_writer_matches_pack_view() -> TractResult<()> {
+        use crate::frame::mmm::{EagerPackedInput, MMMInputFormat};
+        for (k, mn, r) in [(1, 1, 8), (6, 8, 8), (7, 13, 8), (5, 70, 32), (8, 64, 32)] {
+            let rows =
+                Array2::from_shape_fn((k, mn), |(kk, m)| f16::from_f32((kk * 70 + m) as f32));
+            let format = super::PackedHalfPairs::f16(r);
+            let packed = format.prepare_one(&rows.clone().into_tensor(), 0, 1)?;
+            let packed = packed.downcast_ref::<EagerPackedInput>().unwrap();
+            for slice in [1, 3, 7, mn] {
+                let mut out = vec![f16::ZERO; mn.div_ceil(r) * format.single_panel_len(k)];
+                let mut writer = format.write_with_k_outer(out.as_mut_ptr(), k, mn);
+                for row in rows.rows() {
+                    for chunk in row.as_slice().unwrap().chunks(slice) {
+                        super::PackingWriter::write_slice(&mut writer, chunk);
+                    }
+                }
+                let bytes: Vec<u8> = out.iter().flat_map(|v| v.to_ne_bytes()).collect();
+                assert_eq!(bytes, packed.packed.as_bytes(), "k={k} mn={mn} r={r} by {slice}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn zip_rows_x16_matches_reference() {
+        fn check<const STEP: usize>(len: usize, extra: usize) {
+            let row = |base: usize| -> Vec<f16> {
+                let span = (len - 1) * STEP + 1 + extra;
+                (0..span).map(|i| f16::from_f32((base + i) as f32)).collect()
+            };
+            let (even, odd) = (row(1), row(500));
+            let mut out = vec![[f16::ZERO; 2]; len];
+            super::zip_rows_x16::<STEP, _>(&even, &odd, &mut out);
+            for (i, got) in out.iter().enumerate() {
+                assert_eq!(*got, [even[i * STEP], odd[i * STEP]], "{len} by {STEP}, lane {i}");
+            }
+        }
+        for len in 1..70 {
+            for extra in [0, 1] {
+                check::<1>(len, extra);
+                check::<2>(len, extra);
+            }
+        }
+    }
+
     #[derive(Debug)]
     struct PackProblem {
         k: usize,
@@ -2131,6 +2229,18 @@ mod test {
             buf
         }
 
+        // The same feed, by whole rows that straddle the panels.
+        fn slice_writer_bytes(&self) -> Vec<i8> {
+            let logical = self.logical();
+            let packer = super::PackedI8K4::new(self.r);
+            let mut buf = vec![0i8; packer.len(self.k, self.mn)];
+            let mut w = packer.write_with_k_outer(buf.as_mut_ptr(), self.k, self.mn);
+            for row in logical.rows() {
+                super::PackingWriter::write_slice(&mut w, row.as_slice().unwrap());
+            }
+            buf
+        }
+
         fn check(&self) {
             let reference = self.reference();
             assert_eq!(
@@ -2142,6 +2252,11 @@ mod test {
                 self.writer_bytes(),
                 reference,
                 "write_with_k_outer disagrees with reference for {self:?}"
+            );
+            assert_eq!(
+                self.slice_writer_bytes(),
+                reference,
+                "write_slice disagrees with reference for {self:?}"
             );
         }
     }
