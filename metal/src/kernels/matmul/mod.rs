@@ -18,8 +18,8 @@ pub use mpp::MppGemm;
 use tract_core::tract_linalg::block_quant::{BlockQuant, BlockQuantFact, Q2_0_T, Q4_0};
 
 use crate::MetalStream;
+use crate::mtl::Buffer;
 use crate::utils::get_metal_buffer;
-use metal::Buffer;
 use num_traits::One;
 use std::fmt;
 use tract_core::internal::*;
@@ -516,17 +516,8 @@ mod tests {
     fn bench_skinny_gemm() -> TractResult<()> {
         use std::time::Instant;
         with_borrowed_metal_stream(|stream| {
-            let device = metal::Device::system_default().unwrap();
-            let arch: String = unsafe {
-                use metal::foreign_types::ForeignTypeRef;
-                use objc::runtime::Object;
-                use objc::{msg_send, sel, sel_impl};
-                let dev: *mut Object = device.as_ref().as_ptr() as *mut Object;
-                let a: *mut Object = msg_send![dev, architecture];
-                let n: *mut Object = msg_send![a, name];
-                let c: *const std::os::raw::c_char = msg_send![n, UTF8String];
-                std::ffi::CStr::from_ptr(c).to_string_lossy().into_owned()
-            };
+            let device = crate::mtl::Device::system_default().unwrap();
+            let arch = device.architecture_name().unwrap_or_else(|| "unknown".to_string());
             println!("  device: {} arch: {arch}", device.name());
             for dt in [DatumType::F16, DatumType::F32] {
                 for (k, n) in [(2048usize, 2048usize), (2048, 32000)] {

@@ -1,8 +1,8 @@
 use crate::encoder::EncoderExt;
 use crate::kernels::is_metal_bf16;
 use crate::kernels::utils::compute_broadcast_strides;
+use crate::mtl::MTLSize;
 use crate::{LibraryName, MetalStream};
-use metal::MTLSize;
 use num_traits::AsPrimitive;
 use tract_core::internal::*;
 use tract_gpu::tensor::DeviceTensor;
@@ -95,10 +95,10 @@ impl ScaledMaskedSoftmax {
         let command_buffer = stream.command_buffer();
         command_buffer.encode(|encoder| {
             encoder.set_compute_pipeline_state(&pipeline);
-            encoder.set_metal_tensor(0, input, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(1, mask, metal::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(0, input, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(1, mask, crate::mtl::MTLResourceUsage::Read);
             encoder.set_tensor(2, &scale);
-            encoder.set_metal_tensor(3, output, metal::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(3, output, crate::mtl::MTLResourceUsage::Write);
             // Bool-mask kernel takes a `post_mask` flag at slot 4; the
             // float-mask kernel doesn't, so slots shift down by one.
             let next_slot = if mask_is_bool {

@@ -1,6 +1,6 @@
 use crate::encoder::EncoderExt;
+use crate::mtl::{MTLResourceUsage, MTLSize};
 use crate::{LibraryName, MetalStream};
-use metal::{MTLResourceUsage, MTLSize};
 use tract_core::internal::*;
 use tract_gpu::tensor::DeviceTensor;
 

@@ -1,7 +1,7 @@
 use crate::LibraryName;
 use crate::encoder::EncoderExt;
 use crate::kernels::is_metal_bf16;
-use metal::MTLSize;
+use crate::mtl::MTLSize;
 use tract_core::internal::*;
 use tract_gpu::tensor::DeviceTensor;
 
@@ -44,10 +44,10 @@ pub fn metal_layer_norm_dispatch(
         let command_buffer = stream.command_buffer();
         command_buffer.encode(|encoder| {
             encoder.set_compute_pipeline_state(&pipeline);
-            encoder.set_metal_tensor(0, input, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(1, scale, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(2, bias, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(3, output, metal::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(0, input, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(1, scale, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(2, bias, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(3, output, crate::mtl::MTLResourceUsage::Write);
             encoder.set_slice(4, &dims);
             encoder.set_slice(5, &[eps]);
             encoder.set_threadgroup_memory_length(0, 32 * 4);

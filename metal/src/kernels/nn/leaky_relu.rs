@@ -1,7 +1,7 @@
 use crate::encoder::EncoderExt;
 use crate::kernels::is_metal_bf16;
+use crate::mtl::{MTLSize, NSUInteger};
 use crate::{LibraryName, MetalStream};
-use metal::{MTLSize, NSUInteger};
 use std::ffi::c_void;
 use tract_core::internal::*;
 use tract_gpu::tensor::DeviceTensor;
@@ -38,8 +38,8 @@ impl LeakyRelu {
         let command_buffer = stream.command_buffer();
         command_buffer.encode(|encoder| {
             encoder.set_compute_pipeline_state(&pipeline);
-            encoder.set_metal_tensor(0, input, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(1, output, metal::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(0, input, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(1, output, crate::mtl::MTLResourceUsage::Write);
             encoder.set_bytes(
                 2,
                 std::mem::size_of::<f32>() as u64,

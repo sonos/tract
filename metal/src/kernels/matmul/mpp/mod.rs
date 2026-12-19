@@ -8,9 +8,9 @@
 use crate::encoder::EncoderExt;
 use crate::kernels::is_metal_bf16;
 use crate::kernels::matmul::{GemmDispatchParams, GemmKernel, MlxGemm};
+use crate::mtl::{Buffer, MTLSize, NSUInteger};
 use crate::{LibraryName, MetalStream};
 use anyhow::ensure;
-use metal::{Buffer, MTLSize, NSUInteger};
 use std::fmt;
 use std::sync::OnceLock;
 use tract_core::internal::*;

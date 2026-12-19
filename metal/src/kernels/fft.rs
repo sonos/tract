@@ -1,6 +1,6 @@
 use crate::encoder::EncoderExt;
+use crate::mtl::{ComputePipelineState, MTLSize, NSUInteger};
 use crate::{LibraryName, MetalStream};
-use metal::{ComputePipelineState, MTLSize, NSUInteger};
 use tract_core::internal::*;
 use tract_core::ops::fft::{Fft, Stft};
 use tract_gpu::ops::stft::{GpuFft, GpuStft, is_stockham_len, is_supported_len};
@@ -50,9 +50,9 @@ fn dispatch_eval(
     let command_buffer = stream.command_buffer();
     command_buffer.encode(|encoder| {
         encoder.set_compute_pipeline_state(&pipeline);
-        encoder.set_metal_tensor(0, input, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(1, window, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(2, output, metal::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(0, input, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(1, window, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(2, output, crate::mtl::MTLResourceUsage::Write);
         let mut scalars = vec![t as i32, frames as i32, stride as i32];
         if !stockham {
             scalars.insert(0, n as i32);
@@ -124,8 +124,8 @@ fn dispatch_fft(
     let command_buffer = stream.command_buffer();
     command_buffer.encode(|encoder| {
         encoder.set_compute_pipeline_state(&pipeline);
-        encoder.set_metal_tensor(0, input, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(1, output, metal::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(0, input, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(1, output, crate::mtl::MTLResourceUsage::Write);
         let grid_size = MTLSize { width: batch as NSUInteger, height: 1, depth: 1 };
         let group_size = if stockham {
             MTLSize { width: (n / 2) as NSUInteger, height: 1, depth: 1 }

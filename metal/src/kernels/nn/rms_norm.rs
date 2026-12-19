@@ -1,8 +1,8 @@
 use crate::encoder::EncoderExt;
 use crate::kernels::is_metal_bf16;
 use crate::kernels::utils;
+use crate::mtl::MTLSize;
 use crate::{LibraryName, MetalStream};
-use metal::MTLSize;
 use tract_core::internal::*;
 use tract_gpu::tensor::DeviceTensor;
 
@@ -139,22 +139,22 @@ impl RmsNorm {
             command_buffer.encode(|encoder| {
                 encoder.set_compute_pipeline_state(&pipeline);
                 let mut idx = 0;
-                encoder.set_metal_tensor(idx, input, metal::MTLResourceUsage::Read);
+                encoder.set_metal_tensor(idx, input, crate::mtl::MTLResourceUsage::Read);
                 idx += 1;
                 if let Some(residual) = residual {
-                    encoder.set_metal_tensor(idx, residual, metal::MTLResourceUsage::Read);
+                    encoder.set_metal_tensor(idx, residual, crate::mtl::MTLResourceUsage::Read);
                     idx += 1;
                 }
                 encoder.set_tensor(idx, eps);
                 idx += 1;
                 if let Some(scale) = scale {
-                    encoder.set_metal_tensor(idx, scale, metal::MTLResourceUsage::Read);
+                    encoder.set_metal_tensor(idx, scale, crate::mtl::MTLResourceUsage::Read);
                     idx += 1;
                 }
-                encoder.set_metal_tensor(idx, output, metal::MTLResourceUsage::Write);
+                encoder.set_metal_tensor(idx, output, crate::mtl::MTLResourceUsage::Write);
                 idx += 1;
                 if let Some(sum_out) = sum_out {
-                    encoder.set_metal_tensor(idx, sum_out, metal::MTLResourceUsage::Write);
+                    encoder.set_metal_tensor(idx, sum_out, crate::mtl::MTLResourceUsage::Write);
                     idx += 1;
                 }
                 encoder.set_bytes(
@@ -208,22 +208,22 @@ impl RmsNorm {
             command_buffer.encode(|encoder| {
                 encoder.set_compute_pipeline_state(&pipeline);
                 let mut idx = 0;
-                encoder.set_metal_tensor(idx, input, metal::MTLResourceUsage::Read);
+                encoder.set_metal_tensor(idx, input, crate::mtl::MTLResourceUsage::Read);
                 idx += 1;
                 if let Some(residual) = residual {
-                    encoder.set_metal_tensor(idx, residual, metal::MTLResourceUsage::Read);
+                    encoder.set_metal_tensor(idx, residual, crate::mtl::MTLResourceUsage::Read);
                     idx += 1;
                 }
                 encoder.set_tensor(idx, eps);
                 idx += 1;
                 if let Some(scale) = scale {
-                    encoder.set_metal_tensor(idx, scale, metal::MTLResourceUsage::Read);
+                    encoder.set_metal_tensor(idx, scale, crate::mtl::MTLResourceUsage::Read);
                     idx += 1;
                 }
-                encoder.set_metal_tensor(idx, output, metal::MTLResourceUsage::Write);
+                encoder.set_metal_tensor(idx, output, crate::mtl::MTLResourceUsage::Write);
                 idx += 1;
                 if let Some(sum_out) = sum_out {
-                    encoder.set_metal_tensor(idx, sum_out, metal::MTLResourceUsage::Write);
+                    encoder.set_metal_tensor(idx, sum_out, crate::mtl::MTLResourceUsage::Write);
                     idx += 1;
                 }
                 encoder.set_slice(idx, &shape_nd3);

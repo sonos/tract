@@ -1,6 +1,6 @@
 use crate::encoder::EncoderExt;
+use crate::mtl::{MTLSize, NSUInteger};
 use crate::{LibraryName, MetalStream};
-use metal::{MTLSize, NSUInteger};
 use tract_core::internal::*;
 use tract_core::ops::array::CumSum;
 use tract_gpu::ops::cumsum::GpuCumSum;
@@ -40,8 +40,8 @@ fn dispatch_eval(
     let command_buffer = stream.command_buffer();
     command_buffer.encode(|encoder| {
         encoder.set_compute_pipeline_state(&pipeline);
-        encoder.set_metal_tensor(0, input, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(1, output, metal::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(0, input, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(1, output, crate::mtl::MTLResourceUsage::Write);
         encoder.set_slice(2, &params);
         let grid_size =
             MTLSize { width: (lanes as NSUInteger).div_ceil(width), height: 1, depth: 1 };

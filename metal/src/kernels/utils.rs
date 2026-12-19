@@ -1,4 +1,4 @@
-use metal::{ComputePipelineState, MTLSize};
+use crate::mtl::{ComputePipelineState, MTLSize};
 use tract_core::internal::TractResult;
 
 pub fn build_metal_size_for_shape(shape: &[usize]) -> MTLSize {

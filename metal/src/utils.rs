@@ -1,7 +1,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 use crate::context::MetalBuffer;
-use metal::Buffer;
+use crate::mtl::Buffer;
 use tract_gpu::tensor::DeviceTensor;
 
 pub fn get_metal_buffer(tensor: &DeviceTensor) -> &Buffer {
@@ -16,33 +16,12 @@ pub use tests::with_borrowed_metal_stream;
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::c_void;
-
     use crate::MetalStream;
-    use objc::runtime::{objc_autoreleasePoolPop, objc_autoreleasePoolPush};
     use tract_core::internal::*;
-
-    // Copied code from objc crate to avoid closures
-    struct AutoReleaseHelper {
-        context: *mut c_void,
-    }
-
-    impl AutoReleaseHelper {
-        unsafe fn new() -> Self {
-            AutoReleaseHelper { context: unsafe { objc_autoreleasePoolPush() } }
-        }
-    }
-
-    impl Drop for AutoReleaseHelper {
-        fn drop(&mut self) {
-            unsafe { objc_autoreleasePoolPop(self.context) }
-        }
-    }
 
     pub fn with_borrowed_metal_stream<T, F: FnOnce(&MetalStream) -> TractResult<T>>(
         f: F,
     ) -> TractResult<T> {
-        let _context = unsafe { AutoReleaseHelper::new() };
-        crate::with_metal_stream(f)
+        objc2::rc::autoreleasepool(|_| crate::with_metal_stream(f))
     }
 }

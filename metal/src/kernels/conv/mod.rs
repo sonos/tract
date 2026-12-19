@@ -2,8 +2,8 @@ pub mod mlx_conv;
 pub mod winograd;
 
 use crate::encoder::EncoderExt;
+use crate::mtl::MTLSize;
 use crate::{LibraryName, MetalStream};
-use metal::MTLSize;
 use tract_core::internal::*;
 use tract_core::ops::cnn::Conv;
 use tract_gpu::ops::deconv::DeconvGeometry;
@@ -118,23 +118,23 @@ fn metal_conv_dispatch_inner(
     let command_buffer = stream.command_buffer();
     command_buffer.encode(|encoder| {
         encoder.set_compute_pipeline_state(&pipeline);
-        encoder.set_metal_tensor(0, input, metal::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(0, input, crate::mtl::MTLResourceUsage::Read);
         encoder.set_slice(1, &in_shape_buf);
         encoder.set_slice(2, &in_strides_buf);
-        encoder.set_metal_tensor(3, weights, metal::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(3, weights, crate::mtl::MTLResourceUsage::Read);
         encoder.set_slice(4, &ker_params);
         encoder.set_slice(5, &ker_strides);
         if let Some(b) = bias {
-            encoder.set_metal_tensor(6, b, metal::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(6, b, crate::mtl::MTLResourceUsage::Read);
         } else {
             // Never read (bias_stride < 0), but Metal requires every declared buffer bound.
-            encoder.set_metal_tensor(6, weights, metal::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(6, weights, crate::mtl::MTLResourceUsage::Read);
         }
         encoder.set_slice(7, &[bias_stride]);
         encoder.set_slice(8, &pad_buf);
         encoder.set_slice(9, &strides_buf);
         encoder.set_slice(10, &dilations_buf);
-        encoder.set_metal_tensor(11, output, metal::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(11, output, crate::mtl::MTLResourceUsage::Write);
         encoder.set_slice(12, &out_shape_buf);
         encoder.set_slice(13, &out_strides_buf);
 
@@ -169,9 +169,9 @@ pub fn metal_deconv_launch(
         let command_buffer = stream.command_buffer();
         command_buffer.encode(|encoder| {
             encoder.set_compute_pipeline_state(&pipeline);
-            encoder.set_metal_tensor(0, input, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(1, weights, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(2, output, metal::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(0, input, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(1, weights, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(2, output, crate::mtl::MTLResourceUsage::Write);
             encoder.set_slice(3, &args);
             let grid_size =
                 MTLSize { width: len.div_ceil(threads_per_group) as _, height: 1, depth: 1 };

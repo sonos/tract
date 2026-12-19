@@ -1,6 +1,6 @@
 use crate::encoder::EncoderExt;
+use crate::mtl::{MTLResourceUsage, MTLSize, NSUInteger};
 use crate::{LibraryName, MetalStream};
-use metal::{MTLResourceUsage, MTLSize, NSUInteger};
 use tract_core::internal::*;
 use tract_core::ops::array::Topk;
 use tract_gpu::ops::topk::GpuTopK;

@@ -1,8 +1,8 @@
 use crate::encoder::EncoderExt;
 use crate::kernels::matmul::dispatch_router_scores;
+use crate::mtl::{MTLSize, NSUInteger};
 use crate::{LibraryName, MetalStream};
 use anyhow::ensure;
-use metal::{MTLSize, NSUInteger};
 use tract_core::internal::*;
 use tract_gpu::ops::clamped_swiglu::GpuClampedSwiGlu;
 use tract_gpu::ops::routing::gate_code;
@@ -130,15 +130,15 @@ pub fn dispatch_route_select_f32(
     let command_buffer = stream.command_buffer();
     command_buffer.encode(|encoder| {
         encoder.set_compute_pipeline_state(&pipeline);
-        encoder.set_metal_tensor(0, scores, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(1, route_token_ids, metal::MTLResourceUsage::Write);
-        encoder.set_metal_tensor(2, route_expert_ids, metal::MTLResourceUsage::Write);
-        encoder.set_metal_tensor(3, route_weights, metal::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(0, scores, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(1, route_token_ids, crate::mtl::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(2, route_expert_ids, crate::mtl::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(3, route_weights, crate::mtl::MTLResourceUsage::Write);
         encoder.set_slice(4, &[token_count as u32]);
         encoder.set_slice(5, &[num_experts as u32]);
         encoder.set_slice(6, &[k as u32]);
         encoder.set_slice(7, &[gate]);
-        encoder.set_metal_tensor(8, bias, metal::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(8, bias, crate::mtl::MTLResourceUsage::Read);
         encoder.set_slice(9, &[has_bias]);
         let grid_size = MTLSize { width: token_count.max(1) as NSUInteger, height: 1, depth: 1 };
         let group_size = MTLSize { width: 32, height: 1, depth: 1 };
@@ -203,9 +203,9 @@ pub fn dispatch_clamped_swiglu(
     let command_buffer = stream.command_buffer();
     command_buffer.encode(|encoder| {
         encoder.set_compute_pipeline_state(&pipeline);
-        encoder.set_metal_tensor(0, gate, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(1, up, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(2, output, metal::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(0, gate, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(1, up, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(2, output, crate::mtl::MTLResourceUsage::Write);
         encoder.set_slice(3, &[alpha]);
         encoder.set_slice(4, &[limit]);
         encoder.set_slice(5, &[len]);
@@ -243,9 +243,9 @@ pub fn dispatch_routed_combine(
     let command_buffer = stream.command_buffer();
     command_buffer.encode(|encoder| {
         encoder.set_compute_pipeline_state(&pipeline);
-        encoder.set_metal_tensor(0, route_values, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(1, route_weights, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(2, output, metal::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(0, route_values, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(1, route_weights, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(2, output, crate::mtl::MTLResourceUsage::Write);
         encoder.set_slice(3, &[token_count as u32]);
         encoder.set_slice(4, &[d_model as u32]);
         encoder.set_slice(5, &[k as u32]);
@@ -294,12 +294,12 @@ pub fn dispatch_routed_postamble_f32(
     let command_buffer = stream.command_buffer();
     command_buffer.encode(|encoder| {
         encoder.set_compute_pipeline_state(&pipeline);
-        encoder.set_metal_tensor(0, gate, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(1, up.unwrap_or(gate), metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(2, bias.unwrap_or(gate), metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(3, bias_up.unwrap_or(gate), metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(4, expert_ids, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(5, out, metal::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(0, gate, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(1, up.unwrap_or(gate), crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(2, bias.unwrap_or(gate), crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(3, bias_up.unwrap_or(gate), crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(4, expert_ids, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(5, out, crate::mtl::MTLResourceUsage::Write);
         encoder.set_slice(6, &[routes as u32]);
         encoder.set_slice(7, &[n as u32]);
         encoder.set_slice(8, &[activation]);

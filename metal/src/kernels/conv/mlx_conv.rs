@@ -5,10 +5,10 @@
 //! the direct kernel by `mlx_conv_supported`.
 
 use crate::encoder::EncoderExt;
+use crate::mtl::MTLSize;
 use crate::transform::is_metal_float;
 use crate::{ConstantValues, LibraryName, MetalStream, Value};
 use anyhow::ensure;
-use metal::MTLSize;
 use tract_core::internal::*;
 use tract_core::ops::cnn::{Conv, KernelFormat};
 use tract_gpu::tensor::DeviceTensor;
@@ -226,9 +226,9 @@ fn dispatch_implicit_conv_2d(
     stream.retain_tensor(output);
     stream.command_buffer().encode(|encoder| {
         encoder.set_compute_pipeline_state(&pipeline);
-        encoder.set_metal_tensor(0, input, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(1, weights, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(2, output, metal::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(0, input, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(1, weights, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(2, output, crate::mtl::MTLResourceUsage::Write);
         encoder.set_slice(3, std::slice::from_ref(conv_params));
         encoder.set_slice(4, std::slice::from_ref(&gemm_params));
         encoder.dispatch_thread_groups(
@@ -327,9 +327,9 @@ fn dispatch_general_conv_2d(
     let command_buffer = stream.command_buffer();
     command_buffer.encode(|encoder| {
         encoder.set_compute_pipeline_state(&pipeline);
-        encoder.set_metal_tensor(0, input, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(1, weights, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(2, output, metal::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(0, input, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(1, weights, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(2, output, crate::mtl::MTLResourceUsage::Write);
         encoder.set_slice(3, std::slice::from_ref(&conv_params));
         encoder.set_slice(4, std::slice::from_ref(&gemm_params));
         encoder.set_slice(5, std::slice::from_ref(&jump_params));
@@ -488,9 +488,9 @@ pub fn dispatch_mlx_depthwise_conv_2d(
     let command_buffer = stream.command_buffer();
     command_buffer.encode(|encoder| {
         encoder.set_compute_pipeline_state(&pipeline);
-        encoder.set_metal_tensor(0, input, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(1, weights, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(2, output, metal::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(0, input, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(1, weights, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(2, output, crate::mtl::MTLResourceUsage::Write);
         encoder.set_slice(3, std::slice::from_ref(&conv_params));
         let ceil_div = |a: i32, b: i32| (a + b - 1) / b;
         let grid = MTLSize {

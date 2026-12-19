@@ -1,6 +1,6 @@
 use crate::encoder::EncoderExt;
+use crate::mtl::MTLSize;
 use crate::{LibraryName, MetalStream};
-use metal::MTLSize;
 use tract_core::internal::*;
 use tract_gpu::tensor::DeviceTensor;
 use tract_gpu::utils::BroadcastKind;
@@ -52,13 +52,13 @@ pub fn metal_copy_nd_dispatch(
                     0,
                     input,
                     input_offset as _,
-                    metal::MTLResourceUsage::Read,
+                    crate::mtl::MTLResourceUsage::Read,
                 );
                 encoder.set_metal_tensor_with_offset(
                     1,
                     output,
                     output_offset as _,
-                    metal::MTLResourceUsage::Write,
+                    crate::mtl::MTLResourceUsage::Write,
                 );
                 encoder.set_slice(2, &params);
                 let [width, height, depth] = t.groups.map(|g| g as u64);
@@ -87,14 +87,14 @@ pub fn metal_copy_nd_dispatch(
                 0,
                 input,
                 input_offset as _,
-                metal::MTLResourceUsage::Read,
+                crate::mtl::MTLResourceUsage::Read,
             );
             encoder.set_slice(1, &input_strides_usize);
             encoder.set_metal_tensor_with_offset(
                 2,
                 output,
                 output_offset as _,
-                metal::MTLResourceUsage::Write,
+                crate::mtl::MTLResourceUsage::Write,
             );
             encoder.set_slice(3, output_shape);
             encoder.set_slice(4, &output_strides_usize);

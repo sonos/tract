@@ -3,6 +3,7 @@ mod context;
 mod encoder;
 mod func_constants;
 pub mod kernels;
+mod mtl;
 pub mod ops;
 mod profile;
 mod rewrite_rules;

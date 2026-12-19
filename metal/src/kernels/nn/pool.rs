@@ -6,7 +6,7 @@
 
 use crate::LibraryName;
 use crate::encoder::EncoderExt;
-use metal::MTLSize;
+use crate::mtl::MTLSize;
 use tract_core::internal::*;
 use tract_core::ops::cnn::{MaxPool, OptMaxPool, OptSumPool, PoolSpec, SumPool};
 use tract_gpu::ops::pool::{GpuPool, PoolGeometry2d, PoolKind};
@@ -96,8 +96,8 @@ pub fn dispatch_metal_pool(
         let command_buffer = stream.command_buffer();
         command_buffer.encode(|encoder| {
             encoder.set_compute_pipeline_state(&pipeline);
-            encoder.set_metal_tensor(0, input, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(1, output, metal::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(0, input, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(1, output, crate::mtl::MTLResourceUsage::Write);
             encoder.set_slice(2, std::slice::from_ref(&params));
             let (fastest, height, depth) = if channels_last {
                 (params.c, params.ow, params.oh * params.n)

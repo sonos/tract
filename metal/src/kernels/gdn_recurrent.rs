@@ -1,6 +1,6 @@
 use crate::encoder::EncoderExt;
+use crate::mtl::MTLSize;
 use crate::{LibraryName, MetalStream};
-use metal::MTLSize;
 use tract_core::internal::*;
 use tract_gpu::tensor::DeviceTensor;
 
@@ -114,10 +114,10 @@ fn dispatch_eval(
             for (ix, tensor) in
                 [query, key, value, log_decay, beta, initial_state].iter().enumerate()
             {
-                encoder.set_metal_tensor(ix as u64, tensor, metal::MTLResourceUsage::Read);
+                encoder.set_metal_tensor(ix as u64, tensor, crate::mtl::MTLResourceUsage::Read);
             }
-            encoder.set_metal_tensor(6, output, metal::MTLResourceUsage::Write);
-            encoder.set_metal_tensor(7, final_state, metal::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(6, output, crate::mtl::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(7, final_state, crate::mtl::MTLResourceUsage::Write);
             let n_tgs = (batch * heads) as u64;
             let heads = heads as i32;
             let width_i = width as i32;
@@ -151,10 +151,10 @@ fn dispatch_eval(
     command_buffer.encode(|encoder| {
         encoder.set_compute_pipeline_state(&pipeline);
         for (ix, tensor) in [query, key, value, log_decay, beta, initial_state].iter().enumerate() {
-            encoder.set_metal_tensor(ix as u64, tensor, metal::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(ix as u64, tensor, crate::mtl::MTLResourceUsage::Read);
         }
-        encoder.set_metal_tensor(6, output, metal::MTLResourceUsage::Write);
-        encoder.set_metal_tensor(7, final_state, metal::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(6, output, crate::mtl::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(7, final_state, crate::mtl::MTLResourceUsage::Write);
         let heads = heads as i32;
         let width = width as i32;
         let s_len = s_len as i32;
@@ -224,11 +224,11 @@ fn dispatch_chunked(
     command_buffer.encode(|encoder| {
         encoder.set_compute_pipeline_state(&prep);
         for (ix, t) in [query, key, value, log_decay, beta].iter().enumerate() {
-            encoder.set_metal_tensor(ix as u64, t, metal::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(ix as u64, t, crate::mtl::MTLResourceUsage::Read);
         }
         for (ix, t) in [&value_p, &k_cumdecay, &attn_local, &q_g, &w_t, &eg_last].iter().enumerate()
         {
-            encoder.set_metal_tensor(5 + ix as u64, t, metal::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(5 + ix as u64, t, crate::mtl::MTLResourceUsage::Write);
         }
         encoder.set_slice(11, &[heads as i32]);
         encoder.set_slice(12, &[width as i32]);
@@ -264,11 +264,11 @@ fn dispatch_chunked(
         encoder.set_compute_pipeline_state(&scan);
         for (ix, t) in [&value_p, &k_cumdecay, &attn_local, &q_g, &w_t, &eg_last].iter().enumerate()
         {
-            encoder.set_metal_tensor(ix as u64, t, metal::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(ix as u64, t, crate::mtl::MTLResourceUsage::Read);
         }
-        encoder.set_metal_tensor(6, initial_state, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(7, output, metal::MTLResourceUsage::Write);
-        encoder.set_metal_tensor(8, final_state, metal::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(6, initial_state, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(7, output, crate::mtl::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(8, final_state, crate::mtl::MTLResourceUsage::Write);
         encoder.set_slice(9, &[heads as i32]);
         encoder.set_slice(10, &[width as i32]);
         encoder.set_slice(11, &[s_len as i32]);
