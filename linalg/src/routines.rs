@@ -621,6 +621,38 @@ pub fn settled_why(func: Func, dt: DatumType, isa: &IsaSet) -> Option<&'static s
     Some(settled_for(func, dt, isa).map_or(NO_FP16_ARITHMETIC, |settled| settled.why))
 }
 
+/// Applies the tanh-approximation GELU to f16 elements in place, exactly as the
+/// `GeluApproximate` f16 element-wise op does: the native architecture f16 kernel when the
+/// host has one, an f32 kernel on chunks otherwise. The kernel and its dispatch are
+/// resolved once per process.
+pub fn gelu_approx_f16(xs: &mut [f16]) -> TractResult<()> {
+    static NATIVE: std::sync::OnceLock<Option<Box<dyn ElementWise<f16>>>> =
+        std::sync::OnceLock::new();
+    static WIDE: std::sync::OnceLock<Option<Box<dyn ElementWise<f32>>>> =
+        std::sync::OnceLock::new();
+    let native = NATIVE.get_or_init(|| {
+        let routine = best_for(Func::Gelu, f16::datum_type(), &crate::isa::native());
+        if routine.is_some_and(|r| r.arch.is_some() && !r.round_trip) {
+            Func::Gelu.ew_f16().ok()
+        } else {
+            None
+        }
+    });
+    if let Some(kernel) = native {
+        return kernel.run(xs);
+    }
+    let wide_kernel =
+        WIDE.get_or_init(|| Func::Gelu.ew_f32().ok()).as_ref().context("no GELU f32 kernel")?;
+    let mut wide = [0f32; 1024];
+    for chunk in xs.chunks_mut(wide.len()) {
+        let wide = &mut wide[..chunk.len()];
+        crate::half_slice::f16_to_f32(chunk, wide);
+        wide_kernel.run(wide)?;
+        crate::half_slice::f32_to_f16(wide, chunk);
+    }
+    Ok(())
+}
+
 /// The kernel this host runs for a function and datum type, resolved once. Dispatch happens per
 /// eval, so the scan over every declared routine runs at first use and the answers are kept in a
 /// flat table nothing has to hash.
