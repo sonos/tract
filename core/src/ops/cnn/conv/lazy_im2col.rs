@@ -8,6 +8,7 @@ use crate::ops::array::PadMode;
 use crate::ops::cnn::PaddingSpec;
 use crate::ops::cnn::pools::PoolGeometry;
 use crate::ops::cnn::pools::PoolSpec;
+use crate::ops::matmul::ModePicker;
 use crate::ops::matmul::pack::DynPackedExoticFact;
 use std::fmt::{Debug, Display};
 use std::ops::Range;
@@ -213,13 +214,13 @@ impl TypedOp for LazyIm2Col {
 
 /// Lazy im2col for a single-batch float convolution with symbolic spatial dimensions.
 ///
-/// The matrix packing is fixed at model preparation; each state keeps only its last
-/// resolved input geometry. The existing eager op handles empty feature maps.
+/// Matrix packing candidates are fixed at preparation, and the actual spatial extent
+/// selects one. Each state retains only its last resolved geometry.
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
 pub(super) struct DynamicLazyIm2Col {
-    eager: Im2Col,
+    variants: Vec<(Im2Col, PackedFormat)>,
+    mode_picker: ModePicker,
     geometry: PoolGeometry,
-    packer: PackedFormat,
     alias_min_channels: usize,
 }
 
@@ -231,30 +232,36 @@ struct ResolvedLazyIm2Col {
 
 #[derive(Debug, Clone, Default)]
 struct DynamicLazyIm2ColState {
-    last: Option<(Vec<usize>, Option<ResolvedLazyIm2Col>)>,
+    last: Option<(Vec<usize>, usize, Option<ResolvedLazyIm2Col>)>,
 }
 
 impl DynamicLazyIm2Col {
     pub(super) fn new(
-        eager: Im2Col,
+        variants: Vec<(Im2Col, PackedFormat)>,
+        mode_picker: ModePicker,
         geometry: PoolGeometry,
-        packer: PackedFormat,
         alias_min_channels: usize,
     ) -> Self {
-        Self { eager, geometry, packer, alias_min_channels }
+        Self { variants, mode_picker, geometry, alias_min_channels }
     }
 
-    fn resolve(&self, shape: &[usize]) -> TractResult<Option<ResolvedLazyIm2Col>> {
-        let pool = &self.eager.pool_spec;
+    fn mode(&self, shape: &[usize]) -> TractResult<usize> {
+        let output = self.variants[0].0.pool_spec.output_shape(shape)?;
+        self.mode_picker.pick(output.hw_dims().iter().product())
+    }
+
+    fn resolve(&self, shape: &[usize], mode: usize) -> TractResult<Option<ResolvedLazyIm2Col>> {
+        let (eager, packer) = &self.variants[mode];
+        let pool = &eager.pool_spec;
         let output = pool.output_shape(shape)?;
         ensure!(output.n().unwrap_or(&1) == &1);
         if shape.contains(&0) || output.shape.contains(&0) {
             return Ok(None);
         }
-        let dt = self.packer.dt;
+        let dt = packer.dt;
         let mut geo = self.geometry.to_concrete(shape)?.into_owned();
         let taps = geo.patch.standard_layout_data_field.len();
-        let r = self.packer.r;
+        let r = packer.r;
         ensure!((1..=64).contains(&taps) && (1..=64).contains(&r));
         let aliasing =
             !cfg!(any(target_arch = "x86", target_arch = "x86_64", target_vendor = "apple"))
@@ -315,7 +322,7 @@ impl DynamicLazyIm2Col {
             })
             .collect();
         let params = LazyIm2colParams {
-            packer: self.packer.clone(),
+            packer: packer.clone(),
             n_byte_offsets,
             k_byte_offsets,
             taps,
@@ -332,6 +339,7 @@ impl DynamicLazyIm2Col {
         &self,
         ctx: &EvalContext,
         mut inputs: TVec<TValue>,
+        mode: usize,
         resolved: Option<&ResolvedLazyIm2Col>,
     ) -> TractResult<TVec<TValue>> {
         if let Some(resolved) = resolved {
@@ -340,13 +348,13 @@ impl DynamicLazyIm2Col {
             }
             resolved.op.eval(ctx, inputs)
         } else {
-            self.eager.eval(ctx, inputs)
+            self.variants[mode].0.eval(ctx, inputs)
         }
     }
 
     fn check_input(&self, inputs: &[TValue]) -> TractResult<()> {
         ensure!(inputs.len() == 1);
-        ensure!(inputs[0].datum_type() == self.packer.dt && inputs[0].is_plain_ram());
+        ensure!(inputs[0].datum_type() == self.variants[0].1.dt && inputs[0].is_plain_ram());
         Ok(())
     }
 }
@@ -368,8 +376,9 @@ impl EvalOp for DynamicLazyIm2Col {
 
     fn eval(&self, ctx: &EvalContext, inputs: TVec<TValue>) -> TractResult<TVec<TValue>> {
         self.check_input(&inputs)?;
-        let resolved = self.resolve(inputs[0].shape())?;
-        self.eval_resolved(ctx, inputs, resolved.as_ref())
+        let mode = self.mode(inputs[0].shape())?;
+        let resolved = self.resolve(inputs[0].shape(), mode)?;
+        self.eval_resolved(ctx, inputs, mode, resolved.as_ref())
     }
 }
 
@@ -383,11 +392,12 @@ impl OpState for DynamicLazyIm2ColState {
         let op = op.downcast_ref::<DynamicLazyIm2Col>().context("DynamicLazyIm2col state")?;
         op.check_input(&inputs)?;
         let shape = inputs[0].shape();
-        if !self.last.as_ref().is_some_and(|(key, _)| key.as_slice() == shape) {
-            self.last = Some((shape.to_vec(), op.resolve(shape)?));
+        if !self.last.as_ref().is_some_and(|(key, _, _)| key.as_slice() == shape) {
+            let mode = op.mode(shape)?;
+            self.last = Some((shape.to_vec(), mode, op.resolve(shape, mode)?));
         }
-        let resolved = self.last.as_ref().and_then(|(_, resolved)| resolved.as_ref());
-        op.eval_resolved(ctx, inputs, resolved)
+        let (_, mode, resolved) = self.last.as_ref().unwrap();
+        op.eval_resolved(ctx, inputs, *mode, resolved.as_ref())
     }
 
     fn reset_lanes(&mut self, _lanes: &[LaneId]) -> TractResult<()> {
@@ -397,8 +407,8 @@ impl OpState for DynamicLazyIm2ColState {
 
 impl TypedOp for DynamicLazyIm2Col {
     fn output_facts(&self, inputs: &[&TypedFact]) -> TractResult<TVec<TypedFact>> {
-        ensure!(inputs.len() == 1 && inputs[0].datum_type == self.packer.dt);
-        let pool = &self.eager.pool_spec;
+        ensure!(inputs.len() == 1 && inputs[0].datum_type == self.variants[0].1.dt);
+        let pool = &self.variants[0].0.pool_spec;
         let output = pool.output_shape(&inputs[0].shape)?;
         ensure!(output.n().is_none_or(|n| n.is_one()));
         let k = pool.input_channels * pool.kernel_shape.iter().product::<usize>();
@@ -406,7 +416,11 @@ impl TypedOp for DynamicLazyIm2Col {
         let exotic_fact = DynPackedExoticFact {
             k: k.to_dim(),
             mn,
-            packers: vec![Box::new(self.packer.clone()) as Box<dyn MMMInputFormat>],
+            packers: self
+                .variants
+                .iter()
+                .map(|(_, packer)| Box::new(packer.clone()) as Box<dyn MMMInputFormat>)
+                .collect(),
         };
         Ok(tvec!(inputs[0].datum_type.fact([1, 1]).with_exotic_fact(exotic_fact)))
     }

@@ -51,6 +51,8 @@ fn pure_squeeze_removed(old: &[usize], new: &[usize]) -> Option<TVec<usize>> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MatMulOperand {
     Input(usize),
+    /// Runtime input index for each prepacked kernel mode.
+    ModeInputs(Vec<usize>),
     Const(Box<dyn MMMInputValue>),
 }
 
@@ -66,6 +68,7 @@ impl MatMulOperand {
                     .unwrap_unchecked()
                     .value()
             },
+            MatMulOperand::ModeInputs(_) => unreachable!("multimode matmul is not trivial"),
             MatMulOperand::Const(v) => &**v,
         }
     }
@@ -124,9 +127,14 @@ impl ProtoFusedSpec {
             ProtoFusedSpec::AddMatMul { geo, a, b, packings } => {
                 let resolve =
                     |operand: &'t MatMulOperand, mapping: &MapOutputAxisToInput| match operand {
-                        MatMulOperand::Input(i) => {
+                        MatMulOperand::Input(_) | MatMulOperand::ModeInputs(_) => {
+                            let i = match operand {
+                                MatMulOperand::Input(i) => *i,
+                                MatMulOperand::ModeInputs(modes) => modes[mode],
+                                _ => unreachable!(),
+                            };
                             let storage =
-                                inputs[*i].try_storage_as::<PackedMatrixStorage>().unwrap();
+                                inputs[i].try_storage_as::<PackedMatrixStorage>().unwrap();
                             let idx = mapping.flat_index(output_coords, storage.batch_strides());
                             storage.value_at_flat(idx)
                         }
@@ -276,10 +284,19 @@ impl ProtoFusedSpec {
     fn check_inputs(&self, inputs: &[&TypedFact]) -> TractResult<()> {
         use ProtoFusedSpec::*;
         match self {
-            AddMatMul { a, b, .. } => {
+            AddMatMul { a, b, packings, .. } => {
                 for operand in [a, b] {
-                    if let MatMulOperand::Input(ix) = operand {
-                        ensure!(inputs[*ix].is_exotic());
+                    match operand {
+                        MatMulOperand::Input(ix) => ensure!(inputs[*ix].is_exotic()),
+                        MatMulOperand::ModeInputs(modes) => {
+                            ensure!(modes.len() == packings.len());
+                            ensure!(
+                                modes
+                                    .iter()
+                                    .all(|&ix| inputs.get(ix).is_some_and(|f| f.is_exotic()))
+                            );
+                        }
+                        MatMulOperand::Const(_) => (),
                     }
                 }
             }
@@ -943,6 +960,9 @@ impl OptMatMul {
                     MatMulOperand::Const(const_value(*i)?)
                 }
                 MatMulOperand::Input(i) => MatMulOperand::Input(remap[*i].unwrap()),
+                MatMulOperand::ModeInputs(modes) => {
+                    MatMulOperand::ModeInputs(modes.iter().map(|&i| remap[i].unwrap()).collect())
+                }
                 MatMulOperand::Const(v) => MatMulOperand::Const(v.clone()),
             })
         };

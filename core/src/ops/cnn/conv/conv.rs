@@ -185,11 +185,12 @@ impl Conv {
         name: &str,
         bias: OutletId,
         c_group_axis: usize,
+        bias_ix: usize,
     ) -> TractResult<(ProtoFusedSpec, OutletId)> {
         use tract_linalg::BinOp::Add;
         let fact = model.outlet_fact(bias)?;
         if fact.shape.volume().is_one() {
-            Ok((ProtoFusedSpec::BinScalar(2, Add), bias))
+            Ok((ProtoFusedSpec::BinScalar(bias_ix, Add), bias))
         } else {
             let bias = AxisOp::wire_split_axis(
                 model,
@@ -198,8 +199,11 @@ impl Conv {
                 0,
                 self.group,
             )?[0];
-            let pfs =
-                ProtoFusedSpec::BinPerRow(2, Add, MapOutputAxisToInput(tvec!((c_group_axis, 0))));
+            let pfs = ProtoFusedSpec::BinPerRow(
+                bias_ix,
+                Add,
+                MapOutputAxisToInput(tvec!((c_group_axis, 0))),
+            );
             Ok((pfs, bias))
         }
     }
@@ -384,45 +388,78 @@ impl Conv {
         let geo_output_shape = self.pool_spec.output_shape(&x_fact.shape)?;
         let (mmm_output_shape, c_axis, h_axis) = self.mmm_output_shape(&geo_output_shape)?;
 
-        let eager = Im2Col::new(
-            self.pool_spec.clone(),
-            self.group,
-            k,
-            &x_fact.shape,
-            mmm.clone(),
-            packing,
-        )?;
-        let mut wire: TVec<_> = wire.into();
-        wire[0] = if let Some(packer) =
-            self.dynamic_lazy_im2col_packer(&x_fact, &w_fact, &*mmm, packing)
+        let mut modes = vec![(mmm, packing)];
+        let lazy = self.dynamic_lazy_im2col_packer(&x_fact, &w_fact, &*modes[0].0, modes[0].1);
+        let mut picker = ModePicker::Single;
+        if lazy.is_some()
+            && TRACT_ENABLE_DYNAMIC_CONV_DISPATCH.get()
+            && x_fact.datum_type == DatumType::F32
+            && w_fact.datum_type == DatumType::F32
         {
-            model.wire_node(
+            self.add_dynamic_conv_candidates(&x_fact, &w_fact, m, k, &mut modes);
+            if modes.len() > 1 {
+                picker = ModePicker::ConvSpatial {
+                    dt: x_fact.datum_type,
+                    m,
+                    k,
+                    kernels: modes.iter().map(|(mmm, p)| (mmm.name().to_owned(), *p)).collect(),
+                };
+            }
+        }
+        let mut wire: TVec<_> = wire.into();
+        if lazy.is_some() {
+            let variants = modes
+                .iter()
+                .map(|(mmm, packing)| {
+                    let packer = self
+                        .dynamic_lazy_im2col_packer(&x_fact, &w_fact, &**mmm, *packing)
+                        .context("invalid dynamic convolution packing")?;
+                    let eager = Im2Col::new(
+                        self.pool_spec.clone(),
+                        self.group,
+                        k,
+                        &x_fact.shape,
+                        mmm.clone(),
+                        *packing,
+                    )?;
+                    Ok((eager, packer))
+                })
+                .collect::<TractResult<Vec<_>>>()?;
+            wire[0] = model.wire_node(
                 format!("{name}.dynamicLazyIm2col"),
                 DynamicLazyIm2Col::new(
-                    eager,
+                    variants,
+                    picker.clone(),
                     geo,
-                    packer,
                     TRACT_LAZY_IM2COL_ALIAS_MIN_CHANNELS.get(),
                 ),
                 &[wire[0]],
-            )?[0]
+            )?[0];
         } else {
+            let eager = Im2Col::new(
+                self.pool_spec.clone(),
+                self.group,
+                k,
+                &x_fact.shape,
+                modes[0].0.clone(),
+                modes[0].1,
+            )?;
             let padding = model
                 .add_const(format!("{name}.b0"), Tensor::zero_scalar_dt(x_fact.datum_type)?)?;
-            model.wire_node(format!("{name}.im2col"), eager, &[wire[0], padding])?[0]
-        };
+            wire[0] = model.wire_node(format!("{name}.im2col"), eager, &[wire[0], padding])?[0];
+        }
 
         let g_o_ihw = self.wire_kernel_as_g_o_ihw(model, name, wire[1])?;
 
         let wire = self
-            .wire_mm_weights_bias(
+            .wire_mm_weights_bias_modes(
                 model,
                 name,
                 wire[0],
                 g_o_ihw[0],
                 bias,
-                mmm,
-                packing,
+                modes,
+                picker,
                 c_dt,
                 mmm_output_shape.clone().into(),
                 k.to_usize().unwrap(),
@@ -468,6 +505,40 @@ impl Conv {
         }
         let packer = mmm.packings()[packing].1.downcast_ref::<PackedFormat>()?;
         (packer.dt == input.datum_type && (1..=64).contains(&packer.r)).then(|| packer.clone())
+    }
+
+    /// Prepack eligible f32 kernels across the native tier, plus winners from small and
+    /// large spatial extents. Mode zero is the ordinary symbolic fallback.
+    fn add_dynamic_conv_candidates(
+        &self,
+        input: &TypedFact,
+        weights: &TypedFact,
+        m: usize,
+        k: usize,
+        modes: &mut Vec<(Box<dyn MatMatMul>, usize)>,
+    ) {
+        let dispatch = tract_linalg::MmmDispatch::native();
+        let mut query = Query::plain(DatumType::F32, Some(m), Some(k), None);
+        query.allow_extractor = false;
+        let mut suitable = dispatch.suitable(&query);
+        retain_best(&mut suitable);
+        let mut add = |mmm: Box<dyn MatMatMul>, packing: usize| {
+            if self.dynamic_lazy_im2col_packer(input, weights, &*mmm, packing).is_some()
+                && mmm.packings()[packing].0.downcast_ref::<PackedFormat>().is_some()
+                && !modes.iter().any(|(old, p)| old.name() == mmm.name() && *p == packing)
+            {
+                modes.push((mmm, packing));
+            }
+        };
+        for (mmm, packing, _) in suitable {
+            add(mmm, packing);
+        }
+        for n in (1..=64).chain((7..=18).flat_map(|p| [1usize << p, 3usize << (p - 1)])) {
+            query.n = Some(n);
+            if let Some((mmm, packing, _)) = dispatch.pick(&query) {
+                add(mmm, packing);
+            }
+        }
     }
 
     // always have N and G. G is right before C, c_axis point to C, c_axis-1 points to G
@@ -728,11 +799,64 @@ impl Conv {
         c_m_axis: usize,
         c_n_axis: usize,
     ) -> TractResult<TVec<OutletId>> {
-        ensure!(model.outlet_fact(bias)?.datum_type == mmm.internal_type());
-        let a_pack = &mmm.packings()[packing].0;
-        let packed_ker = self
-            .wire_pack_g_o_ihw(model, name, &**a_pack, g_o_ihw)
-            .context("in kernel_as_packed_as")?;
+        self.wire_mm_weights_bias_modes(
+            model,
+            name,
+            input,
+            g_o_ihw,
+            bias,
+            vec![(mmm, packing)],
+            ModePicker::Single,
+            c_datum_type,
+            mmm_output_shape,
+            k,
+            c_m_axis,
+            c_n_axis,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn wire_mm_weights_bias_modes(
+        &self,
+        model: &mut TypedModel,
+        name: &str,
+        input: OutletId,
+        g_o_ihw: OutletId,
+        bias: OutletId,
+        modes: Vec<(Box<dyn MatMatMul>, usize)>,
+        picker: ModePicker,
+        c_datum_type: DatumType,
+        mmm_output_shape: ShapeFact,
+        k: usize,
+        c_m_axis: usize,
+        c_n_axis: usize,
+    ) -> TractResult<TVec<OutletId>> {
+        ensure!(modes.iter().all(|(m, _)| {
+            model.outlet_fact(bias).is_ok_and(|f| f.datum_type == m.internal_type())
+        }));
+        let mut wires: TVec<OutletId> = tvec!(input);
+        let mut packed_formats: Vec<&dyn MMMInputFormat> = vec![];
+        let mut a_inputs = vec![];
+        for (mmm, packing) in &modes {
+            let a_pack = &*mmm.packings()[*packing].0;
+            let index = if let Some(ix) = packed_formats.iter().position(|p| p.dyn_eq(a_pack)) {
+                ix + 1
+            } else {
+                let pack_name = if packed_formats.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{name}.mode{}", packed_formats.len())
+                };
+                let wire = self
+                    .wire_pack_g_o_ihw(model, &pack_name, a_pack, g_o_ihw)
+                    .context("in kernel_as_packed_as")?;
+                let ix = wires.len();
+                wires.push(wire);
+                packed_formats.push(a_pack);
+                ix
+            };
+            a_inputs.push(index);
+        }
         let (mut c_to_a_axis_mapping, mut c_to_b_axis_mapping) = (tvec!(), tvec!());
 
         c_to_a_axis_mapping.push((c_m_axis - 1, 0)); // Group
@@ -746,30 +870,38 @@ impl Conv {
         };
         let mut ops: Vec<ProtoFusedSpec> = vec![ProtoFusedSpec::AddMatMul {
             geo,
-            a: MatMulOperand::Input(1),
+            a: if modes.len() == 1 {
+                MatMulOperand::Input(1)
+            } else {
+                MatMulOperand::ModeInputs(a_inputs)
+            },
             b: MatMulOperand::Input(0),
-            packings: vec![(packing, None)],
+            packings: modes.iter().map(|(_, p)| (*p, None)).collect(),
         }];
-        let mut wires: TVec<OutletId> = tvec!(input, packed_ker);
         let bias_fact = model.outlet_fact(bias)?;
         if bias_fact.konst.is_none() || !bias_fact.konst.as_ref().unwrap().is_all_zero()? {
-            let (fused, bias) = self.wire_bias_as_non_linear(model, name, bias, c_m_axis - 1)?;
+            let (fused, bias) =
+                self.wire_bias_as_non_linear(model, name, bias, c_m_axis - 1, wires.len())?;
             wires.push(bias);
             ops.push(fused);
         }
-        ops.push(ProtoFusedSpec::Store(vec![unsafe {
-            mmm.c_view(Some(c_m_axis), Some(c_n_axis))
-        }]));
+        ops.push(ProtoFusedSpec::Store(
+            modes
+                .iter()
+                .map(|(mmm, _)| unsafe { mmm.c_view(Some(c_m_axis), Some(c_n_axis)) })
+                .collect(),
+        ));
+        let trivial_packing = modes.len() == 1 && modes[0].1 == 0 && self.group == 1;
         model.wire_node(
             format!("{name}.matmatmul"),
             OptMatMul::new(
-                vec![mmm],
-                ModePicker::Single,
+                modes.into_iter().map(|(mmm, _)| mmm).collect(),
+                picker,
                 c_datum_type.fact(mmm_output_shape),
                 Some(c_m_axis),
                 Some(c_n_axis),
                 ops,
-                packing == 0 && self.group == 1,
+                trivial_packing,
             )?,
             &wires,
         )
@@ -1689,6 +1821,12 @@ crate::declare_knob!(
     bool,
     false,
     "Enable runtime-resolved lazy im2col for symbolic single-batch float convolutions."
+);
+crate::declare_knob!(
+    prepare TRACT_ENABLE_DYNAMIC_CONV_DISPATCH,
+    bool,
+    false,
+    "Select prepacked f32 convolution kernels by resolved symbolic spatial extent."
 );
 crate::declare_knob!(
     prepare TRACT_LAZY_IM2COL_MIN_KERNEL,
