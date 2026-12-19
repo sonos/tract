@@ -21,7 +21,6 @@ maintenance = { status = "actively-developed" }
 bytes.workspace = true
 derive-new.workspace = true
 log.workspace = true
-memmap2.workspace = true
 nom.workspace = true
 nom-language.workspace = true
 num-integer.workspace = true
@@ -34,6 +33,11 @@ tract-hir.workspace = true
 tract-onnx-opl.workspace = true
 tract-extra.workspace = true
 tract-transformers = { workspace = true, optional = true }
+
+# memmap2 calls madvise(); QNX has posix_madvise() instead, so model files are
+# read rather than mapped there. See RazrFalcon/memmap2-rs#182.
+[target.'cfg(not(any(target_os = "qnx", target_os = "nto")))'.dependencies]
+memmap2.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true

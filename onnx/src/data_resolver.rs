@@ -5,12 +5,12 @@ use tract_hir::internal::*;
 
 use tract_hir::internal::TractResult;
 
-#[cfg(not(target_family = "wasm"))]
+#[cfg(not(any(target_family = "wasm", target_os = "qnx", target_os = "nto")))]
 pub fn default() -> Box<dyn ModelDataResolver> {
     Box::new(MmapDataResolver)
 }
 
-#[cfg(target_family = "wasm")]
+#[cfg(any(target_family = "wasm", target_os = "qnx", target_os = "nto"))]
 pub fn default() -> Box<dyn ModelDataResolver> {
     Box::new(FopenDataResolver)
 }
@@ -80,8 +80,10 @@ impl ModelDataResolver for FopenDataResolver {
     }
 }
 
+#[cfg(not(any(target_os = "qnx", target_os = "nto")))]
 pub struct MmapDataResolver;
 
+#[cfg(not(any(target_os = "qnx", target_os = "nto")))]
 impl ModelDataResolver for MmapDataResolver {
     fn read_bytes_from_path(
         &self,

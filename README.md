@@ -13,7 +13,7 @@ Sonos' neural-network inference engine.
 
 tract loads ONNX and NNEF models, optimises them, and runs them anywhere —
 from embedded ARM CPUs to NVIDIA / Apple GPUs, in the browser via
-WebAssembly, or on a Linux / macOS / Windows workstation. It is used in
+WebAssembly, on a Linux / macOS / Windows workstation, or on QNX 8.0. It is used in
 production at Sonos for wake-word and streaming speech-recognition
 workloads, and also runs LLM, text-to-image, and classical CV models with
 a particular focus on the *translate-once / ship-tiny-runtime* story

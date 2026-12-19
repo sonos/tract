@@ -20,11 +20,15 @@ maintenance = { status = "actively-developed" }
 bytes.workspace = true
 derive-new.workspace = true
 log.workspace = true
-memmap2.workspace = true
 prost.workspace = true
 prost-types.workspace = true
 tract-hir.workspace = true
 tract-pulse.workspace = true
+
+# memmap2 calls madvise(); QNX has posix_madvise() instead, so frozen graphs
+# are read rather than mapped there. See RazrFalcon/memmap2-rs#182.
+[target.'cfg(not(any(target_os = "qnx", target_os = "nto")))'.dependencies]
+memmap2.workspace = true
 
 # [build-dependencies]
 # protobuf-src = "1.0.5+3.19.3"
