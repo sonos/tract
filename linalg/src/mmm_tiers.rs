@@ -70,6 +70,9 @@ pub fn preferred(
     query: &Query,
     suitable: &[Suitable],
 ) -> Option<usize> {
+    if let Some(ix) = crate::wisdom::mmm::preferred_index(accumulator, query, suitable) {
+        return Some(ix);
+    }
     tiers.iter().find_map(|t| {
         let name = (t.preferred)(isa, accumulator, query, suitable)?;
         crate::mmm::suitable_named(suitable, name)
