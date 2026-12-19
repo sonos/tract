@@ -28,6 +28,7 @@ use crate::ops::matmul::quant::wire_ensure_q8_flavour;
 use crate::ops::nn::Reduce;
 
 use super::depth_wise::DepthWise;
+use super::depth_wise_q::{DepthWiseQ, Requant};
 use super::im2col::Im2Col;
 use crate::ops::cnn::conv::KernelFormat;
 use crate::ops::cnn::pools::{ConcretePoolGeometry, PoolGeometry, PoolSpec};
@@ -761,6 +762,98 @@ impl Conv {
         Ok(model.wire_node(name, op, &[x, kernel[0], bias])?[0])
     }
 
+    /// A quantized depthwise convolution with everything but its input constant, as a single
+    /// [`DepthWiseQ`]; `None` for any other convolution.
+    fn wire_as_depth_wise_q(
+        &self,
+        model: &TypedModel,
+        node: &TypedNode,
+    ) -> TractResult<Option<TypedModelPatch>> {
+        let channels = self.input_channels();
+        rule_if!(!TRACT_DISABLE_DEPTHWISE_Q.get());
+        rule_if!(self.group > 1 && self.group == channels && channels == self.output_channels());
+        rule_if!(self.out_dt.unquantized().size_of() == 1);
+        let facts = model.node_input_facts(node.id)?;
+        rule_if!(!facts[1].is_exotic());
+        let mut konsts = tvec!();
+        for fact in &facts[1..] {
+            rule_if_some!(k = &fact.konst);
+            konsts.push(k);
+        }
+        let [kernel, bias, x0, x_scale, k0, k_scale, y0, y_scale] = &*konsts else {
+            bail!("Wrong number of inputs")
+        };
+        rule_if!([x0, x_scale, y0, y_scale].iter().all(|t| t.len() == 1));
+        let per_channel = |t: &Tensor| -> TractResult<Option<Tensor>> {
+            Ok(match t.len() {
+                1 => Some(t.clone().into_shape(&[1])?.broadcast_to_shape(&[channels])?),
+                l if l == channels => Some(t.clone().into_shape(&[channels])?),
+                _ => None,
+            })
+        };
+        rule_if_some!(bias = per_channel(&*bias.cast_to::<i32>()?)?);
+        rule_if_some!(k0 = per_channel(&*k0.cast_to::<i32>()?)?);
+        rule_if_some!(k_scale = per_channel(&*k_scale.cast_to::<f32>()?)?);
+        let signed = facts[0].datum_type.unquantized().is_signed();
+        let x0 = x0.cast_to_scalar::<i32>()? - if signed { 0 } else { 128 };
+        rule_if!(i8::try_from(x0).is_ok());
+
+        let kernel = self.kernel_fmt.kernel_as_group_o_ihw(kernel, self.group)?;
+        let taps = kernel.len() / channels;
+        let kernel = kernel.try_as_plain_ram()?;
+        let kernel: Vec<i32> = if kernel.datum_type().unquantized() == u8::datum_type() {
+            kernel.as_slice::<u8>()?.iter().map(|k| *k as i32).collect()
+        } else {
+            kernel.as_slice::<i8>()?.iter().map(|k| *k as i32).collect()
+        };
+        let k0 = k0.try_as_plain_ram()?;
+        let k0 = k0.as_slice::<i32>()?;
+        let mut tap_major = vec![0i16; channels * taps];
+        for c in 0..channels {
+            for tap in 0..taps {
+                rule_if_some!(k = i16::try_from(kernel[c * taps + tap] - k0[c]).ok());
+                tap_major[tap * channels + c] = k;
+            }
+        }
+        let (x_scale, y_scale) =
+            (x_scale.cast_to_scalar::<f32>()?, y_scale.cast_to_scalar::<f32>()?);
+        let scales: Vec<f32> = k_scale
+            .try_as_plain_ram()?
+            .as_slice::<f32>()?
+            .iter()
+            .map(|k| k * x_scale / y_scale)
+            .collect();
+        let requant = if scales.iter().all(|s| *s == scales[0]) {
+            Requant::Uniform(tract_linalg::Scaler::new(
+                scales[0],
+                tract_linalg::mmm::RoundingPolicy::Even,
+            ))
+        } else {
+            Requant::PerChannel(tensor1(&scales).into_arc_tensor())
+        };
+
+        let mut patch = TypedModelPatch::new("depth_wise_q");
+        let mut x = patch.tap_model(model, node.inputs[0])?;
+        let mut x_zp = patch.tap_model(model, node.inputs[3])?;
+        wire_ensure_q8_flavour(&mut patch, &node.name, &mut x, "x", &mut x_zp, i8::datum_type())?;
+        let op = DepthWiseQ {
+            geometry: self
+                .pool_spec
+                .compute_geo(&facts[0].shape)?
+                .optimize_if(facts[0].shape.as_concrete())?,
+            pool_spec: self.pool_spec.clone(),
+            kernel: tensor1(&tap_major).into_shape(&[taps, channels])?.into_arc_tensor(),
+            bias: bias.into_arc_tensor(),
+            x0: x0 as i8,
+            requant,
+            y0: y0.cast_to_scalar::<i32>()?,
+            out_dt: self.out_dt,
+        };
+        let wire = patch.wire_node(&node.name, op, &[x])?;
+        patch.shunt_outside(model, node.id.into(), wire[0])?;
+        Ok(Some(patch))
+    }
+
     /// Whether this convolution becomes a [`super::DirectSpatialConv`] on this host: group-1 f32
     /// NCHW over two spatial axes, at least two kernel taps, at most `MAX_DIRECT_SPATIAL_K` inputs
     /// per output point, a stride along W of at most `MAX_DIRECT_SPATIAL_W_STRIDE`, the kernels it
@@ -1453,6 +1546,9 @@ impl TypedOp for Conv {
         }
         unsafe {
             if self.quantized {
+                if let Some(patch) = self.wire_as_depth_wise_q(model, node)? {
+                    return Ok(Some(patch));
+                }
                 let mut patch = TypedModelPatch::new("quantized-codegen");
                 let inputs = patch.taps(model, &node.inputs)?;
                 let wire = self
@@ -1605,6 +1701,13 @@ const MAX_DIRECT_SPATIAL_K: usize = 64;
 /// The widest stride along W a direct spatial convolution takes: past it, `conv_w4` gathers or
 /// reads its inputs one point at a time, where im2col packs each input once.
 const MAX_DIRECT_SPATIAL_W_STRIDE: usize = 2;
+
+crate::declare_knob!(
+    prepare TRACT_DISABLE_DEPTHWISE_Q,
+    bool,
+    false,
+    "Disable the single-pass quantized depthwise convolution, falling back to im2col and one matrix product per channel."
+);
 
 crate::declare_knob!(
     prepare TRACT_DISABLE_DIRECT_SPATIAL,
