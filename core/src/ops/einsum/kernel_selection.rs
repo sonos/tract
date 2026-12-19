@@ -115,6 +115,26 @@ fn m_axis_contiguous(model: &TypedModel, node: &TypedNode, op: &EinSumMatMul) ->
     fact.shape.iter().skip(cm + 1).all(|d| d.is_one())
 }
 
+/// Whether the Apple AMX f16 tile beats the f32-accumulating SME one on an f16 matmul whose C has
+/// its m axis contiguous. AMX then stores whole columns, and its arithmetic leads from a K of 512
+/// and 32 columns when `m` fills its 64 rows well. An operand must be constant, packed once: SME
+/// packs faster, which decides when both are packed at each run.
+fn amx_f16_leads_on_columns(model: &TypedModel, node: &TypedNode, query: &Query) -> bool {
+    let (Some(m), Some(k), Some(n)) = (query.m, query.k, query.n) else {
+        return false;
+    };
+    let constant = node
+        .inputs
+        .iter()
+        .any(|input| model.outlet_fact(*input).is_ok_and(|fact| fact.konst.is_some()));
+    tract_linalg::isa::native().has(tract_linalg::isa::Isa::Aarch64AppleAmx)
+        && query.accumulators.first() == Some(&f16::datum_type())
+        && constant
+        && (m >= 128 || m == 64)
+        && k >= 512
+        && n >= 32
+}
+
 pub fn strategize(model: &TypedModel, node: &TypedNode, op: &EinSumMatMul) -> TractResult<Strat> {
     let query = query(model, node, op)?;
     let mut suitable = tract_linalg::MmmDispatch::native().suitable(&query);
@@ -129,7 +149,8 @@ pub fn strategize(model: &TypedModel, node: &TypedNode, op: &EinSumMatMul) -> Tr
         // A strided N is fine for the f32 SME tile when M is the contiguous
         // axis: the kernel stores that direction as a vertical slice. Every
         // other wide tile still scatters and stays out.
-        let vertical_sme = |name: &str| m_ok && name == "sme_mmm_f32_32x32";
+        let amx_f16 = m_ok && amx_f16_leads_on_columns(model, node, &query);
+        let vertical_sme = |name: &str| m_ok && !amx_f16 && name == "sme_mmm_f32_32x32";
         let scatters = |name: &str, nr: usize| {
             (tile_store_needs_n_contiguous(name, nr) && !vertical_sme(name))
                 || amx_scatter_dominates(name, nr, &query)
@@ -320,6 +341,47 @@ mod sme_strided_store {
         let mm = model.nodes.iter().find_map(|n| n.op_as::<OptMatMul>()).expect("OptMatMul");
         let name = mm.mmm[0].name();
         assert!(!name.starts_with("apple_amx"), "short-K strided-n GEMM selected {name}");
+    }
+
+    /// On chips with both, an f16 matmul with m innermost in C goes to AMX with a long K and
+    /// constant weights, and stays on SME otherwise.
+    #[test]
+    fn f16_columns_choose_between_sme_and_amx() -> TractResult<()> {
+        use tract_linalg::isa::Isa::{Aarch64AppleAmx, Aarch64Sme};
+        let isa = tract_linalg::isa::native();
+        if !isa.has(Aarch64Sme) || !isa.has(Aarch64AppleAmx) {
+            return Ok(());
+        }
+        for (expr, constant, m, k, n, amx) in [
+            ("mk,nk->nm", true, 256, 512, 32, true),
+            ("mk,nk->nm", true, 256, 256, 32, false),
+            ("mk,nk->nm", true, 96, 512, 64, false),
+            ("mk,nk->nm", false, 256, 512, 128, false),
+            ("mk,kn->mn", true, 256, 512, 64, false),
+        ] {
+            let mut model = TypedModel::default();
+            let w = Tensor::zero::<f16>(&[m, k])?;
+            let w = if constant {
+                model.add_const("w", w)?
+            } else {
+                model.add_source("w", f16::fact([m, k]))?
+            };
+            let x = if expr.contains("nk") { [n, k] } else { [k, n] };
+            let x = model.add_source("x", f16::fact(x))?;
+            let op = EinSum::new(expr.parse()?, f16::datum_type());
+            let out = model.wire_node("mm", op, &[w, x])?;
+            model.select_output_outlets(&out)?;
+            let model = model.into_optimized()?;
+            let mm =
+                model.nodes.iter().find_map(|n| n.op_as::<OptMatMul>()).context("OptMatMul")?;
+            let want = if amx { "apple_amx_mmm_f16_64x32" } else { "sme_mmm_f32_32x32" };
+            ensure!(
+                mm.mmm[0].name() == want,
+                "{expr} constant:{constant} {m}x{k}x{n} picked {}",
+                mm.mmm[0].name()
+            );
+        }
+        Ok(())
     }
 
     /// With a long K the AMX arithmetic outweighs its scatter, so AMX stays.
