@@ -36,6 +36,183 @@ pub unsafe fn depthwise_w_f32(
     }
 }
 
+/// Output columns [`depthwise_rows_f32`] computes per pass.
+#[cfg(target_arch = "aarch64")]
+pub const ROWS_PASS_WIDTH: usize = 16;
+
+/// 3x3 or 5x5 stride-1 depthwise convolution of a zero-padded plane: `rows` output rows of
+/// `width` points. Output row `r` is the bias plus `taps[dy * kw + dx]` times
+/// `input[(r + dy) * in_stride + x + dx]` for the point `x`. Several output rows share each input
+/// load, so the taps' broadcasts and the loads cost less than one per multiply-add.
+///
+/// Returns `false`, having written nothing, for any other kernel size or a `width` under
+/// [`ROWS_PASS_WIDTH`]; the caller then walks the rows with [`depthwise_w_f32`].
+///
+/// # Safety
+/// `input` must be readable for `rows + kh - 1` rows of `width + kw - 1` points at `in_stride`,
+/// `rows` rows of `width` points writable from `output` at `out_stride`, and `taps` hold
+/// `kh * kw` values.
+#[cfg(target_arch = "aarch64")]
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn depthwise_rows_f32(
+    input: *const f32,
+    output: *mut f32,
+    taps: &[f32],
+    kh: usize,
+    kw: usize,
+    bias: f32,
+    width: usize,
+    rows: usize,
+    in_stride: isize,
+    out_stride: isize,
+) -> bool {
+    if width < ROWS_PASS_WIDTH || taps.len() != kh * kw {
+        return false;
+    }
+    unsafe {
+        match (kh, kw) {
+            (3, 3) => {
+                rows_groups::<3, 3>(input, output, taps, bias, width, rows, in_stride, out_stride)
+            }
+            (5, 5) => {
+                rows_groups::<5, 5>(input, output, taps, bias, width, rows, in_stride, out_stride)
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+#[cfg(target_arch = "aarch64")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn rows_groups<const KH: usize, const KW: usize>(
+    input: *const f32,
+    output: *mut f32,
+    taps: &[f32],
+    bias: f32,
+    width: usize,
+    rows: usize,
+    in_stride: isize,
+    out_stride: isize,
+) {
+    unsafe {
+        let mut y = 0isize;
+        let rows = rows as isize;
+        while y + 4 <= rows {
+            rows_columns::<4, KH, KW>(
+                input.offset(y * in_stride),
+                output.offset(y * out_stride),
+                taps,
+                bias,
+                width,
+                in_stride,
+                out_stride,
+            );
+            y += 4;
+        }
+        if y + 2 <= rows {
+            rows_columns::<2, KH, KW>(
+                input.offset(y * in_stride),
+                output.offset(y * out_stride),
+                taps,
+                bias,
+                width,
+                in_stride,
+                out_stride,
+            );
+            y += 2;
+        }
+        if y < rows {
+            rows_columns::<1, KH, KW>(
+                input.offset(y * in_stride),
+                output.offset(y * out_stride),
+                taps,
+                bias,
+                width,
+                in_stride,
+                out_stride,
+            );
+        }
+    }
+}
+
+/// `R` output rows over the whole width, passes of [`ROWS_PASS_WIDTH`] points and a last pass
+/// ending on the final point, recomputing what it shares with the one before.
+#[cfg(target_arch = "aarch64")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn rows_columns<const R: usize, const KH: usize, const KW: usize>(
+    input: *const f32,
+    output: *mut f32,
+    taps: &[f32],
+    bias: f32,
+    width: usize,
+    in_stride: isize,
+    out_stride: isize,
+) {
+    unsafe {
+        let mut x = 0usize;
+        while x + ROWS_PASS_WIDTH <= width {
+            rows_pass::<R, KH, KW>(input, output, taps, bias, x, in_stride, out_stride);
+            x += ROWS_PASS_WIDTH;
+        }
+        if x < width {
+            rows_pass::<R, KH, KW>(
+                input,
+                output,
+                taps,
+                bias,
+                width - ROWS_PASS_WIDTH,
+                in_stride,
+                out_stride,
+            );
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+#[allow(clippy::needless_range_loop)]
+#[inline(always)]
+unsafe fn rows_pass<const R: usize, const KH: usize, const KW: usize>(
+    input: *const f32,
+    output: *mut f32,
+    taps: &[f32],
+    bias: f32,
+    x: usize,
+    in_stride: isize,
+    out_stride: isize,
+) {
+    unsafe {
+        use std::arch::aarch64::*;
+        let mut acc = [[vdupq_n_f32(bias); 4]; R];
+        for i in 0..R + KH - 1 {
+            let row = input.offset(i as isize * in_stride).add(x);
+            for dx in 0..KW {
+                let mut v = [vdupq_n_f32(0.0); 4];
+                for j in 0..4 {
+                    v[j] = vld1q_f32(row.add(dx + 4 * j));
+                }
+                for r in 0..R {
+                    if i >= r && i - r < KH {
+                        let k = vld1q_dup_f32(taps.as_ptr().add((i - r) * KW + dx));
+                        for j in 0..4 {
+                            acc[r][j] = vfmaq_f32(acc[r][j], v[j], k);
+                        }
+                    }
+                }
+            }
+        }
+        for r in 0..R {
+            for j in 0..4 {
+                vst1q_f32(output.offset(r as isize * out_stride).add(x + 4 * j), acc[r][j]);
+            }
+        }
+    }
+}
+
+bail_stub!(aarch64; pub unsafe fn depthwise_rows_f32(
+    *const f32, *mut f32, &[f32], usize, usize, f32, usize, usize, isize, isize
+) -> bool);
+
 /// Any tap count at input stride `S`, with the count taken at runtime. Taps are the outer loop
 /// and up to 64 output points the inner one, so a long run gives the FMA unit sixteen
 /// independent chains, and each tap's broadcast is paid once per pass rather than once per

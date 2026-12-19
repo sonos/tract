@@ -9,6 +9,7 @@ pub mod panel_extract;
 mod sum;
 mod unicast;
 pub use by_scalar::*;
+pub use depthwise::{depthwise_rows_f16, depthwise_s2_3x3_f16};
 pub use hardswish::*;
 pub use leaky_relu::*;
 pub use max::*;
