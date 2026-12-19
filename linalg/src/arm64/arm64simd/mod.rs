@@ -170,6 +170,16 @@ MMMExternKernel!(aarch64; arm64simd_mmm_i32_64x1<i32>(64, 1)@(16, 1)
    store(i8)
 );
 
+// SDOT variant of the n=1 int8 kernel. Same 64x1 tile as the SMLAL kernel,
+// with the K=4-inner PackedI8K4 layout the 8x8 SDOT kernel already uses.
+#[cfg(tract_arm64_dotprod)]
+MMMExternKernel!(aarch64; arm64simd_mmm_i32_64x1_dot<i32>(64, 1)@(16, 1)
+   isa(Aarch64DotProd)
+   packing[1] = i8i8 => |k| k.with_packing(crate::pack::PackedI8K4::new(64), crate::pack::PackedI8K4::new(1));
+
+   store(i8)
+);
+
 routine_ew_extern!(aarch64; Tanh, f32, arm64simd_tanh_f32_4n, 4, 4);
 routine_ew_extern!(aarch64; Sigmoid, f32, arm64simd_sigmoid_f32_4n, 4, 4);
 
@@ -250,5 +260,52 @@ mod tests {
                 .with_context(|| format!("n={n} {}", mmm.name()))?;
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, tract_arm64_dotprod))]
+mod sdot_n1_tests {
+    use super::*;
+    use crate::frame::mmm::kernel::MatMatMulKer;
+    use crate::frame::mmm::tests::packed_packed::PackedPackedProblem;
+    use crate::isa::Isa;
+    use tract_data::internal::*;
+
+    fn values(len: usize, salt: usize) -> Vec<f32> {
+        (0..len).map(|i| ((i * 7 + salt) % 17) as f32 - 8.0).collect()
+    }
+
+    /// The frame passes the unpadded K, and a partial row panel still has to match the reference.
+    #[test]
+    fn sdot_64x1_frame_matches_reference() -> TractResult<()> {
+        if !arm64simd_mmm_i32_64x1_dot.runnable() {
+            return Ok(());
+        }
+        for (m, k) in [(64usize, 64usize), (64, 1), (64, 5), (65, 7), (1, 3), (128, 16), (70, 13)] {
+            let a = values(m * k, 1);
+            let b = values(k, 3);
+            PackedPackedProblem::frame(&*arm64simd_mmm_i32_64x1_dot, 1, m, 1, a, b)
+                .check()
+                .with_context(|| format!("i32 m={m} k={k}"))?;
+        }
+        // k=1 keeps the accumulator inside i8, so the byte store can be checked directly.
+        let a = values(65, 1);
+        let b = values(1, 3);
+        PackedPackedProblem::frame(&*arm64simd_mmm_i32_64x1_dot, 1, 65, 1, a, b)
+            .with_output_type(DatumType::I8)
+            .check()?;
+        Ok(())
+    }
+
+    #[test]
+    fn n1_int8_prefers_sdot_64x1() {
+        let isa = crate::isa::native();
+        if !isa.has(Isa::Aarch64DotProd) || !arm64simd_mmm_i32_64x1_dot.runnable() {
+            return;
+        }
+        let picked = crate::MmmDispatch::native()
+            .preferred_kernel(DatumType::I32, Some(64), Some(64), Some(1))
+            .expect("n=1 int8 kernel");
+        assert_eq!(picked.name(), arm64simd_mmm_i32_64x1_dot.name.as_str());
     }
 }
