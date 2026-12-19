@@ -1,7 +1,7 @@
 use std::io::{Read, Write};
 use std::path::PathBuf;
 
-use byteorder::{LE, ReadBytesExt, WriteBytesExt};
+use byteorder::{ReadBytesExt, WriteBytesExt, LE};
 use tract_core::internal::*;
 use tract_core::tract_linalg::block_quant::Q8_1;
 use tract_linalg::block_quant::{
@@ -237,7 +237,9 @@ pub fn read_tensor(mut reader: impl Read) -> TractResult<Tensor> {
         return read_block_quant_value(&mut reader, &header);
     };
     if dt.is_copy() {
-        let mut tensor = unsafe { Tensor::uninitialized_dt(dt, &shape)? };
+        // `Read::read` may inspect the buffer before writing it, so the bytes
+        // handed to `read_exact` have to be initialized.
+        let mut tensor = Tensor::zero_dt(dt, &shape)?;
         let mut plain = tensor.try_as_plain_ram_mut()?;
         if dt == DatumType::Bool && header.bits_per_item == 1 {
             let buf = plain.as_slice_mut::<bool>()?;
@@ -390,6 +392,7 @@ fn read_block_quant_value(r: &mut impl Read, header: &Header) -> TractResult<Ten
     };
     ensure!(expected_len == header.data_size_bytes as usize);
     let mut blob = unsafe { Blob::new_for_size_and_align(expected_len, 128) };
+    blob.as_bytes_mut().fill(0);
     r.read_exact(&mut blob)?;
     if header.item_type == 0x2040 {
         tract_to_gguf_q4_0_packing(&mut blob)?;
@@ -452,6 +455,52 @@ mod test {
     #[test]
     fn header_is_128_bytes() {
         assert_eq!(std::mem::size_of::<Header>(), 128);
+    }
+
+    /// `Read` is allowed to look at the destination before filling it.
+    struct PeekRead<'a> {
+        inner: &'a [u8],
+    }
+
+    impl Read for PeekRead<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if !buf.is_empty() {
+                std::hint::black_box((buf[0], buf[buf.len() - 1]));
+            }
+            self.inner.read(buf)
+        }
+    }
+
+    #[test]
+    fn read_tensor_accepts_a_reader_that_peeks() -> TractResult<()> {
+        let t = tensor1(&[1.0f32, 2.0]);
+        let mut buffer = Vec::<u8>::new();
+        write_tensor(&mut buffer, &t)?;
+        let back = read_tensor(PeekRead { inner: &buffer })?;
+        assert_eq!(t, back);
+        Ok(())
+    }
+
+    #[test]
+    fn read_block_quant_accepts_a_reader_that_peeks() -> TractResult<()> {
+        // Q8_0, shape [1, 32]: 34 payload bytes. Built by hand so the test does
+        // not go through the quantizer.
+        let mut buffer = vec![0u8; 128 + 34];
+        buffer[0..4].copy_from_slice(&[0x4e, 0xef, 1, 0]);
+        buffer[4..8].copy_from_slice(&34u32.to_le_bytes());
+        buffer[8] = 2;
+        buffer[12..16].copy_from_slice(&1u32.to_le_bytes());
+        buffer[16..20].copy_from_slice(&32u32.to_le_bytes());
+        buffer[44..48].copy_from_slice(&u32::MAX.to_le_bytes());
+        buffer[48..50].copy_from_slice(&0x3080u16.to_le_bytes());
+        buffer[50..52].copy_from_slice(&TRACT_ITEM_TYPE_VENDOR.to_le_bytes());
+        buffer[128..].fill(0x5a);
+        let back = read_tensor(PeekRead { inner: &buffer })?;
+        let read = back.try_storage_as::<BlockQuantStorage>()?;
+        assert!(read.format().dyn_eq(&Q8_0));
+        assert_eq!(back.shape(), &[1, 32]);
+        assert_eq!(read.value().as_bytes(), &buffer[128..]);
+        Ok(())
     }
 
     fn block_quant_round_trip(format: Box<dyn BlockQuant>) -> TractResult<()> {
