@@ -1487,6 +1487,10 @@ impl TypedOp for Conv {
                 .map(|s| should_use_lazy(&self.pool_spec, self.group, s, input_fact.datum_type))
                 .unwrap_or(false)
             {
+                #[cfg(target_arch = "x86_64")]
+                if let Some(patch) = super::direct_avx2::try_wire(self, model, node, input_fact)? {
+                    return Ok(Some(patch));
+                }
                 let mut patch = TypedModelPatch::new("lazy-im2col");
                 let inputs = patch.taps(model, &node.inputs)?;
                 let wire = self
@@ -1985,6 +1989,10 @@ mod test {
         if half {
             crate::transform::get_transform("f32_to_f16")?.unwrap().transform(&mut model)?;
         }
+        #[cfg(target_arch = "x86_64")]
+        let model = tract_data::knobs::KnobScope::new([("TRACT_DISABLE_DIRECT_CONV", "true")])?
+            .enter(|| model.into_optimized())?;
+        #[cfg(not(target_arch = "x86_64"))]
         let model = model.into_optimized()?;
         let input = if half { input.cast_to::<f16>()?.into_owned() } else { input.clone() };
         let out = model.clone().into_runnable()?.run(tvec!(input.into_tvalue()))?;
