@@ -354,6 +354,86 @@ pub fn lazy_a<K: MatMatMulKer, TA: LADatum>(ker: &K) -> TractResult<()> {
     Ok(())
 }
 
+/// Exercise the mixed-precision fused residual on complete and border tiles.
+/// The half residual's backing storage is padded by one element along its
+/// contiguous axis, so even the old erroneous 4-byte read stays in bounds.
+pub fn f16_unicast_f32_accumulator(
+    ker: &dyn MatMatMul,
+    packing: usize,
+    m: usize,
+    k: usize,
+    n: usize,
+) -> TractResult<()> {
+    if !ker.runnable() {
+        return Ok(());
+    }
+    assert_eq!(ker.internal_type(), DatumType::F32);
+    let a = Tensor::from_shape(&[m, k], &vec![f16::from_f32(0.25); m * k])?;
+    let b = Tensor::from_shape(&[k, n], &vec![f16::from_f32(0.5); k * n])?;
+    let (pack_a, pack_b) = &ker.packings()[packing];
+    let pa = pack_a.prepare_one(&a, 1, 0)?;
+    let pb = pack_b.prepare_one(&b, 0, 1)?;
+    let bias: Vec<f32> = (0..n).map(|c| (c % 5) as f32 * 0.25).collect();
+    let bias_t = tensor1(&bias);
+    let residual = |r: usize, c: usize| 8.0 + ((r + c) % 9) as f32;
+    for transposed in [false, true] {
+        let shape = if transposed { [n, m + 1] } else { [m, n + 1] };
+        let data: Vec<f16> = (0..shape[0] * shape[1])
+            .map(|i| {
+                let (r, c) = if transposed {
+                    (i % shape[1], i / shape[1])
+                } else {
+                    (i / shape[1], i % shape[1])
+                };
+                f16::from_f32(residual(r, c))
+            })
+            .collect();
+        let d = Tensor::from_shape(&shape, &data)?;
+        let mut found = Tensor::zero::<f16>(&[m, n])?;
+        unsafe {
+            let (ma, na) = if transposed { (1, 0) } else { (0, 1) };
+            let unicast = ker.c_view(Some(ma), Some(na)).wrap_read(&d.view());
+            let store = ker.c_view(Some(0), Some(1)).wrap(&mut found.view_mut());
+            ker.run(
+                m,
+                n,
+                &[
+                    FusedSpec::AddMatMul {
+                        a: AsInputValue::Borrowed(&*pa),
+                        b: AsInputValue::Borrowed(&*pb),
+                        packing,
+                    },
+                    FusedSpec::BinPerCol(bias_t.view(), BinOp::Add),
+                    FusedSpec::AddUnicast(unicast),
+                    FusedSpec::Store(store),
+                ],
+            )?;
+        }
+        let got = found.to_plain_array_view::<f16>()?;
+        for r in 0..m {
+            for c in 0..n {
+                let expected = f16::from_f32(k as f32 * 0.125 + bias[c] + residual(r, c));
+                assert_eq!(
+                    got[[r, c]],
+                    expected,
+                    "{} {m}x{k}x{n} transposed={transposed} ({r},{c})",
+                    ker.name()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn generic_f16_unicast_f32_accumulator() -> TractResult<()> {
+    let ker = &*crate::generic::mmm::generic_f32_4x4;
+    for (m, n) in [(8, 8), (8, 7), (7, 8), (7, 7)] {
+        f16_unicast_f32_accumulator(ker, 1, m, 5, n)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn float_kernel_refuses_bf16_stores() -> TractResult<()> {
     let ker = &*crate::generic::mmm::generic_f32_4x4;
