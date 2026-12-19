@@ -218,6 +218,9 @@ impl TypedOp for OptMatMulPack {
         match self.mode_picker {
             ModePicker::Single => ensure!(self.packers.len() == 1),
             ModePicker::VecVsMat => ensure!(self.packers.len() == 2),
+            ModePicker::ConvSpatial { ref kernels, .. } => {
+                ensure!(self.packers.len() == kernels.len())
+            }
         }
         let k = inputs[0].shape[self.k_axis].clone();
         let mn = inputs[0].shape[self.mn_axis].clone();
