@@ -202,19 +202,39 @@ pub fn has_sme2() -> bool {
     false
 }
 
-/// The SME tile for every f32 matmul but a GEMV, and for f16 ones from 32 columns: below that the
-/// Apple AMX f16 tiles, which accumulate in f16, are ahead of the f32-accumulating SME tile.
+/// The SME tile for every f32 matmul but a GEMV. For f16, which it reaches through its widening
+/// packing only where the query accepts an f32 accumulator, it takes matmuls from 32 columns,
+/// and narrower ones from 8 columns once K pays for the column padding. Where Apple AMX is present, its f16
+/// tiles stay ahead on 32 rows, on a K from 2048, and below 32 columns unless M is under 128
+/// and K long.
 fn sme_preferred(
-    _isa: &IsaSet,
+    isa: &IsaSet,
     dt: DatumType,
     query: &Query,
     _suitable: &[Suitable],
 ) -> Option<&'static str> {
+    let tile = Some(sme_mmm_f32_32x32.name.as_str());
     match (dt, query.n) {
         (DatumType::F32 | DatumType::F16, Some(1)) => None,
-        (DatumType::F32, _) => Some(sme_mmm_f32_32x32.name.as_str()),
-        (DatumType::F16, Some(n)) if n < 32 => None,
-        (DatumType::F16, _) => Some(sme_mmm_f32_32x32.name.as_str()),
+        (DatumType::F32, _) => tile,
+        (DatumType::F16, n) => {
+            let amx = isa.has(crate::isa::Isa::Aarch64AppleAmx);
+            let (m, k) = (query.m, query.k);
+            let sme = match n {
+                Some(n) if n < 32 => {
+                    let (Some(m), Some(k)) = (m, k) else { return None };
+                    if amx {
+                        n >= 12 && (32..128).contains(&m) && k >= 1024
+                    } else if n >= 12 {
+                        (m >= 64 && k >= 512) || (m >= 32 && k >= 1024)
+                    } else {
+                        n >= 8 && ((m >= 256 && k >= 1024) || (m >= 128 && k >= 2048))
+                    }
+                }
+                _ => !amx || (m.is_none_or(|m| m >= 64) && k.is_none_or(|k| k < 2048)),
+            };
+            if sme { tile } else { None }
+        }
         _ => None,
     }
 }
@@ -259,6 +279,34 @@ mod tests {
     use crate::frame::mmm::tests::packed_packed::PackedPackedProblem;
     use tract_data::internal::Approximation;
     use tract_data::internal::TractResult;
+
+    fn f16_pick(isa: IsaSet, m: usize, k: usize, n: usize) -> Option<&'static str> {
+        sme_preferred(
+            &isa,
+            DatumType::F16,
+            &Query::plain(DatumType::F16, Some(m), Some(k), Some(n)),
+            &[],
+        )
+    }
+
+    #[test]
+    fn f16_sme_hands_off_to_amx_and_neon() {
+        let sme = IsaSet::of_arch(crate::isa::Arch::Aarch64).with(crate::isa::Isa::Aarch64Sme);
+        let amx = sme.with(crate::isa::Isa::Aarch64AppleAmx);
+        let tile = Some(sme_mmm_f32_32x32.name.as_str());
+        assert_eq!(f16_pick(sme, 32, 256, 64), tile);
+        assert_eq!(f16_pick(sme, 1024, 4096, 64), tile);
+        assert_eq!(f16_pick(amx, 512, 512, 512), tile);
+        assert_eq!(f16_pick(amx, 1024, 1024, 1024), tile);
+        assert_eq!(f16_pick(amx, 4096, 4096, 64), None);
+        assert_eq!(f16_pick(amx, 32, 512, 32), None);
+        assert_eq!(f16_pick(amx, 64, 2048, 24), tile);
+        assert_eq!(f16_pick(amx, 1024, 2048, 24), None);
+        assert_eq!(f16_pick(sme, 1024, 2048, 24), tile);
+        assert_eq!(f16_pick(sme, 64, 256, 8), None);
+        assert_eq!(f16_pick(sme, 256, 1024, 8), tile);
+        assert_eq!(f16_pick(sme, 768, 2304, 4), None);
+    }
 
     // Phase 1A correctness: AddMatMul + Clear + Store + Done on a few
     // shapes. Bypasses auto-tests (SME_OFF) by calling run/reference
@@ -342,7 +390,7 @@ mod tests {
     }
 
     /// f16 matmuls from 32 columns run on the f16 packing of the SME tile, narrower ones stay off
-    /// it.
+    /// it, down to 12 columns where there is no Apple AMX to take them.
     #[test]
     fn sme_f16_from_32_columns() -> TractResult<()> {
         use crate::mmm::Query;
@@ -351,7 +399,8 @@ mod tests {
             return Ok(());
         }
         let dispatch = crate::MmmDispatch::native();
-        for n in [1usize, 8, 31, 32, 512] {
+        let from = if crate::isa::native().has(crate::isa::Isa::Aarch64AppleAmx) { 32 } else { 12 };
+        for n in [1usize, 8, 11, 12, 31, 32, 512] {
             let query = Query {
                 weight: DatumType::F16.into(),
                 activation: DatumType::F16,
@@ -359,12 +408,12 @@ mod tests {
                 store: Some(DatumType::F16),
                 allow_extractor: true,
                 m: Some(4096),
-                k: Some(4096),
+                k: Some(512),
                 n: Some(n),
             };
             let (mmm, packing, _) = dispatch.pick(&query).context("no f16 kernel")?;
             let on_sme = (mmm.name(), packing) == (sme_mmm_f32_32x32.name.as_str(), 3);
-            assert_eq!(on_sme, n >= 32, "n={n} picked {}", mmm.name());
+            assert_eq!(on_sme, n >= from, "n={n} picked {}", mmm.name());
         }
         Ok(())
     }

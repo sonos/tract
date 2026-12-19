@@ -1398,14 +1398,48 @@ impl PackedHalfPairs {
         unsafe {
             let src = t.as_ptr_unchecked::<u16>();
             let dst = blob.as_mut_ptr() as *mut u16;
-            for p in 0..panels {
-                let panel = dst.add(p * pl);
-                let mn0 = (p * self.r) as isize;
-                for lm in 0..self.r.min(mn - p * self.r) {
-                    let row = src.offset((mn0 + lm as isize) * ms);
-                    for kk in 0..k {
-                        *panel.add((kk / 2) * self.r * 2 + lm * 2 + kk % 2) =
-                            *row.offset(kk as isize * ks);
+            if ms == 1 {
+                for p in 0..panels {
+                    let mn0 = (p * self.r) as isize;
+                    let width = self.r.min(mn - p * self.r);
+                    for kp in 0..k / 2 {
+                        let even = std::slice::from_raw_parts(
+                            src.offset(2 * kp as isize * ks + mn0),
+                            width,
+                        );
+                        let odd = std::slice::from_raw_parts(
+                            src.offset((2 * kp + 1) as isize * ks + mn0),
+                            width,
+                        );
+                        let out = std::slice::from_raw_parts_mut(
+                            dst.add(p * pl + kp * self.r * 2),
+                            width * 2,
+                        );
+                        for (pair, (e, o)) in
+                            out.as_chunks_mut::<2>().0.iter_mut().zip(even.iter().zip(odd))
+                        {
+                            pair[0] = *e;
+                            pair[1] = *o;
+                        }
+                    }
+                    if k % 2 == 1 {
+                        let last = src.offset((k - 1) as isize * ks + mn0);
+                        let out = dst.add(p * pl + (k / 2) * self.r * 2);
+                        for lm in 0..width {
+                            *out.add(lm * 2) = *last.add(lm);
+                        }
+                    }
+                }
+            } else {
+                for p in 0..panels {
+                    let panel = dst.add(p * pl);
+                    let mn0 = (p * self.r) as isize;
+                    for lm in 0..self.r.min(mn - p * self.r) {
+                        let row = src.offset((mn0 + lm as isize) * ms);
+                        for kk in 0..k {
+                            *panel.add((kk / 2) * self.r * 2 + lm * 2 + kk % 2) =
+                                *row.offset(kk as isize * ks);
+                        }
                     }
                 }
             }
