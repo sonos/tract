@@ -74,6 +74,12 @@ MMMExternKernel!(aarch64;
 );
 
 MMMExternKernel!(aarch64;
+    sme_mmm_f32_64x16<f32>(64, 16)@(128, 128)
+    isa(Aarch64Sme)
+    can_fuse(CAN_FUSE)
+);
+
+MMMExternKernel!(aarch64;
     sme_mmv_f32_64x1<f32>(64, 1)@(128, 128)
     isa(Aarch64Sme2)
     can_fuse(CAN_FUSE)
@@ -202,8 +208,29 @@ pub fn has_sme2() -> bool {
     false
 }
 
-/// The SME tile for every f32 matmul but a GEMV, and for f16 ones from 32 columns: below that the
-/// Apple AMX f16 tiles, which accumulate in f16, are ahead of the f32-accumulating SME tile.
+/// The SME tile for an f32 matmul under 32 columns: the 64x16 tile, but for 9 to 12 columns on a
+/// short K, where the 32x32 tile is ahead, and for the smallest products, which it leaves to the
+/// NEON kernels (`None`). The 64x16 tile only packs f32, so bf16 or f16 operands keep the 32x32
+/// tile.
+pub(crate) fn f32_narrow(query: &Query) -> Option<&'static str> {
+    if query.activation != DatumType::F32 {
+        return Some(sme_mmm_f32_32x32.name.as_str());
+    }
+    let (Some(m), Some(k), Some(n)) = (query.m, query.k, query.n) else {
+        return Some(sme_mmm_f32_64x16.name.as_str());
+    };
+    if (9..=12).contains(&n) && k <= 768 {
+        Some(sme_mmm_f32_32x32.name.as_str())
+    } else if (n < 8 && m * k < 256 * 1024) || (m <= 64 && k <= 256) {
+        None
+    } else {
+        Some(sme_mmm_f32_64x16.name.as_str())
+    }
+}
+
+/// The SME tiles for every f32 matmul but a GEMV, [`f32_narrow`]'s pick under 32 columns, and the
+/// 32x32 tile for f16 ones from 32 columns: below that the Apple AMX f16 tiles, which accumulate
+/// in f16, are ahead of the f32-accumulating SME tile.
 fn sme_preferred(
     _isa: &IsaSet,
     dt: DatumType,
@@ -212,6 +239,7 @@ fn sme_preferred(
 ) -> Option<&'static str> {
     match (dt, query.n) {
         (DatumType::F32 | DatumType::F16, Some(1)) => None,
+        (DatumType::F32, Some(n)) if n < 32 => f32_narrow(query),
         (DatumType::F32, _) => Some(sme_mmm_f32_32x32.name.as_str()),
         (DatumType::F16, Some(n)) if n < 32 => None,
         (DatumType::F16, _) => Some(sme_mmm_f32_32x32.name.as_str()),
@@ -259,6 +287,22 @@ mod tests {
     use crate::frame::mmm::tests::packed_packed::PackedPackedProblem;
     use tract_data::internal::Approximation;
     use tract_data::internal::TractResult;
+
+    fn narrow(m: usize, k: usize, n: usize) -> Option<&'static str> {
+        f32_narrow(&Query::plain(DatumType::F32, Some(m), Some(k), Some(n)))
+    }
+
+    #[test]
+    fn f32_narrow_picks_the_64x16_tile_where_it_pays() {
+        let narrow_tile = Some(sme_mmm_f32_64x16.name.as_str());
+        let wide_tile = Some(sme_mmm_f32_32x32.name.as_str());
+        assert_eq!(narrow(768, 2304, 8), narrow_tile);
+        assert_eq!(narrow(768, 2304, 2), narrow_tile);
+        assert_eq!(narrow(2048, 768, 16), narrow_tile);
+        assert_eq!(narrow(512, 512, 12), wide_tile);
+        assert_eq!(narrow(128, 512, 4), None);
+        assert_eq!(narrow(64, 256, 8), None);
+    }
 
     // Phase 1A correctness: AddMatMul + Clear + Store + Done on a few
     // shapes. Bypasses auto-tests (SME_OFF) by calling run/reference

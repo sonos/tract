@@ -85,9 +85,9 @@ fn n_axis_contiguous(model: &TypedModel, node: &TypedNode, op: &EinSumMatMul) ->
 
 /// SME 32×32 `st1w` writes a contiguous 128-byte row; a strided n axis would
 /// need a scatter, which is illegal in streaming mode without
-/// FEAT_SME_FA64, which Apple does not enable. `sme_mmm_f32_32x32` is the
-/// exception once M is the contiguous axis: it stores a vertical ZA slice with
-/// an ordinary `st1w`. GEMV (nr==1) is unaffected.
+/// FEAT_SME_FA64, which Apple does not enable. `sme_mmm_f32_32x32` and
+/// `sme_mmm_f32_64x16` are the exception once M is the contiguous axis: they
+/// store a vertical ZA slice with an ordinary `st1w`. GEMV (nr==1) is unaffected.
 fn tile_store_needs_n_contiguous(name: &str, nr: usize) -> bool {
     nr > 1 && (name.starts_with("sme_mmm") || name.starts_with("sme_qmmm"))
 }
@@ -124,12 +124,22 @@ pub fn strategize(model: &TypedModel, node: &TypedNode, op: &EinSumMatMul) -> Tr
     if query.n.is_some()
         && let Some(chosen) = tract_linalg::MmmDispatch::native().preferred(&query, &suitable)
     {
+        // The SME 64x16 tile repacks a non-const A on every call, where the 32x32 tile
+        // reads it in place (see `strided_a` in einsum_matmul).
+        let chosen = if chosen.0.name() == "sme_mmm_f32_64x16"
+            && model.outlet_fact(node.inputs[0])?.konst.is_none()
+        {
+            suitable.iter().find(|s| s.0.name() == "sme_mmm_f32_32x32").cloned().unwrap_or(chosen)
+        } else {
+            chosen
+        };
         let n_ok = n_axis_contiguous(model, node, op);
         let m_ok = m_axis_contiguous(model, node, op);
         // A strided N is fine for the f32 SME tile when M is the contiguous
         // axis: the kernel stores that direction as a vertical slice. Every
         // other wide tile still scatters and stays out.
-        let vertical_sme = |name: &str| m_ok && name == "sme_mmm_f32_32x32";
+        let vertical_sme =
+            |name: &str| m_ok && matches!(name, "sme_mmm_f32_32x32" | "sme_mmm_f32_64x16");
         let scatters = |name: &str, nr: usize| {
             (tile_store_needs_n_contiguous(name, nr) && !vertical_sme(name))
                 || amx_scatter_dominates(name, nr, &query)
