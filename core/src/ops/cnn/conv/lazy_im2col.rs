@@ -4,7 +4,7 @@ use std::fmt::{Debug, Display};
 use std::ops::Range;
 use tract_linalg::WeightType;
 use tract_linalg::mmm::{MMMInputFormat, MMMInputValue, PackedMatrixStorage};
-use tract_linalg::pack::{PackedFormat, PackingWriter};
+use tract_linalg::pack::{PackedFormat, PackedHalfPairs, PackingWriter, zip_rows_x16};
 
 /// The gather plan of a lazy im2col: value `(k, n)` is read at
 /// `k_byte_offsets[k] + n_byte_offsets[n]` from the convolution input.
@@ -15,9 +15,12 @@ use tract_linalg::pack::{PackedFormat, PackingWriter};
 /// inside for a point when it is inside along every axis, and row `k` is tap `k % taps`. A tap
 /// outside reads as zero and its offset is never dereferenced. An empty `axis_tap_masks` means
 /// every tap of every point is inside, as for an unpadded input.
+///
+/// `packer` is the layout the panels are gathered into: a [`PackedFormat`], or the f16
+/// [`PackedHalfPairs`].
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct LazyIm2colParams {
-    pub packer: PackedFormat,
+    pub packer: Box<dyn MMMInputFormat>,
     pub n_byte_offsets: Vec<isize>,
     pub k_byte_offsets: Vec<isize>,
     pub taps: usize,
@@ -76,7 +79,7 @@ pub(crate) fn point_tap_masks(
 
 impl MMMInputFormat for LazyIm2colParams {
     fn r(&self) -> usize {
-        self.packer.r
+        self.packer.r()
     }
 
     fn precursor(&self) -> WeightType {
@@ -92,7 +95,7 @@ impl MMMInputFormat for LazyIm2colParams {
     }
 
     fn mem_size(&self, k: TDim, mn: TDim) -> TDim {
-        k * mn * self.packer.dt.size_of()
+        k * mn * self.packer.precursor().as_dt().unwrap().size_of()
     }
 
     fn extract_at_mn_f16(
@@ -194,7 +197,7 @@ impl TypedOp for LazyIm2Col {
         let exotic_fact = DynPackedExoticFact {
             k: self.params.k_byte_offsets.len().to_dim(),
             mn: self.params.n_byte_offsets.len().to_dim(),
-            packers: vec![Box::new(self.params.packer.clone()) as Box<dyn MMMInputFormat>],
+            packers: vec![self.params.packer.clone()],
         };
         Ok(tvec!(inputs[0].datum_type.fact([1, self.group]).with_exotic_fact(exotic_fact)))
     }
@@ -605,10 +608,34 @@ impl LazyIm2colInput {
 impl MMMInputValue for LazyIm2colInput {
     fn scratch_panel_buffer_layout(&self) -> Option<std::alloc::Layout> {
         let k = self.im2col.k_byte_offsets.len();
-        Some(self.im2col.packer.single_panel_layout(k, self.tensor.datum_type().size_of()))
+        let item_size = self.tensor.datum_type().size_of();
+        if let Some(pairs) = self.im2col.packer.downcast_ref::<PackedHalfPairs>() {
+            let bytes = pairs.single_panel_len(k) * item_size;
+            return Some(std::alloc::Layout::from_size_align(bytes, pairs.align).unwrap());
+        }
+        Some(self.k_major().single_panel_layout(k, item_size))
     }
 
     fn panel_bytes(&self, i: usize, buffer: Option<*mut u8>) -> TractResult<*const u8> {
+        if let Some(pairs) = self.im2col.packer.downcast_ref::<PackedHalfPairs>() {
+            let packed = buffer.context("Lazy im2col gathers into a scratch buffer")?;
+            let len = pairs.single_panel_len(self.k());
+            let panel = unsafe { std::slice::from_raw_parts_mut(packed as *mut f16, len) };
+            self.half_pairs_panel(i, pairs.r, panel)?;
+            return Ok(packed);
+        }
+        let packer = self.k_major();
+        if self.tensor.datum_type() == f16::datum_type()
+            && packer.r == AMX_F16_NR
+            && self.k() >= MIN_RUNS_K
+            && self.point_step() == 1
+        {
+            let packed = buffer.context("Lazy im2col gathers into a scratch buffer")?;
+            let len = self.k() * packer.r;
+            let panel = unsafe { std::slice::from_raw_parts_mut(packed as *mut f16, len) };
+            self.k_major_panel(i, packer.r, panel)?;
+            return Ok(packed);
+        }
         Ok(dispatch_copy!(Self::do_panel(self.tensor.datum_type())(self, i, buffer)))
     }
 
@@ -635,24 +662,176 @@ impl MMMInputValue for LazyIm2colInput {
     }
 }
 
+/// The columns of the Apple AMX f16 tile, whose panels hold several runs of points.
+const AMX_F16_NR: usize = 32;
+
+/// The shortest K over which finding the runs of a K-major panel pays back.
+const MIN_RUNS_K: usize = 36;
+
+/// Output points read one [`LazyIm2colInput::point_step`] apart from `offset` on, in elements of
+/// the input, all with the same taps inside it. They fill the lanes of a panel from `lane` on.
+struct PointRun {
+    lane: usize,
+    len: usize,
+    offset: isize,
+    mask: u64,
+}
+
 impl LazyIm2colInput {
+    fn k_major(&self) -> &PackedFormat {
+        self.im2col.packer.downcast_ref().expect("Lazy im2col packs K-major or f16 pairs")
+    }
+
+    /// The distance, in elements of the input, between neighbours along the last spatial axis.
+    fn point_step(&self) -> isize {
+        match self.im2col.n_byte_offsets[..] {
+            [first, second, ..] => (second - first) / size_of::<f16>() as isize,
+            _ => 1,
+        }
+    }
+
+    /// The output points `n_range` as runs, in lane order.
+    #[inline(always)]
+    fn point_runs(&self, n_range: Range<usize>) -> TVec<PointRun> {
+        let im2col = &self.im2col;
+        let step = self.point_step();
+        let mut masks = [u64::MAX; 64];
+        if !im2col.axis_tap_masks.is_empty() && !im2col.interior(n_range.clone()) {
+            point_tap_masks(&im2col.axis_tap_masks, im2col.taps, n_range.clone(), &mut masks);
+        }
+        let mut runs: TVec<PointRun> = tvec!();
+        for (lane, (bytes, mask)) in im2col.n_byte_offsets[n_range].iter().zip(masks).enumerate() {
+            let offset = (bytes + self.group_offset_bytes) / size_of::<f16>() as isize;
+            match runs.last_mut() {
+                Some(run) if run.mask == mask && offset == run.offset + run.len as isize * step => {
+                    run.len += 1
+                }
+                _ => runs.push(PointRun { lane, len: 1, offset, mask }),
+            }
+        }
+        runs
+    }
+
+    /// Gathers panel `i` in the `r`-lane layout of [`PackedHalfPairs`], an odd last row paired
+    /// with zeros.
+    fn half_pairs_panel(&self, i: usize, r: usize, panel: &mut [f16]) -> TractResult<()> {
+        let input = self.tensor.try_as_plain_ram()?.as_slice::<f16>()?;
+        let step = self.point_step();
+        for run in self.point_runs(i * r..((i + 1) * r).min(self.mn())) {
+            match step {
+                1 => self.gather_run::<1>(input, &run, r, panel),
+                2 => self.gather_run::<2>(input, &run, r, panel),
+                _ => self.gather_spread_run(input, &run, step, r, panel),
+            }
+        }
+        Ok(())
+    }
+
+    /// Gathers panel `i` in the `r`-lane layout of [`PackedFormat`], `r` at most 32, from points
+    /// next to each other along the last spatial axis.
+    fn k_major_panel(&self, i: usize, r: usize, panel: &mut [f16]) -> TractResult<()> {
+        let input = self.tensor.try_as_plain_ram()?.as_slice::<f16>()?;
+        for run in self.point_runs(i * r..((i + 1) * r).min(self.mn())) {
+            match run.len {
+                32.. => self.copy_run::<32>(input, &run, r, panel),
+                16.. => self.copy_run::<16>(input, &run, r, panel),
+                8.. => self.copy_run::<8>(input, &run, r, panel),
+                4.. => self.copy_run::<4>(input, &run, r, panel),
+                2.. => self.copy_run::<2>(input, &run, r, panel),
+                _ => self.copy_run::<1>(input, &run, r, panel),
+            }
+        }
+        Ok(())
+    }
+
+    /// Copies the points of `run`, `W` to `2 * W` of them, over the whole K: the first `W`, then
+    /// the last `W`.
+    fn copy_run<const W: usize>(&self, input: &[f16], run: &PointRun, r: usize, panel: &mut [f16]) {
+        let last = run.len - W;
+        for (k, lanes) in panel.chunks_exact_mut(r).enumerate() {
+            let lanes = &mut lanes[run.lane..][..run.len];
+            let Some(start) = self.row_start(run, k) else {
+                lanes.fill(f16::ZERO);
+                continue;
+            };
+            let row = &input[start..][..run.len];
+            *lanes.first_chunk_mut::<W>().unwrap() = *row.first_chunk().unwrap();
+            if last > 0 {
+                *lanes.last_chunk_mut::<W>().unwrap() = *row.last_chunk().unwrap();
+            }
+        }
+    }
+
+    /// Where row `k` of `run` starts in the input, `None` for a tap outside of it.
+    #[inline(always)]
+    fn row_start(&self, run: &PointRun, k: usize) -> Option<usize> {
+        let tap = k % self.im2col.taps;
+        (run.mask == u64::MAX || (run.mask >> tap) & 1 != 0).then(|| {
+            let offset = self.im2col.k_byte_offsets[k] / size_of::<f16>() as isize;
+            (run.offset + offset) as usize
+        })
+    }
+
+    /// Gathers the points of `run`, `STEP` elements apart, over the whole K.
+    fn gather_run<const STEP: usize>(
+        &self,
+        input: &[f16],
+        run: &PointRun,
+        r: usize,
+        panel: &mut [f16],
+    ) {
+        let zeros = [f16::ZERO; 128];
+        let span = run.len * STEP;
+        let row = |k: usize| match self.row_start(run, k) {
+            Some(start) => &input[start..(start + span).min(input.len())],
+            None => &zeros[..span],
+        };
+        let k = self.k();
+        for (pair, lanes) in panel.chunks_exact_mut(2 * r).enumerate() {
+            let odd = if 2 * pair + 1 < k { row(2 * pair + 1) } else { &zeros[..span] };
+            let lanes = &mut lanes.as_chunks_mut().0[run.lane..][..run.len];
+            zip_rows_x16::<STEP, _>(row(2 * pair), odd, lanes);
+        }
+    }
+
+    /// Gathers the points of `run`, `step` elements apart, over the whole K, one at a time.
+    fn gather_spread_run(
+        &self,
+        input: &[f16],
+        run: &PointRun,
+        step: isize,
+        r: usize,
+        panel: &mut [f16],
+    ) {
+        for (pair, lanes) in panel.chunks_exact_mut(2 * r).enumerate() {
+            let lanes = &mut lanes.as_chunks_mut::<2>().0[run.lane..][..run.len];
+            for q in 0..2 {
+                let k = 2 * pair + q;
+                let start = if k < self.k() { self.row_start(run, k) } else { None };
+                for (p, lane) in lanes.iter_mut().enumerate() {
+                    lane[q] = start.map_or(f16::ZERO, |start| {
+                        input[(start as isize + p as isize * step) as usize]
+                    });
+                }
+            }
+        }
+    }
+
     fn do_panel<T: Datum + Copy>(&self, i: usize, buffer: Option<*mut u8>) -> *const u8 {
-        let r = self.im2col.packer.r;
+        let packer = self.k_major();
+        let r = packer.r;
         let mn_start = i * r;
-        let mn_end = (mn_start + self.im2col.packer.r).min(self.im2col.n_byte_offsets.len());
+        let mn_end = (mn_start + r).min(self.im2col.n_byte_offsets.len());
         let k = self.im2col.k_byte_offsets.len();
         let mn_range = mn_start as isize..mn_end as isize;
         let k_range = 0..k as isize;
         let packed = buffer.unwrap();
         if mn_range.len() == r && mn_start.is_multiple_of(r) {
-            let mut writer = self.im2col.packer.write_single_panel_with_k_outer(packed as *mut T);
+            let mut writer = packer.write_single_panel_with_k_outer(packed as *mut T);
             self.write(&mut writer, k_range, mn_range);
         } else {
-            let mut writer = self.im2col.packer.write_with_k_outer(
-                packed as *mut T,
-                k_range.len(),
-                mn_range.len(),
-            );
+            let mut writer =
+                packer.write_with_k_outer(packed as *mut T, k_range.len(), mn_range.len());
             self.write(&mut writer, k_range, mn_range);
         }
         packed

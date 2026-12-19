@@ -35,7 +35,7 @@ use crate::ops::matmul::optimized::{OptMatMul, ProtoFusedSpec};
 use crate::ops::nn::{BaseDataShape, DataFormat, DataShape};
 
 use tract_linalg::mmm::{MMMInputFormat, MatMatMul, Query};
-use tract_linalg::pack::{PackedFormat, PackedI8K4};
+use tract_linalg::pack::{PackedFormat, PackedHalfPairs, PackedI8K4};
 
 /// Convolution of `input` by `kernel`, plus `bias`. Quantized convolutions take six more
 /// inputs: the zero points and scales of the input, the kernel and the output.
@@ -555,16 +555,11 @@ impl Conv {
             .collect();
         let group_stride_bytes = (ci_per_group * c_stride) as isize * size_of_b;
         let (mmm_output_shape, c_axis, h_axis) = self.mmm_output_shape(&geo.output_shape)?;
-        let packer = mmm.packings()[packing]
-            .1
-            .downcast_ref::<PackedFormat>()
-            .with_context(|| {
-                format_err!(
-                    "Quand Im2Col expects regular packed format, got {:?}",
-                    mmm.packings()[packing].1
-                )
-            })?
-            .clone();
+        let packer = mmm.packings()[packing].1.clone();
+        ensure!(
+            packer.is::<PackedFormat>() || packer.is::<PackedHalfPairs>(),
+            "Lazy im2col gathers K-major or f16 pair panels, got {packer:?}"
+        );
         let axis_tap_masks = axis_tap_masks.unwrap_or_default();
         let all = u64::MAX >> (64 - taps.clamp(1, 64));
         let axis_interior = axis_tap_masks
@@ -626,6 +621,59 @@ impl Conv {
         Ok((geo, m, k, n))
     }
 
+    /// Whether a kernel accumulating in f16, on Apple AMX or NEON, runs this f16 convolution faster
+    /// than the SME tile, which accumulates in f32. Any of them does when `m` fills too little of
+    /// the 32-row SME tile for a short K, or at most half of it. Apple AMX also does:
+    /// - on a channel-last output, which it stores by whole columns;
+    /// - on several inputs, as the eager im2col they go through writes its panels faster;
+    /// - on a stride of 1 along the last axis, where its panels are copied by runs of points: under
+    ///   64 rows on all but the shortest K, and above on a long K, or a medium one over a small or
+    ///   a large map;
+    /// - on small feature maps, where K pays for its dispatch, and on larger ones when `m` leaves
+    ///   the SME tile partly empty.
+    fn f16_accumulator_ahead(
+        &self,
+        input_fact: &TypedFact,
+        m: usize,
+        k: usize,
+        n: &TDim,
+    ) -> TractResult<bool> {
+        let channel_last = self.pool_spec.data_format.c_is_last();
+        let partial_tile = !m.is_multiple_of(32);
+        if m <= 16 || (m < 64 && (partial_tile && k < 512 || channel_last && k < 768)) {
+            return Ok(true);
+        }
+        if !tract_linalg::isa::native().has(tract_linalg::isa::Isa::Aarch64AppleAmx) {
+            return Ok(false);
+        }
+        let shape = self.pool_spec.data_format.shape(input_fact.shape.to_tvec())?;
+        if channel_last || shape.n().is_some_and(|n| !n.is_one()) {
+            return Ok(true);
+        }
+        let Some(n) = n.as_usize() else { return Ok(false) };
+        if self.pool_spec.strides().last() == Some(&1) {
+            let copied_runs_ahead = if m < 64 {
+                k >= 256 || n <= 200
+            } else {
+                k >= 1536 || (k >= 720 && n >= 1024) || (k >= 512 && n <= 64)
+            };
+            if copied_runs_ahead {
+                return Ok(true);
+            }
+        }
+        if partial_tile && m < 64 {
+            return Ok(n <= 300);
+        }
+        let small_map = if k >= if partial_tile { 1024 } else { 2048 } {
+            100
+        } else if partial_tile || k >= 768 {
+            64
+        } else {
+            0
+        };
+        Ok(n <= small_map)
+    }
+
     fn choose_impl(
         &self,
         input_fact: &TypedFact,
@@ -637,6 +685,12 @@ impl Conv {
         let x_dt = input_fact.datum_type;
 
         let acc = if x_dt.is_float() { x_dt } else { i32::datum_type() };
+        let accumulators =
+            if x_dt == f16::datum_type() && self.f16_accumulator_ahead(input_fact, m, k, n)? {
+                tvec!(acc)
+            } else {
+                EinSum::acceptable_accumulators(acc)
+            };
         // The weights are packed once, ahead of time, so a kernel reached through a panel
         // extractor would pay it on every panel of every call.
         let query = Query {
@@ -644,8 +698,8 @@ impl Conv {
                 .weight_type()
                 .with_context(|| format!("Can not use {weight_fact:?} as convolution weights"))?,
             activation: x_dt,
-            accumulators: tvec!(acc),
-            store: None,
+            accumulators,
+            store: x_dt.is_float().then_some(x_dt),
             allow_extractor: false,
             m: Some(m),
             k: Some(k),
@@ -682,7 +736,12 @@ impl Conv {
         c_m_axis: usize,
         c_n_axis: usize,
     ) -> TractResult<TVec<OutletId>> {
-        ensure!(model.outlet_fact(bias)?.datum_type == mmm.internal_type());
+        let bias = crate::ops::cast::wire_cast(
+            format!("{name}.bias_as_acc"),
+            model,
+            &[bias],
+            mmm.internal_type(),
+        )?[0];
         let a_pack = &mmm.packings()[packing].0;
         let packed_ker = self
             .wire_pack_g_o_ihw(model, name, &**a_pack, g_o_ihw)
@@ -1960,10 +2019,42 @@ mod test {
         kernel_shape: TVec<usize>,
         half: bool,
     ) -> TractResult<(TypedModel, Tensor)> {
+        let bias = tensor0(0f32);
+        run_conv(
+            fmt,
+            input,
+            kernel,
+            &bias,
+            padding,
+            strides,
+            dilations,
+            group,
+            ic,
+            oc,
+            kernel_shape,
+            half,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_conv(
+        fmt: DataFormat,
+        input: &Tensor,
+        kernel: &Tensor,
+        bias: &Tensor,
+        padding: crate::ops::cnn::PaddingSpec,
+        strides: Option<TVec<usize>>,
+        dilations: Option<TVec<usize>>,
+        group: usize,
+        ic: usize,
+        oc: usize,
+        kernel_shape: TVec<usize>,
+        half: bool,
+    ) -> TractResult<(TypedModel, Tensor)> {
         let mut model = TypedModel::default();
         let wire = tvec!(model.add_source("input", f32::fact(input.shape().to_vec()))?);
         let k = model.add_const("kernel", kernel.clone().into_arc_tensor())?;
-        let bias = model.add_const("bias", rctensor0(0f32))?;
+        let bias = model.add_const("bias", bias.clone().into_arc_tensor())?;
         let op = Conv {
             pool_spec: PoolSpec {
                 data_format: fmt,
@@ -1991,6 +2082,108 @@ mod test {
         Ok((model, out[0].cast_to::<f32>()?.into_owned()))
     }
 
+    /// An f16 convolution runs on `kernel_name`, when there is one to expect, and matches the f32
+    /// one.
+    #[allow(clippy::too_many_arguments)]
+    fn check_f16(
+        fmt: DataFormat,
+        n: usize,
+        (ic, oc, group): (usize, usize, usize),
+        (h, w): (usize, usize),
+        (kh, kw): (usize, usize),
+        stride: usize,
+        padding: crate::ops::cnn::PaddingSpec,
+        kernel_name: Option<&str>,
+    ) -> TractResult<()> {
+        let shape = fmt.from_n_c_hw(n, ic, [h, w])?.shape;
+        let input = filled(&shape, |i| ((i * 5 % 13) as f32 - 6.0) / 8.0);
+        let kernel = filled(&[oc, ic / group, kh, kw], |i| ((i * 7 % 23) as f32 - 11.0) / 64.0);
+        let run = |half: bool| {
+            let bias = filled(&[oc], |i| (i % 5) as f32 / 4.0);
+            run_conv(
+                fmt,
+                &input,
+                &kernel,
+                &bias,
+                padding.clone(),
+                Some(tvec!(stride, stride)),
+                None,
+                group,
+                ic,
+                oc,
+                tvec!(kh, kw),
+                half,
+            )
+        };
+        let (model, found) = run(true)?;
+        let case = format!("{fmt:?} {n}x{ic}x{h}x{w} o{oc} g{group} k{kh}x{kw} s{stride}");
+        if let Some(kernel_name) = kernel_name {
+            let mmms: Vec<_> = model
+                .nodes()
+                .iter()
+                .filter_map(|n| n.op_as::<OptMatMul>())
+                .map(|op| op.mmm[0].name().to_string())
+                .collect();
+            ensure!(mmms == [kernel_name], "{case} picked {mmms:?}");
+        }
+        found.close_enough(&run(false)?.1, Approximation::VeryApproximate).context(case)
+    }
+
+    #[test]
+    fn f16_conv_by_k_pairs() -> TractResult<()> {
+        use crate::ops::cnn::PaddingSpec::SameUpper;
+        let has_amx = tract_linalg::isa::native().has(tract_linalg::isa::Isa::Aarch64AppleAmx);
+        for (fmt, s) in [(NCHW, 1), (NCHW, 2), (NHWC, 1), (NHWC, 2)] {
+            for pad in [Valid, SameUpper] {
+                // One input goes through the lazy im2col, two through the eager one.
+                for n in [1, 2] {
+                    let on = if has_amx && (fmt == NHWC || n == 2) {
+                        Some("apple_amx_mmm_f16_64x32")
+                    } else {
+                        sme_on_this_cpu().then_some("sme_mmm_f32_32x32")
+                    };
+                    // An even and an odd K, two groups, and runs of every length.
+                    check_f16(fmt, n, (16, 64, 1), (31, 29), (3, 3), s, pad.clone(), on)?;
+                    check_f16(fmt, n, (17, 64, 1), (40, 70), (3, 3), s, pad.clone(), on)?;
+                    check_f16(fmt, n, (34, 128, 2), (30, 33), (3, 3), s, pad.clone(), on)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The f16 convolutions [`Conv::f16_accumulator_ahead`] leaves to the Apple AMX tile.
+    #[test]
+    fn f16_conv_on_amx() -> TractResult<()> {
+        use crate::ops::cnn::PaddingSpec::SameUpper;
+        let has_amx = tract_linalg::isa::native().has(tract_linalg::isa::Isa::Aarch64AppleAmx);
+        let amx = has_amx.then_some("apple_amx_mmm_f16_64x32");
+        check_f16(NHWC, 1, (16, 32, 1), (20, 20), (3, 3), 1, SameUpper, amx)?;
+        check_f16(NCHW, 1, (128, 64, 1), (7, 7), (3, 3), 1, SameUpper, amx)?;
+        check_f16(NCHW, 2, (64, 64, 1), (14, 14), (3, 3), 2, SameUpper, amx)?;
+        check_f16(NCHW, 1, (64, 80, 1), (7, 7), (3, 3), 1, SameUpper, amx)?;
+        check_f16(NCHW, 1, (16, 40, 1), (30, 30), (3, 3), 1, SameUpper, amx)?;
+        check_f16(NCHW, 1, (64, 40, 1), (14, 14), (3, 3), 1, SameUpper, amx)?;
+        check_f16(NCHW, 1, (80, 64, 1), (40, 40), (3, 3), 1, SameUpper, amx)?;
+        check_f16(NCHW, 1, (176, 64, 1), (20, 20), (3, 3), 1, SameUpper, amx)
+    }
+
+    /// The copied runs of the AMX panels, of every length, with taps in and out of the input.
+    #[test]
+    fn f16_conv_by_copied_runs() -> TractResult<()> {
+        use crate::ops::cnn::PaddingSpec::SameUpper;
+        let has_amx = tract_linalg::isa::native().has(tract_linalg::isa::Isa::Aarch64AppleAmx);
+        let amx = has_amx.then_some("apple_amx_mmm_f16_64x32");
+        for pad in [Valid, SameUpper] {
+            for w in [5, 8, 9, 12, 19, 33, 37, 70] {
+                check_f16(NCHW, 1, (34, 32, 1), (16, w), (3, 3), 1, pad.clone(), amx)?;
+            }
+            check_f16(NCHW, 1, (68, 64, 2), (16, 37), (3, 3), 1, pad.clone(), amx)?;
+            check_f16(CHW, 1, (34, 32, 1), (16, 37), (3, 3), 1, pad.clone(), amx)?;
+        }
+        Ok(())
+    }
+
     /// 1x1 NCHW is an einsum. When the SME 32x32 kernel runs it, the activation
     /// packer is a strided view and the result still matches a scalar 1x1.
     #[test]
@@ -2004,14 +2197,7 @@ mod test {
     }
 
     fn sme_on_this_cpu() -> bool {
-        #[cfg(target_arch = "aarch64")]
-        {
-            tract_linalg::arm64::has_sme()
-        }
-        #[cfg(not(target_arch = "aarch64"))]
-        {
-            false
-        }
+        tract_linalg::isa::native().has(tract_linalg::isa::Isa::Aarch64Sme)
     }
 
     fn check_pointwise(
