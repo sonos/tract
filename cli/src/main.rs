@@ -64,6 +64,7 @@ mod selection;
 mod streams;
 mod tensor;
 mod utils;
+mod wisdom;
 
 use params::*;
 use tract_linalg::WeightType;
@@ -264,6 +265,7 @@ fn main() -> TractResult<()> {
             "Dump what mmm selection answers for every machine, as one diffable sweep",
         ))
         .subcommand(hwbench::command())
+        .subcommand(wisdom::command())
         .subcommand(cost_model::command())
         .subcommand(
             Command::new("list-knobs").about("List runtime configuration knobs and their values"),
@@ -964,6 +966,7 @@ fn handle(matches: clap::ArgMatches, probe: Option<&Probe>) -> TractResult<()> {
             return Ok(());
         }
         Some(("hwbench", m)) => return hwbench::handle(m),
+        Some(("wisdom", m)) => return wisdom::handle(m),
         Some(("cost-model", m)) => return cost_model::handle(m),
         #[cfg(feature = "bench-suite")]
         Some(("bench-suite", m)) => return bench_suite::handle(m),
@@ -1073,6 +1076,21 @@ fn handle(matches: clap::ArgMatches, probe: Option<&Probe>) -> TractResult<()> {
         _ => (),
     }
 
+    #[cfg(feature = "multithread-mm")]
+    if let Some(threads) = matches.get_one::<String>("threads") {
+        let threads: usize = threads.parse()?;
+        let threads = if threads == 0 { num_cpus::get_physical() } else { threads };
+        multithread::set_default_executor(multithread::Executor::multithread(threads));
+    }
+    #[cfg(not(feature = "multithread-mm"))]
+    if matches.get_one::<String>("threads").is_some() {
+        bail!("tract is compiled without multithread support")
+    }
+    #[cfg(feature = "multithread-mm")]
+    if let Some(threshold) = matches.get_one::<String>("threading-threshold") {
+        multithread::set_threading_element_threshold(threshold.parse()?);
+    }
+
     let builder_result = Parameters::from_clap(&matches, probe);
     #[allow(unused_mut)]
     let mut params = match builder_result {
@@ -1102,21 +1120,6 @@ fn handle(matches: clap::ArgMatches, probe: Option<&Probe>) -> TractResult<()> {
     };
 
     let mut need_optimisations = false;
-
-    #[cfg(feature = "multithread-mm")]
-    if let Some(threads) = matches.get_one::<String>("threads") {
-        let threads: usize = threads.parse()?;
-        let threads = if threads == 0 { num_cpus::get_physical() } else { threads };
-        multithread::set_default_executor(multithread::Executor::multithread(threads));
-    }
-    #[cfg(not(feature = "multithread-mm"))]
-    if matches.get_one::<String>("threads").is_some() {
-        bail!("tract is compiled without multithread support")
-    }
-    #[cfg(feature = "multithread-mm")]
-    if let Some(threshold) = matches.get_one::<String>("threading-threshold") {
-        multithread::set_threading_element_threshold(threshold.parse()?);
-    }
 
     match matches.subcommand() {
         Some(("bench", m)) => {
