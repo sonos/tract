@@ -1,6 +1,6 @@
 use crate::encoder::EncoderExt;
+use crate::mtl::MTLSize;
 use crate::{LibraryName, MetalStream};
-use metal::MTLSize;
 use tract_core::internal::*;
 use tract_core::ops::cnn::{Conv, KernelFormat};
 use tract_gpu::tensor::DeviceTensor;
@@ -136,8 +136,8 @@ pub fn dispatch_winograd_stage(
     let group = MTLSize { width: 32, height: 8, depth: 1 };
     stream.command_buffer().encode(|encoder| {
         encoder.set_compute_pipeline_state(&pipeline);
-        encoder.set_metal_tensor(0, input, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(1, output, metal::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(0, input, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(1, output, crate::mtl::MTLResourceUsage::Write);
         encoder.set_slice(2, std::slice::from_ref(geo));
         encoder.dispatch_thread_groups(
             MTLSize {

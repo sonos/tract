@@ -1,8 +1,8 @@
 use crate::encoder::EncoderExt;
 use crate::kernels::is_metal_bf16;
+use crate::mtl::MTLSize;
 use crate::{LibraryName, MetalStream};
 use anyhow::{Context, ensure};
-use metal::MTLSize;
 use std::fmt;
 use tract_core::internal::*;
 use tract_gpu::tensor::DeviceTensor;
@@ -101,8 +101,8 @@ impl DiagGather {
         let command_buffer = stream.command_buffer();
         command_buffer.encode(|encoder| {
             encoder.set_compute_pipeline_state(&pipeline);
-            encoder.set_metal_tensor(0, input, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(1, output, metal::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(0, input, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(1, output, crate::mtl::MTLResourceUsage::Write);
             encoder.set_slice(2, &params);
             let grid_size = MTLSize { width: out_len as _, height: t_q as _, depth: batch as _ };
             let group_size = MTLSize { width: 1, height: 1, depth: 1 };

@@ -1,6 +1,6 @@
 use crate::LibraryName;
 use crate::encoder::EncoderExt;
-use metal::MTLSize;
+use crate::mtl::MTLSize;
 use tract_core::internal::*;
 use tract_gpu::ops::group_norm::GroupNormView;
 use tract_gpu::tensor::DeviceTensor;
@@ -50,8 +50,8 @@ pub fn metal_group_norm_stats_dispatch(
             let grid = size(view.outer * view.channels.div_ceil(THREADS), view.splits);
             command_buffer.encode(|encoder| {
                 encoder.set_compute_pipeline_state(&pipeline);
-                encoder.set_metal_tensor(0, input, metal::MTLResourceUsage::Read);
-                encoder.set_metal_tensor(1, partials, metal::MTLResourceUsage::Write);
+                encoder.set_metal_tensor(0, input, crate::mtl::MTLResourceUsage::Read);
+                encoder.set_metal_tensor(1, partials, crate::mtl::MTLResourceUsage::Write);
                 encoder.set_slice(2, &dims);
                 encoder.dispatch_thread_groups(grid, size(THREADS, 1));
             });
@@ -62,8 +62,8 @@ pub fn metal_group_norm_stats_dispatch(
                 [view.pre, view.channels, view.post, view.groups, view.splits].map(|d| d as i32);
             command_buffer.encode(|encoder| {
                 encoder.set_compute_pipeline_state(&pipeline);
-                encoder.set_metal_tensor(0, input, metal::MTLResourceUsage::Read);
-                encoder.set_metal_tensor(1, partials, metal::MTLResourceUsage::Write);
+                encoder.set_metal_tensor(0, input, crate::mtl::MTLResourceUsage::Read);
+                encoder.set_metal_tensor(1, partials, crate::mtl::MTLResourceUsage::Write);
                 encoder.set_slice(2, &dims);
                 encoder.set_threadgroup_memory_length(0, (THREADS as u64 / 32) * MOMENTS_BYTES);
                 encoder.dispatch_thread_groups(
@@ -98,7 +98,7 @@ pub fn metal_group_norm_apply_dispatch(
         let command_buffer = stream.command_buffer();
         command_buffer.encode(|encoder| {
             encoder.set_compute_pipeline_state(&finalize);
-            encoder.set_metal_tensor(0, partials, metal::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(0, partials, crate::mtl::MTLResourceUsage::Write);
             encoder.set_slice(1, &[entries]);
             encoder.set_slice(2, &[eps]);
             encoder.set_threadgroup_memory_length(0, (THREADS as u64 / 32) * MOMENTS_BYTES);
@@ -106,9 +106,9 @@ pub fn metal_group_norm_apply_dispatch(
         });
         command_buffer.encode(|encoder| {
             encoder.set_compute_pipeline_state(&apply);
-            encoder.set_metal_tensor(0, input, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(1, partials, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(2, output, metal::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(0, input, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(1, partials, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(2, output, crate::mtl::MTLResourceUsage::Write);
             encoder.set_slice(3, &dims);
             encoder
                 .dispatch_thread_groups(size(input.len().div_ceil(THREADS), 1), size(THREADS, 1));

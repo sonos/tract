@@ -1,4 +1,4 @@
-use metal::{ComputeCommandEncoderRef, ComputePipelineStateRef, MTLResourceUsage, MTLSize};
+use crate::mtl::{ComputeCommandEncoderRef, ComputePipelineStateRef, MTLResourceUsage, MTLSize};
 use std::cell::{Cell, RefCell};
 use std::ops::Deref;
 use tract_core::internal::*;

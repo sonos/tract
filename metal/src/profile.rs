@@ -6,9 +6,9 @@
 //! pass is bracketed by. That serialises the turn, which is what a profile is
 //! for.
 
-use metal::{
+use crate::mtl::{
     CounterSampleBuffer, CounterSampleBufferDescriptor, CounterSampleBufferRef, CounterSet, Device,
-    MTLCounterSamplingPoint, MTLStorageMode, NSRange, NSUInteger,
+    MTLCounterSamplingPoint, MTLStorageMode, NSUInteger,
 };
 use std::cell::{Cell, RefCell};
 use std::time::Duration;
@@ -159,30 +159,9 @@ impl MetalProfile {
 }
 
 /// The first `wanted` timestamps a sample buffer holds.
-///
-/// `CounterSampleBufferRef::resolve_counter_range` asks for the bytes of a
-/// freshly reserved empty `Vec`, which is none of them, and then claims the
-/// range was filled -- so it hands back whatever the allocation held. This
-/// sends `resolveCounterRange:` itself and copies the length it actually
-/// wants. A timestamp resolves to one `u64` a sample.
-// The objc msg_send!/sel! macros expand to a cargo-clippy cfg check that older
-// toolchains report at the call site; the allow covers it.
-#[allow(unexpected_cfgs)]
+/// A timestamp resolves to one `u64` a sample.
 fn resolve_timestamps(buffer: &CounterSampleBufferRef, wanted: usize) -> TractResult<Vec<u64>> {
-    use metal::foreign_types::ForeignTypeRef;
-    use objc::runtime::Object;
-    use objc::{msg_send, sel, sel_impl};
-
-    let mut timestamps = vec![0u64; wanted];
-    let bytes = std::mem::size_of_val(timestamps.as_slice()) as u64;
-    unsafe {
-        let buffer: *mut Object = buffer.as_ptr() as *mut Object;
-        let resolved: *mut Object =
-            msg_send![buffer, resolveCounterRange: NSRange::new(0, wanted as u64)];
-        ensure!(!resolved.is_null(), "The device resolved none of {wanted} timestamps sampled");
-        let () = msg_send![resolved, getBytes: timestamps.as_mut_ptr() length: bytes];
-    }
-    Ok(timestamps)
+    buffer.resolve_timestamps(wanted).map_err(|e| anyhow!("{e}"))
 }
 
 fn sample_clocks(device: &Device) -> (u64, u64) {

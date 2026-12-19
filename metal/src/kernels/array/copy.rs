@@ -1,8 +1,8 @@
 use crate::encoder::EncoderExt;
 use crate::kernels::is_metal_bf16;
+use crate::mtl::{MTLSize, NSUInteger};
 use crate::{LibraryName, MetalStream};
 use derive_new::new;
-use metal::{MTLSize, NSUInteger};
 use std::fmt;
 use tract_core::internal::*;
 use tract_gpu::tensor::DeviceTensor;
@@ -71,9 +71,9 @@ impl Memcpy {
                 0,
                 input,
                 input_offset as _,
-                metal::MTLResourceUsage::Read,
+                crate::mtl::MTLResourceUsage::Read,
             );
-            encoder.set_metal_tensor(1, output, metal::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(1, output, crate::mtl::MTLResourceUsage::Write);
 
             let grid_size = MTLSize { width: output.len() as NSUInteger, height: 1, depth: 1 };
             let group_size = MTLSize { width: 1, height: 1, depth: 1 };

@@ -1,8 +1,8 @@
 use crate::encoder::EncoderExt;
 use crate::kernels::is_metal_bf16;
+use crate::mtl::{MTLSize, NSUInteger};
 use crate::{LibraryName, MetalStream};
 use anyhow::ensure;
-use metal::{MTLSize, NSUInteger};
 use tract_core::internal::*;
 use tract_core::ops::element_wise::ElementWiseMiniOp;
 use tract_gpu::tensor::DeviceTensor;
@@ -83,8 +83,8 @@ pub fn dispatch_eval(
     let command_buffer = stream.command_buffer();
     command_buffer.encode(|encoder| {
         encoder.set_compute_pipeline_state(&pipeline);
-        encoder.set_metal_tensor(0, input, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(1, output, metal::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(0, input, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(1, output, crate::mtl::MTLResourceUsage::Write);
 
         let grid_size = MTLSize { width: output.len() as NSUInteger, height: 1, depth: 1 };
         let group_size = MTLSize { width: 1, height: 1, depth: 1 };

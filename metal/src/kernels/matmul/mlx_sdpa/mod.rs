@@ -8,9 +8,9 @@
 
 use crate::encoder::EncoderExt;
 use crate::kernels::is_metal_bf16;
+use crate::mtl::{MTLSize, NSUInteger};
 use crate::{ConstantValues, LibraryName, MetalStream, Value};
 use anyhow::ensure;
-use metal::{MTLSize, NSUInteger};
 use tract_core::internal::*;
 use tract_gpu::tensor::DeviceTensor;
 
@@ -30,32 +30,8 @@ const TWO_PASS_BLOCKS: i32 = 32;
 // expansion on every rustc.
 #[allow(unexpected_cfgs)]
 mod device_arch {
-    use metal::foreign_types::ForeignTypeRef;
-    use objc::runtime::Object;
-    use objc::{msg_send, sel, sel_impl};
-
     pub fn name() -> Option<String> {
-        unsafe {
-            let device = metal::Device::system_default()?;
-            let dev: *mut Object = device.as_ref().as_ptr() as *mut Object;
-            let responds: bool = msg_send![dev, respondsToSelector: sel!(architecture)];
-            if !responds {
-                return None;
-            }
-            let arch: *mut Object = msg_send![dev, architecture];
-            if arch.is_null() {
-                return None;
-            }
-            let name_obj: *mut Object = msg_send![arch, name];
-            if name_obj.is_null() {
-                return None;
-            }
-            let cstr: *const std::os::raw::c_char = msg_send![name_obj, UTF8String];
-            if cstr.is_null() {
-                return None;
-            }
-            Some(std::ffi::CStr::from_ptr(cstr).to_string_lossy().into_owned())
-        }
+        crate::mtl::Device::system_default()?.architecture_name()
     }
 }
 
@@ -215,10 +191,10 @@ fn dispatch_sdpa_vector_1pass(
     let command_buffer = stream.command_buffer();
     command_buffer.encode(|encoder| {
         encoder.set_compute_pipeline_state(&pipeline);
-        encoder.set_metal_tensor(0, q, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(1, k, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(2, v, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(3, out, metal::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(0, q, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(1, k, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(2, v, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(3, out, crate::mtl::MTLResourceUsage::Write);
         encoder.set_slice(4, &[gqa_factor]);
         encoder.set_slice(5, &[kl as i32]);
         encoder.set_slice(6, &[k.strides()[1] as u64]);
@@ -228,13 +204,13 @@ fn dispatch_sdpa_vector_1pass(
         encoder.set_slice(10, &[scale]);
         encoder.set_slice(17, &[hq as i32]);
         if let (Some(m), Some(ms)) = (mask, mask_strides.as_ref()) {
-            encoder.set_metal_tensor(12, m, metal::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(12, m, crate::mtl::MTLResourceUsage::Read);
             encoder.set_slice(13, &[ms.kv_seq]);
             encoder.set_slice(14, &[ms.q_seq]);
             encoder.set_slice(15, &[ms.head]);
         }
         if let Some(sinks) = sinks {
-            encoder.set_metal_tensor(16, sinks, metal::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(16, sinks, crate::mtl::MTLResourceUsage::Read);
         }
         let grid = MTLSize { width: (b * hq) as _, height: ql as _, depth: 1 };
         let group = MTLSize { width: 1024, height: 1, depth: 1 };
@@ -286,12 +262,12 @@ fn dispatch_sdpa_vector_2pass(
     let command_buffer = stream.command_buffer();
     command_buffer.encode(|encoder| {
         encoder.set_compute_pipeline_state(&pipeline);
-        encoder.set_metal_tensor(0, q, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(1, k, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(2, v, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(3, &partials, metal::MTLResourceUsage::Write);
-        encoder.set_metal_tensor(4, &sums, metal::MTLResourceUsage::Write);
-        encoder.set_metal_tensor(5, &maxs, metal::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(0, q, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(1, k, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(2, v, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(3, &partials, crate::mtl::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(4, &sums, crate::mtl::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(5, &maxs, crate::mtl::MTLResourceUsage::Write);
         // buffer 6 intentionally unset (matches mlx host, cpp:534)
         encoder.set_slice(7, &[kl as i32]);
         encoder.set_slice(8, &[k.strides()[1] as u64]);
@@ -300,13 +276,13 @@ fn dispatch_sdpa_vector_2pass(
         encoder.set_slice(11, &[v.strides()[2] as u64]);
         encoder.set_slice(12, &[scale]);
         if let (Some(m), Some(ms)) = (mask, mask_strides.as_ref()) {
-            encoder.set_metal_tensor(14, m, metal::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(14, m, crate::mtl::MTLResourceUsage::Read);
             encoder.set_slice(15, &[ms.kv_seq]);
             encoder.set_slice(16, &[ms.q_seq]);
             encoder.set_slice(17, &[ms.head]);
         }
         if let Some(sinks) = sinks {
-            encoder.set_metal_tensor(18, sinks, metal::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(18, sinks, crate::mtl::MTLResourceUsage::Read);
         }
         let grid = MTLSize { width: hkv as _, height: b as _, depth: blocks as _ };
         let group = MTLSize { width: 32, height: gqa_factor as _, depth: ql as _ };
@@ -319,10 +295,10 @@ fn dispatch_sdpa_vector_2pass(
     let command_buffer = stream.command_buffer();
     command_buffer.encode(|encoder| {
         encoder.set_compute_pipeline_state(&pipeline);
-        encoder.set_metal_tensor(0, &partials, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(1, &sums, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(2, &maxs, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(3, out, metal::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(0, &partials, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(1, &sums, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(2, &maxs, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(3, out, crate::mtl::MTLResourceUsage::Write);
         encoder.set_slice(4, &[TWO_PASS_BLOCKS]);
         let grid = MTLSize { width: (b * hq) as _, height: ql as _, depth: 1 };
         let group = MTLSize { width: 1024, height: 1, depth: 1 };
@@ -399,17 +375,17 @@ fn dispatch_steel_attention(
     let command_buffer = stream.command_buffer();
     command_buffer.encode(|encoder| {
         encoder.set_compute_pipeline_state(&pipeline);
-        encoder.set_metal_tensor(0, q, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(1, k, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(2, v, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(3, out, metal::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(0, q, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(1, k, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(2, v, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(3, out, crate::mtl::MTLResourceUsage::Write);
         encoder.set_slice(4, std::slice::from_ref(&params));
         if let (Some(m), Some(ms)) = (mask, mask_params.as_ref()) {
             encoder.set_slice(5, std::slice::from_ref(ms));
-            encoder.set_metal_tensor(6, m, metal::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(6, m, crate::mtl::MTLResourceUsage::Read);
         }
         if let Some(sinks) = sinks {
-            encoder.set_metal_tensor(7, sinks, metal::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(7, sinks, crate::mtl::MTLResourceUsage::Read);
         }
         let grid = MTLSize { width: nq as _, height: hq as _, depth: b as _ };
         let group = MTLSize { width: 32, height: 4, depth: 1 };

@@ -1,6 +1,6 @@
 use crate::encoder::EncoderExt;
+use crate::mtl::MTLSize;
 use crate::{LibraryName, MetalStream};
-use metal::MTLSize;
 use tract_core::internal::*;
 use tract_gpu::tensor::DeviceTensor;
 
@@ -50,11 +50,11 @@ pub fn dispatch_eval(
     let command_buffer = stream.command_buffer();
     command_buffer.encode(|encoder| {
         encoder.set_compute_pipeline_state(&pipeline);
-        encoder.set_metal_tensor(0, input, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(1, weight, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(2, state, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(3, output, metal::MTLResourceUsage::Write);
-        encoder.set_metal_tensor(4, final_state, metal::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(0, input, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(1, weight, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(2, state, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(3, output, crate::mtl::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(4, final_state, crate::mtl::MTLResourceUsage::Write);
         let channels = channels as i32;
         let kernel_width = kernel_width as i32;
         let s_len = s_len as i32;
@@ -63,7 +63,7 @@ pub fn dispatch_eval(
         encoder.set_bytes(6, size_of::<i32>() as u64, &kernel_width as *const i32 as *const _);
         encoder.set_bytes(7, size_of::<i32>() as u64, &s_len as *const i32 as *const _);
         encoder.set_bytes(8, size_of::<i32>() as u64, &batch as *const i32 as *const _);
-        encoder.set_metal_tensor(9, bias.unwrap_or(weight), metal::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(9, bias.unwrap_or(weight), crate::mtl::MTLResourceUsage::Read);
         let has_bias = bias.is_some() as i32;
         encoder.set_bytes(10, size_of::<i32>() as u64, &has_bias as *const i32 as *const _);
         encoder.dispatch_threads(

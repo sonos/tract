@@ -1,7 +1,7 @@
 use crate::kernels::matmul::{GemmDispatchParams, GemmKernel};
+use crate::mtl::{Buffer, MTLSize, NSUInteger};
 use crate::{ConstantValues, LibraryName, MetalStream, Value};
 use anyhow::ensure;
-use metal::{Buffer, MTLSize, NSUInteger};
 use std::ffi::c_void;
 use std::fmt;
 use tract_core::internal::*;
@@ -256,9 +256,9 @@ pub fn dispatch_metal_mfa_gemm(
         };
         let group_size =
             MTLSize { width: 32 * (m_splits as u64) * (n_splits as u64), height: 1, depth: 1 };
-        encoder.use_resource(lhs_buffer, metal::MTLResourceUsage::Read);
-        encoder.use_resource(rhs_buffer, metal::MTLResourceUsage::Read);
-        encoder.use_resource(output, metal::MTLResourceUsage::Write);
+        encoder.use_resource(lhs_buffer, crate::mtl::MTLResourceUsage::Read);
+        encoder.use_resource(rhs_buffer, crate::mtl::MTLResourceUsage::Read);
+        encoder.use_resource(output, crate::mtl::MTLResourceUsage::Write);
         encoder.dispatch_thread_groups(grid_size, group_size);
     });
     Ok(())
@@ -296,8 +296,8 @@ pub fn dispatch_metal_mfa_attention(
     let fuse_async = false;
     let r_group = (r_simd as usize) * (r_splits as usize);
     let q_data_type = match dt {
-        DatumType::F32 => metal::MTLDataType::Float as usize,
-        DatumType::F16 => metal::MTLDataType::Half as usize,
+        DatumType::F32 => crate::mtl::MTLDataType::Float as usize,
+        DatumType::F16 => crate::mtl::MTLDataType::Half as usize,
         _ => unreachable!(),
     };
     let batched = b > 1;
@@ -355,12 +355,12 @@ pub fn dispatch_metal_mfa_attention(
             depth: b as NSUInteger,
         };
         let group_size = MTLSize { width: 32 * r_splits as NSUInteger, height: 1, depth: 1 };
-        encoder.use_resource(q_buffer, metal::MTLResourceUsage::Read);
-        encoder.use_resource(k_buffer, metal::MTLResourceUsage::Read);
-        encoder.use_resource(v_buffer, metal::MTLResourceUsage::Read);
-        encoder.use_resource(o_buffer, metal::MTLResourceUsage::Write);
+        encoder.use_resource(q_buffer, crate::mtl::MTLResourceUsage::Read);
+        encoder.use_resource(k_buffer, crate::mtl::MTLResourceUsage::Read);
+        encoder.use_resource(v_buffer, crate::mtl::MTLResourceUsage::Read);
+        encoder.use_resource(o_buffer, crate::mtl::MTLResourceUsage::Write);
         if let Some(m) = mask {
-            encoder.use_resource(m, metal::MTLResourceUsage::Read);
+            encoder.use_resource(m, crate::mtl::MTLResourceUsage::Read);
         }
         encoder.dispatch_thread_groups(grid_size, group_size);
     });
@@ -1317,7 +1317,7 @@ mod tests {
     #[ignore]
     fn dump_mfa_function_names() {
         use crate::kernels::{LibraryContent, LibraryName};
-        let dev = metal::Device::system_default().expect("no metal device");
+        let dev = crate::mtl::Device::system_default().expect("no metal device");
         let LibraryContent::Data(bytes) = LibraryName::MfaLib.content() else {
             panic!("MfaLib is not embedded data");
         };

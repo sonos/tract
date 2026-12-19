@@ -1,8 +1,8 @@
 use crate::kernels::matmul::{GemmDispatchParams, GemmKernel};
+use crate::mtl::{Buffer, MTLSize, NSUInteger};
 use crate::{LibraryName, MetalStream};
 use anyhow::bail;
 use derive_new::new;
-use metal::{Buffer, MTLSize, NSUInteger};
 use std::fmt;
 use tract_core::internal::*;
 
@@ -134,9 +134,9 @@ impl BasicMatMul {
             let grid_size =
                 MTLSize { width: 1, height: m.div_ceil(4) as NSUInteger, depth: 1 as NSUInteger };
             let group_size = MTLSize { width: 32, height: 1, depth: 1 };
-            encoder.use_resource(lhs_buffer, metal::MTLResourceUsage::Read);
-            encoder.use_resource(rhs_buffer, metal::MTLResourceUsage::Read);
-            encoder.use_resource(output, metal::MTLResourceUsage::Write);
+            encoder.use_resource(lhs_buffer, crate::mtl::MTLResourceUsage::Read);
+            encoder.use_resource(rhs_buffer, crate::mtl::MTLResourceUsage::Read);
+            encoder.use_resource(output, crate::mtl::MTLResourceUsage::Write);
             encoder.dispatch_thread_groups(grid_size, group_size);
         });
         Ok(())
@@ -179,9 +179,9 @@ impl BasicMatMul {
                 depth: 1 as NSUInteger,
             };
             let group_size: MTLSize = MTLSize { width: 32, height: 1, depth: 1 };
-            encoder.use_resource(lhs_buffer, metal::MTLResourceUsage::Read);
-            encoder.use_resource(rhs_buffer, metal::MTLResourceUsage::Read);
-            encoder.use_resource(output, metal::MTLResourceUsage::Write);
+            encoder.use_resource(lhs_buffer, crate::mtl::MTLResourceUsage::Read);
+            encoder.use_resource(rhs_buffer, crate::mtl::MTLResourceUsage::Read);
+            encoder.use_resource(output, crate::mtl::MTLResourceUsage::Write);
             encoder.dispatch_thread_groups(grid_size, group_size);
         });
         Ok(())

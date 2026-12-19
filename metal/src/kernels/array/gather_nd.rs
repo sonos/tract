@@ -1,7 +1,7 @@
 use crate::encoder::EncoderExt;
 use crate::kernels::is_metal_bf16;
+use crate::mtl::{MTLSize, NSUInteger};
 use crate::{LibraryName, MetalStream};
-use metal::{MTLSize, NSUInteger};
 use tract_core::internal::*;
 use tract_core::ops::array::GatherNd;
 use tract_gpu::ops::gather_nd::{GpuGatherNd, MAX_COORDS};
@@ -50,9 +50,9 @@ fn dispatch_eval(
     let command_buffer = stream.command_buffer();
     command_buffer.encode(|encoder| {
         encoder.set_compute_pipeline_state(&pipeline);
-        encoder.set_metal_tensor(0, data, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(1, indices, metal::MTLResourceUsage::Read);
-        encoder.set_metal_tensor(2, output, metal::MTLResourceUsage::Write);
+        encoder.set_metal_tensor(0, data, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(1, indices, crate::mtl::MTLResourceUsage::Read);
+        encoder.set_metal_tensor(2, output, crate::mtl::MTLResourceUsage::Write);
         encoder.set_slice(3, &params);
         let grid_size = MTLSize { width: (len as NSUInteger).div_ceil(width), height: 1, depth: 1 };
         let group_size = MTLSize { width, height: 1, depth: 1 };

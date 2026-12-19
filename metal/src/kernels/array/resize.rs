@@ -1,7 +1,7 @@
 use crate::encoder::EncoderExt;
+use crate::mtl::MTLSize;
 use crate::{LibraryName, MetalStream};
 use anyhow::ensure;
-use metal::MTLSize;
 use std::fmt;
 use tract_core::internal::*;
 use tract_core::ops::nn::resize::Resize as CoreResize;
@@ -63,10 +63,10 @@ impl ResizeAxis {
         let command_buffer = stream.command_buffer();
         command_buffer.encode(|encoder| {
             encoder.set_compute_pipeline_state(&pipeline);
-            encoder.set_metal_tensor(0, input, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(1, output, metal::MTLResourceUsage::Write);
-            encoder.set_metal_tensor(2, indices, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(3, weights, metal::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(0, input, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(1, output, crate::mtl::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(2, indices, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(3, weights, crate::mtl::MTLResourceUsage::Read);
             encoder.set_slice(4, &params);
             let grid_size = MTLSize { width: inner as _, height: len_out as _, depth: outer as _ };
             let group_size = MTLSize { width: 1, height: 1, depth: 1 };

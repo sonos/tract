@@ -1,4 +1,4 @@
-use metal::{FunctionConstantValues, MTLDataType};
+use crate::mtl::{FunctionConstantValues, MTLDataType};
 use std::ffi::c_void;
 
 /// From candle-metal-kernels

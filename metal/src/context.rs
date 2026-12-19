@@ -4,7 +4,7 @@ use crate::kernels::{LibraryContent, LibraryName};
 use crate::profile::{MetalProfile, MetalProfileHandle};
 use crate::tensor::{MValue, MetalTensor};
 
-use metal::NSUInteger;
+use crate::mtl::NSUInteger;
 use tract_core::tract_linalg::block_quant::{BlockQuantFact, BlockQuantStorage};
 use tract_gpu::device::{DeviceBuffer, DeviceContext};
 use tract_gpu::tensor::{DeviceTensor, OwnedDeviceTensor};
@@ -17,11 +17,11 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock, RwLock};
 
-use anyhow::{Context, anyhow};
-use metal::{
+use crate::mtl::{
     Buffer, CommandQueue, CompileOptions, ComputePipelineState, Device, Function,
     FunctionConstantValues, Library, MTLResourceOptions,
 };
+use anyhow::{Context, anyhow};
 use std::collections::HashMap;
 use std::collections::VecDeque;
 use tract_core::internal::*;
@@ -176,7 +176,7 @@ impl MetalContext {
             &func_name,
             constants.as_ref().map(|c| c.function_constant_values()),
         )?;
-        let descriptor = metal::ComputePipelineDescriptor::new();
+        let descriptor = crate::mtl::ComputePipelineDescriptor::new();
         descriptor.set_compute_function(Some(&func));
         descriptor.set_label(&func_name);
         let pipeline = self.device
@@ -236,16 +236,16 @@ impl DeviceContext for MetalContext {
         let size = core::mem::size_of_val(data) as NSUInteger;
         // Metal owns the captured storage until its last reference to the no-copy buffer drops.
         let storage = tensor.clone();
-        let deallocator = block::ConcreteBlock::new(move |_: *const c_void, _: NSUInteger| {
-            drop(storage.clone());
-        })
-        .copy();
         let device_buffer = MetalBuffer {
             inner: self.device.new_buffer_with_bytes_no_copy(
                 data.as_ptr() as *const core::ffi::c_void,
                 size,
                 MTLResourceOptions::StorageModeShared,
-                Some(&deallocator),
+                move |_: *const c_void, _: NSUInteger| {
+                    // Hold the tensor for the life of the block. Metal calls this
+                    // when it releases the no-copy buffer.
+                    let _keep = &storage;
+                },
             ),
         };
 
@@ -455,7 +455,7 @@ impl MetalStream {
             .get_or_insert_with(|| {
                 // Keep Rust's owned reference without leaving temporary
                 // ownership in the caller's (possibly absent) autorelease pool.
-                objc::rc::autoreleasepool(|| {
+                objc2::rc::autoreleasepool(|_| {
                     TCommandBuffer::new(self.command_queue.new_command_buffer().to_owned(), profile)
                 })
             })
@@ -471,7 +471,7 @@ impl MetalStream {
     }
 
     fn record_command_error(&self, buffer: &TCommandBuffer) {
-        if buffer.status() == metal::MTLCommandBufferStatus::Error {
+        if buffer.status() == crate::mtl::MTLCommandBufferStatus::Error {
             self.command_error.borrow_mut().get_or_insert_with(|| {
                 format!("Metal command buffer failed on the GPU: {}", command_buffer_error(buffer))
             });
@@ -496,9 +496,9 @@ impl MetalStream {
             return self.check_command_error();
         };
         match command_buffer.status() {
-            metal::MTLCommandBufferStatus::Committed
-            | metal::MTLCommandBufferStatus::Scheduled
-            | metal::MTLCommandBufferStatus::Completed => {
+            crate::mtl::MTLCommandBufferStatus::Committed
+            | crate::mtl::MTLCommandBufferStatus::Scheduled
+            | crate::mtl::MTLCommandBufferStatus::Completed => {
                 anyhow::bail!("Current Metal command buffer is already committed.")
             }
             _ => {}
@@ -509,7 +509,8 @@ impl MetalStream {
             let done = committed.front().is_some_and(|e| {
                 matches!(
                     e.buffer.status(),
-                    metal::MTLCommandBufferStatus::Completed | metal::MTLCommandBufferStatus::Error
+                    crate::mtl::MTLCommandBufferStatus::Completed
+                        | crate::mtl::MTLCommandBufferStatus::Error
                 )
             });
             if !done && committed.len() < self.max_in_flight {
@@ -558,9 +559,9 @@ impl MetalStream {
 
         anyhow::ensure!(path.as_ref().is_absolute());
 
-        let capture = metal::CaptureManager::shared();
-        let descriptor = metal::CaptureDescriptor::new();
-        descriptor.set_destination(metal::MTLCaptureDestination::GpuTraceDocument);
+        let capture = crate::mtl::CaptureManager::shared();
+        let descriptor = crate::mtl::CaptureDescriptor::new();
+        descriptor.set_destination(crate::mtl::MTLCaptureDestination::GpuTraceDocument);
         descriptor.set_capture_device(&self.context.device);
         descriptor.set_output_url(path);
 
@@ -610,29 +611,9 @@ impl DeviceBuffer for MetalBuffer {
         self.inner.gpu_address() as *const c_void
     }
 }
-/// The description of the `NSError` a failed command buffer carries, which the
-/// `metal` crate does not expose.
-// The objc msg_send!/sel! macros expand to a cargo-clippy cfg check that older
-// toolchains report at the call site; the allow covers it.
-#[allow(unexpected_cfgs)]
-fn command_buffer_error(command_buffer: &metal::CommandBufferRef) -> String {
-    use metal::foreign_types::ForeignTypeRef;
-    use objc::runtime::Object;
-    use objc::{msg_send, sel, sel_impl};
-
-    unsafe {
-        let command_buffer = command_buffer.as_ptr() as *mut Object;
-        let error: *mut Object = msg_send![command_buffer, error];
-        if error.is_null() {
-            return "no error reported".to_string();
-        }
-        let description: *mut Object = msg_send![error, description];
-        let chars: *const std::os::raw::c_char = msg_send![description, UTF8String];
-        if chars.is_null() {
-            return "an error without a description".to_string();
-        }
-        std::ffi::CStr::from_ptr(chars).to_string_lossy().into_owned()
-    }
+/// The description of the `NSError` a failed command buffer carries.
+fn command_buffer_error(command_buffer: &crate::mtl::CommandBufferRef) -> String {
+    command_buffer.error_description()
 }
 
 #[cfg(test)]
@@ -650,7 +631,7 @@ mod submission_tests {
                 if !stream
                     .context
                     .device
-                    .supports_counter_sampling(metal::MTLCounterSamplingPoint::AtStageBoundary)
+                    .supports_counter_sampling(crate::mtl::MTLCounterSamplingPoint::AtStageBoundary)
                 {
                     continue;
                 }
@@ -666,13 +647,15 @@ mod submission_tests {
             assert!(first.trace.borrow().kernel_names.is_empty());
             first.encode(|encoder| {
                 encoder.set_compute_pipeline_state(&a);
-                encoder.set_metal_tensor(0, &input, metal::MTLResourceUsage::Read);
-                encoder.set_metal_tensor(1, &output, metal::MTLResourceUsage::Write);
-                encoder
-                    .dispatch_threads(metal::MTLSize::new(4, 1, 1), metal::MTLSize::new(1, 1, 1));
+                encoder.set_metal_tensor(0, &input, crate::mtl::MTLResourceUsage::Read);
+                encoder.set_metal_tensor(1, &output, crate::mtl::MTLResourceUsage::Write);
+                encoder.dispatch_threads(
+                    crate::mtl::MTLSize::new(4, 1, 1),
+                    crate::mtl::MTLSize::new(1, 1, 1),
+                );
                 encoder.dispatch_thread_groups(
-                    metal::MTLSize::new(4, 1, 1),
-                    metal::MTLSize::new(1, 1, 1),
+                    crate::mtl::MTLSize::new(4, 1, 1),
+                    crate::mtl::MTLSize::new(1, 1, 1),
                 );
             });
             let b = stream.load_pipeline_with_constants(
@@ -686,10 +669,12 @@ mod submission_tests {
             assert!(second.trace.borrow().kernel_names.is_empty());
             second.encode(|encoder| {
                 encoder.set_compute_pipeline_state(&b);
-                encoder.set_metal_tensor(0, &input, metal::MTLResourceUsage::Read);
-                encoder.set_metal_tensor(1, &output, metal::MTLResourceUsage::Write);
-                encoder
-                    .dispatch_threads(metal::MTLSize::new(8, 1, 1), metal::MTLSize::new(1, 1, 1));
+                encoder.set_metal_tensor(0, &input, crate::mtl::MTLResourceUsage::Read);
+                encoder.set_metal_tensor(1, &output, crate::mtl::MTLResourceUsage::Write);
+                encoder.dispatch_threads(
+                    crate::mtl::MTLSize::new(8, 1, 1),
+                    crate::mtl::MTLSize::new(1, 1, 1),
+                );
             });
             stream.wait_until_completed()?;
             assert_eq!(first.trace.borrow().kernel_names, [name_a, name_a]);
@@ -733,8 +718,8 @@ mod submission_tests {
             let result = worker.join().expect("submission worker panicked");
             result?;
             assert!(matches!(early_return, Err(mpsc::RecvTimeoutError::Timeout)));
-            assert_eq!(status_before_release, metal::MTLCommandBufferStatus::NotEnqueued);
-            assert_eq!(next.status(), metal::MTLCommandBufferStatus::Completed);
+            assert_eq!(status_before_release, crate::mtl::MTLCommandBufferStatus::NotEnqueued);
+            assert_eq!(next.status(), crate::mtl::MTLCommandBufferStatus::Completed);
         }
         Ok(())
     }
@@ -751,11 +736,9 @@ mod submission_tests {
                 stream.commit_every_n_dispatches = 1;
                 stream.max_in_flight = 1;
                 if profile {
-                    if !stream
-                        .context
-                        .device
-                        .supports_counter_sampling(metal::MTLCounterSamplingPoint::AtStageBoundary)
-                    {
+                    if !stream.context.device.supports_counter_sampling(
+                        crate::mtl::MTLCounterSamplingPoint::AtStageBoundary,
+                    ) {
                         continue;
                     }
                     stream.enable_profiling()?;
@@ -773,8 +756,8 @@ mod submission_tests {
                             encoder.set_buffer(0, Some(get_metal_buffer(&input)), 0);
                             encoder.set_buffer(1, Some(get_metal_buffer(&output)), 0);
                             encoder.dispatch_threads(
-                                metal::MTLSize::new(4, 1, 1),
-                                metal::MTLSize::new(1, 1, 1),
+                                crate::mtl::MTLSize::new(4, 1, 1),
+                                crate::mtl::MTLSize::new(1, 1, 1),
                             );
                         });
                     } else {
@@ -807,7 +790,7 @@ mod submission_tests {
                 if !stream
                     .context
                     .device
-                    .supports_counter_sampling(metal::MTLCounterSamplingPoint::AtStageBoundary)
+                    .supports_counter_sampling(crate::mtl::MTLCounterSamplingPoint::AtStageBoundary)
                 {
                     continue;
                 }
@@ -824,39 +807,41 @@ mod submission_tests {
                 });
             }
             assert_eq!(first.dispatch_count(), 0);
-            assert_eq!(first.status(), metal::MTLCommandBufferStatus::NotEnqueued);
+            assert_eq!(first.status(), crate::mtl::MTLCommandBufferStatus::NotEnqueued);
             let alias = first.clone();
             first.encode(|encoder| {
-                encoder.set_metal_tensor(0, &input, metal::MTLResourceUsage::Read);
-                encoder.set_metal_tensor(1, &output, metal::MTLResourceUsage::Write);
+                encoder.set_metal_tensor(0, &input, crate::mtl::MTLResourceUsage::Read);
+                encoder.set_metal_tensor(1, &output, crate::mtl::MTLResourceUsage::Write);
                 encoder.set_compute_pipeline_state(&pipeline);
                 encoder.dispatch_thread_groups(
-                    metal::MTLSize::new(4, 1, 1),
-                    metal::MTLSize::new(1, 1, 1),
+                    crate::mtl::MTLSize::new(4, 1, 1),
+                    crate::mtl::MTLSize::new(1, 1, 1),
                 );
             });
             assert_eq!(alias.dispatch_count(), 1);
             let same = stream.command_buffer();
             assert_eq!(same.dispatch_count(), 1);
-            assert_eq!(first.status(), metal::MTLCommandBufferStatus::NotEnqueued);
+            assert_eq!(first.status(), crate::mtl::MTLCommandBufferStatus::NotEnqueued);
             same.encode(|encoder| {
                 encoder.set_compute_pipeline_state(&pipeline);
-                encoder.set_metal_tensor(0, &input, metal::MTLResourceUsage::Read);
-                encoder.set_metal_tensor(1, &output, metal::MTLResourceUsage::Write);
-                encoder
-                    .dispatch_threads(metal::MTLSize::new(4, 1, 1), metal::MTLSize::new(1, 1, 1));
+                encoder.set_metal_tensor(0, &input, crate::mtl::MTLResourceUsage::Read);
+                encoder.set_metal_tensor(1, &output, crate::mtl::MTLResourceUsage::Write);
+                encoder.dispatch_threads(
+                    crate::mtl::MTLSize::new(4, 1, 1),
+                    crate::mtl::MTLSize::new(1, 1, 1),
+                );
                 encoder.dispatch_thread_groups(
-                    metal::MTLSize::new(4, 1, 1),
-                    metal::MTLSize::new(1, 1, 1),
+                    crate::mtl::MTLSize::new(4, 1, 1),
+                    crate::mtl::MTLSize::new(1, 1, 1),
                 );
             });
             assert_eq!(alias.dispatch_count(), 3);
             assert_eq!(stream.command_buffer().dispatch_count(), 0);
             assert!(matches!(
                 first.status(),
-                metal::MTLCommandBufferStatus::Committed
-                    | metal::MTLCommandBufferStatus::Scheduled
-                    | metal::MTLCommandBufferStatus::Completed
+                crate::mtl::MTLCommandBufferStatus::Committed
+                    | crate::mtl::MTLCommandBufferStatus::Scheduled
+                    | crate::mtl::MTLCommandBufferStatus::Completed
             ));
             stream.wait_until_completed()?;
             output.to_host()?.close_enough(&tensor1(&[1u32, 2, 3, 4]), Approximation::Exact)?;

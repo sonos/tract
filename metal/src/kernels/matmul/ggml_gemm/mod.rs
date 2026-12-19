@@ -1,10 +1,10 @@
 use crate::encoder::EncoderExt;
 use crate::kernels::matmul::{GemmDispatchParams, GemmKernel, ggml_quant_of_fact};
+use crate::mtl::{Buffer, MTLSize, NSUInteger};
 use crate::utils::get_metal_buffer;
 use crate::{LibraryName, MetalStream};
 use DatumType::{F16, F32};
 use anyhow::ensure;
-use metal::{Buffer, MTLSize, NSUInteger};
 use std::fmt;
 use tract_core::internal::*;
 use tract_core::tract_linalg::WeightType;
@@ -718,10 +718,10 @@ pub fn dispatch_routed_f32(
         let command_buffer = stream.command_buffer();
         command_buffer.encode(|encoder| {
             encoder.set_compute_pipeline_state(&sort);
-            encoder.set_metal_tensor(0, route_expert_ids, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(1, &offsets, metal::MTLResourceUsage::Write);
-            encoder.set_metal_tensor(2, &sorted, metal::MTLResourceUsage::Write);
-            encoder.set_metal_tensor(3, &chunks, metal::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(0, route_expert_ids, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(1, &offsets, crate::mtl::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(2, &sorted, crate::mtl::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(3, &chunks, crate::mtl::MTLResourceUsage::Write);
             encoder.set_slice(4, &[route_count as u32]);
             encoder.set_slice(5, &[n_experts as u32]);
             encoder.set_slice(6, &[max_chunks as u32]);
@@ -740,7 +740,7 @@ pub fn dispatch_routed_f32(
         let scatter = stream.load_pipeline(LibraryName::Ggml, "routed_scatter_rows_f32")?;
         let mm = stream
             .load_pipeline(LibraryName::Ggml, &format!("kernel_routed_mm_{}", format.name))?;
-        let set_args = |encoder: &metal::ComputeCommandEncoderRef| {
+        let set_args = |encoder: &crate::mtl::ComputeCommandEncoderRef| {
             encoder.set_bytes(
                 0,
                 std::mem::size_of::<RoutedF32Params>() as u64,
@@ -752,8 +752,8 @@ pub fn dispatch_routed_f32(
             set_args(encoder);
             encoder.set_compute_pipeline_state(&gather);
             encoder.set_buffer(1, Some(get_metal_buffer(input)), input.buffer_offset::<u64>());
-            encoder.set_metal_tensor(2, &a_sorted, metal::MTLResourceUsage::Write);
-            encoder.set_metal_tensor(3, &sorted, metal::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(2, &a_sorted, crate::mtl::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(3, &sorted, crate::mtl::MTLResourceUsage::Read);
             encoder.set_buffer(
                 4,
                 Some(get_metal_buffer(route_token_ids)),
@@ -769,9 +769,9 @@ pub fn dispatch_routed_f32(
             set_args(encoder);
             encoder.set_compute_pipeline_state(&mm);
             encoder.set_buffer(1, Some(get_metal_buffer(weights)), weights.buffer_offset::<u64>());
-            encoder.set_metal_tensor(2, &a_sorted, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(3, &chunks, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(4, &c_sorted, metal::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(2, &a_sorted, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(3, &chunks, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(4, &c_sorted, crate::mtl::MTLResourceUsage::Write);
             encoder.set_threadgroup_memory_length(0, format.mm_shared_bytes);
             let grid =
                 MTLSize { width: max_chunks as u64, height: (n as u64).div_ceil(64), depth: 1 };
@@ -781,9 +781,9 @@ pub fn dispatch_routed_f32(
         command_buffer.encode(|encoder| {
             set_args(encoder);
             encoder.set_compute_pipeline_state(&scatter);
-            encoder.set_metal_tensor(1, &c_sorted, metal::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(1, &c_sorted, crate::mtl::MTLResourceUsage::Read);
             encoder.set_buffer(2, Some(get_metal_buffer(output)), output.buffer_offset::<u64>());
-            encoder.set_metal_tensor(3, &sorted, metal::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(3, &sorted, crate::mtl::MTLResourceUsage::Read);
             // one thread per 4 elements (vectorized scatter)
             let total = (route_count * n.div_ceil(4)) as u64;
             let grid = MTLSize { width: total.div_ceil(256), height: 1, depth: 1 };
@@ -935,10 +935,10 @@ pub fn dispatch_routed_swiglu_f32(
         let command_buffer = stream.command_buffer();
         command_buffer.encode(|encoder| {
             encoder.set_compute_pipeline_state(&sort);
-            encoder.set_metal_tensor(0, route_expert_ids, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(1, &offsets, metal::MTLResourceUsage::Write);
-            encoder.set_metal_tensor(2, &sorted, metal::MTLResourceUsage::Write);
-            encoder.set_metal_tensor(3, &chunks, metal::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(0, route_expert_ids, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(1, &offsets, crate::mtl::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(2, &sorted, crate::mtl::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(3, &chunks, crate::mtl::MTLResourceUsage::Write);
             encoder.set_slice(4, &[route_count as u32]);
             encoder.set_slice(5, &[n_experts as u32]);
             encoder.set_slice(6, &[max_chunks as u32]);
@@ -946,7 +946,7 @@ pub fn dispatch_routed_swiglu_f32(
             let group = MTLSize { width: 256, height: 1, depth: 1 };
             encoder.dispatch_thread_groups(grid, group);
         });
-        let set_args = |encoder: &metal::ComputeCommandEncoderRef| {
+        let set_args = |encoder: &crate::mtl::ComputeCommandEncoderRef| {
             encoder.set_bytes(
                 0,
                 std::mem::size_of::<RoutedF32Params>() as u64,
@@ -967,8 +967,8 @@ pub fn dispatch_routed_swiglu_f32(
             set_args(encoder);
             encoder.set_compute_pipeline_state(&gather);
             encoder.set_buffer(1, Some(get_metal_buffer(input)), input.buffer_offset::<u64>());
-            encoder.set_metal_tensor(2, &a_sorted, metal::MTLResourceUsage::Write);
-            encoder.set_metal_tensor(3, &sorted, metal::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(2, &a_sorted, crate::mtl::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(3, &sorted, crate::mtl::MTLResourceUsage::Read);
             encoder.set_buffer(
                 4,
                 Some(get_metal_buffer(route_token_ids)),
@@ -988,9 +988,9 @@ pub fn dispatch_routed_swiglu_f32(
                 set_args(encoder);
                 encoder.set_compute_pipeline_state(&mm);
                 encoder.set_buffer(1, Some(get_metal_buffer(w)), w.buffer_offset::<u64>());
-                encoder.set_metal_tensor(2, &a_sorted, metal::MTLResourceUsage::Read);
-                encoder.set_metal_tensor(3, &chunks, metal::MTLResourceUsage::Read);
-                encoder.set_metal_tensor(4, c_sorted, metal::MTLResourceUsage::Write);
+                encoder.set_metal_tensor(2, &a_sorted, crate::mtl::MTLResourceUsage::Read);
+                encoder.set_metal_tensor(3, &chunks, crate::mtl::MTLResourceUsage::Read);
+                encoder.set_metal_tensor(4, c_sorted, crate::mtl::MTLResourceUsage::Write);
                 encoder.set_threadgroup_memory_length(0, format.mm_shared_bytes);
                 let grid =
                     MTLSize { width: max_chunks as u64, height: (n as u64).div_ceil(64), depth: 1 };
@@ -1008,9 +1008,9 @@ pub fn dispatch_routed_swiglu_f32(
                 &sparams as *const _ as *const _,
             );
             encoder.set_compute_pipeline_state(&scatter);
-            encoder.set_metal_tensor(2, &c1_sorted, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(3, &c3_sorted, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(4, &sorted, metal::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(2, &c1_sorted, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(3, &c3_sorted, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(4, &sorted, crate::mtl::MTLResourceUsage::Read);
             encoder.set_buffer(
                 5,
                 Some(get_metal_buffer(route_expert_ids)),

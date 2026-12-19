@@ -1,6 +1,6 @@
 use crate::encoder::{CommandBufferTrace, TComputeCommandEncoder};
+use crate::mtl::{CommandBuffer, ComputeCommandEncoder, ComputePassDescriptor};
 use crate::profile::MetalProfileHandle;
-use metal::{CommandBuffer, ComputeCommandEncoder, ComputePassDescriptor};
 use std::cell::{Cell, RefCell};
 use std::ops::{Deref, DerefMut};
 use std::rc::Rc;
@@ -40,7 +40,7 @@ impl TCommandBuffer {
             let slot = handle.profile.borrow_mut().next_slot(handle.node_id.get());
             if let Some((buffer_ix, start, end)) = slot {
                 self.end_encoding();
-                let encoder = objc::rc::autoreleasepool(|| {
+                let encoder = objc2::rc::autoreleasepool(|_| {
                     let descriptor = ComputePassDescriptor::new();
                     let attachment = descriptor
                         .sample_buffer_attachments()
@@ -52,7 +52,7 @@ impl TCommandBuffer {
                     }
                     attachment.set_start_of_encoder_sample_index(start);
                     attachment.set_end_of_encoder_sample_index(end);
-                    self.inner.compute_command_encoder_with_descriptor(descriptor).to_owned()
+                    self.inner.compute_command_encoder_with_descriptor(&descriptor).to_owned()
                 });
                 self.trace.borrow_mut().pipeline = None;
                 encode_cb(&TComputeCommandEncoder::new(
@@ -104,7 +104,7 @@ impl TCommandBuffer {
             .borrow_mut()
             .get_or_insert_with(|| {
                 // Only creation needs a pool; reusing the encoder does not.
-                objc::rc::autoreleasepool(|| self.inner.new_compute_command_encoder().to_owned())
+                objc2::rc::autoreleasepool(|_| self.inner.new_compute_command_encoder().to_owned())
             })
             .to_owned()
     }
@@ -128,8 +128,7 @@ impl DerefMut for TCommandBuffer {
 mod tests {
     use super::*;
     use crate::context::MetalStream;
-    use metal::foreign_types::ForeignTypeRef;
-    use objc::rc::{WeakPtr, autoreleasepool};
+    use objc2::rc::autoreleasepool;
 
     #[test]
     fn retention_checks_buffer_identity() -> tract_core::internal::TractResult<()> {
@@ -164,8 +163,10 @@ mod tests {
 
         let stream = MetalStream::new();
         if profile {
-            let device = metal::Device::system_default().expect("Metal device");
-            if !device.supports_counter_sampling(metal::MTLCounterSamplingPoint::AtStageBoundary) {
+            let device = crate::mtl::Device::system_default().expect("Metal device");
+            if !device
+                .supports_counter_sampling(crate::mtl::MTLCounterSamplingPoint::AtStageBoundary)
+            {
                 return Ok(());
             }
             stream.enable_profiling()?;
@@ -179,10 +180,12 @@ mod tests {
         let command = stream.command_buffer();
         command.encode(|encoder| {
             encoder.set_compute_pipeline_state(&pipeline);
-            encoder.set_metal_tensor(0, &input, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(1, &output, metal::MTLResourceUsage::Write);
-            encoder
-                .dispatch_thread_groups(metal::MTLSize::new(4, 1, 1), metal::MTLSize::new(1, 1, 1));
+            encoder.set_metal_tensor(0, &input, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(1, &output, crate::mtl::MTLResourceUsage::Write);
+            encoder.dispatch_thread_groups(
+                crate::mtl::MTLSize::new(4, 1, 1),
+                crate::mtl::MTLSize::new(1, 1, 1),
+            );
         });
         drop(input);
         drop(host);
@@ -232,12 +235,12 @@ mod tests {
     fn check_command_objects_released(profile: bool) -> tract_core::internal::TractResult<()> {
         // An outer pool makes a missing inner drain observable without leaking
         // test objects into the worker thread's lifetime.
-        autoreleasepool(|| {
+        autoreleasepool(|_| {
             let stream = MetalStream::new();
-            let device = metal::Device::system_default().expect("Metal device");
+            let device = crate::mtl::Device::system_default().expect("Metal device");
             if profile {
                 if !device
-                    .supports_counter_sampling(metal::MTLCounterSamplingPoint::AtStageBoundary)
+                    .supports_counter_sampling(crate::mtl::MTLCounterSamplingPoint::AtStageBoundary)
                 {
                     eprintln!(
                         "Skipping profiled lifetime test: no stage-boundary counter sampling"
@@ -257,14 +260,14 @@ mod tests {
                         output[i] = 2 * input[i] + 1;
                     }
                     "#,
-                    &metal::CompileOptions::new(),
+                    &crate::mtl::CompileOptions::new(),
                 )
                 .map_err(|e| tract_core::internal::anyhow!("{e}"))?;
             let function = library
                 .get_function("lifetime_test", None)
                 .map_err(|e| tract_core::internal::anyhow!("{e}"))?;
             for _ in 0..4 {
-                let descriptor = metal::ComputePipelineDescriptor::new();
+                let descriptor = crate::mtl::ComputePipelineDescriptor::new();
                 descriptor.set_compute_function(Some(&function));
                 descriptor.set_label("lifetime_test");
                 let pipeline = device
@@ -274,28 +277,26 @@ mod tests {
                 let output = device.new_buffer_with_data(
                     zeros.as_ptr().cast(),
                     std::mem::size_of_val(&zeros) as _,
-                    metal::MTLResourceOptions::StorageModeShared,
+                    crate::mtl::MTLResourceOptions::StorageModeShared,
                 );
                 let command = stream.command_buffer();
-                let weak_command = unsafe { WeakPtr::new(command.as_ptr().cast()) };
+                let weak_command = command.weak();
                 let encoders = RefCell::new(Vec::new());
                 for dispatch in 0..2 {
                     let values = [1u32, 2, 3, 4];
                     let input = device.new_buffer_with_data(
                         values.as_ptr().cast(),
                         std::mem::size_of_val(&values) as _,
-                        metal::MTLResourceOptions::StorageModeShared,
+                        crate::mtl::MTLResourceOptions::StorageModeShared,
                     );
                     command.encode(|encoder| {
-                        encoders
-                            .borrow_mut()
-                            .push(unsafe { WeakPtr::new(encoder.as_ptr().cast()) });
+                        encoders.borrow_mut().push(encoder.weak());
                         encoder.set_compute_pipeline_state(&pipeline);
                         encoder.set_buffer(0, Some(&input), 0);
                         encoder.set_buffer(1, Some(&output), dispatch * 16);
                         encoder.dispatch_thread_groups(
-                            metal::MTLSize::new(4, 1, 1),
-                            metal::MTLSize::new(1, 1, 1),
+                            crate::mtl::MTLSize::new(4, 1, 1),
+                            crate::mtl::MTLSize::new(1, 1, 1),
                         );
                     });
                 }
@@ -303,9 +304,9 @@ mod tests {
                 // before submission; the command must retain execution resources.
                 drop(pipeline);
                 // The owned command must survive its construction pool.
-                assert!(!weak_command.load().is_null());
+                assert!(weak_command.load().is_some());
                 stream.wait_until_completed()?;
-                assert_eq!(command.status(), metal::MTLCommandBufferStatus::Completed);
+                assert_eq!(command.status(), crate::mtl::MTLCommandBufferStatus::Completed);
                 // Shared storage is CPU-readable after GPU completion.
                 let result =
                     unsafe { std::slice::from_raw_parts(output.contents().cast::<u32>(), 8) };
@@ -314,15 +315,15 @@ mod tests {
                 let encoders = encoders.into_inner();
                 // GPU completion can precede the driver's final reference release.
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-                while (!weak_command.load().is_null()
-                    || encoders.iter().any(|encoder| !encoder.load().is_null()))
+                while (weak_command.load().is_some()
+                    || encoders.iter().any(|encoder| encoder.load().is_some()))
                     && std::time::Instant::now() < deadline
                 {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
-                assert!(weak_command.load().is_null(), "completed command retained by outer pool");
+                assert!(weak_command.load().is_none(), "completed command retained by outer pool");
                 for encoder in encoders {
-                    assert!(encoder.load().is_null(), "completed encoder retained by outer pool");
+                    assert!(encoder.load().is_none(), "completed encoder retained by outer pool");
                 }
             }
             Ok(())

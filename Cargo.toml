@@ -160,7 +160,6 @@ approx = "0.5"
 # proc-macro dependency, so a rendered kernel costs no engine in the binary.
 askama = { version = "0.16", default-features = false, features = [ "derive", "std" ] }
 bit-set = "0.11.0"
-block = "0.1.6"
 boow = "0.1.3"
 box_drawing = "0.1.2"
 byteorder = "1.4.3"
@@ -203,7 +202,6 @@ litemap = "0.8"
 log = "0.4.14"
 maplit = "1.0.2"
 memmap2 = "0.9"
-metal = { version = "0.33.0" }
 metrics = "0.24.6"
 metrics-util = { version = "0.20.4", default-features = false, features = ["debugging"] }
 minijinja = { version = "3.0.0", features = ["serde"] }

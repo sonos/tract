@@ -1,8 +1,8 @@
 use crate::kernels::is_metal_bf16;
 use crate::kernels::matmul::{GemmDispatchParams, GemmKernel};
+use crate::mtl::{Buffer, MTLSize, NSUInteger};
 use crate::{ConstantValues, LibraryName, MetalStream, Value};
 use anyhow::ensure;
-use metal::{Buffer, MTLSize, NSUInteger};
 use std::ffi::c_void;
 use std::fmt;
 use tract_core::internal::*;
@@ -269,9 +269,9 @@ pub fn dispatch_metal_mlx_gemv(
             &mat_batch_stride as *const usize as *const c_void,
         );
 
-        encoder.use_resource(a_buffer, metal::MTLResourceUsage::Read);
-        encoder.use_resource(b_buffer, metal::MTLResourceUsage::Read);
-        encoder.use_resource(output, metal::MTLResourceUsage::Write);
+        encoder.use_resource(a_buffer, crate::mtl::MTLResourceUsage::Read);
+        encoder.use_resource(b_buffer, crate::mtl::MTLResourceUsage::Read);
+        encoder.use_resource(output, crate::mtl::MTLResourceUsage::Write);
         encoder.dispatch_thread_groups(grid_size, group_size);
     });
     Ok(())
@@ -417,9 +417,9 @@ pub fn dispatch_metal_mlx_gemm(
             depth: /* batch_size_out */ b as u64,
         };
         let group_size = MTLSize { width: 32, height: wn, depth: wm };
-        encoder.use_resource(lhs_buffer, metal::MTLResourceUsage::Read);
-        encoder.use_resource(rhs_buffer, metal::MTLResourceUsage::Read);
-        encoder.use_resource(output, metal::MTLResourceUsage::Write);
+        encoder.use_resource(lhs_buffer, crate::mtl::MTLResourceUsage::Read);
+        encoder.use_resource(rhs_buffer, crate::mtl::MTLResourceUsage::Read);
+        encoder.use_resource(output, crate::mtl::MTLResourceUsage::Write);
         encoder.dispatch_thread_groups(grid_size, group_size);
     });
     if debug {
@@ -559,33 +559,11 @@ mod tests {
 // toolchains report at the call site; the module-level allow covers it.
 #[allow(unexpected_cfgs)]
 mod device_arch_gen {
-    use metal::foreign_types::ForeignTypeRef;
-    use objc::runtime::Object;
-    use objc::{msg_send, sel, sel_impl};
-
     pub fn get() -> Option<u32> {
         static GEN: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
-        *GEN.get_or_init(|| unsafe {
-            let device = metal::Device::system_default()?;
-            let dev: *mut Object = device.as_ref().as_ptr() as *mut Object;
-            let responds: bool = msg_send![dev, respondsToSelector: sel!(architecture)];
-            if !responds {
-                return None;
-            }
-            let arch: *mut Object = msg_send![dev, architecture];
-            if arch.is_null() {
-                return None;
-            }
-            let name_obj: *mut Object = msg_send![arch, name];
-            if name_obj.is_null() {
-                return None;
-            }
-            let cstr: *const std::os::raw::c_char = msg_send![name_obj, UTF8String];
-            if cstr.is_null() {
-                return None;
-            }
-            std::ffi::CStr::from_ptr(cstr)
-                .to_string_lossy()
+        *GEN.get_or_init(|| {
+            crate::mtl::Device::system_default()?
+                .architecture_name()?
                 .chars()
                 .skip_while(|c| !c.is_ascii_digit())
                 .take_while(char::is_ascii_digit)
@@ -660,7 +638,7 @@ pub(crate) fn dispatch_metal_mlx_gemv_wide(
         encoder.set_buffer(0, Some(b_buffer), b_offset as _);
         encoder.set_buffer(1, Some(a_buffer), a_offset as _);
         encoder.set_buffer(3, Some(output), output_offset as _);
-        let i32_at = |encoder: &metal::ComputeCommandEncoderRef, ix: u64, v: i32| {
+        let i32_at = |encoder: &crate::mtl::ComputeCommandEncoderRef, ix: u64, v: i32| {
             encoder.set_bytes(
                 ix,
                 std::mem::size_of::<i32>() as u64,

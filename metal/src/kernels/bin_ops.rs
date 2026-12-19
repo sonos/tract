@@ -2,9 +2,9 @@ use super::BroadcastKind;
 use super::utils::build_metal_grid_and_groups_for_el_wise_op;
 use crate::encoder::EncoderExt;
 use crate::kernels::is_metal_bf16;
+use crate::mtl::{MTLSize, NSUInteger};
 use crate::{LibraryName, MetalStream};
 use anyhow::ensure;
-use metal::{MTLSize, NSUInteger};
 use std::ffi::c_void;
 use tract_core::internal::*;
 use tract_core::ops::binary::BinMiniOp;
@@ -163,9 +163,9 @@ pub fn dispatch_eval(
         let command_buffer = stream.command_buffer();
         command_buffer.encode(|encoder| {
             encoder.set_compute_pipeline_state(&pipeline);
-            encoder.set_metal_tensor(0, a, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(1, b, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(2, output, metal::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(0, a, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(1, b, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(2, output, crate::mtl::MTLResourceUsage::Write);
             encoder.set_bytes(
                 3,
                 std::mem::size_of::<usize>() as u64,
@@ -185,13 +185,13 @@ pub fn dispatch_eval(
         let command_buffer = stream.command_buffer();
         command_buffer.encode(|encoder| {
             encoder.set_compute_pipeline_state(&pipeline);
-            encoder.set_metal_tensor(0, lhs, metal::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(0, lhs, crate::mtl::MTLResourceUsage::Read);
             encoder.set_slice(1, &lhs_shape);
             encoder.set_slice(2, &lhs_strides);
-            encoder.set_metal_tensor(3, rhs, metal::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(3, rhs, crate::mtl::MTLResourceUsage::Read);
             encoder.set_slice(4, &rhs_shape);
             encoder.set_slice(5, &rhs_strides);
-            encoder.set_metal_tensor(6, output, metal::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(6, output, crate::mtl::MTLResourceUsage::Write);
             encoder.set_slice(7, &out_shape);
             encoder.set_slice(8, &out_strides);
 
@@ -265,10 +265,10 @@ pub fn metal_iff_dispatch(
 
         command_buffer.encode(|encoder| {
             encoder.set_compute_pipeline_state(&pipeline);
-            encoder.set_metal_tensor(0, cond, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(1, then_value, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(2, else_value, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(3, output, metal::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(0, cond, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(1, then_value, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(2, else_value, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(3, output, crate::mtl::MTLResourceUsage::Write);
             encoder.set_slice(4, output_shape);
             encoder.set_slice(5, &cond_strides_usize);
             encoder.set_slice(6, &then_strides_usize);

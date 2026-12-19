@@ -2,7 +2,7 @@ use crate::LibraryName;
 use crate::encoder::EncoderExt;
 use crate::kernels::is_metal_bf16;
 use crate::kernels::utils;
-use metal::MTLSize;
+use crate::mtl::MTLSize;
 use tract_core::internal::*;
 use tract_gpu::tensor::DeviceTensor;
 
@@ -64,8 +64,8 @@ pub fn metal_reduce_launch(
         let command_buffer = stream.command_buffer();
         command_buffer.encode(|encoder| {
             encoder.set_compute_pipeline_state(&pipeline);
-            encoder.set_metal_tensor(0, input, metal::MTLResourceUsage::Read);
-            encoder.set_metal_tensor(1, output, metal::MTLResourceUsage::Write);
+            encoder.set_metal_tensor(0, input, crate::mtl::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(1, output, crate::mtl::MTLResourceUsage::Write);
             encoder.set_slice(2, &input_shape_nd3);
             encoder.set_slice(3, &input_strides_nd3);
             encoder.set_slice(4, &output_strides_nd3);
