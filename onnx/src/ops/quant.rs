@@ -8,6 +8,98 @@ pub fn register_all_ops(reg: &mut OnnxOpRegister) {
     reg.insert("QuantizeLinear", quantize_linear);
     reg.insert("DequantizeLinear", dequantize_linear);
     reg.insert("DynamicQuantizeLinear", dynamic_quantize_linear);
+    reg.insert("DynQuantLinear", dyn_quant_linear);
+}
+
+fn dyn_quant_linear(
+    _ctx: &ParsingContext,
+    node: &NodeProto,
+) -> TractResult<(Box<dyn InferenceOp>, Vec<String>)> {
+    let op = DynQuantLinearExpansion {
+        k_axis: node.get_attr("k_axis")?,
+        has_bias: node.input.len() > 3 && !node.input[3].is_empty(),
+        has_offset: node.input.len() > 4 && !node.input[4].is_empty(),
+    };
+    Ok((expand(op), vec![]))
+}
+
+/// `DynQuantLinear(x, wq, w_scale[, bias[, w_offset]])`: `wq` is a constant i8 `[m, k]` matrix,
+/// `w_scale`, `bias` and `w_offset` constant `[m]` vectors, `w_offset` requiring `bias`. Row `i` of
+/// the weights is `w_scale[i] * wq[i] + w_offset[i]`; `x` is quantised on the fly, see
+/// [`tract_core::ops::matmul::dyn_quant::DynQuantLinear`].
+#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+struct DynQuantLinearExpansion {
+    k_axis: i64,
+    has_bias: bool,
+    has_offset: bool,
+}
+
+impl Expansion for DynQuantLinearExpansion {
+    fn name(&self) -> StaticName {
+        "DynQuantLinear".into()
+    }
+
+    fn rules<'r, 'p: 'r, 's: 'r>(
+        &'s self,
+        s: &mut Solver<'r>,
+        inputs: &'p [TensorProxy],
+        outputs: &'p [TensorProxy],
+    ) -> TractResult<()> {
+        check_input_arity(inputs, 3 + self.has_bias as usize + self.has_offset as usize)?;
+        check_output_arity(outputs, 1)?;
+        // The activation may be f32 or f16; the output has the same element type.
+        s.equals(&inputs[0].datum_type, &outputs[0].datum_type)?;
+        s.equals(&inputs[0].rank, &outputs[0].rank)?;
+        let k_axis = self.k_axis;
+        s.given_2(&inputs[0].shape, &inputs[1].shape, move |s, x, w| {
+            let mut shape: TVec<TDim> = x.iter().cloned().collect();
+            let axis = if k_axis < 0 { k_axis + shape.len() as i64 } else { k_axis } as usize;
+            shape[axis] = w[0].clone();
+            s.equals(&outputs[0].shape, ShapeFactoid::from(shape))
+        })
+    }
+
+    fn wire(
+        &self,
+        prefix: &str,
+        target: &mut TypedModel,
+        inputs: &[OutletId],
+    ) -> TractResult<TVec<OutletId>> {
+        use tract_core::ops::matmul::dyn_quant::DynQuantLinear;
+        let konst = |ix: usize| -> TractResult<Arc<Tensor>> {
+            target
+                .outlet_fact(inputs[ix])?
+                .konst
+                .clone()
+                .with_context(|| format!("{prefix}: input {ix} must be constant"))
+        };
+        let (wq, scale) = (konst(1)?, konst(2)?);
+        ensure!(wq.rank() == 2, "{prefix}: weights must be a matrix");
+        let (m, k) = (wq.shape()[0], wq.shape()[1]);
+        let bias = if self.has_bias {
+            Some(konst(3)?.try_as_plain_ram()?.as_slice::<f32>()?.to_vec())
+        } else {
+            None
+        };
+        let offset = if self.has_offset {
+            Some(konst(4)?.try_as_plain_ram()?.as_slice::<f32>()?.to_vec())
+        } else {
+            None
+        };
+        let rank = target.outlet_fact(inputs[0])?.rank() as i64;
+        let k_axis = if self.k_axis < 0 { self.k_axis + rank } else { self.k_axis } as usize;
+        let mut gemm = tract_linalg::dyn_quant::DynQuantGemm::new(
+            wq.try_as_plain_ram()?.as_slice::<i8>()?,
+            m,
+            k,
+            scale.try_as_plain_ram()?.as_slice::<f32>()?.to_vec(),
+            bias,
+        )?;
+        if let Some(offset) = offset {
+            gemm = gemm.with_offset(offset)?;
+        }
+        target.wire_node(prefix, DynQuantLinear::new(Arc::new(gemm), k_axis), &[inputs[0]])
+    }
 }
 
 fn quantize_linear(
