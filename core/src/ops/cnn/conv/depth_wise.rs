@@ -29,7 +29,46 @@ impl Op for DepthWise {
     }
 
     fn info(&self) -> TractResult<Vec<String>> {
-        Ok(vec![format!("{:?}", self.geometry)])
+        let info = vec![format!("{:?}", self.geometry)];
+        #[cfg(target_arch = "aarch64")]
+        if depthwise9_enabled()
+            && tract_linalg::multithread::current_executor_threads() == 1
+            && let crate::ops::cnn::pools::PoolGeometry::Concrete(geo) = &self.geometry
+            && !geo.input_shape.fmt.c_is_last()
+            && geo.input_shape.n().copied().unwrap_or(1) == 1
+            && matches!(geo.input_shape.hw_dims(), [h, w]
+                if h == w && super::ocr_depthwise9::supports(*geo.input_shape.c(), *h))
+            && geo.input_shape.shape == geo.output_shape.shape
+            && geo.patch.spec.kernel_shape.as_slice() == [9, 9]
+            && geo.patch.spec.strides.as_slice() == [1, 1]
+            && geo.patch.spec.dilations.as_slice() == [1, 1]
+            && geo.patch.pad_before.as_slice() == [4, 4]
+            && geo.patch.pad_after.as_slice() == [4, 4]
+        {
+            return Ok(
+                [info, vec!["NEON FP32 planar 9x9 candidate (single thread)".into()]].concat()
+            );
+        }
+        #[cfg(target_arch = "aarch64")]
+        if depthwise7_enabled()
+            && tract_linalg::multithread::current_executor_threads() == 1
+            && let crate::ops::cnn::pools::PoolGeometry::Concrete(geo) = &self.geometry
+            && !geo.input_shape.fmt.c_is_last()
+            && geo.input_shape.n().copied().unwrap_or(1) == 1
+            && matches!(geo.input_shape.hw_dims(), [h, w]
+                if h == w && crate::optim::cnn_layout::supports_planar7(*geo.input_shape.c(), *h))
+            && geo.input_shape.shape == geo.output_shape.shape
+            && geo.patch.spec.kernel_shape.as_slice() == [7, 7]
+            && geo.patch.spec.strides.as_slice() == [1, 1]
+            && geo.patch.spec.dilations.as_slice() == [1, 1]
+            && geo.patch.pad_before.as_slice() == [3, 3]
+            && geo.patch.pad_after.as_slice() == [3, 3]
+        {
+            return Ok(
+                [info, vec!["NEON FP32 planar 7x7 candidate (single thread)".into()]].concat()
+            );
+        }
+        Ok(info)
     }
 
     fn validation(&self) -> Validation {
@@ -37,6 +76,43 @@ impl Op for DepthWise {
     }
 
     op_as_typed_op!();
+}
+
+#[cfg(any(test, target_arch = "aarch64"))]
+fn planar_neon_enabled(setting: Option<bool>, has_neon: bool) -> bool {
+    has_neon && setting != Some(false)
+}
+
+#[cfg(target_arch = "aarch64")]
+crate::declare_knob!(
+    global TRACT_ENABLE_OCR_DEPTHWISE9_NEON,
+    Option<bool>,
+    None,
+    "Use the guarded single-thread FP32 9x9 planar depthwise kernel on AArch64 NEON."
+);
+
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn depthwise9_enabled() -> bool {
+    planar_neon_enabled(
+        TRACT_ENABLE_OCR_DEPTHWISE9_NEON.get(),
+        std::arch::is_aarch64_feature_detected!("neon"),
+    )
+}
+
+#[cfg(target_arch = "aarch64")]
+crate::declare_knob!(
+    global TRACT_ENABLE_OCR_DEPTHWISE7_NEON,
+    Option<bool>,
+    None,
+    "Use the guarded single-thread FP32 7x7 planar depthwise kernel on AArch64 NEON."
+);
+
+#[cfg(target_arch = "aarch64")]
+pub(crate) fn depthwise7_enabled() -> bool {
+    planar_neon_enabled(
+        TRACT_ENABLE_OCR_DEPTHWISE7_NEON.get(),
+        std::arch::is_aarch64_feature_detected!("neon"),
+    )
 }
 
 impl EvalOp for DepthWise {
@@ -50,6 +126,20 @@ impl EvalOp for DepthWise {
             output_shape: &geometry.output_shape,
         };
         let dt = inputs[0].datum_type();
+        #[cfg(target_arch = "aarch64")]
+        if dt == f32::datum_type()
+            && let Some(output) = self.eval_ocr_depthwise9_neon(&dw, &inputs)?
+        {
+            return Ok(tvec!(output.into_tvalue()));
+        }
+
+        #[cfg(target_arch = "aarch64")]
+        if dt == f32::datum_type()
+            && let Some(output) = self.eval_ocr_depthwise7_neon(&dw, &inputs)?
+        {
+            return Ok(tvec!(output.into_tvalue()));
+        }
+
         #[cfg(target_arch = "aarch64")]
         if dt == f16::datum_type() && tract_linalg::arm64::has_fp16() {
             return unsafe {
@@ -92,6 +182,102 @@ impl Resolved<'_> {
 }
 
 impl DepthWise {
+    #[cfg(target_arch = "aarch64")]
+    fn eval_ocr_depthwise9_neon(
+        &self,
+        dw: &Resolved<'_>,
+        inputs: &[TValue],
+    ) -> TractResult<Option<Tensor>> {
+        if !depthwise9_enabled()
+            || tract_linalg::multithread::current_executor_threads() != 1
+            || dw.input_shape.fmt.c_is_last()
+            || dw.input_shape.n().copied().unwrap_or(1) != 1
+            || dw.output_shape.shape != dw.input_shape.shape
+            || dw.patch.spec.kernel_shape.as_slice() != [9, 9]
+            || dw.patch.spec.strides.as_slice() != [1, 1]
+            || dw.patch.spec.dilations.as_slice() != [1, 1]
+            || dw.patch.pad_before.as_slice() != [4, 4]
+            || dw.patch.pad_after.as_slice() != [4, 4]
+        {
+            return Ok(None);
+        }
+        let &[h, w] = dw.input_shape.hw_dims() else { return Ok(None) };
+        let channels = *dw.input_shape.c();
+        if h != w || !super::ocr_depthwise9::supports(channels, h) {
+            return Ok(None);
+        }
+        let [x, w, b] = inputs else { return Ok(None) };
+        if w.datum_type() != f32::datum_type()
+            || b.datum_type() != f32::datum_type()
+            || x.shape() != dw.input_shape.shape.as_slice()
+            || w.shape() != [channels, 1, 81]
+            || b.len() != channels
+        {
+            return Ok(None);
+        }
+        let (Some(x), Some(w), Some(b)) = (x.as_plain_ram(), w.as_plain_ram(), b.as_plain_ram())
+        else {
+            return Ok(None);
+        };
+        let mut y = Tensor::zero::<f32>(&dw.output_shape.shape)?;
+        let written = super::ocr_depthwise9::run(
+            x.as_slice::<f32>()?,
+            w.as_slice::<f32>()?,
+            b.as_slice::<f32>()?,
+            y.try_as_plain_ram_mut()?.as_slice_mut::<f32>()?,
+            h,
+        );
+        Ok(written.then_some(y))
+    }
+
+    #[cfg(target_arch = "aarch64")]
+    fn eval_ocr_depthwise7_neon(
+        &self,
+        dw: &Resolved<'_>,
+        inputs: &[TValue],
+    ) -> TractResult<Option<Tensor>> {
+        if !depthwise7_enabled()
+            || tract_linalg::multithread::current_executor_threads() != 1
+            || dw.input_shape.fmt.c_is_last()
+            || dw.input_shape.n().copied().unwrap_or(1) != 1
+            || dw.output_shape.shape != dw.input_shape.shape
+            || dw.patch.spec.kernel_shape.as_slice() != [7, 7]
+            || dw.patch.spec.strides.as_slice() != [1, 1]
+            || dw.patch.spec.dilations.as_slice() != [1, 1]
+            || dw.patch.pad_before.as_slice() != [3, 3]
+            || dw.patch.pad_after.as_slice() != [3, 3]
+        {
+            return Ok(None);
+        }
+        let &[h, w] = dw.input_shape.hw_dims() else { return Ok(None) };
+        let channels = *dw.input_shape.c();
+        if h != w || !crate::optim::cnn_layout::supports_planar7(channels, h) {
+            return Ok(None);
+        }
+        let [x, w, b] = inputs else { return Ok(None) };
+        if w.datum_type() != f32::datum_type()
+            || b.datum_type() != f32::datum_type()
+            || x.shape() != dw.input_shape.shape.as_slice()
+            || w.shape() != [channels, 1, 49]
+            || b.len() != channels
+        {
+            return Ok(None);
+        }
+        let (Some(x), Some(w), Some(b)) = (x.as_plain_ram(), w.as_plain_ram(), b.as_plain_ram())
+        else {
+            return Ok(None);
+        };
+        let mut y = Tensor::zero::<f32>(&dw.output_shape.shape)?;
+        let written = super::ocr_depthwise9::run7(
+            x.as_slice::<f32>()?,
+            w.as_slice::<f32>()?,
+            b.as_slice::<f32>()?,
+            y.try_as_plain_ram_mut()?.as_slice_mut::<f32>()?,
+            h,
+        );
+        Ok(written.then_some(y))
+    }
+
     fn shapes(&self) -> TractResult<(SymDataShape, SymDataShape)> {
         let to_dim = |shape: &DataShape| {
             shape.fmt.shape(shape.shape.iter().map(|d| d.to_dim()).collect::<TVec<TDim>>())
@@ -890,6 +1076,21 @@ let sum = bias + p0 + p1 + p2 + p3;
      }
      }
      */
+
+#[cfg(test)]
+mod planar_neon_policy_tests {
+    use super::planar_neon_enabled;
+
+    #[test]
+    fn native_neon_is_required_and_explicit_disable_wins() {
+        for setting in [None, Some(true), Some(false)] {
+            assert!(!planar_neon_enabled(setting, false));
+        }
+        assert!(planar_neon_enabled(None, true));
+        assert!(planar_neon_enabled(Some(true), true));
+        assert!(!planar_neon_enabled(Some(false), true));
+    }
+}
 
 #[cfg(test)]
 mod tests {
