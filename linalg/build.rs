@@ -572,10 +572,14 @@ fn main() {
             // it includes) so the env can resolve its includes. The
             // `tract_arm64_dotprod` cfg gates the matching Rust extern + dispatch.
             if assembler_supports_dotprod() {
-                let tmpl = path::Path::new("arm64/arm64simd/arm64simd_mmm_i32_8x8_dot.S.j2");
-                let out = out_dir.join(format!("arm64simd_mmm_i32_8x8_dot_{suffix}.S"));
-                preprocess_file(tmpl, &out, &[], &suffix, false);
-                arm64_cc().file(&out).compile("arm64simd_dot");
+                let mut build = arm64_cc();
+                for name in ["arm64simd_mmm_i32_8x8_dot", "arm64simd_mmm_i32_64x1_dot"] {
+                    let tmpl = format!("arm64/arm64simd/{name}.S.j2");
+                    let out = out_dir.join(format!("{name}_{suffix}.S"));
+                    preprocess_file(&tmpl, &out, &[], &suffix, false);
+                    build.file(&out);
+                }
+                build.compile("arm64simd_dot");
                 println!("cargo:rustc-cfg=tract_arm64_dotprod");
             }
             let arm64_bf16 = assembler_supports_arm64_bf16();
