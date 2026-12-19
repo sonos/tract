@@ -6,6 +6,7 @@ use tract_core::ops::cnn::KernelFormat;
 use tract_core::ops::cnn::deconv::adjustments;
 use tract_hir::ops::cnn::PaddingSpec;
 use tract_hir::ops::nn::DataFormat;
+use tract_hir::prelude::tract_itertools::izip;
 use tract_hir::{internal::*, ops::cnn::PoolSpec};
 
 pub fn conv_transpose(
@@ -162,11 +163,27 @@ impl Expansion for ConvTranspose {
         let x_dt = target.outlet_fact(inputs[0])?.datum_type;
         let op = if let Some(output_shape) = &self.output_shape {
             let x_shape = &target.outlet_fact(inputs[0])?.shape;
-            let adjustments = adjustments(
-                &pool_spec,
-                &x_shape.as_concrete().context("expects concrete dim for deconv")?[2..],
+            let x_geo = &x_shape.as_concrete().context("expects concrete dim for deconv")?[2..];
+            let output_padding = self.adjustments.clone().unwrap_or_else(|| tvec!(0; x_geo.len()));
+            let (before, after) = izip!(
+                x_geo,
+                &pool_spec.kernel_shape,
                 output_shape,
-            )?;
+                pool_spec.strides().iter(),
+                pool_spec.dilations().iter(),
+                &output_padding,
+            )
+            .map(|(x, k, y, s, d, a)| {
+                let total = (s * (x - 1) + (k - 1) * d + 1 + a).saturating_sub(*y);
+                if self.padding_spec == PaddingSpec::SameUpper {
+                    (total / 2, total - total / 2)
+                } else {
+                    (total - total / 2, total / 2)
+                }
+            })
+            .unzip();
+            let pool_spec = PoolSpec { padding: PaddingSpec::Explicit(before, after), ..pool_spec };
+            let adjustments = adjustments(&pool_spec, x_geo, output_shape)?;
             tract_core::ops::cnn::Deconv::with_default_compute(
                 pool_spec,
                 KernelFormat::OIHW,
