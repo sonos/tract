@@ -54,6 +54,8 @@ pub enum Func {
     DepthwiseC,
     /// Depthwise convolution of a whole zero-padded plane, several output rows at a time.
     DepthwiseRows,
+    /// Stride-2 3x3 depthwise convolution of a zero-padded plane.
+    DepthwiseS2,
     /// Four output channels of a convolution over an axis the output is contiguous on, reading
     /// each input point once for all four.
     ConvW4,
@@ -85,7 +87,7 @@ impl Func {
         ]
     };
 
-    pub const ALL: [Func; 37] = [
+    pub const ALL: [Func; 38] = [
         Func::Sigmoid,
         Func::Tanh,
         Func::Silu,
@@ -123,6 +125,7 @@ impl Func {
         Func::ConvW4,
         Func::SoftmaxRows,
         Func::DepthwiseRows,
+        Func::DepthwiseS2,
     ];
 
     /// Where this function sits in [`Self::ALL`], which is what indexes the dispatch table.
@@ -151,6 +154,7 @@ impl Func {
             Func::ConvW4 => 34,
             Func::SoftmaxRows => 35,
             Func::DepthwiseRows => 36,
+            Func::DepthwiseS2 => 37,
         }
     }
 
@@ -198,6 +202,7 @@ impl Func {
             Func::ConvW4 => "conv_w4",
             Func::SoftmaxRows => "softmax_rows",
             Func::DepthwiseRows => "depthwise_rows",
+            Func::DepthwiseS2 => "depthwise_s2",
         }
     }
 
@@ -357,6 +362,16 @@ pub type DepthwiseRowsF32 =
 pub type DepthwiseRowsF16 =
     unsafe fn(*const f16, *mut f16, &[f16], usize, usize, f16, usize, usize, isize, isize) -> bool;
 
+/// A 3x3 stride-2 depthwise convolution of a zero-padded f16 plane, `rows` output rows
+/// of `width` points at stride 2 in an input `in_stride` apart, returning `false` having
+/// written nothing for a width under 32 or any other tap count than nine.
+///
+/// # Safety
+/// The input must hold `2 * rows + 1` rows at the input stride, each readable for
+/// `2 * width + 1` points, the taps nine values, and the output `rows * width` points
+/// not overlapping the input.
+pub type DepthwiseS2F16 = unsafe fn(*const f16, *mut f16, &[f16], f16, usize, usize, isize) -> bool;
+
 /// Softmax in place over each `row_len` row of a row-major buffer, `row_len` a non-zero
 /// multiple of 4: per row, the row max, `exp(x - max)` summed, then a multiply by `1 / sum`,
 /// with the same arithmetic and summation order as the per-row [`Func::ReduceMax`],
@@ -443,6 +458,12 @@ pub enum RoutineFactory {
         name: &'static str,
         run: DepthwiseRowsF16,
     },
+    /// A stride-2 3x3 depthwise kernel over a zero-padded plane, a plain function like the
+    /// W one.
+    DepthwiseS2F16 {
+        name: &'static str,
+        run: DepthwiseS2F16,
+    },
     ConvW4F32 {
         name: &'static str,
         run: ConvW4F32,
@@ -494,7 +515,8 @@ impl Routine {
             | RoutineFactory::F16Reduce(_)
             | RoutineFactory::DepthwiseWF16 { .. }
             | RoutineFactory::DepthwiseCF16 { .. }
-            | RoutineFactory::DepthwiseRowsF16 { .. } => DatumType::F16,
+            | RoutineFactory::DepthwiseRowsF16 { .. }
+            | RoutineFactory::DepthwiseS2F16 { .. } => DatumType::F16,
             RoutineFactory::LutU8 { .. } => DatumType::U8,
             RoutineFactory::BinF32 { .. } => DatumType::F32,
             RoutineFactory::BinF16 { .. } => DatumType::F16,
@@ -521,6 +543,7 @@ impl Routine {
             RoutineFactory::DepthwiseCF16 { name, .. } => name,
             RoutineFactory::DepthwiseRowsF32 { name, .. } => name,
             RoutineFactory::DepthwiseRowsF16 { name, .. } => name,
+            RoutineFactory::DepthwiseS2F16 { name, .. } => name,
             RoutineFactory::ConvW4F32 { name, .. } => name,
             RoutineFactory::SoftmaxRowsF32 { name, .. } => name,
             RoutineFactory::LutU8 { name, .. } => name(),
@@ -799,6 +822,14 @@ pub fn depthwise_rows<T: Datum>() -> Option<DepthwiseRows<T>> {
     }
 }
 
+/// The stride-2 depthwise kernel this host runs on f16 data, `None` where none is written.
+pub fn depthwise_s2_f16() -> Option<DepthwiseS2F16> {
+    match native_best(Func::DepthwiseS2, DatumType::F16)?.factory {
+        RoutineFactory::DepthwiseS2F16 { run, .. } => Some(run),
+        _ => None,
+    }
+}
+
 /// The channel-inner depthwise kernel this host runs for `T`, `None` where none is written.
 pub fn depthwise_c<T: Datum>() -> Option<DepthwiseC<T>> {
     let dt = T::datum_type();
@@ -899,6 +930,12 @@ macro_rules! submit_routine {
      $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
         submit_routine!(@@ $arch, $func,
             $crate::routines::RoutineFactory::DepthwiseRowsF16 { name: $name, run: $run }
+            $(, isa($($isa),+))? $(, boost($boost))?);
+    };
+    (@ $arch:expr; DepthwiseS2F16, $func:ident, $name:literal, $run:path
+     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
+        submit_routine!(@@ $arch, $func,
+            $crate::routines::RoutineFactory::DepthwiseS2F16 { name: $name, run: $run }
             $(, isa($($isa),+))? $(, boost($boost))?);
     };
     (@ $arch:expr; ConvW4F32, $func:ident, $name:literal, $run:path
@@ -1178,6 +1215,7 @@ mod tests {
                     | RoutineFactory::DepthwiseCF16 { name, .. }
                     | RoutineFactory::DepthwiseRowsF32 { name, .. }
                     | RoutineFactory::DepthwiseRowsF16 { name, .. }
+                    | RoutineFactory::DepthwiseS2F16 { name, .. }
                     | RoutineFactory::ConvW4F32 { name, .. }
                     | RoutineFactory::SoftmaxRowsF32 { name, .. } => Ok(name),
                     RoutineFactory::LutU8 { name, .. } => lut_u8(&[0u8; 256]).map(|_| name()),
