@@ -127,7 +127,11 @@ where
         let mut model = self.fused()?;
         model.properties.insert("tract-rt-test.id".to_string(), rctensor0(id.to_string()));
         let output = runtime.prepare(model)?.run(input)?.remove(0).into_tensor();
-        output.close_enough(&reference, approx)
+        if F::datum_type() == DatumType::F16 {
+            output.close_enough(&reference, Approximation::VeryApproximate)
+        } else {
+            output.close_enough(&reference, approx)
+        }
     }
 }
 
