@@ -29,7 +29,7 @@ tract_data::declare_knob!(
     prepare TRACT_SME_F16_ACCUMULATE,
     bool,
     false,
-    "aarch64: let an f16 matmul whose accumulator may be f16 run on the FEAT_SME_F16F16 kernels, which accumulate in f16. Off by default: such a matmul stays on the SME tile that accumulates in f32."
+    "aarch64: let an f16 matmul whose accumulator may be f16 run on the FEAT_SME_F16F16 kernels, which round the accumulator to f16 after every K step. Off by default: such a matmul stays on the SME tile that accumulates in f32."
 );
 
 tract_data::declare_knob!(

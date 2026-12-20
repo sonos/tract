@@ -33,7 +33,7 @@ MMMExternKernel!(aarch64;
 pub fn has_sme_f16f16() -> bool {
     !crate::knobs::TRACT_SME_DISABLE.get()
         && crate::cache::sysctl_usize("hw.optional.arm.FEAT_SME_F16F16").is_some()
-        && super::sme_geometry_supported()
+        && super::has_sme()
 }
 
 #[cfg(target_os = "linux")]
@@ -45,12 +45,19 @@ pub fn has_sme_f16f16() -> bool {
         fn getauxval(t: u64) -> u64;
     }
     let feat = unsafe { getauxval(AT_HWCAP2) & HWCAP2_SME_F16F16 != 0 };
-    !crate::knobs::TRACT_SME_DISABLE.get() && feat && super::sme_geometry_supported()
+    !crate::knobs::TRACT_SME_DISABLE.get() && feat && super::has_sme()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+pub fn has_sme_f16f16() -> bool {
+    false
 }
 
 /// The f16-accumulating SME kernels, for an f16 matmul whose accumulator may be f16 and only when
 /// `TRACT_SME_F16_ACCUMULATE` grants it: the GEMV for a single column, the 32x32 tile from 32
-/// columns, narrower ones staying on the f16 kernels of the tiers below.
+/// columns, narrower ones staying on the f16 kernels of the tiers below. The accumulator rounds
+/// to f16 after every K step, so accuracy degrades more on long reductions than an f32
+/// accumulator's single final rounding.
 fn preferred(
     isa: &IsaSet,
     dt: DatumType,
