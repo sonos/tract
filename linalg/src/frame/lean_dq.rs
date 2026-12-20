@@ -793,7 +793,8 @@ impl LeanStore for f32 {
                         vst1q_s32(acc.as_mut_ptr(), $lo);
                         vst1q_s32(acc.as_mut_ptr().add(4), $hi);
                         let dst = y.add($ch * y_row_stride);
-                        let op = other.add($ch * y_row_stride);
+                        let op =
+                            if bin == PostBin::Add { other.add($ch * y_row_stride) } else { other };
                         let mut j = 0usize;
                         if n_valid >= 4 {
                             let sxv = vld1q_f32(sx);
@@ -1041,7 +1042,8 @@ impl LeanStore for f16 {
                         vst1q_s32(acc.as_mut_ptr(), $lo);
                         vst1q_s32(acc.as_mut_ptr().add(4), $hi);
                         let dst = y.add($ch * y_row_stride) as *mut u16;
-                        let op = other.add($ch * y_row_stride);
+                        let op =
+                            if bin == PostBin::Add { other.add($ch * y_row_stride) } else { other };
                         for j in 0..n_valid {
                             let v = acc[j] as f32 * (sc * *sx.add(j))
                                 + (off * *col_c1.add(j) - zt * *col_c2.add(j))
@@ -1052,7 +1054,7 @@ impl LeanStore for f16 {
                                 f *= relu6 * inv6_s;
                             }
                             if bin == PostBin::Add {
-                                f = f + *op.add(j);
+                                f += *op.add(j);
                             }
                             *dst.add(j) = f.to_bits();
                         }
