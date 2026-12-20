@@ -877,6 +877,49 @@ mod tests {
     }
 
     #[test]
+    fn maxpool_f16_2x2_s1_matches_reference_at_kernel_widths() {
+        let specials =
+            [f16::NAN, f16::INFINITY, f16::NEG_INFINITY, f16::ZERO, f16::NEG_ZERO, f16::MIN];
+        for w in [8usize, 9, 10, 16, 17] {
+            let shape = [1usize, 2, 3, w];
+            let data: Vec<f16> = (0..shape.iter().product::<usize>())
+                .map(|i| {
+                    if i % 7 == 6 {
+                        specials[(i / 7) % specials.len()]
+                    } else {
+                        f16::from_f32((i * 104729 % 2003) as f32 * 0.25 - 250.0)
+                    }
+                })
+                .collect();
+            let input = Tensor::from_shape(&shape, &data).unwrap().into_tvalue();
+            let pool_spec = PoolSpec::new(
+                DataFormat::NCHW,
+                tvec![2usize, 2],
+                PaddingSpec::Valid,
+                None,
+                Some(tvec![1usize, 1]),
+                2,
+                2,
+            );
+            let run = |with_index_outputs| {
+                MaxPool { pool_spec: pool_spec.clone(), with_index_outputs }
+                    .eval(&EvalContext::out_of_plan(), tvec!(input.clone()))
+                    .unwrap()
+                    .remove(0)
+            };
+            let (fast, reference) = (run(None), run(Some(DatumType::I32)));
+            assert_eq!(fast.shape(), reference.shape(), "w {w}");
+            let (fast, reference) =
+                (fast.try_as_plain_ram().unwrap(), reference.try_as_plain_ram().unwrap());
+            assert_eq!(
+                fast.as_slice::<f16>().unwrap(),
+                reference.as_slice::<f16>().unwrap(),
+                "w {w}"
+            );
+        }
+    }
+
+    #[test]
     fn optimized_maxpool_has_concrete_geometry() {
         let (model, input) = test_case();
         let plain = model.clone().into_runnable().unwrap().run(input.clone()).unwrap();
