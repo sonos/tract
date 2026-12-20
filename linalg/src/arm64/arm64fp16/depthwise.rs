@@ -504,6 +504,8 @@ bail_stub!(aarch64; pub unsafe fn depthwise_c_f16(
 
 submit_routine!(aarch64; DepthwiseWF16, DepthwiseW, "arm64fp16_depthwise_w_f16", depthwise_w_f16,
     isa(Aarch64Fp16));
+submit_routine!(aarch64; DepthwiseRowsF16, DepthwiseRows, "arm64fp16_depthwise_rows_f16", depthwise_rows_f16,
+    isa(Aarch64Fp16));
 submit_routine!(aarch64; DepthwiseCF16, DepthwiseC, "arm64fp16_depthwise_c_f16", depthwise_c_f16,
     isa(Aarch64Fp16));
 
@@ -568,6 +570,69 @@ mod tests {
             for in_stride in [1isize, 2, 3] {
                 for len in [1usize, 7, 8, 9, 16, 17, 31, 32, 33, 40, 63, 64, 65, 70, 113, 481] {
                     compare_w(taps, len, in_stride);
+                }
+            }
+        }
+    }
+
+    fn compare_rows(kh: usize, kw: usize, width: usize, rows: usize) {
+        if !crate::arm64::has_fp16() {
+            return;
+        }
+        let in_stride = width + kw - 1;
+        let input: Vec<f16> =
+            (0..(rows + kh - 1) * in_stride).map(|i| h((i as f32 * 0.11).cos())).collect();
+        let k: Vec<f16> = (0..kh * kw).map(|t| h((t as f32 * 0.7).sin())).collect();
+        let mut got = vec![f16::NAN; rows * width];
+        let done = unsafe {
+            depthwise_rows_f16(
+                input.as_ptr(),
+                got.as_mut_ptr(),
+                &k,
+                kh,
+                kw,
+                h(0.25),
+                width,
+                rows,
+                in_stride as isize,
+                width as isize,
+            )
+        };
+        if width < ROWS_PASS_WIDTH || !matches!((kh, kw), (3, 3) | (5, 5)) {
+            assert!(
+                !done && got.iter().all(|v| v.to_bits() == f16::NAN.to_bits()),
+                "kh={kh} w={width} rows={rows}"
+            );
+            return;
+        }
+        assert!(done, "kh={kh} w={width} rows={rows}");
+        for r in 0..rows {
+            for x in 0..width {
+                let mut terms = Vec::with_capacity(kh * kw);
+                for dy in 0..kh {
+                    for dx in 0..kw {
+                        terms.push(
+                            k[dy * kw + dx].to_f32()
+                                * input[(r + dy) * in_stride + x + dx].to_f32(),
+                        );
+                    }
+                }
+                let (want, tol) = reference(terms.into_iter(), 0.25);
+                assert!(
+                    (got[r * width + x].to_f32() - want).abs() <= tol,
+                    "kh={kh} kw={kw} w={width} rows={rows} at {r},{x}: got {}, want {want}",
+                    got[r * width + x]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn depthwise_rows_matches_reference() {
+        for (kh, kw) in [(3, 3), (5, 5), (1, 3), (7, 7)] {
+            for width in [31usize, 32, 33, 40, 63, 64, 65, 100, 227] {
+                for rows in [1usize, 2, 3, 4, 5, 7, 9] {
+                    compare_rows(kh, kw, width, rows);
                 }
             }
         }

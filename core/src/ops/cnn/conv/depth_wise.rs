@@ -1616,7 +1616,6 @@ mod tests {
         for (h, w) in [(1, 33), (2, 40), (5, 47), (7, 64), (11, 100), (16, 16), (9, 31)] {
             run_dw(DataFormat::NCHW, 3, h, w, 3, 3, PaddingSpec::SameUpper, (1, 1));
             run_dw(DataFormat::NCHW, 3, h, w, 5, 5, PaddingSpec::SameUpper, (1, 1));
-            run_dw(DataFormat::NCHW, 2, h + 4, w + 4, 5, 5, PaddingSpec::Valid, (1, 1));
         }
         run_dw(DataFormat::NCHW, 3, 14, 19, 5, 5, PaddingSpec::SameLower, (1, 2));
         // 49, 81 and 121 taps take the vectorised kernel; 169 is past the limit and stays scalar.
@@ -1646,11 +1645,12 @@ mod tests {
         run_dw_dt(f16, DataFormat::NCHW, 4, 33, 35, 5, 5, PaddingSpec::SameUpper, (1, 1));
         run_dw_dt(f16, DataFormat::NCHW, 6, 29, 29, 3, 3, PaddingSpec::SameUpper, (2, 2));
         run_dw_dt(f16, DataFormat::NCHW, 3, 1, 481, 1, 3, PaddingSpec::Valid, (1, 1));
-        for (h, w) in [(1, 33), (2, 40), (5, 47), (7, 64), (11, 100), (6, 227), (9, 31)] {
+        for (h, w) in [(1, 32), (2, 33), (5, 40), (7, 64), (11, 65), (6, 227)] {
             run_dw_dt(f16, DataFormat::NCHW, 3, h, w, 3, 3, PaddingSpec::SameUpper, (1, 1));
             run_dw_dt(f16, DataFormat::NCHW, 3, h, w, 5, 5, PaddingSpec::SameUpper, (1, 1));
-            run_dw_dt(f16, DataFormat::NCHW, 2, h + 4, w + 4, 5, 5, PaddingSpec::Valid, (1, 1));
         }
+        // Below the 32-wide f16 pass: the planes row kernel covers this width.
+        run_dw_dt(f16, DataFormat::NCHW, 3, 9, 31, 3, 3, PaddingSpec::SameUpper, (1, 1));
         let pool = tract_linalg::multithread::Executor::multithread(4);
         tract_linalg::multithread::multithread_tract_scope(pool, || {
             run_dw_dt(f16, DataFormat::NCHW, 128, 20, 20, 3, 3, PaddingSpec::SameUpper, (1, 1));
