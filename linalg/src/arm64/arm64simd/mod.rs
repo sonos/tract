@@ -26,6 +26,8 @@ pub use act_f16::arm64simd_tanh_f16_4n;
 pub(crate) use act_f16::cvt_f16_to_f32;
 #[cfg(target_arch = "aarch64")]
 pub(crate) use act_f16::cvt_f32_to_f16;
+#[cfg(target_arch = "aarch64")]
+pub(crate) use act_f16::f16_sum_f32;
 pub use by_scalar::*;
 pub use depthwise::depthwise_c_f32 as arm64simd_depthwise_c_f32;
 pub use depthwise::depthwise_w_f32 as arm64simd_depthwise_w_f32;

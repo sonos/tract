@@ -145,6 +145,82 @@ pub(crate) unsafe fn cvt_f32_to_f16(src: &[f32], dst: &mut [f16]) {
 
 bail_stub!(aarch64; unsafe fn cvt_f32_to_f16(&[f32], &mut [f16]));
 
+// FCVTL/FCVT are baseline ASIMD, so no target-feature gate is needed.
+#[cfg(target_arch = "aarch64")]
+#[inline]
+pub(crate) unsafe fn f16_sum_f32(src: &[f16]) -> f32 {
+    let n = src.len();
+    if n == 0 {
+        return 0.0;
+    }
+    let ptr = src.as_ptr();
+    let len = n;
+    let mut out: u32;
+    unsafe {
+        std::arch::asm!("
+                movi v0.4s, #0
+                movi v1.4s, #0
+                movi v2.4s, #0
+                movi v3.4s, #0
+                movi v31.4s, #0
+                lsr {c16}, {len}, #4
+                cbz {c16}, 3f
+            2:
+                ld1 {{v4.8h, v5.8h}}, [{ptr}], #32
+                fcvtl  v16.4s, v4.4h
+                fcvtl2 v17.4s, v4.8h
+                fcvtl  v18.4s, v5.4h
+                fcvtl2 v19.4s, v5.8h
+                fadd   v0.4s, v0.4s, v16.4s
+                fadd   v1.4s, v1.4s, v17.4s
+                fadd   v2.4s, v2.4s, v18.4s
+                fadd   v3.4s, v3.4s, v19.4s
+                subs   {c16}, {c16}, #1
+                bne    2b
+            3:
+                and    {c8}, {len}, #8
+                cbz    {c8}, 5f
+                ld1    {{v4.8h}}, [{ptr}], #16
+                fcvtl  v16.4s, v4.4h
+                fcvtl2 v17.4s, v4.8h
+                fadd   v0.4s, v0.4s, v16.4s
+                fadd   v1.4s, v1.4s, v17.4s
+            5:
+                and    {c1}, {len}, #7
+                cbz    {c1}, 7f
+            6:
+                ldr    h4, [{ptr}], #2
+                fcvt   s16, h4
+                fadd   s31, s31, s16
+                subs   {c1}, {c1}, #1
+                bne    6b
+            7:
+                fadd   v0.4s, v0.4s, v1.4s
+                fadd   v2.4s, v2.4s, v3.4s
+                fadd   v0.4s, v0.4s, v2.4s
+                faddp  v0.4s, v0.4s, v0.4s
+                faddp  v0.4s, v0.4s, v0.4s
+                fadd   s0, s0, s31
+                umov   {out:w}, v0.s[0]
+            ",
+            ptr = inout(reg) ptr => _,
+            len = in(reg) len,
+            c16 = out(reg) _,
+            c8 = out(reg) _,
+            c1 = out(reg) _,
+            out = out(reg) out,
+            out("v0") _, out("v1") _, out("v2") _, out("v3") _,
+            out("v4") _, out("v5") _,
+            out("v16") _, out("v17") _, out("v18") _, out("v19") _,
+            out("v31") _,
+            options(nostack, readonly),
+        );
+    }
+    f32::from_bits(out)
+}
+
+bail_stub!(aarch64; unsafe fn f16_sum_f32(&[f16]) -> f32);
+
 routine_ew_via_f32!(aarch64;
     arm64simd_sigmoid_f16_4n,
     4,
