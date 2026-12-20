@@ -20,6 +20,8 @@ use crate::pack::PackedFormat;
 const POINTS: usize = 16;
 /// Tiles per transform vector, and the width of the kernel's right-hand panels.
 const LANES: usize = 8;
+/// Largest finite f16 value; transform entries past it become infinities when cast.
+const F16_MAX: f32 = 65504.0;
 const PAD_ELEMENTS: usize = 32;
 
 /// Shape of a 3x3, stride 1, dilation 1 convolution over one `[ci, in_h, in_w]` image.
@@ -86,7 +88,12 @@ pub struct WinogradF16Conv {
     packing: usize,
     b_format: PackedFormat,
     u: Vec<Box<dyn MMMInputValue>>,
+    /// Largest per-point, per-output-channel sum of `|U|` over input channels, over the
+    /// stored f16 values.
+    u_l1_max: f32,
+    kernel: Vec<f32>,
     bias: Vec<f32>,
+    bias_max: f32,
     block_rows: usize,
 }
 
@@ -163,23 +170,41 @@ impl WinogradF16Conv {
             allow_extractor: false,
             ..Query::plain(f16::datum_type(), Some(co), Some(ci), Some(tiles))
         };
-        let (mmm, packing, _) =
-            MmmDispatch::native().pick(&query).context("No f16 matrix multiplication kernel")?;
-        let (a_format, b_format) = &mmm.packings()[packing];
-        let plain = |f: &dyn MMMInputFormat| {
-            f.downcast_ref::<PackedFormat>().filter(|f| f.dt == f16::datum_type()).cloned()
+        let dispatch = MmmDispatch::native();
+        let attempt = |(mmm, packing, _): crate::frame::mmm::Suitable| {
+            let (a_format, b_format) = &mmm.packings()[packing];
+            let plain = |f: &dyn MMMInputFormat| {
+                f.downcast_ref::<PackedFormat>().filter(|f| f.dt == f16::datum_type()).cloned()
+            };
+            let (Some(a_format), Some(b_format)) = (plain(&**a_format), plain(&**b_format)) else {
+                return None;
+            };
+            if mmm.nr() != LANES
+                || ci % b_format.k_alignment() != 0
+                || ci % a_format.k_alignment() != 0
+            {
+                return None;
+            }
+            Some((mmm, packing, a_format, b_format))
         };
-        let (Some(a_format), Some(b_format)) = (plain(&**a_format), plain(&**b_format)) else {
-            bail!("Kernel {} does not take plain f16 panels", mmm.name());
-        };
-        ensure!(mmm.nr() == LANES, "Kernel {} is not {LANES} columns wide", mmm.name());
-        ensure!(ci % b_format.k_alignment() == 0 && ci % a_format.k_alignment() == 0);
-        Ok((mmm, packing, a_format, b_format))
+        if let Some(picked) = dispatch.pick(&query).and_then(attempt) {
+            return Ok(picked);
+        }
+        let mut candidates: Vec<_> = dispatch
+            .suitable(&query)
+            .into_iter()
+            .filter(|(mmm, _, extractor)| extractor.is_none() && mmm.nr() == LANES)
+            .collect();
+        crate::frame::mmm::retain_best(&mut candidates);
+        Ok(candidates
+            .into_iter()
+            .find_map(attempt)
+            .context("No 8-wide plain f16 matrix multiplication kernel")?)
     }
 
     /// Whether a convolution of these channel counts and geometry has a kernel to run on.
     pub fn supported(channels: (usize, usize), geo: &Geometry) -> bool {
-        Self::kernel_for(channels, geo.tiles()).is_ok()
+        geo.out_h > 0 && geo.out_w > 0 && Self::kernel_for(channels, geo.tiles()).is_ok()
     }
 
     /// A convolution of `[ci, in_h, in_w]` by `kernel` (`[co, ci, 3, 3]`) plus `bias` (`[co]`),
@@ -193,13 +218,28 @@ impl WinogradF16Conv {
         block_bytes: usize,
     ) -> TractResult<Self> {
         ensure!(kernel.len() == co * ci * 9 && bias.len() == co);
+        ensure!(geo.out_h > 0 && geo.out_w > 0, "Winograd needs a non-empty output");
+        ensure!(bias.iter().all(|b| b.is_finite() && b.abs() <= F16_MAX), "Bias overflows f16");
         let (mmm, packing, a_format, b_format) = Self::kernel_for((ci, co), geo.tiles())?;
-        let u = transform_kernel(kernel, co, ci)
+        let u_full = transform_kernel(kernel, co, ci);
+        ensure!(
+            u_full.iter().all(|v| v.is_finite() && v.abs() <= F16_MAX),
+            "Transformed kernel overflows f16"
+        );
+        let u_f16: Vec<Vec<f16>> = u_full
             .chunks_exact(co * ci)
-            .map(|u| {
-                let u: Vec<f16> = u.iter().map(|v| f16::from_f32(*v)).collect();
-                a_format.prepare_one(&Tensor::from_shape(&[co, ci], &u)?, 1, 0)
+            .map(|u| u.iter().map(|v| f16::from_f32(*v)).collect())
+            .collect();
+        let u_l1_max = u_f16
+            .iter()
+            .flat_map(|u| {
+                (0..co)
+                    .map(move |o| u[o * ci..][..ci].iter().map(|v| v.to_f32().abs()).sum::<f32>())
             })
+            .fold(0f32, f32::max);
+        let u = u_f16
+            .iter()
+            .map(|u| a_format.prepare_one(&Tensor::from_shape(&[co, ci], u)?, 1, 0))
             .collect::<TractResult<Vec<_>>>()?;
         let per_row = 2 * POINTS * (ci + co) * geo.row_tiles();
         let block_rows = (block_bytes / per_row).clamp(1, geo.tiles_h());
@@ -211,6 +251,9 @@ impl WinogradF16Conv {
             packing,
             b_format,
             u,
+            u_l1_max,
+            kernel: kernel.to_vec(),
+            bias_max: bias.iter().map(|b| b.abs()).fold(0f32, f32::max),
             bias: bias.to_vec(),
             block_rows,
         })
@@ -236,7 +279,55 @@ impl WinogradF16Conv {
         let geo = &self.geo;
         ensure!(input.len() == self.ci * geo.in_h * geo.in_w);
         ensure!(output.len() == self.co * geo.out_h * geo.out_w);
+        // Every transform entry is a combination of at most four input values, every
+        // product sums `ci` of those against `U`, and every output sums nine products plus
+        // the bias, all in f16; past F16_MAX those stages overflow to infinities whose
+        // later cancellations yield NaNs.
+        let mut a_max = 0f32;
+        let mut finite = true;
+        for v in input {
+            let x = v.to_f32();
+            finite &= x.is_finite();
+            a_max = a_max.max(x.abs());
+        }
+        if !finite
+            || 4.0 * a_max > F16_MAX
+            || 36.0 * self.u_l1_max * a_max + self.bias_max > F16_MAX
+        {
+            self.run_direct(input, output);
+            return Ok(());
+        }
         WORK.with(|work| self.run_with(&mut work.borrow_mut(), input, output))
+    }
+
+    fn run_direct(&self, input: &[f16], output: &mut [f16]) {
+        let geo = &self.geo;
+        for o in 0..self.co {
+            for r in 0..geo.out_h {
+                for c in 0..geo.out_w {
+                    let mut sum = self.bias[o];
+                    for i in 0..self.ci {
+                        for a in 0..3 {
+                            for b in 0..3 {
+                                let yy = (r + a) as isize - geo.pad_h as isize;
+                                let xx = (c + b) as isize - geo.pad_w as isize;
+                                if yy < 0
+                                    || xx < 0
+                                    || yy >= geo.in_h as isize
+                                    || xx >= geo.in_w as isize
+                                {
+                                    continue;
+                                }
+                                sum += self.kernel[((o * self.ci + i) * 3 + a) * 3 + b]
+                                    * input[(i * geo.in_h + yy as usize) * geo.in_w + xx as usize]
+                                        .to_f32();
+                            }
+                        }
+                    }
+                    output[(o * geo.out_h + r) * geo.out_w + c] = f16::from_f32(sum);
+                }
+            }
+        }
     }
 
     fn run_with(&self, work: &mut Work, input: &[f16], output: &mut [f16]) -> TractResult<()> {
@@ -663,6 +754,9 @@ mod tests {
             out_h: in_h + 2 * pad - 2,
             out_w: in_w + 2 * pad - 2,
         };
+        if !WinogradF16Conv::supported((ci, co), &geo) {
+            return;
+        }
         let input = pattern(ci * in_h * in_w, 1);
         let kernel = pattern(co * ci * 9, 2);
         let bias = pattern(co, 3);
@@ -696,5 +790,63 @@ mod tests {
         check(40, 52, 1, (32, 24), 1);
         check(40, 52, 1, (48, 20), 64 << 10);
         check(20, 20, 1, (64, 16), 1);
+    }
+
+    #[test]
+    fn empty_output_is_not_supported_and_does_not_panic() {
+        let geo = Geometry { in_h: 2, in_w: 2048, pad_h: 0, pad_w: 0, out_h: 0, out_w: 2046 };
+        assert!(!WinogradF16Conv::supported((32, 32), &geo));
+        let kernel = vec![0f32; 32 * 32 * 9];
+        assert!(WinogradF16Conv::new(&kernel, &vec![0f32; 32], (32, 32), geo, 1 << 20).is_err());
+        let geo = Geometry { in_h: 2048, in_w: 2, out_h: 2046, out_w: 0, ..geo };
+        assert!(!WinogradF16Conv::supported((32, 32), &geo));
+        assert!(WinogradF16Conv::new(&kernel, &vec![0f32; 32], (32, 32), geo, 1 << 20).is_err());
+    }
+
+    #[test]
+    fn kernel_whose_transform_overflows_f16_is_rejected() {
+        let geo = Geometry { in_h: 8, in_w: 8, pad_h: 1, pad_w: 1, out_h: 8, out_w: 8 };
+        if !WinogradF16Conv::supported((16, 16), &geo) {
+            return;
+        }
+        let kernel = vec![40000f32; 16 * 16 * 9];
+        assert!(WinogradF16Conv::new(&kernel, &vec![0f32; 16], (16, 16), geo, 1 << 20).is_err());
+    }
+
+    #[test]
+    fn large_finite_input_matches_direct() {
+        let (ci, co) = (16usize, 16usize);
+        let geo = Geometry { in_h: 10, in_w: 10, pad_h: 1, pad_w: 1, out_h: 10, out_w: 10 };
+        if !WinogradF16Conv::supported((ci, co), &geo) {
+            return;
+        }
+        let mut kernel = vec![0f32; co * ci * 9];
+        for o in 0..co {
+            kernel[(o * ci + o) * 9 + 4] = 1.0;
+        }
+        let bias = vec![0f32; co];
+        let conv = WinogradF16Conv::new(&kernel, &bias, (ci, co), geo, 1 << 20).unwrap();
+        for value in [32768f32, 20000.0] {
+            let input: Vec<f16> = (0..ci * geo.in_h * geo.in_w)
+                .map(|i| f16::from_f32(if i % 2 == 0 { value } else { -value }))
+                .collect();
+            let mut got = vec![f16::NAN; co * geo.out_h * geo.out_w];
+            conv.run(&input, &mut got).unwrap();
+            let want = direct(
+                &input.iter().map(|v| v.to_f32()).collect::<Vec<_>>(),
+                &kernel,
+                &bias,
+                (ci, co),
+                &geo,
+            );
+            for (g, w) in got.iter().zip(&want) {
+                assert!((g.to_f32() - w).abs() <= w.abs() * 1e-3 + 1.0, "{g:?} vs {w}");
+            }
+            assert!(got.iter().all(|v| v.is_finite()));
+        }
+        let input = vec![f16::from_f32(32768.0); ci * geo.in_h * geo.in_w];
+        let mut got = vec![f16::NAN; co * geo.out_h * geo.out_w];
+        conv.run(&input, &mut got).unwrap();
+        assert!(got.iter().all(|v| v.to_f32() == 32768.0));
     }
 }
