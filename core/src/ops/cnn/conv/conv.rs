@@ -859,6 +859,7 @@ impl Conv {
         let pads = spec.computed_padding(data.hw_dims());
         if data.n().is_some_and(|n| *n != 1)
             || pads.iter().any(|p| p.pad_before != p.pad_after || p.pad_before > 2)
+            || pads.iter().any(|p| p.convoluted == 0)
             || ci * co < MIN_WINOGRAD_CHANNEL_PRODUCT
             || data.hw_dims().iter().product::<usize>() < MIN_WINOGRAD_POINTS
         {
@@ -877,26 +878,32 @@ impl Conv {
         }
         let konst = |ix: usize| model.outlet_fact(node.inputs[ix]).map(|f| f.konst.clone());
         let (Some(kernel), Some(bias)) = (konst(1)?, konst(2)?) else { return Ok(None) };
-        let kernel = kernel.cast_to::<f32>()?;
-        let kernel = kernel.to_plain_array_view::<f32>()?;
+        if !kernel.is_plain() || !bias.is_plain() {
+            return Ok(None);
+        }
+        let Ok(kernel) = kernel.cast_to::<f32>() else { return Ok(None) };
+        let Ok(kernel) = kernel.to_plain_array_view::<f32>() else { return Ok(None) };
         let kernel = match self.kernel_fmt {
             KernelFormat::OIHW => kernel,
             KernelFormat::HWIO => kernel.permuted_axes(vec![3, 2, 0, 1]),
             KernelFormat::OHWI => kernel.permuted_axes(vec![0, 3, 1, 2]),
         };
         let kernel: Vec<f32> = kernel.iter().copied().collect();
-        let bias = bias.cast_to::<f32>()?;
-        let bias = bias.try_as_plain_ram()?.as_slice::<f32>()?;
+        let Ok(bias) = bias.cast_to::<f32>() else { return Ok(None) };
+        let Ok(bias) = bias.try_as_plain_ram() else { return Ok(None) };
+        let Ok(bias) = bias.as_slice::<f32>() else { return Ok(None) };
         if bias.len() != co {
             return Ok(None);
         }
-        let plan = tract_linalg::winograd_f16::WinogradF16Conv::new(
+        let Ok(plan) = tract_linalg::winograd_f16::WinogradF16Conv::new(
             &kernel,
             bias,
             (ci, co),
             geo,
             TRACT_WINOGRAD_BLOCK_KIB.get().max(1) << 10,
-        )?;
+        ) else {
+            return Ok(None);
+        };
         Ok(Some(super::WinogradF16Conv { plan: Arc::new(plan), geo, co }))
     }
 
