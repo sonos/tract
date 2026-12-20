@@ -222,6 +222,9 @@ bail_stub!(aarch64; pub unsafe fn depthwise_s2_3x3_f16(
     *const f16, *mut f16, &[f16], f16, usize, usize, isize
 ) -> bool);
 
+submit_routine!(aarch64; DepthwiseS2F16, DepthwiseS2, "arm64fp16_depthwise_s2_3x3_f16", depthwise_s2_3x3_f16,
+    isa(Aarch64Fp16));
+
 /// Output columns [`depthwise_rows_f16`] computes per pass.
 #[cfg(target_arch = "aarch64")]
 pub const ROWS_PASS_WIDTH: usize = 32;

@@ -295,7 +295,7 @@ struct PaddedPlanes<T> {
     pad_before: [usize; 2],
     padded_width: usize,
     strides: [usize; 2],
-    s2_3x3: bool,
+    s2_kernel: Option<tract_linalg::routines::DepthwiseS2F16>,
 }
 
 impl<T: Datum + Copy + Zero> PaddedPlanes<T> {
@@ -334,8 +334,15 @@ impl<T: Datum + Copy + Zero> PaddedPlanes<T> {
             .collect();
         let unit_steps = strides == [1, 1] && spec.dilations[..] == [1, 1];
         let rows_kernel = tract_linalg::routines::depthwise_rows::<T>().filter(|_| unit_steps);
-        let s2_3x3 =
-            strides == [2, 2] && spec.dilations[..] == [1, 1] && spec.kernel_shape[..] == [3, 3];
+        let s2_kernel = if strides == [2, 2]
+            && spec.dilations[..] == [1, 1]
+            && spec.kernel_shape[..] == [3, 3]
+            && T::datum_type() == f16::datum_type()
+        {
+            tract_linalg::routines::depthwise_s2_f16()
+        } else {
+            None
+        };
         Some(PaddedPlanes {
             kernel,
             rows_kernel,
@@ -348,7 +355,7 @@ impl<T: Datum + Copy + Zero> PaddedPlanes<T> {
             pad_before,
             padded_width,
             strides,
-            s2_3x3,
+            s2_kernel,
         })
     }
 
@@ -366,14 +373,13 @@ impl<T: Datum + Copy + Zero> PaddedPlanes<T> {
         let taps = unsafe { std::slice::from_raw_parts(kernel, self.taps.len()) };
         self.taps.copy_from_slice(taps);
         let [output_height, output_width] = self.output_hw;
-        #[cfg(target_arch = "aarch64")]
-        if self.s2_3x3 && T::datum_type() == f16::datum_type() && tract_linalg::arm64::has_fp16() {
+        if let Some(s2_kernel) = self.s2_kernel {
             let f16_taps = unsafe {
                 std::slice::from_raw_parts(self.taps.as_ptr() as *const f16, self.taps.len())
             };
             let bias_f16 = unsafe { *(&bias as *const T as *const f16) };
             let done = unsafe {
-                tract_linalg::arm64::depthwise_s2_3x3_f16(
+                s2_kernel(
                     self.padded.as_ptr() as *const f16,
                     output as *mut f16,
                     f16_taps,
@@ -1676,6 +1682,9 @@ mod tests {
         }
         // Below the 32-wide f16 pass: the planes row kernel covers this width.
         run_dw_dt(f16, DataFormat::NCHW, 3, 9, 31, 3, 3, PaddingSpec::SameUpper, (1, 1));
+        for w in [63usize, 64, 65, 100, 127] {
+            run_dw_dt(f16, DataFormat::NCHW, 3, 6, w, 3, 3, PaddingSpec::SameUpper, (2, 2));
+        }
         let pool = tract_linalg::multithread::Executor::multithread(4);
         tract_linalg::multithread::multithread_tract_scope(pool, || {
             run_dw_dt(f16, DataFormat::NCHW, 128, 20, 20, 3, 3, PaddingSpec::SameUpper, (1, 1));
