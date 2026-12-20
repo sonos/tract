@@ -12,5 +12,10 @@ tract_sme_f16f16_probe:
     smstart
     ptrue   p0.h
     fmopa   za0.h, p0/m, p0/m, z0.h, z1.h
+    ptrue   pn8.b
+    mov     w8, #0
+    ld1h    {z0.h-z1.h}, pn8/z, [x0]
+    fmla    za.h[w8, 0, vgx2], {z0.h-z1.h}, z4.h[0]
+    mov     {z0.h-z1.h}, za.h[w8, 0, vgx2]
     smstop
     ret
