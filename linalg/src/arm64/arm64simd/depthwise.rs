@@ -656,6 +656,7 @@ bail_stub!(aarch64; pub unsafe fn depthwise_c_f32(
 ));
 
 submit_routine!(aarch64; DepthwiseWF32, DepthwiseW, "arm64simd_depthwise_w_f32", depthwise_w_f32);
+submit_routine!(aarch64; DepthwiseRowsF32, DepthwiseRows, "arm64simd_depthwise_rows_f32", depthwise_rows_f32);
 submit_routine!(aarch64; DepthwiseCF32, DepthwiseC, "arm64simd_depthwise_c_f32", depthwise_c_f32);
 
 #[cfg(all(test, target_arch = "aarch64"))]
@@ -714,6 +715,58 @@ mod tests {
             for in_stride in [1isize, 2, 3, 4] {
                 for len in [1usize, 3, 4, 7, 8, 9, 15, 16, 17, 19, 20, 33, 35, 65, 80, 113, 481] {
                     compare(taps, len, in_stride);
+                }
+            }
+        }
+    }
+
+    fn compare_rows(kh: usize, kw: usize, width: usize, rows: usize) {
+        let in_stride = width + kw - 1;
+        let input: Vec<f32> =
+            (0..(rows + kh - 1) * in_stride).map(|i| (i as f32 * 0.11).cos()).collect();
+        let k: Vec<f32> = (0..kh * kw).map(|t| (t as f32 * 0.7).sin()).collect();
+        let mut got = vec![f32::NAN; rows * width];
+        let done = unsafe {
+            depthwise_rows_f32(
+                input.as_ptr(),
+                got.as_mut_ptr(),
+                &k,
+                kh,
+                kw,
+                0.25,
+                width,
+                rows,
+                in_stride as isize,
+                width as isize,
+            )
+        };
+        if width < ROWS_PASS_WIDTH || !matches!((kh, kw), (3, 3) | (5, 5)) {
+            assert!(!done && got.iter().all(|v| v.is_nan()), "kh={kh} w={width} rows={rows}");
+            return;
+        }
+        assert!(done, "kh={kh} w={width} rows={rows}");
+        for r in 0..rows {
+            for x in 0..width {
+                let want = (0..kh).fold(0.25f32, |sum, dy| {
+                    (0..kw).fold(sum, |sum, dx| {
+                        sum + k[dy * kw + dx] * input[(r + dy) * in_stride + x + dx]
+                    })
+                });
+                assert!(
+                    (got[r * width + x] - want).abs() < 1e-5,
+                    "kh={kh} kw={kw} w={width} rows={rows} at {r},{x}: got {}, want {want}",
+                    got[r * width + x]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn depthwise_rows_matches_reference() {
+        for (kh, kw) in [(3, 3), (5, 5), (1, 3), (7, 7)] {
+            for width in [15usize, 16, 17, 31, 32, 33, 47, 64, 65, 100] {
+                for rows in [1usize, 2, 3, 4, 5, 7, 9] {
+                    compare_rows(kh, kw, width, rows);
                 }
             }
         }
