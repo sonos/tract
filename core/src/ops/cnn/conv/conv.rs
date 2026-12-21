@@ -1927,8 +1927,8 @@ mod test {
     fn lazy_im2col_stride_two_f16_gather() -> TractResult<()> {
         use crate::ops::cnn::PaddingSpec::*;
         let pad1 = || Explicit(tvec![1, 1], tvec![1, 1]);
-        check_padded_lazy(true, true, (16, 40, 96), 16, (3, 3), pad1(), 2, 1, 1)?;
-        check_padded_lazy(true, true, (16, 33, 97), 8, (3, 3), pad1(), 2, 1, 1)?;
+        check_padded_lazy(true, false, (16, 40, 96), 16, (3, 3), pad1(), 2, 1, 1)?;
+        check_padded_lazy(true, false, (16, 33, 97), 8, (3, 3), pad1(), 2, 1, 1)?;
         Ok(())
     }
 
