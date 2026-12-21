@@ -378,7 +378,9 @@ fn transpose_cells(src: &[u8], dst: &mut [u8], a: usize, mid: usize, item: usize
     if a == 0 || mid == 0 {
         return;
     }
-    if a.min(mid) <= 8 {
+    let neon =
+        cfg!(target_arch = "aarch64") && item == 2 && (a == 2 || a == 4 || mid == 2 || mid == 4);
+    if a.min(mid) <= 8 && (neon || a * mid * item <= 64 * 1024) {
         match item {
             1 => return transpose_narrow_cells::<1>(src, dst, a, mid),
             2 => return transpose_narrow_cells::<2>(src, dst, a, mid),
