@@ -86,7 +86,14 @@ unsafe fn softmax_rows_odd_f32(buf: &mut [f32], row_len: usize) {
             red += vaddvq_f32(y);
         }
         let rs = red.recip();
-        for v in row.iter_mut() {
+        let rs4 = vdupq_n_f32(rs);
+        let mut i = 0;
+        while i + 4 <= row_len {
+            let q = p.add(i);
+            vst1q_f32(q, vmulq_f32(vld1q_f32(q), rs4));
+            i += 4;
+        }
+        for v in &mut row[i..] {
             *v *= rs;
         }
     }
@@ -94,46 +101,11 @@ unsafe fn softmax_rows_odd_f32(buf: &mut [f32], row_len: usize) {
 
 #[cfg(target_arch = "aarch64")]
 pub fn softmax_rows_f32(buf: &mut [f32], row_len: usize) {
-    use crate::generic::reduce::softmax_l2::accurate_exp_f32;
     use std::arch::aarch64::*;
     debug_assert!(row_len > 0);
     if row_len % 4 != 0 {
         unsafe { softmax_rows_odd_f32(buf, row_len) };
         return;
-    }
-    let body = row_len & !3;
-    let tail = row_len - body;
-
-    #[inline(always)]
-    unsafe fn exp_ps(x: float32x4_t) -> float32x4_t {
-        unsafe {
-            let kf = vrndnq_f32(vmulq_f32(x, vdupq_n_f32(1.442_695_04)));
-            let mut rr = vfmsq_f32(x, kf, vdupq_n_f32(0.693_145_75));
-            rr = vfmsq_f32(rr, kf, vdupq_n_f32(1.428_606_8e-6));
-            let mut q = vdupq_n_f32(8.297653546e-03);
-            q = vfmaq_f32(vdupq_n_f32(4.191538191e-02), q, rr);
-            q = vfmaq_f32(vdupq_n_f32(1.666757475e-01), q, rr);
-            q = vfmaq_f32(vdupq_n_f32(4.999889485e-01), q, rr);
-            q = vfmaq_f32(vdupq_n_f32(9.999996920e-01), q, rr);
-            q = vfmaq_f32(vdupq_n_f32(1.000000072e+00), q, rr);
-            let k = vcvtq_s32_f32(kf);
-            let biased = vmaxq_s32(
-                vminq_s32(vaddq_s32(k, vdupq_n_s32(127)), vdupq_n_s32(254)),
-                vdupq_n_s32(1),
-            );
-            let scale = vreinterpretq_f32_s32(vshlq_n_s32(biased, 23));
-            let out = vorrq_u32(vcltq_f32(x, vdupq_n_f32(-103.0)), vcgtq_f32(x, vdupq_n_f32(0.0)));
-            vbslq_f32(out, vdupq_n_f32(0.0), vmulq_f32(q, scale))
-        }
-    }
-
-    #[inline(always)]
-    unsafe fn load_tail(p: *const f32, tail: usize) -> [f32; 4] {
-        let mut t = [f32::NEG_INFINITY; 4];
-        unsafe {
-            std::ptr::copy_nonoverlapping(p, t.as_mut_ptr(), tail);
-        }
-        t
     }
 
     let num_rows = buf.len() / row_len;
@@ -149,72 +121,48 @@ pub fn softmax_rows_f32(buf: &mut [f32], row_len: usize) {
             let mut vmax2a = vdupq_n_f32(f32::NEG_INFINITY);
             let mut vmax2b = vdupq_n_f32(f32::NEG_INFINITY);
             let mut i = 0;
-            while i + 8 <= body {
+            while i + 8 <= row_len {
                 vmax1a = vmaxq_f32(vmax1a, vld1q_f32(p1.add(i)));
                 vmax1b = vmaxq_f32(vmax1b, vld1q_f32(p1.add(i + 4)));
                 vmax2a = vmaxq_f32(vmax2a, vld1q_f32(p2.add(i)));
                 vmax2b = vmaxq_f32(vmax2b, vld1q_f32(p2.add(i + 4)));
                 i += 8;
             }
-            while i < body {
+            while i < row_len {
                 vmax1a = vmaxq_f32(vmax1a, vld1q_f32(p1.add(i)));
                 vmax2a = vmaxq_f32(vmax2a, vld1q_f32(p2.add(i)));
                 i += 4;
             }
-            if tail > 0 {
-                let t1 = load_tail(p1.add(body), tail);
-                let t2 = load_tail(p2.add(body), tail);
-                vmax1a = vmaxq_f32(vmax1a, vld1q_f32(t1.as_ptr()));
-                vmax2a = vmaxq_f32(vmax2a, vld1q_f32(t2.as_ptr()));
-            }
             let m1 = vdupq_n_f32(vmaxvq_f32(vmaxq_f32(vmax1a, vmax1b)));
             let m2 = vdupq_n_f32(vmaxvq_f32(vmaxq_f32(vmax2a, vmax2b)));
-            let m1s = vgetq_lane_f32(m1, 0);
-            let m2s = vgetq_lane_f32(m2, 0);
 
             let mut vsum1 = vdupq_n_f32(0.0);
             let mut vsum2 = vdupq_n_f32(0.0);
             i = 0;
-            while i + 4 <= body {
-                let y1 = exp_ps(vsubq_f32(vld1q_f32(p1.add(i)), m1));
-                let y2 = exp_ps(vsubq_f32(vld1q_f32(p2.add(i)), m2));
+            while i + 4 <= row_len {
+                let y1 = simplex_exp_ps(vsubq_f32(vld1q_f32(p1.add(i)), m1));
+                let y2 = simplex_exp_ps(vsubq_f32(vld1q_f32(p2.add(i)), m2));
                 vst1q_f32(p1.add(i), y1);
                 vst1q_f32(p2.add(i), y2);
                 vsum1 = vaddq_f32(vsum1, y1);
                 vsum2 = vaddq_f32(vsum2, y2);
                 i += 4;
             }
-            let mut s1 = vaddvq_f32(vsum1);
-            let mut s2 = vaddvq_f32(vsum2);
-            for j in body..row_len {
-                let y1 = accurate_exp_f32(*p1.add(j) - m1s);
-                *p1.add(j) = y1;
-                s1 += y1;
-                let y2 = accurate_exp_f32(*p2.add(j) - m2s);
-                *p2.add(j) = y2;
-                s2 += y2;
-            }
-            let rs1 = 1.0 / s1;
-            let rs2 = 1.0 / s2;
-            let r1 = vdupq_n_f32(rs1);
-            let r2 = vdupq_n_f32(rs2);
+            let r1 = vdupq_n_f32(1.0 / vaddvq_f32(vsum1));
+            let r2 = vdupq_n_f32(1.0 / vaddvq_f32(vsum2));
 
             i = 0;
-            while i + 8 <= body {
+            while i + 8 <= row_len {
                 vst1q_f32(p1.add(i), vmulq_f32(vld1q_f32(p1.add(i)), r1));
                 vst1q_f32(p1.add(i + 4), vmulq_f32(vld1q_f32(p1.add(i + 4)), r1));
                 vst1q_f32(p2.add(i), vmulq_f32(vld1q_f32(p2.add(i)), r2));
                 vst1q_f32(p2.add(i + 4), vmulq_f32(vld1q_f32(p2.add(i + 4)), r2));
                 i += 8;
             }
-            while i < body {
+            while i < row_len {
                 vst1q_f32(p1.add(i), vmulq_f32(vld1q_f32(p1.add(i)), r1));
                 vst1q_f32(p2.add(i), vmulq_f32(vld1q_f32(p2.add(i)), r2));
                 i += 4;
-            }
-            for j in body..row_len {
-                *p1.add(j) *= rs1;
-                *p2.add(j) *= rs2;
             }
         }
         row_idx += 2;
@@ -227,51 +175,36 @@ pub fn softmax_rows_f32(buf: &mut [f32], row_len: usize) {
             let mut vmax1 = vdupq_n_f32(f32::NEG_INFINITY);
             let mut vmax2 = vdupq_n_f32(f32::NEG_INFINITY);
             let mut i = 0;
-            while i + 8 <= body {
+            while i + 8 <= row_len {
                 vmax1 = vmaxq_f32(vmax1, vld1q_f32(p.add(i)));
                 vmax2 = vmaxq_f32(vmax2, vld1q_f32(p.add(i + 4)));
                 i += 8;
             }
-            while i < body {
+            while i < row_len {
                 vmax1 = vmaxq_f32(vmax1, vld1q_f32(p.add(i)));
                 i += 4;
             }
-            if tail > 0 {
-                let t = load_tail(p.add(body), tail);
-                vmax1 = vmaxq_f32(vmax1, vld1q_f32(t.as_ptr()));
-            }
             let m = vdupq_n_f32(vmaxvq_f32(vmaxq_f32(vmax1, vmax2)));
-            let ms = vgetq_lane_f32(m, 0);
 
             let mut vsum = vdupq_n_f32(0.0);
             i = 0;
-            while i + 4 <= body {
-                let y = exp_ps(vsubq_f32(vld1q_f32(p.add(i)), m));
+            while i + 4 <= row_len {
+                let y = simplex_exp_ps(vsubq_f32(vld1q_f32(p.add(i)), m));
                 vst1q_f32(p.add(i), y);
                 vsum = vaddq_f32(vsum, y);
                 i += 4;
             }
-            let mut s = vaddvq_f32(vsum);
-            for j in body..row_len {
-                let y = accurate_exp_f32(*p.add(j) - ms);
-                *p.add(j) = y;
-                s += y;
-            }
-            let rs = 1.0 / s;
-            let r = vdupq_n_f32(rs);
+            let r = vdupq_n_f32(1.0 / vaddvq_f32(vsum));
 
             i = 0;
-            while i + 8 <= body {
+            while i + 8 <= row_len {
                 vst1q_f32(p.add(i), vmulq_f32(vld1q_f32(p.add(i)), r));
                 vst1q_f32(p.add(i + 4), vmulq_f32(vld1q_f32(p.add(i + 4)), r));
                 i += 8;
             }
-            while i < body {
+            while i < row_len {
                 vst1q_f32(p.add(i), vmulq_f32(vld1q_f32(p.add(i)), r));
                 i += 4;
-            }
-            for j in body..row_len {
-                *p.add(j) *= rs;
             }
         }
     }

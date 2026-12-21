@@ -161,27 +161,45 @@ where
             let kernel = UnicastImpl::<Self, T>::new();
             let align = Self::alignment_bytes();
             let items = Self::alignment_items();
-            for row in a.chunks_mut(b.len()) {
+            let row_len = b.len();
+            let stride = row_len.div_ceil(items) * items;
+            let mut slots: [usize; 8] = [usize::MAX; 8];
+            let mut ensured = false;
+            for row in a.chunks_mut(row_len) {
                 // A broadcast whose row period is not a multiple of the kernel
                 // alignment leaves successive rows of `a` at different offsets from
                 // `b`. Put a copy of `b` in an aligned scratch row at the same offset
                 // as `a` so both operands reach the aligned kernel bulk together.
+                // Rows cycle through at most `items` offsets, so one copy per
+                // offset serves every row at that offset.
                 if row.as_ptr().align_offset(align) == b.as_ptr().align_offset(align) {
                     kernel.run(row, b)?;
                 } else {
-                    let row_len = row.len();
                     let a_off = row.as_ptr().align_offset(align);
                     let start = (items - a_off % items) % items;
+                    let slot = start % 8;
+                    let fresh = slots[slot] != start;
+                    if fresh {
+                        slots[slot] = start;
+                    }
                     ALIGN_TMP.with(|cell| -> TractResult<()> {
                         let mut buf = cell.borrow_mut();
-                        buf.ensure((start + row_len) * std::mem::size_of::<T>(), align);
+                        if !ensured {
+                            ensured = true;
+                            buf.ensure(
+                                (items.min(8) * stride + items) * std::mem::size_of::<T>(),
+                                align,
+                            );
+                        }
                         let dst = unsafe {
                             std::slice::from_raw_parts_mut(
-                                (buf.as_mut_ptr() as *mut T).add(start),
+                                (buf.as_mut_ptr() as *mut T).add(slot * stride + start),
                                 row_len,
                             )
                         };
-                        dst.copy_from_slice(b);
+                        if fresh {
+                            dst.copy_from_slice(b);
+                        }
                         kernel.run(row, dst)
                     })?;
                 }
