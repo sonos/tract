@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use tract_core::internal::*;
-use tract_core::ops::matmul::dyn_quant::DynQuantLinear;
-use tract_linalg::dyn_quant::DynQuantGemm;
+use tract_core::ops::matmul::dyn_quant::{DynQuantEpilogue, DynQuantLinear};
+use tract_core::ops::nn::hard_swish;
+use tract_linalg::dyn_quant::{DynQuantGemm, PostAct, PostBin};
 use tract_nnef::internal::*;
 
 fn round_trip(model: &TypedModel) -> TractResult<TypedModel> {
@@ -28,21 +29,78 @@ fn values(n: usize, seed: usize) -> Tensor {
 #[test]
 fn dyn_quant_linear_survives_nnef_round_trip() -> TractResult<()> {
     let shape = [1usize, 4, 3, 5];
+    let out_shape = [1usize, 6, 3, 5];
+    for with_epilogue in [false, true] {
+        let mut model = TypedModel::default();
+        let x = model.add_source("x", f32::fact(shape))?;
+        let other = if with_epilogue {
+            Some(model.add_source("other", f32::fact(out_shape))?)
+        } else {
+            None
+        };
+        let mut op = DynQuantLinear::new(gemm(6, 4), 1);
+        let mut inputs = vec![x];
+        if with_epilogue {
+            op.epilogue = DynQuantEpilogue {
+                row_scale: None,
+                row_shift: None,
+                act: PostAct::HardSwish,
+                bin: PostBin::Add,
+            };
+            inputs.push(other.unwrap());
+        }
+        let out = model.wire_node("dql", op, &inputs)?;
+        model.select_output_outlets(&out)?;
+
+        let x = values(shape.iter().product(), 7).into_shape(&shape)?.into_tvalue();
+        let mut run_inputs = tvec![x.clone()];
+        if with_epilogue {
+            run_inputs
+                .push(values(out_shape.iter().product(), 9).into_shape(&out_shape)?.into_tvalue());
+        }
+        let want = SimplePlan::new(model.clone())?.run(run_inputs.clone())?.remove(0).into_tensor();
+
+        let reloaded = round_trip(&model)?;
+        assert!(
+            reloaded.nodes().iter().any(|n| n.op_is::<DynQuantLinear>()),
+            "DynQuantLinear missing after round trip: {reloaded}"
+        );
+        let got = SimplePlan::new(reloaded)?.run(run_inputs)?.remove(0).into_tensor();
+        got.close_enough(&want, Approximation::Approximate)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn chained_dyn_quant_linear_survives_nnef_round_trip() -> TractResult<()> {
+    let shape = [1usize, 4, 3, 5];
     let mut model = TypedModel::default();
     let x = model.add_source("x", f32::fact(shape))?;
-    let op = DynQuantLinear { gemm: gemm(6, 4), k_axis: 1 };
-    let out = model.wire_node("dql", op, &[x])?;
-    model.select_output_outlets(&out)?;
+    let y1 = model.wire_node("dql1", DynQuantLinear::new(gemm(8, 4), 1), &[x])?;
+    let hs = model.wire_node("hs", hard_swish(), &[y1[0]])?;
+    let y2 = model.wire_node("dql2", DynQuantLinear::new(gemm(4, 8), 1), &[hs[0]])?;
+    model.select_output_outlets(&y2)?;
 
-    let x = values(shape.iter().product(), 7).into_shape(&shape)?.into_tvalue();
-    let run_inputs = tvec![x];
-    let want = SimplePlan::new(model.clone())?.run(run_inputs.clone())?.remove(0).into_tensor();
+    let input = values(shape.iter().product(), 7).into_shape(&shape)?.into_tvalue();
+    let want = SimplePlan::new(model.clone())?.run(tvec![input.clone()])?.remove(0).into_tensor();
 
-    let reloaded = round_trip(&model)?;
+    let mut fused = model;
+    fused.declutter()?;
     assert!(
-        reloaded.nodes().iter().any(|n| n.op_is::<DynQuantLinear>()),
-        "DynQuantLinear missing after round trip: {reloaded}"
+        fused
+            .nodes()
+            .iter()
+            .filter_map(|n| n.op_as::<DynQuantLinear>())
+            .any(|op| op.second.is_some()),
+        "adjacent DynQuantLinear nodes did not fuse: {fused}"
     );
-    let got = SimplePlan::new(reloaded)?.run(run_inputs)?.remove(0).into_tensor();
+
+    let reloaded = round_trip(&fused)?;
+    assert_eq!(
+        reloaded.nodes().iter().filter(|n| n.op_is::<DynQuantLinear>()).count(),
+        2,
+        "chained DynQuantLinear did not unfuse on dump: {reloaded}"
+    );
+    let got = SimplePlan::new(reloaded)?.run(tvec![input])?.remove(0).into_tensor();
     got.close_enough(&want, Approximation::Approximate)
 }
