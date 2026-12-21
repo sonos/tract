@@ -483,7 +483,7 @@ fn main() {
             //
             // The templates stay in x86_64/fma/ (alongside dispatcher.j2 and the
             // other partials they include) so the jinja env can resolve its includes.
-            if assembler_supports_avx512vnni() {
+            if !use_masm() && assembler_supports_avx512vnni() {
                 let tmpl = path::Path::new("x86_64/fma/avx512vnni_mmm_i32_8x8.S.j2");
                 let out = out_dir.join(format!("avx512vnni_mmm_i32_8x8_{suffix}.S"));
                 preprocess_file(tmpl, &out, &[], &suffix, false);
