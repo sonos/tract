@@ -2100,7 +2100,7 @@ impl DynQuantGemm {
         #[cfg(target_arch = "aarch64")]
         let lean = Some(lean::LeanGemm::new(weights, m, k, &scale, &zero_term, &bias)?);
         #[cfg(target_arch = "aarch64")]
-        let lean_enabled = std::env::var_os("TRACT_DQL_LEGACY").is_none();
+        let lean_enabled = !crate::knobs::TRACT_DISABLE_DQL_LEAN.get();
         Ok(DynQuantGemm {
             mmm,
             packing,
