@@ -8,7 +8,6 @@ use crate::mmm_tiers::MmmTier;
 use crate::pack::PackedFormat;
 #[cfg(tract_avx512bf16)]
 use crate::pack::PackedHalfPairs;
-#[cfg(any(tract_avx512vnni, tract_avxvnni, tract_amx_int8))]
 use crate::pack::PackedI8K4;
 
 #[cfg(tract_amx_int8)]
@@ -218,7 +217,7 @@ MMMExternKernel! { x86_64; avx_mmm_i32_8x4<i32>(8,4)@(256,4) isa(X86_64Avx)
 }
 
 MMMExternKernel! { x86_64; avx2_mmm_i32_8x8<i32>(8,8)@(256,4) isa(X86_64Avx2)
-    packing[1] = i8i8 => |k| k.with_packing(PackedFormat::new(DatumType::I8, 8, 256), PackedFormat::new(DatumType::I8, 8, 4));
+    packing[1] = i8i8 => |k| k.with_packing(PackedI8K4::new(8), PackedI8K4::new(8));
 
     store(i8)
 }
@@ -721,6 +720,20 @@ mod tests {
             let a: Vec<f32> = (0..m * k).map(|i| specials[i % specials.len()]).collect();
             let b: Vec<f32> = (0..k).map(|i| ((i % 7) as f32 - 3.0) / 4.0).collect();
             PackedPackedProblem::frame(&*avx512_mmm_f32_128x1, 1, m, 1, a, b).check()?;
+        }
+        Ok(())
+    }
+
+    /// The largest products two i8 can make, summed over k: the pairwise i16 products must neither
+    /// saturate nor wrap, k off the K=4 block included.
+    #[test]
+    fn avx2_8x8_i8i8_extreme_values() -> TractResult<()> {
+        use crate::frame::mmm::tests::packed_packed::PackedPackedProblem;
+        for k in [1usize, 2, 3, 4, 7, 64] {
+            for (a, b) in [(-128f32, -128f32), (-128., 127.), (127., -128.), (127., 127.)] {
+                let (a, b) = (vec![a; 8 * k], vec![b; 8 * k]);
+                PackedPackedProblem::kernel(&*avx2_mmm_i32_8x8, 1, a, b).check()?;
+            }
         }
         Ok(())
     }

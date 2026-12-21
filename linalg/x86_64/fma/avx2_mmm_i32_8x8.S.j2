@@ -117,57 +117,40 @@ avx2_mmm_i32_8x8_{{suffix}} proc
     jmp             {{L}}non_linear_loop
 
 {{L}}main_loop_packed_packed_i8i8:
-    vmovq           xmm8, qword ptr [rax]
-    vpmovsxbw       ymm8, xmm8                     // promote byte to i32x8
+    // PackedI8K4 layout: per K=4 block, 32 bytes of A (lane m = A[m, 4kb..4kb+3])
+    // and 32 bytes of B (lane n = B[n, 4kb..4kb+3]). Each i32 lane is split into
+    // its even and odd k bytes, sign-extended to i16, so that VPMADDWD sums two
+    // products per lane. It is exact: 2 * 128 * 128 is far from the i32 limit.
+    // B is split four columns at a time, then each column is splat by a shuffle.
 
-    vpbroadcastb    ymm9, byte ptr [rbx]           // broadcast 1 byte from B
-    vpbroadcastb    ymm10, byte ptr [rbx + 1]      // broadcast 1 byte from B
-    vpbroadcastb    ymm11, byte ptr [rbx + 2]      // broadcast 1 byte from B
-    vpbroadcastb    ymm12, byte ptr [rbx + 3]      // broadcast 1 byte from B
-    vpmovsxbw       ymm9, xmm9                     // promote byte to i32x8
-    vpmovsxbw       ymm10, xmm10                   // promote byte to i32x8
-    vpmovsxbw       ymm11, xmm11                   // promote byte to i32x8
-    vpmovsxbw       ymm12, xmm12                   // promote byte to i32x8
+    add             rcx,    3
+    shr             rcx,    2                      // rcx <- ceil(k/4) K=4 blocks
 
-    vpmullw         ymm9, ymm9, ymm8
-    vpmullw         ymm10, ymm10, ymm8
-    vpmullw         ymm11, ymm11, ymm8
-    vpmullw         ymm12, ymm12, ymm8
-    vpmovsxwd       ymm9, xmm9                     // promote byte to i32x8
-    vpmovsxwd       ymm10, xmm10                   // promote byte to i32x8
-    vpmovsxwd       ymm11, xmm11                   // promote byte to i32x8
-    vpmovsxwd       ymm12, xmm12                   // promote byte to i32x8
-    vpaddd          ymm0, ymm0, ymm9
-    vpaddd          ymm1, ymm1, ymm10
-    vpaddd          ymm2, ymm2, ymm11
-    vpaddd          ymm3, ymm3, ymm12
+{{L}}loop_4k_i8i8:
+    vmovdqu         ymm9,   [rax]
+    vpsllw          ymm8,   ymm9,   8
+    vpsraw          ymm8,   ymm8,   8              // A[m], k = 0, 2
+    vpsraw          ymm9,   ymm9,   8              // A[m], k = 1, 3
 
-    vpbroadcastb    ymm9, byte ptr [rbx + 4]
-    vpbroadcastb    ymm10, byte ptr [rbx + 5]
-    vpbroadcastb    ymm11, byte ptr [rbx + 6]
-    vpbroadcastb    ymm12, byte ptr [rbx + 7]
-    vpmovsxbw       ymm9, xmm9
-    vpmovsxbw       ymm10, xmm10
-    vpmovsxbw       ymm11, xmm11
-    vpmovsxbw       ymm12, xmm12
+    {% for half in range(0, 2) %}
+    vbroadcasti128  ymm11,  xmmword ptr [rbx + {{half}} * 16]
+    vpsllw          ymm10,  ymm11,  8
+    vpsraw          ymm10,  ymm10,  8              // B[n], k = 0, 2
+    vpsraw          ymm11,  ymm11,  8              // B[n], k = 1, 3
+    {% for n in range(0, 4) %}
+    vpshufd         ymm12,  ymm10,  {{n * 85}}
+    vpshufd         ymm13,  ymm11,  {{n * 85}}
+    vpmaddwd        ymm12,  ymm12,  ymm8
+    vpmaddwd        ymm13,  ymm13,  ymm9
+    vpaddd          ymm{{half * 4 + n}}, ymm{{half * 4 + n}}, ymm12
+    vpaddd          ymm{{half * 4 + n}}, ymm{{half * 4 + n}}, ymm13
+    {% endfor %}
+    {% endfor %}
 
-    vpmullw         ymm9, ymm9, ymm8
-    vpmullw         ymm10, ymm10, ymm8
-    vpmullw         ymm11, ymm11, ymm8
-    vpmullw         ymm12, ymm12, ymm8
-    vpmovsxwd       ymm9, xmm9                     // promote byte to i32x8
-    vpmovsxwd       ymm10, xmm10                   // promote byte to i32x8
-    vpmovsxwd       ymm11, xmm11                   // promote byte to i32x8
-    vpmovsxwd       ymm12, xmm12                   // promote byte to i32x8
-    vpaddd          ymm4, ymm4, ymm9
-    vpaddd          ymm5, ymm5, ymm10
-    vpaddd          ymm6, ymm6, ymm11
-    vpaddd          ymm7, ymm7, ymm12
-
-    add             rbx,    8
-    add             rax,    8
+    add             rax,    32
+    add             rbx,    32
     dec             rcx
-    jnz             {{L}}main_loop_packed_packed_i8i8
+    jnz             {{L}}loop_4k_i8i8
 
     jmp             {{L}}non_linear_loop
 
