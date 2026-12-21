@@ -168,7 +168,14 @@ fn check_slice(
     let mut model = tract_onnx::onnx().model_for_proto_model(&proto)?;
     model.analyse(false)?;
     let model = model.incorporate()?.into_typed()?.into_decluttered()?;
-    let actual = runtime.prepare(model)?.run(inputs)?;
+    let options = RunOptions {
+        memory_sizing_hints: model
+            .symbols
+            .get("N")
+            .map(|n| SymbolValues::default().with(&n, inputs[0].shape()[1] as i64)),
+        ..RunOptions::default()
+    };
+    let actual = runtime.prepare_with_options(model, &options)?.run(inputs)?;
     ensure!(actual[0].shape() == expected.shape());
     actual[0].close_enough(&expected, Approximation::Exact)
 }
