@@ -6,6 +6,7 @@ const HEY_SNIPS_ASSETS: [(&str, &str); 2] = [
 fn ensure_hey_snips_assets() {
     static START: std::sync::Once = std::sync::Once::new();
     START.call_once(|| {
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         for (url, file) in HEY_SNIPS_ASSETS {
             if std::fs::metadata(file).is_err() {
