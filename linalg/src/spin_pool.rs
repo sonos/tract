@@ -5,8 +5,8 @@
 //! threads keeps `n` cores busy with `n - 1` spawned workers. Between regions,
 //! workers spin for a while before parking, so the back-to-back regions of a
 //! plan run reach running threads instead of waking parked ones. The spin
-//! defaults to [`default_spin`] for the pool's width; [`TRACT_SPIN_POOL_SPIN_US`]
-//! overrides it.
+//! defaults to 500 µs, or to the short policy of [`SpinPool::narrow_spin`];
+//! [`TRACT_SPIN_POOL_SPIN_US`] fixes it.
 //!
 //! A worker that has not picked a region up by the time the caller has claimed
 //! every task is not waited for: the caller only waits for the workers that
@@ -28,14 +28,14 @@ tract_data::declare_knob!(
     global TRACT_SPIN_POOL_SPIN_US,
     Option<usize>,
     None,
-    "Microseconds an idle spin-pool worker keeps polling for the next parallel region before parking. 0 parks at once. Unset picks a spin from the pool's width."
+    "Microseconds an idle spin-pool worker keeps polling for the next parallel region before parking. 0 parks at once. Unset lets the pool pick its spin."
 );
 
 tract_data::declare_knob!(
     global TRACT_SPIN_POOL_GAP_US,
     usize,
     10,
-    "On Apple targets, for pools of up to two threads without TRACT_SPIN_POOL_SPIN_US: microseconds under which the recent mean gap between regions makes workers spin for twice as long instead of parking at once. 0 always parks at once."
+    "For pools of up to two threads on the short spin policy: microseconds under which the recent mean gap between regions makes workers spin for twice as long instead of parking at once. 0 always parks at once."
 );
 
 const COUNT_MASK: u64 = 0xFFFF;
@@ -139,23 +139,8 @@ impl Shared {
     }
 }
 
-/// The idle spin of a pool of `threads`. On Apple targets none up to two
-/// threads and 20 µs above: there a worker that stays awake joins every region,
-/// including matmuls too small to gain from a second thread, which with a single
-/// worker costs more than the wake-ups a spin saves. Narrow Apple pools then
-/// spin only while regions come back to back, see [`Gaps`]. Elsewhere 500 µs.
-fn default_spin(threads: usize) -> Duration {
-    if !cfg!(target_vendor = "apple") {
-        Duration::from_micros(500)
-    } else if threads <= 2 {
-        Duration::ZERO
-    } else {
-        Duration::from_micros(20)
-    }
-}
-
 /// The caller's moving mean of the serial gaps between regions, from which a
-/// narrow Apple pool sets its spin under [`TRACT_SPIN_POOL_GAP_US`]: twice the
+/// pool on the short policy sets its spin under [`TRACT_SPIN_POOL_GAP_US`]: twice the
 /// limit while the mean stays under it, so back-to-back regions find the
 /// workers awake, and none otherwise.
 struct Gaps {
@@ -185,6 +170,7 @@ pub struct SpinPool {
     /// Serialises regions; holds the caller's record of the gaps between them.
     submit: Mutex<Gaps>,
     threads: usize,
+    fixed_spin: bool,
     handles: Vec<JoinHandle<()>>,
 }
 
@@ -212,14 +198,16 @@ impl SpinPool {
             spin_ns: AtomicU64::new(0),
         });
         let fixed = TRACT_SPIN_POOL_SPIN_US.get().map(|us| Duration::from_micros(us as u64));
-        let gap_us = TRACT_SPIN_POOL_GAP_US.get();
-        let gap_limit =
-            (gap_us > 0 && fixed.is_none() && cfg!(target_vendor = "apple") && threads <= 2)
-                .then(|| Duration::from_micros(gap_us as u64));
-        let spin = fixed.unwrap_or_else(|| default_spin(threads));
+        let spin = fixed.unwrap_or(Duration::from_micros(500));
         shared.spin_ns.store(spin.as_nanos() as u64, Ordering::Relaxed);
-        let gaps = Gaps { limit: gap_limit, last_close: None, mean_ns: 0 };
-        let mut pool = SpinPool { shared, submit: Mutex::new(gaps), threads, handles: vec![] };
+        let gaps = Gaps { limit: None, last_close: None, mean_ns: 0 };
+        let mut pool = SpinPool {
+            shared,
+            submit: Mutex::new(gaps),
+            threads,
+            fixed_spin: fixed.is_some(),
+            handles: vec![],
+        };
         for i in 1..threads {
             let shared = pool.shared.clone();
             let handle =
@@ -234,6 +222,34 @@ impl SpinPool {
     /// Threads a region runs on, the caller included.
     pub fn threads(&self) -> usize {
         self.threads
+    }
+
+    /// Whether [`TRACT_SPIN_POOL_SPIN_US`] fixed the spin, leaving
+    /// [`SpinPool::narrow_spin`] without effect.
+    pub fn spin_is_fixed(&self) -> bool {
+        self.fixed_spin
+    }
+
+    /// Switches to the short spin policy, for machines where a split matmul
+    /// gains little, as when cores share one matrix unit: there a worker that
+    /// stays awake joins every region, including matmuls too small to gain
+    /// from it, which costs more than the wake-ups a spin saves. Pools of up to
+    /// two threads park at once unless regions come back to back (see
+    /// [`TRACT_SPIN_POOL_GAP_US`]); wider ones spin 20 µs. Does nothing when
+    /// [`TRACT_SPIN_POOL_SPIN_US`] fixed the spin.
+    pub fn narrow_spin(&self) {
+        if self.fixed_spin {
+            return;
+        }
+        let mut gaps = self.submit.lock().unwrap();
+        let gap_us = TRACT_SPIN_POOL_GAP_US.get();
+        let spin = if self.threads <= 2 {
+            gaps.limit = (gap_us > 0).then(|| Duration::from_micros(gap_us as u64));
+            Duration::ZERO
+        } else {
+            Duration::from_micros(20)
+        };
+        self.shared.spin_ns.store(spin.as_nanos() as u64, Ordering::Relaxed);
     }
 
     /// Runs `task(i)` for every `i` in `0..n` and returns once all have run.

@@ -64,12 +64,26 @@ impl Executor {
 
     /// An `n`-thread [`SpinPool`]: the caller plus `n - 1` workers.
     ///
+    /// Unless `TRACT_SPIN_POOL_SPIN_US` fixes the spin, building the pool
+    /// times a mid-size f32 matmul on one thread and on the pool, and moves the
+    /// pool to [`SpinPool::narrow_spin`] when the split is less than 1.3 times
+    /// faster.
+    ///
     /// On wasm targets that cannot spawn threads this returns
     /// [`Executor::RayonGlobal`], as [`Executor::multithread_with_name`] does.
     #[cfg(feature = "multithread-mm")]
     pub fn spin(n: usize) -> Executor {
         match SpinPool::new(n, "tract-spin") {
-            Ok(pool) => Executor::Spin(Arc::new(pool)),
+            Ok(pool) => {
+                let pool = Arc::new(pool);
+                if n > 1
+                    && !pool.spin_is_fixed()
+                    && split_matmul_speedup(Executor::Spin(pool.clone())).is_some_and(|s| s < 1.3)
+                {
+                    pool.narrow_spin();
+                }
+                Executor::Spin(pool)
+            }
             Err(_) if cfg!(target_family = "wasm") => Executor::RayonGlobal,
             Err(e) => panic!("Failed to build a {n}-thread spin pool: {e}"),
         }
@@ -119,6 +133,54 @@ pub fn set_default_executor(executor: Executor) {
     let mut default = DEFAULT_EXECUTOR.lock().unwrap();
     DEFAULT_IS_SINGLE_THREAD.store(matches!(executor, Executor::SingleThread), Ordering::Release);
     *default = executor;
+}
+
+/// How many times faster a 128x768x768 f32 matmul runs on `executor` than on
+/// one thread, from the best of three runs each, or `None` where no kernel
+/// or packing is available.
+#[cfg(feature = "multithread-mm")]
+fn split_matmul_speedup(executor: Executor) -> Option<f64> {
+    use crate::mmm::AsInputValue;
+    use crate::mmm::FusedSpec;
+    use tract_data::internal::DatumType;
+    let (m, k, n) = (128, 768, 768);
+    let mmm =
+        crate::MmmDispatch::native().preferred_kernel(DatumType::F32, Some(m), Some(k), Some(n))?;
+    let packing = mmm.packings().first()?;
+    let pa = packing.0.prepare_one(&Tensor::zero::<f32>(&[m, k]).ok()?, 1, 0).ok()?;
+    let pb = packing.1.prepare_one(&Tensor::zero::<f32>(&[k, n]).ok()?, 0, 1).ok()?;
+    let mut c = Tensor::zero::<f32>(&[m, n]).ok()?;
+    let mut scratch = unsafe { mmm.allocate_scratch_space() };
+    let mut best = |executor: Executor| -> Option<std::time::Duration> {
+        multithread_tract_scope(executor, || {
+            (0..4)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    // SAFETY: `c` is an m x n f32 tensor matching the kernel's
+                    // store view, and `pa` / `pb` were packed by this kernel's
+                    // own first packing for the same m, k, n.
+                    let run = unsafe {
+                        let specs = [
+                            FusedSpec::AddMatMul {
+                                a: AsInputValue::Borrowed(&*pa),
+                                b: AsInputValue::Borrowed(&*pb),
+                                packing: 0,
+                            },
+                            FusedSpec::Store(mmm.c_view(Some(0), Some(1)).wrap(&mut c.view_mut())),
+                        ];
+                        mmm.run_with_scratch_space(m, n, scratch.as_mut(), &specs)
+                    };
+                    run.ok().map(|_| start.elapsed())
+                })
+                .skip(1)
+                .try_fold(std::time::Duration::MAX, |acc, t| t.map(|t| acc.min(t)))
+        })
+    };
+    let one = best(Executor::SingleThread)?;
+    let split = best(executor)?;
+    let speedup = one.as_secs_f64() / split.as_secs_f64().max(1e-9);
+    log::debug!("spin pool: split matmul speedup {speedup:.2}");
+    Some(speedup)
 }
 
 pub fn multithread_tract_scope<R, F: FnOnce() -> R>(pool: Executor, f: F) -> R {
