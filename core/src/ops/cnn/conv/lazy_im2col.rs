@@ -175,16 +175,22 @@ impl EvalOp for LazyIm2Col {
         let dt = tensor.datum_type();
         let mut values: TVec<Box<dyn MMMInputValue>> = TVec::with_capacity(self.group);
         let k_max = self.params.k_byte_offsets.iter().copied().max().unwrap_or(0);
-        let mut prefetch_offsets = Vec::new();
-        for &offset in &self.params.k_byte_offsets {
-            if prefetch_offsets.last().is_none_or(|&last: &isize| (offset - last).abs() >= 64) {
-                prefetch_offsets.push(offset);
-            }
-        }
         #[cfg(target_arch = "aarch64")]
         let prefetch = tract_linalg::arm64::cpu_kind() != tract_linalg::arm64::Kind::AppleM;
         #[cfg(not(target_arch = "aarch64"))]
         let prefetch = false;
+        // Prefetching only pays when the input streams from beyond L2; smaller inputs are
+        // already cache-resident and the per-panel hint costs more than the loads it saves.
+        let prefetch = prefetch
+            && tensor.len() * dt.size_of() > tract_linalg::cache::cache_info().l2_or_default();
+        let mut prefetch_offsets = Vec::new();
+        if prefetch {
+            for &offset in &self.params.k_byte_offsets {
+                if prefetch_offsets.last().is_none_or(|&last: &isize| (offset - last).abs() >= 64) {
+                    prefetch_offsets.push(offset);
+                }
+            }
+        }
         let r = self.params.packer.r;
         let step = (r > 1 && r <= self.params.n_byte_offsets.len())
             .then(|| {
