@@ -226,7 +226,7 @@ impl OptSumPool {
             DatumType::F32 => {
                 let src = input.try_as_plain_ram()?;
                 let src = src.as_slice::<f32>()?;
-                let mut output = Tensor::zero::<f32>(shape)?;
+                let mut output = unsafe { Tensor::uninitialized_dt(DatumType::F32, shape)? };
                 let mut out_plain = output.try_as_plain_ram_mut()?;
                 let dst = out_plain.as_slice_mut::<f32>()?;
                 if !self.fast_contiguous_f32(src, dst, geo)? {
@@ -238,17 +238,33 @@ impl OptSumPool {
             DatumType::F16 => {
                 let src = input.try_as_plain_ram()?;
                 let src = src.as_slice::<f16>()?;
-                let mut wide = vec![0f32; src.len()];
-                tract_linalg::half_slice::f16_to_f32(src, &mut wide);
                 let out_len = shape.iter().product::<usize>();
-                let mut out_wide = vec![0f32; out_len];
-                if !self.fast_contiguous_f32(&wide, &mut out_wide, geo)? {
+                let mut wide = unsafe { Tensor::uninitialized_dt(DatumType::F32, &[src.len()])? };
+                {
+                    let mut wide_plain = wide.try_as_plain_ram_mut()?;
+                    tract_linalg::half_slice::f16_to_f32(src, wide_plain.as_slice_mut::<f32>()?);
+                }
+                let mut out_wide = unsafe { Tensor::uninitialized_dt(DatumType::F32, &[out_len])? };
+                let handled = {
+                    let wide_plain = wide.try_as_plain_ram()?;
+                    let mut out_plain = out_wide.try_as_plain_ram_mut()?;
+                    self.fast_contiguous_f32(
+                        wide_plain.as_slice::<f32>()?,
+                        out_plain.as_slice_mut::<f32>()?,
+                        geo,
+                    )?
+                };
+                if !handled {
                     return Ok(None);
                 }
-                let mut output = Tensor::zero::<f16>(shape)?;
+                let mut output = unsafe { Tensor::uninitialized_dt(DatumType::F16, shape)? };
                 {
+                    let wide_plain = out_wide.try_as_plain_ram()?;
                     let mut out_plain = output.try_as_plain_ram_mut()?;
-                    tract_linalg::half_slice::f32_to_f16(&out_wide, out_plain.as_slice_mut()?);
+                    tract_linalg::half_slice::f32_to_f16(
+                        wide_plain.as_slice::<f32>()?,
+                        out_plain.as_slice_mut()?,
+                    );
                 }
                 Ok(Some(output))
             }
@@ -319,28 +335,43 @@ impl OptSumPool {
         let (sh, sw) = (spec.strides[0], spec.strides[1]);
         let (dh, dw) = (spec.dilations[0], spec.dilations[1]);
         let (pt, pl) = (patch.pad_before[0] as isize, patch.pad_before[1] as isize);
-        let y_rows: Vec<Vec<usize>> = (0..oh)
-            .map(|oy| {
-                (0..kh)
-                    .filter_map(|ky| {
-                        let pos = (oy * sh + ky * dh) as isize - pt;
-                        (pos >= 0 && (pos as usize) < h).then_some(pos as usize)
-                    })
-                    .collect()
-            })
-            .collect();
-        let x_cols: Vec<Vec<usize>> = (0..ow)
-            .map(|ox| {
-                (0..kw)
-                    .filter_map(|kx| {
-                        let pos = (ox * sw + kx * dw) as isize - pl;
-                        (pos >= 0 && (pos as usize) < w).then_some(pos as usize)
-                    })
-                    .collect()
-            })
-            .collect();
+        let mut y_rows: Vec<usize> = Vec::new();
+        let mut y_starts: Vec<usize> = Vec::with_capacity(oh + 1);
+        y_starts.push(0);
+        for oy in 0..oh {
+            for ky in 0..kh {
+                let pos = (oy * sh + ky * dh) as isize - pt;
+                if pos >= 0 && (pos as usize) < h {
+                    y_rows.push(pos as usize);
+                }
+            }
+            y_starts.push(y_rows.len());
+        }
+        let mut x_cols: Vec<usize> = Vec::new();
+        let mut x_starts: Vec<usize> = Vec::with_capacity(ow + 1);
+        x_starts.push(0);
+        for ox in 0..ow {
+            for kx in 0..kw {
+                let pos = (ox * sw + kx * dw) as isize - pl;
+                if pos >= 0 && (pos as usize) < w {
+                    x_cols.push(pos as usize);
+                }
+            }
+            x_starts.push(x_cols.len());
+        }
+        let window_len = match &patch.spec.padding {
+            PaddingSpec::ExplicitOnnxPool(_, _, true) => None,
+            _ => Some(patch.standard_layout_data_field.len()),
+        };
         let divisor = |oy: usize, ox: usize, rows: usize, cols: usize| -> usize {
-            if self.count_include_pad { padded_window_len(patch, &[oy, ox]) } else { rows * cols }
+            if self.count_include_pad {
+                match window_len {
+                    Some(len) => len,
+                    None => padded_window_len(patch, &[oy, ox]),
+                }
+            } else {
+                rows * cols
+            }
         };
         if self.pool_spec.data_format.c_is_last() {
             let mut acc = vec![0f32; c];
@@ -348,9 +379,9 @@ impl OptSumPool {
                 let ip = &src[ni * h * w * c..][..h * w * c];
                 let op = &mut dst[ni * oh * ow * c..][..oh * ow * c];
                 for oy in 0..oh {
-                    let rows = &y_rows[oy];
+                    let rows = &y_rows[y_starts[oy]..y_starts[oy + 1]];
                     for ox in 0..ow {
-                        let cols = &x_cols[ox];
+                        let cols = &x_cols[x_starts[ox]..x_starts[ox + 1]];
                         acc.fill(0.0);
                         for &iy in rows {
                             for &ix in cols {
@@ -374,10 +405,10 @@ impl OptSumPool {
                     let ip = &src[(ni * c + ci) * h * w..][..h * w];
                     let op = &mut dst[(ni * c + ci) * oh * ow..][..oh * ow];
                     for oy in 0..oh {
-                        let rows = &y_rows[oy];
+                        let rows = &y_rows[y_starts[oy]..y_starts[oy + 1]];
                         let op_row = &mut op[oy * ow..][..ow];
                         for ox in 0..ow {
-                            let cols = &x_cols[ox];
+                            let cols = &x_cols[x_starts[ox]..x_starts[ox + 1]];
                             let mut sum = 0f32;
                             for &iy in rows {
                                 let row = &ip[iy * w..][..w];
