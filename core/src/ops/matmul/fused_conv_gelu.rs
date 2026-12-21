@@ -214,6 +214,12 @@ impl EvalOp for OptFusedMatMulGeluMatMul {
         let mut packed_mid = self.mid_format.new_packed_buffer(self.k_b, chunk)?;
         let mut scratch_a = unsafe { self.a_mmm.allocate_scratch_space() };
         let mut scratch_b = unsafe { self.b_mmm.allocate_scratch_space() };
+        let hardswish = if self.activation == FusedActivation::HardSwish {
+            Some(tract_linalg::routines::Func::Hardswish.ew_f16()?)
+        } else {
+            None
+        };
+        let mut coords = tvec![0usize; out_rank];
         let mut output = unsafe { Tensor::uninitialized_dt(f16::datum_type(), &shape)? };
 
         let elem_size = f16::datum_type().size_of();
@@ -271,7 +277,7 @@ impl EvalOp for OptFusedMatMulGeluMatMul {
                         tract_linalg::routines::gelu_approx_f16(mid_slice)?;
                     }
                     FusedActivation::HardSwish => {
-                        tract_linalg::routines::Func::Hardswish.ew_f16()?.run(mid_slice)?;
+                        hardswish.as_ref().expect("hardswish kernel resolved").run(mid_slice)?;
                     }
                     FusedActivation::None => unreachable!(),
                 }
@@ -285,7 +291,6 @@ impl EvalOp for OptFusedMatMulGeluMatMul {
                 valid,
             );
             {
-                let mut coords = vec![0usize; out_rank];
                 if self.nhwc_output {
                     coords[out_rank - 2] = start;
                 } else {
