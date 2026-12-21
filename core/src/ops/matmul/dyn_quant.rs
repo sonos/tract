@@ -80,6 +80,12 @@ impl DynQuantLinear {
         let shape = input.shape();
         let (k, m) = (self.gemm.k(), self.gemm.m());
         ensure!(
+            self.k_axis < shape.len(),
+            "k_axis {} out of range for rank {}",
+            self.k_axis,
+            shape.len()
+        );
+        ensure!(
             shape[self.k_axis] == k,
             "input has {} on its k axis, expected {k}",
             shape[self.k_axis]
@@ -135,6 +141,13 @@ impl TypedOp for DynQuantLinear {
             inputs[0].datum_type
         );
         ensure!(self.k_axis < inputs[0].rank() && inputs[0].rank() >= 2);
+        if let Ok(k) = inputs[0].shape[self.k_axis].to_usize() {
+            ensure!(
+                k == self.gemm.k(),
+                "DynQuantLinear input has {k} on its k axis, expected {}",
+                self.gemm.k()
+            );
+        }
         let mut shape = inputs[0].shape.clone();
         shape.set(self.k_axis, self.gemm.m().to_dim());
         Ok(tvec!(inputs[0].datum_type.fact(shape)))
@@ -149,4 +162,119 @@ impl TypedOp for DynQuantLinear {
     }
 
     as_op!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn weights(m: usize, k: usize, seed: usize) -> Vec<i8> {
+        (0..m * k).map(|i| (((i * 37 + seed * 11 + 3) % 255) as i32 as i8) / 2).collect()
+    }
+
+    fn gemm(m: usize, k: usize, seed: usize) -> Arc<DynQuantGemm> {
+        let scale: Vec<f32> = (0..m).map(|i| 0.011 + i as f32 * 0.0017).collect();
+        let bias: Vec<f32> = (0..m).map(|i| i as f32 * 0.07 - 0.4).collect();
+        let offset: Vec<f32> = (0..m).map(|i| 0.13 - i as f32 * 0.011).collect();
+        Arc::new(
+            DynQuantGemm::new(&weights(m, k, seed), m, k, scale, Some(bias))
+                .unwrap()
+                .with_offset(offset)
+                .unwrap(),
+        )
+    }
+
+    /// A single unfused `DynQuantLinear` against the quantisation spec computed per
+    /// element in the test.
+    #[test]
+    fn plain_eval_matches_spec() -> TractResult<()> {
+        for (shape, k_axis, m) in [
+            (&[1usize, 4, 3, 5][..], 1usize, 8usize),
+            (&[2, 3, 4][..], 2, 6),
+            (&[4, 1, 1][..], 0, 5),
+        ] {
+            let k = shape[k_axis];
+            let w = weights(m, k, 3);
+            let scale: Vec<f32> = (0..m).map(|i| 0.011 + i as f32 * 0.0017).collect();
+            let bias: Vec<f32> = (0..m).map(|i| i as f32 * 0.07 - 0.4).collect();
+            let offset: Vec<f32> = (0..m).map(|i| 0.13 - i as f32 * 0.011).collect();
+            let nx: usize = shape.iter().product();
+            let xv: Vec<f32> = (0..nx).map(|i| ((i * 53 + 7) % 201) as f32 / 40.0 - 2.5).collect();
+            let mut out_shape = shape.to_vec();
+            out_shape[k_axis] = m;
+            let strides = |s: &[usize]| -> Vec<usize> {
+                let mut st = vec![1usize; s.len()];
+                for i in (0..s.len().saturating_sub(1)).rev() {
+                    st[i] = st[i + 1] * s[i + 1];
+                }
+                st
+            };
+            let (in_st, out_st) = (strides(&shape), strides(&out_shape));
+            let no: usize = out_shape.iter().product();
+            let mut want = vec![0f32; no];
+            for idx in 0..no {
+                let mut coords = vec![0usize; shape.len()];
+                let mut rem = idx;
+                for a in 0..shape.len() {
+                    coords[a] = rem / out_st[a];
+                    rem %= out_st[a];
+                }
+                let mi = coords[k_axis];
+                let col: Vec<f32> = (0..k)
+                    .map(|r| {
+                        let mut c = coords.clone();
+                        c[k_axis] = r;
+                        xv[c.iter().zip(&in_st).map(|(c, s)| c * s).sum::<usize>()]
+                    })
+                    .collect();
+                let (mut lo, mut hi) = (
+                    col.iter().cloned().fold(f32::INFINITY, f32::min),
+                    col.iter().cloned().fold(f32::NEG_INFINITY, f32::max),
+                );
+                if lo == hi {
+                    lo = lo.min(0.0);
+                    hi = hi.max(0.0);
+                }
+                let (qs, zp, sx) = if hi > lo {
+                    let qs = 255.0 / (hi - lo);
+                    (qs, (-lo * qs).round() - 128.0, (hi - lo) / 255.0)
+                } else {
+                    (0.0, 0.0, 0.0)
+                };
+                let sum: f64 = (0..k)
+                    .map(|r| {
+                        let q = (col[r] * qs + zp).round_ties_even().clamp(-128.0, 127.0);
+                        (scale[mi] as f64 * w[mi * k + r] as f64 + offset[mi] as f64)
+                            * sx as f64
+                            * (q as f64 - zp as f64)
+                    })
+                    .sum();
+                want[idx] = (sum + bias[mi] as f64) as f32;
+            }
+            let want = Tensor::from_shape(&out_shape, &want)?;
+            for dt in [DatumType::F32, DatumType::F16] {
+                let mut model = TypedModel::default();
+                let x = model.add_source("x", dt.fact(shape))?;
+                let out =
+                    model.wire_node("dql", DynQuantLinear { gemm: gemm(m, k, 3), k_axis }, &[x])?;
+                model.select_output_outlets(&out)?;
+                let input = Tensor::from_shape(&shape, &xv)?.cast_to_dt(dt)?.into_owned();
+                let got = SimplePlan::new(model)?.run(tvec!(input.into()))?.remove(0).into_tensor();
+                let got = got.cast_to::<f32>()?;
+                let tol = if dt == DatumType::F16 { 2e-2 } else { 1e-4 };
+                for (g, w) in got
+                    .try_as_plain_ram()?
+                    .as_slice::<f32>()?
+                    .iter()
+                    .zip(want.try_as_plain_ram()?.as_slice::<f32>()?)
+                {
+                    assert!(
+                        (g - w).abs() <= tol * w.abs().max(1.0),
+                        "{dt:?} shape {shape:?} k_axis {k_axis}: {g} != {w}"
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
 }
