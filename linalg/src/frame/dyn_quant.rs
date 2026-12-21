@@ -13,12 +13,12 @@ use std::sync::Arc;
 
 use tract_data::internal::*;
 
+use crate::WeightType;
 use crate::mmm::{
     AsInputValue, EagerPackedInput, FusedSpec, MMMInputValue, MatMatMul, MmmDispatch,
     PackedExoticFact, Query, ScratchSpace,
 };
 use crate::pack::PackedI8K4;
-use crate::WeightType;
 
 /// A float type [`DynQuantGemm::run`] reads activations from and writes results to.
 pub trait DynQuantElem: Copy {
@@ -1011,6 +1011,7 @@ const MAX_BLOCK: usize = 256;
 pub struct DynQuantGemm {
     mmm: Box<dyn MatMatMul>,
     packing: usize,
+    plain_weights: Vec<i8>,
     weights: Box<dyn MMMInputValue>,
     weights_as_b: Option<Box<dyn MMMInputValue>>,
     scale: Vec<f32>,
@@ -1249,6 +1250,7 @@ impl DynQuantGemm {
         Ok(DynQuantGemm {
             mmm,
             packing,
+            plain_weights: weights.to_vec(),
             weights: packed_weights,
             weights_as_b,
             scale,
@@ -1282,6 +1284,24 @@ impl DynQuantGemm {
             n: None,
         };
         MmmDispatch::native().suitable(&query).iter().map(|s| s.0.name().to_string()).collect()
+    }
+
+    /// The `m x k` row-major i8 weights this gemm was built from.
+    pub fn weights(&self) -> &[i8] {
+        &self.plain_weights
+    }
+
+    pub fn scale(&self) -> &[f32] {
+        &self.scale
+    }
+
+    pub fn bias(&self) -> &[f32] {
+        &self.bias
+    }
+
+    /// The per-row offsets, when they were set with [`Self::with_offset`].
+    pub fn offset(&self) -> Option<&[f32]> {
+        self.has_offset.then_some(&self.offset[..])
     }
 
     pub fn m(&self) -> usize {
