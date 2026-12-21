@@ -292,12 +292,13 @@ pub fn resample_axis(
         input.chunks_exact(len_in * inner).zip(output.chunks_exact_mut(len_out * inner))
     {
         if inner == 1 {
-            for (x, dst) in dst.iter_mut().enumerate() {
-                *dst = if plan.extrapolated[x] {
+            let cells = plan.indices.chunks_exact(window).zip(plan.weights.chunks_exact(window));
+            for (((indices, weights), &extrapolated), dst) in
+                cells.zip(&plan.extrapolated).zip(dst.iter_mut())
+            {
+                *dst = if extrapolated {
                     extrapolation_value
                 } else {
-                    let indices = &plan.indices[x * window..][..window];
-                    let weights = &plan.weights[x * window..][..window];
                     let mut acc = 0.0f32;
                     for (&i, &w) in indices.iter().zip(weights) {
                         if w != 0.0 {
@@ -309,13 +310,14 @@ pub fn resample_axis(
             }
             continue;
         }
-        for (x, dst) in dst.chunks_exact_mut(inner).enumerate() {
-            if plan.extrapolated[x] {
+        let cells = plan.indices.chunks_exact(window).zip(plan.weights.chunks_exact(window));
+        for (((indices, weights), &extrapolated), dst) in
+            cells.zip(&plan.extrapolated).zip(dst.chunks_exact_mut(inner))
+        {
+            if extrapolated {
                 dst.fill(extrapolation_value);
                 continue;
             }
-            let indices = &plan.indices[x * window..][..window];
-            let weights = &plan.weights[x * window..][..window];
             let mut taps = indices.iter().zip(weights).filter(|(_, w)| **w != 0.0);
             if let (Some((&i, &w)), Some((&j, &v)), None) = (taps.next(), taps.next(), taps.next())
             {
@@ -407,10 +409,10 @@ fn resample_two_tap<T: ResampleElement>(
     let (mut scratch_a, mut scratch_b) = (vec![0f32; w_in], vec![0f32; w_in]);
     let (mut mid, mut line) = (vec![0f32; w_in], vec![0f32; w_out]);
     for (src, dst) in input.chunks_exact(h_in * w_in).zip(output.chunks_exact_mut(h_out * w_out)) {
-        for (y, dst) in dst.chunks_exact_mut(w_out).enumerate() {
-            let (w, a) = (rows.first_weight[y], &src[rows.first[y] * w_in..][..w_in]);
-            let a = T::widen(a, &mut scratch_a);
-            if let Some((j, v)) = rows.second[y] {
+        let row_cells = rows.first_weight.iter().zip(&rows.first).zip(&rows.second);
+        for (((&w, &i), second), dst) in row_cells.zip(dst.chunks_exact_mut(w_out)) {
+            let a = T::widen(&src[i * w_in..][..w_in], &mut scratch_a);
+            if let Some((j, v)) = *second {
                 let b = T::widen(&src[j * w_in..][..w_in], &mut scratch_b);
                 for ((m, a), b) in mid.iter_mut().zip(a).zip(b) {
                     *m = 0.0 + w * a + v * b;
@@ -420,9 +422,10 @@ fn resample_two_tap<T: ResampleElement>(
                     *m = 0.0 + w * a;
                 }
             }
-            for (x, l) in line.iter_mut().enumerate() {
-                let mut acc = 0.0 + cols.first_weight[x] * mid[cols.first[x]];
-                if let Some((j, v)) = cols.second[x] {
+            let col_cells = cols.first_weight.iter().zip(&cols.first).zip(&cols.second);
+            for (((&first_weight, &first), second), l) in col_cells.zip(line.iter_mut()) {
+                let mut acc = 0.0 + first_weight * mid[first];
+                if let Some((j, v)) = *second {
                     acc += v * mid[j];
                 }
                 *l = acc;
