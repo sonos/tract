@@ -1672,11 +1672,15 @@ fn unpadded_planes_alias(
 /// Default minimum kernel volume for picking LazyIm2col over eager Im2col.
 ///
 /// LazyIm2col gathers each packed panel straight from the input; eager Im2col materialises the
-/// whole patch matrix first, writing each input row across every packed panel. On x86_64 that
-/// costs more than the gather from two taps on; elsewhere the threshold stays at six until
-/// measured. Both feed the same packed values to the same kernel. Override via
-/// `TRACT_LAZY_IM2COL_MIN_KERNEL`.
-const DEFAULT_LAZY_IM2COL_MIN_KERNEL: usize = if cfg!(target_arch = "x86_64") { 2 } else { 6 };
+/// whole patch matrix first, writing each input row across every packed panel. Both feed the
+/// same packed values to the same kernel. Override via `TRACT_LAZY_IM2COL_MIN_KERNEL`.
+const DEFAULT_LAZY_IM2COL_MIN_KERNEL: usize = 6;
+
+/// The default minimum kernel volume for convolutions over two or more spatial axes on x86_64.
+/// There, the eager matrix costs more than the gather from two taps on. A 1-D convolution keeps
+/// six taps: its short kernels (TDNN layers) slow down under the lazy gather. Other targets keep
+/// six taps until measured. Setting `TRACT_LAZY_IM2COL_MIN_KERNEL` overrides this as well.
+const DEFAULT_LAZY_IM2COL_MIN_KERNEL_X86_64_2D: usize = 2;
 
 /// The shortest output row a direct spatial convolution takes: its taps are repacked per zone and
 /// per four output channels, which a shorter row does not pay back against im2col.
@@ -1734,7 +1738,7 @@ crate::declare_knob!(
     prepare TRACT_LAZY_IM2COL_MIN_KERNEL,
     usize,
     DEFAULT_LAZY_IM2COL_MIN_KERNEL,
-    "Minimum convolution kernel volume before lazy im2col is preferred over eager."
+    "Minimum convolution kernel volume before lazy im2col is preferred over eager. Defaults to 6, or to 2 for convolutions over two or more spatial axes on x86_64."
 );
 crate::declare_knob!(
     prepare TRACT_LAZY_IM2COL_MAX_EAGER_BYTES,
@@ -1749,7 +1753,13 @@ crate::declare_knob!(
     "Input channels from which a stride-1 lazy im2col keeps the Pad over page-multiple channel planes when the cache geometry is unknown; 0 never keeps it."
 );
 
-fn lazy_im2col_min_kernel() -> usize {
+fn lazy_im2col_min_kernel(spatial_rank: usize) -> usize {
+    if tract_linalg::isa::native().arch() == Some(tract_linalg::isa::Arch::X86_64)
+        && spatial_rank >= 2
+        && TRACT_LAZY_IM2COL_MIN_KERNEL.source() == tract_data::knobs::KnobSource::Default
+    {
+        return DEFAULT_LAZY_IM2COL_MIN_KERNEL_X86_64_2D;
+    }
     TRACT_LAZY_IM2COL_MIN_KERNEL.get()
 }
 
@@ -1802,7 +1812,7 @@ fn should_use_lazy(
     let kernel_volume = pool_spec.kernel_shape.iter().product::<usize>();
     // Primary rule: kernel volume. LazyIm2col's per-output-position gather indirection
     // is cheap relative to materialising the scratch for a sizeable kernel.
-    if kernel_volume >= lazy_im2col_min_kernel() {
+    if kernel_volume >= lazy_im2col_min_kernel(pool_spec.kernel_shape.len()) {
         return true;
     }
     // Shape-aware rule: prefer lazy when the eager scratch (`k·n·sizeof`) is large,
@@ -2002,6 +2012,16 @@ mod test {
             &want,
             if half { Approximation::VeryApproximate } else { Approximation::Approximate },
         )
+    }
+
+    #[test]
+    fn lazy_im2col_min_kernel_keeps_six_taps_for_1d() {
+        let x86_64 = tract_linalg::isa::native().arch() == Some(tract_linalg::isa::Arch::X86_64);
+        assert_eq!(lazy_im2col_min_kernel(1), 6);
+        assert_eq!(lazy_im2col_min_kernel(2), if x86_64 { 2 } else { 6 });
+        let scope =
+            tract_data::knobs::KnobScope::new([("TRACT_LAZY_IM2COL_MIN_KERNEL", "4")]).unwrap();
+        assert_eq!(scope.enter(|| (lazy_im2col_min_kernel(1), lazy_im2col_min_kernel(2))), (4, 4));
     }
 
     #[test]

@@ -97,7 +97,7 @@ fn default_lazy_pack_min_bytes() -> usize {
     let share = info.l2 / info.l2_sharers.max(1);
     if share < 512 << 10 {
         usize::MAX
-    } else if cfg!(target_arch = "x86_64") {
+    } else if tract_linalg::isa::native().arch() == Some(tract_linalg::isa::Arch::X86_64) {
         share / 8
     } else {
         share
