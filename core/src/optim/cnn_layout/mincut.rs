@@ -26,6 +26,7 @@ use crate::ops::einsum::einsum_matmul::MatMulRoles;
 use crate::ops::einsum::einsum_matmul::matmul_roles;
 use crate::ops::einsum::prefix_matmul::transposed;
 use crate::ops::konst::Const;
+use crate::ops::matmul::dyn_quant::DynQuantLinear;
 
 /// Which layout a depthwise convolution prefers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -168,6 +169,10 @@ pub struct Explored {
     pub einsums: HashMap<usize, Vec<(InOut, OutletId)>>,
     /// Reached tensors next to an op refusing the move or a model interface, once per such neighbour.
     pub blocked: Vec<OutletId>,
+    /// Reached tensors next to a `DynQuantLinear`: flipping the component around it pays
+    /// transposes the costs below underprice, so the component keeps its layout unless a
+    /// runtime pin forces it.
+    pub hard_blocked: Vec<OutletId>,
     /// Tensors reached with two different moves: they keep their layout.
     pub conflicts: HashSet<OutletId>,
 }
@@ -213,6 +218,12 @@ pub fn explore(model: &TypedModel) -> TractResult<Explored> {
         if let Some(op) = conv_flip(model, node)? {
             reach(&mut ex, &mut queue, node.inputs[0], op);
         }
+        if let Some(dql) = node.op_as::<DynQuantLinear>() {
+            let rank = model.outlet_fact(node.inputs[0])?.rank();
+            if dql.k_axis + 1 < rank {
+                reach(&mut ex, &mut queue, node.inputs[0], AxisOp::Move(dql.k_axis, rank - 1));
+            }
+        }
     }
     let mut visited: HashSet<(usize, InOut)> = HashSet::new();
     while let Some((outlet, op)) = queue.pop_front() {
@@ -231,6 +242,9 @@ pub fn explore(model: &TypedModel) -> TractResult<Explored> {
             }
             let Some(consequence) = node.op.change_axes(model, node, io, &op)? else {
                 ex.blocked.push(outlet);
+                if node.op_is::<DynQuantLinear>() {
+                    ex.hard_blocked.push(outlet);
+                }
                 continue;
             };
             if node.op_is::<EinSum>() {
@@ -321,6 +335,25 @@ pub fn solve(model: &TypedModel, ex: &Explored, costs: &LayoutCosts) -> TractRes
     for o in &ex.blocked {
         flip_cost[index[o]] += costs.transpose_per_byte * bytes(model, *o)?;
     }
+    let mut hard_blocked: HashSet<OutletId> = ex.hard_blocked.iter().copied().collect();
+    loop {
+        let mut grew = false;
+        for sides in ex.rigid.values().chain(ex.einsums.values()) {
+            let endpoints: Vec<OutletId> =
+                sides.iter().filter_map(|(_, o)| index.contains_key(o).then_some(*o)).collect();
+            if endpoints.iter().any(|o| hard_blocked.contains(o)) {
+                for o in endpoints {
+                    grew |= hard_blocked.insert(o);
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    for o in &ex.hard_blocked {
+        flip_cost[index[o]] += FORCED * bytes(model, *o)?;
+    }
     for (_, o) in &ex.absorbed {
         let penalty = costs.pack_nhwc_per_element * elements(model, *o)?;
         if flip_to_last(model, *o, &ex.flips[o])? {
@@ -356,7 +389,12 @@ pub fn solve(model: &TypedModel, ex: &Explored, costs: &LayoutCosts) -> TractRes
         let (inputs, outputs) = (reached(true), reached(false));
         for i in &inputs {
             for o in &outputs {
-                ties.push((index[i], index[o], costs.transpose_per_byte * bytes(model, *i)?));
+                let cost = if hard_blocked.contains(i) || hard_blocked.contains(o) {
+                    f64::INFINITY
+                } else {
+                    costs.transpose_per_byte * bytes(model, *i)?
+                };
+                ties.push((index[i], index[o], cost));
             }
         }
         for pair in outputs.windows(2) {
@@ -406,6 +444,26 @@ pub fn solve(model: &TypedModel, ex: &Explored, costs: &LayoutCosts) -> TractRes
         let (keep, flip) = if current_last { (nhwc, nchw) } else { (nchw, nhwc) };
         keep_cost[index[&out]] += keep;
         flip_cost[index[&out]] += flip;
+    }
+    for sides in ex.einsums.values() {
+        let mut inputs = vec![];
+        let mut outputs = vec![];
+        for (io, o) in sides {
+            if let Some(&ix) = index.get(o) {
+                if io.is_input() {
+                    inputs.push(ix);
+                } else {
+                    outputs.push(ix);
+                }
+            }
+        }
+        for &i in &inputs {
+            for &o in &outputs {
+                if hard_blocked.contains(&outlets[i]) || hard_blocked.contains(&outlets[o]) {
+                    ties.push((i, o, f64::INFINITY));
+                }
+            }
+        }
     }
     let mut flow = Dinic::new(n + 2);
     for i in 0..n {

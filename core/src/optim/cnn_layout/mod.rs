@@ -522,6 +522,97 @@ mod tests {
         }
     }
 
+    fn dyn_quant_in(
+        model: &mut TypedModel,
+        name: &str,
+        input: OutletId,
+        channels: usize,
+    ) -> OutletId {
+        let gemm = tract_linalg::dyn_quant::DynQuantGemm::new(
+            &vec![0i8; channels * channels],
+            channels,
+            channels,
+            vec![0.01; channels],
+            Some(vec![0.0; channels]),
+        )
+        .unwrap();
+        let op = crate::ops::matmul::dyn_quant::DynQuantLinear::new(std::sync::Arc::new(gemm), 1);
+        model.wire_node(name, op, &[input]).unwrap()[0]
+    }
+
+    fn pw_dw_pw_dql(channels: usize, side: usize, names: [&str; 4]) -> TypedModel {
+        let mut model = TypedModel::default();
+        let x = model.add_source("x", f32::fact([1, channels, side, side])).unwrap();
+        let x = conv_op(&mut model, names[0], x, channels, channels, 1, 1);
+        let x = conv_op(&mut model, names[1], x, channels, channels, channels, 3);
+        let x = conv_op(&mut model, names[2], x, channels, channels, 1, 1);
+        let x = dyn_quant_in(&mut model, names[3], x, channels);
+        model.select_output_outlets(&[x]).unwrap();
+        model
+    }
+
+    fn conv_is_last(model: &TypedModel, name: &str) -> bool {
+        model.node_by_name(name).unwrap().op_as::<Conv>().unwrap().pool_spec.data_format.c_is_last()
+    }
+
+    #[test]
+    fn mincut_keeps_layouts_around_dyn_quant_linear() {
+        let mut model =
+            pw_dw_pw_dql(256, 8, ["pw1", "dw", "pw2", "dql"]).into_decluttered().unwrap();
+        plan(&mut model, CnnLayout::Mincut).unwrap();
+        assert!(!conv_is_last(&model, "dw"), "{model}");
+        assert!(
+            model.nodes.iter().all(|n| !matches!(n.op_as::<AxisOp>(), Some(AxisOp::Move(..)))),
+            "{model}"
+        );
+    }
+
+    #[test]
+    fn mincut_still_flips_components_away_from_dyn_quant_linear() {
+        let mut model = TypedModel::default();
+        let xa = model.add_source("xa", f32::fact([1, 256, 8, 8])).unwrap();
+        let xa = conv_op(&mut model, "pw1", xa, 256, 256, 1, 1);
+        let xa = conv_op(&mut model, "dw", xa, 256, 256, 256, 3);
+        let xa = conv_op(&mut model, "pw2", xa, 256, 256, 1, 1);
+        let xb = model.add_source("xb", f32::fact([1, 256, 8, 8])).unwrap();
+        let xb = conv_op(&mut model, "bw1", xb, 256, 256, 1, 1);
+        let xb = conv_op(&mut model, "bdw", xb, 256, 256, 256, 3);
+        let xb = conv_op(&mut model, "bw2", xb, 256, 256, 1, 1);
+        let xb = dyn_quant_in(&mut model, "dql", xb, 256);
+        model.select_output_outlets(&[xa, xb]).unwrap();
+        let mut model = model.into_decluttered().unwrap();
+        plan(&mut model, CnnLayout::Mincut).unwrap();
+        assert!(conv_is_last(&model, "dw"), "{model}");
+        assert!(!conv_is_last(&model, "bdw"), "{model}");
+    }
+
+    #[test]
+    fn runtime_pin_forces_layout_despite_dyn_quant_linear() {
+        use crate::optim::cnn_layout::mincut::LayoutCosts;
+        fn dense(_: &TypedModel, n: &TypedNode) -> TractResult<bool> {
+            Ok(n.op_as::<Conv>().is_some_and(|c| c.group == 1))
+        }
+        let mut model = TypedModel::default();
+        let x = model.add_source("x", f32::fact([1, 256, 8, 8])).unwrap();
+        let x = conv_op(&mut model, "dw", x, 256, 256, 256, 3);
+        let x = conv_op(&mut model, "dense", x, 256, 256, 1, 3);
+        let x = dyn_quant_in(&mut model, "dql", x, 256);
+        model.select_output_outlets(&[x]).unwrap();
+        let mut model = model.into_decluttered().unwrap();
+        let costs = LayoutCosts { nhwc_pin: Some(dense), ..LayoutCosts::CPU };
+        plan_with(&mut model, CnnLayout::Mincut, &costs).unwrap();
+        assert!(conv_is_last(&model, "dense"), "{model}");
+    }
+
+    #[test]
+    fn explicit_layout_knob_overrides_dyn_quant_linear_keep() {
+        let mut model =
+            pw_dw_pw_dql(256, 8, ["pw1", "dw", "pw2", "dql"]).into_decluttered().unwrap();
+        let scope = tract_data::knobs::KnobScope::new([("TRACT_CNN_LAYOUT", "nhwc")]).unwrap();
+        scope.enter(|| plan(&mut model, CnnLayout::Mincut)).unwrap();
+        assert!(conv_is_last(&model, "dw"), "{model}");
+    }
+
     #[test]
     fn mincut_moves_nchw_pinned_convs_back_from_nhwc() {
         use crate::optim::cnn_layout::mincut::LayoutCosts;
