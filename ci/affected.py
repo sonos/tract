@@ -86,6 +86,7 @@ NOT_GLOBAL = [
 
 SCRIPT_WORKFLOWS = {
     ".github/scripts/ci-feedback.js": ["cli.yml"],
+    ".github/scripts/late-skip.js": ["cli.yml"],
     "ci/cross.sh": ["cli.yml", "cross-platform.yml"],
 }
 

@@ -675,6 +675,7 @@ jobs:
     permissions:
       contents: write     # push to bench-data (nightly only)
       actions: read       # may download the binaries of an earlier run
+      pull-requests: read # /ci skip-bench comments
     # No concurrency group: each box is a single self-hosted agent, so the agent
     # serialises bench/hwbench/smoke itself (queues, never cancels). A shared
     # group would instead cancel one PR's queued bench when another PR's lands.
@@ -683,11 +684,52 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.prepare.outputs.boxes_linux) }}
     steps: &bench-steps
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # A `/ci skip-bench` comment posted after this run was created skips the leg when a
+      # runner picks it up (.github/scripts/late-skip.js); any error here benches it.
+      - &late-skip-scripts
+        if: needs.prepare.outputs.is_pr == 'true'
+        continue-on-error: true
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github/scripts
+          path: .ci-scripts
+          persist-credentials: false
+      - &late-skip
+        id: late-skip
+        if: needs.prepare.outputs.is_pr == 'true'
+        continue-on-error: true
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
+          TARGET: ${{ matrix.target || matrix.device }}
+          BOX: ${{ matrix.box || matrix.target || matrix.device }}
+        with:
+          script: |
+            const fs = require('fs');
+            const lateSkip = require(`${process.env.GITHUB_WORKSPACE}/.ci-scripts/.github/scripts/late-skip.js`);
+            const { data: run } = await github.rest.actions.getWorkflowRun({ ...context.repo, run_id: context.runId });
+            const leg = { target: process.env.TARGET, box: process.env.BOX };
+            const hit = await lateSkip.find(github, context, { pr: Number(process.env.PR_NUMBER), since: run.created_at, leg });
+            if (!hit) return;
+            core.notice(`${leg.target} not benched, skipped by @${hit.by}: ${hit.url}`);
+            fs.mkdirSync('skipped', { recursive: true });
+            fs.writeFileSync('skipped/meta.json', JSON.stringify({ device: leg.target, by: hit.by, url: hit.url }) + '\n');
+            core.setOutput('skip', 'true');
+      - &late-skip-marker
+        if: steps.late-skip.outputs.skip == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-skipped-${{ matrix.target || matrix.device }}
+          path: skipped
+      - if: steps.late-skip.outputs.skip != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.ref }}
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - if: steps.late-skip.outputs.skip != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: tract-cli-${{ matrix.artifact || matrix.triple }}
           path: tract-cli
@@ -695,7 +737,8 @@ jobs:
           github-token: ${{ needs.prepare.outputs.bins_run && github.token || '' }}
       # Read-only bench-data checkout: the orchestrator builds this device's retry
       # expectations from it inline (no separate job, no Python on the runner).
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: steps.late-skip.outputs.skip != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: bench-data
           path: bench-ref
@@ -704,19 +747,20 @@ jobs:
       # Every Metal process loads the whole compiler-cache index at startup, so a cache grown
       # by earlier jobs inflates load time and RSS. Start each bench from an empty cache.
       - name: Reset the Metal compiler cache
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && steps.late-skip.outputs.skip != 'true'
         run: rm -rf "$(getconf DARWIN_USER_CACHE_DIR)com.apple.metal"
       # Without the NVIDIA ICD, wgpu would settle for a CPU implementation (lavapipe) and
       # the leg would silently record CPU numbers.
       - name: Check the Vulkan adapter is the NVIDIA GPU
-        if: matrix.wgpu
+        if: matrix.wgpu && steps.late-skip.outputs.skip != 'true'
         run: vulkaninfo --summary | grep -q "driverName *= NVIDIA"
       # With its shader disk cache on, the NVIDIA Vulkan driver puts some processes in a
       # slow mode (busy `[vkrt] Analysis` thread) that makes wgpu evals bimodal run to run.
       - name: Turn off the NVIDIA shader disk cache
-        if: matrix.wgpu
+        if: matrix.wgpu && steps.late-skip.outputs.skip != 'true'
         run: echo "__GL_SHADER_DISK_CACHE=0" >> "$GITHUB_ENV"
       - name: Run bench suite
+        if: steps.late-skip.outputs.skip != 'true'
         env:
           TRIPLE: ${{ matrix.triple }}
           DEVICE: ${{ matrix.target }}
@@ -811,6 +855,7 @@ jobs:
     permissions:
       contents: write     # push to bench-data (nightly only)
       actions: read       # may download the binaries of an earlier run
+      pull-requests: read # /ci skip-bench comments
     strategy:
       fail-fast: false
       matrix:
@@ -867,22 +912,32 @@ jobs:
     # Bound the run so an offline/stuck target can't hang the PR report (which fans this in).
     timeout-minutes: 120
     # No concurrency group: one sidekick agent per device serialises its own work.
+    permissions:
+      contents: read
+      actions: read         # the run's creation time, for /ci skip-bench
+      pull-requests: read   # /ci skip-bench comments
     strategy:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.prepare.outputs.dinghy_devices) }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *late-skip-scripts
+      - *late-skip
+      - *late-skip-marker
+      - if: steps.late-skip.outputs.skip != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.ref }}
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - if: steps.late-skip.outputs.skip != 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: tract-cli-${{ matrix.triple }}-dinghy
           path: tract-cli
           run-id: ${{ needs.prepare.outputs.bins_run }}
           github-token: ${{ needs.prepare.outputs.bins_run && github.token || '' }}
       - name: Bench on the dinghy target
+        if: steps.late-skip.outputs.skip != 'true'
         env:
           ONLY: ${{ fromJSON(needs.prepare.outputs.only)[matrix.device] }}
           SELECT: ${{ github.event.inputs.select }}
@@ -1113,6 +1168,22 @@ jobs:
           if [ -f pr-comment.md ]; then
             printf '\n%s\n' "$note" >> pr-comment.md
           elif [ "$BENCH_NONE" = true ]; then
+            printf '%s\n' "$note" > pr-comment.md
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.head.outputs.superseded != 'true'
+        continue-on-error: true
+        with:
+          pattern: bench-skipped-*
+          path: skipped
+      - name: Name the legs skipped on request
+        if: steps.head.outputs.superseded != 'true' && hashFiles('skipped/**/meta.json') != ''
+        run: |
+          legs=$(jq -rs 'map("\(.device) ([by @\(.by)](\(.url)))") | join(", ")' skipped/*/meta.json)
+          note="Not benched, skipped on request (\`/ci skip-bench\`): $legs. \`/ci bench\` benches them anyway."
+          if [ -f pr-comment.md ]; then
+            printf '\n%s\n' "$note" >> pr-comment.md
+          else
             printf '%s\n' "$note" > pr-comment.md
           fi
       # What a later `/ci rebench` on this head starts from: the per-device results, the

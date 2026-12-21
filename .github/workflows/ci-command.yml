@@ -25,6 +25,10 @@ name: CI slash command
 #   /ci rebench        -> re-run only the reds of the last bench report on the PR head,
 #                         on the boxes that flagged them, and report the merged result
 #   /ci bench-mt-ladder [ladder] -> a thread-scaling bench alone; ladder defaults to 2,4,0
+#   /ci skip-bench LEGS -> skip these bench legs in the PR's runs already scheduled, when
+#                         a runner picks them up; dispatches nothing. LEGS: bench targets,
+#                         boxes, dinghy devices, or `cuda`, `wgpu`, `gpu`, `all`
+#                         (.github/scripts/late-skip.js)
 # Only commenters with write access can trigger (enforced by slash-command-dispatch).
 # `blackwell` is narrower still: it runs on a single workstation GPU, so only the
 # logins in the BLACKWELL_OPERATORS repo variable (default `kali`) can queue it.
@@ -78,7 +82,10 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: .github/scripts
+          sparse-checkout: |
+            .github/scripts
+            .github/workflows/cli.yml
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Parse the command and post its comment
         id: parse
@@ -117,12 +124,31 @@ jobs:
               'bench-mt-ladder': 'cli.yml',
               'rebench': 'cli.yml',
             };
+            const command = ['/ci', args.arg1, args.arg2, args.arg3].filter(Boolean).join(' ');
+            const header = `**\`${command}\`** · requested by @${who} · head \`${(cp.pull_request.head?.sha || '').slice(0, 9)}\``;
+            if (target === 'skip-bench') {
+              const fs = require('fs');
+              const lateSkip = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/late-skip.js`);
+              const legs = lateSkip.legsOf(cp.github?.payload?.comment?.body) || [];
+              const known = lateSkip.knownLegs(fs.readFileSync(`${process.env.GITHUB_WORKSPACE}/.github/workflows/cli.yml`, 'utf8'));
+              const unknown = lateSkip.unknown(legs, known);
+              if (!legs.length || unknown.length) {
+                return reject([
+                  legs.length ? `\`/ci skip-bench\`: unknown bench leg ${unknown.map(l => `\`${l}\``).join(', ')}.` : '`/ci skip-bench` needs the bench legs to skip.',
+                  '',
+                  `Legs: \`cuda\`, \`wgpu\`, \`gpu\`, \`all\`, or ${known.map(l => `\`${l}\``).join(', ')} (a box name is all of its legs).`,
+                ].join('\n'));
+              }
+              const plan = `Not benched: ${legs.map(l => `\`${l}\``).join(', ')}, in this PR's CLI runs already scheduled, as each leg reaches its runner; a leg already benching finishes. Later pushes and \`/ci bench\` bench them.`;
+              await ci.create(github, context, pr, { header, state: 'success', sections: [['plan', plan]] });
+              return;
+            }
             const workflow = map[target];
             if (!workflow) {
               return reject([
                 `Unknown \`/ci\` target: \`${target || '(none)'}\`.`,
                 '',
-                'Usage: `/ci full`, `/ci cli` (aliases: `large-models`, `large`, `llm`), `/ci bench [all|PATTERNS|wgpu [PATTERNS]|wasm [PATTERNS]]` (alias: `benches`; `all` adds the nightly-only benches; PATTERNS: comma-separated bench-name globs like `*ppocr*`), `/ci rebench`, `/ci wheels` (aliases: `python`, `py`), `/ci examples` (alias: `ex`), `/ci blackwell [tests|bench|both]` (alias: `5090`), or `/ci bench-mt-ladder [ladder]` (default ladder `2,4,0`).',
+                'Usage: `/ci skip-bench LEGS`, `/ci full`, `/ci cli` (aliases: `large-models`, `large`, `llm`), `/ci bench [all|PATTERNS|wgpu [PATTERNS]|wasm [PATTERNS]]` (alias: `benches`; `all` adds the nightly-only benches; PATTERNS: comma-separated bench-name globs like `*ppocr*`), `/ci rebench`, `/ci wheels` (aliases: `python`, `py`), `/ci examples` (alias: `ex`), `/ci blackwell [tests|bench|both]` (alias: `5090`), or `/ci bench-mt-ladder [ladder]` (default ladder `2,4,0`).',
               ].join('\n'));
             }
             const inputs = { pr_number: String(pr) };
@@ -236,13 +262,12 @@ jobs:
               plan = `Thread-scaling bench on ladder \`${inputs.mt_ladder}\` instead of the PR bench (\`cli.yml\`).`;
             }
 
-            const command = ['/ci', args.arg1, args.arg2, args.arg3].filter(Boolean).join(' ');
-            const header = `**\`${command}\`** · requested by @${who} · head \`${(cp.pull_request.head?.sha || '').slice(0, 9)}\``;
             const id = await ci.create(github, context, pr, { header, sections: [['plan', plan]] });
             inputs.comment_id = String(id);
             core.setOutput('workflow', workflow);
             core.setOutput('inputs', JSON.stringify(inputs));
       - name: Dispatch
+        if: steps.parse.outputs.workflow != ''
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           WORKFLOW: ${{ steps.parse.outputs.workflow }}
