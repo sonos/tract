@@ -9,6 +9,7 @@ fn grace_hopper() -> Tensor {
 fn ensure_models() -> anyhow::Result<()> {
     static START: Once = Once::new();
     START.call_once(|| {
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         for (url, file) in [
             (

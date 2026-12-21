@@ -852,7 +852,7 @@ dependencies = [
  "anyhow",
  "float-ord",
  "hound",
- "itertools 0.16.0",
+ "itertools 0.15.0",
  "tokenizers",
  "tract",
 ]
@@ -2304,7 +2304,7 @@ dependencies = [
  "downcast-rs",
  "dyn-clone",
  "env_logger",
- "itertools 0.16.0",
+ "itertools 0.15.0",
  "lazy_static",
  "proptest",
  "tract-core",
@@ -2362,9 +2362,9 @@ dependencies = [
 
 [[package]]
 name = "itertools"
-version = "0.16.0"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "de7aab33a5f321dcd218eee5771b2b5fab21fcc09c39b40b7e2adb8fd882bfe8"
+checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
 dependencies = [
  "either",
 ]
@@ -2985,7 +2985,7 @@ dependencies = [
  "anyhow",
  "float-ord",
  "hound",
- "itertools 0.16.0",
+ "itertools 0.15.0",
  "ndarray",
  "serde_json",
  "tract",
@@ -3000,7 +3000,7 @@ dependencies = [
  "cpal",
  "float-ord",
  "hound",
- "itertools 0.16.0",
+ "itertools 0.15.0",
  "ndarray",
  "serde_json",
  "tract",
@@ -3013,7 +3013,7 @@ dependencies = [
  "anyhow",
  "float-ord",
  "hound",
- "itertools 0.16.0",
+ "itertools 0.15.0",
  "ndarray",
  "serde_json",
  "tract",
@@ -3026,7 +3026,7 @@ dependencies = [
  "anyhow",
  "float-ord",
  "hound",
- "itertools 0.16.0",
+ "itertools 0.15.0",
  "ndarray",
  "serde_json",
  "tract",
@@ -3763,7 +3763,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.14.0",
+ "itertools 0.15.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -3858,7 +3858,7 @@ dependencies = [
  "anyhow",
  "float-ord",
  "hound",
- "itertools 0.16.0",
+ "itertools 0.15.0",
  "ndarray",
  "tokenizers",
  "tract",
@@ -4839,7 +4839,7 @@ dependencies = [
  "env_logger",
  "fs2",
  "infra",
- "itertools 0.16.0",
+ "itertools 0.15.0",
  "lazy_static",
  "log",
  "proptest",
@@ -5103,7 +5103,7 @@ name = "test-nnef-cycle"
 version = "0.1.0"
 dependencies = [
  "infra",
- "itertools 0.16.0",
+ "itertools 0.15.0",
  "lazy_static",
  "log",
  "suite-onnx",
@@ -5792,7 +5792,7 @@ dependencies = [
  "flate2",
  "half",
  "inventory",
- "itertools 0.16.0",
+ "itertools 0.15.0",
  "lazy_static",
  "libm",
  "maplit",
@@ -6185,7 +6185,7 @@ dependencies = [
  "cpal",
  "float-ord",
  "hound",
- "itertools 0.16.0",
+ "itertools 0.15.0",
  "regex",
  "serde_json",
  "sonora",
