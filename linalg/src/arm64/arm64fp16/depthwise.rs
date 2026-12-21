@@ -142,6 +142,48 @@ unsafe fn strided<const S: usize>(
     }
 }
 
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "fp16")]
+#[allow(clippy::too_many_arguments)]
+#[inline]
+unsafe fn s2_pass<const V: usize>(
+    row_ptrs: [*const f16; 3],
+    k: &[std::arch::aarch64::uint16x8_t; 9],
+    biasv: std::arch::aarch64::uint16x8_t,
+    dst_row: *mut f16,
+    x: usize,
+) {
+    unsafe {
+        use std::arch::aarch64::*;
+        let mut acc = [biasv; V];
+        for ky in 0..3 {
+            let p = row_ptrs[ky].add(2 * x) as *const u16;
+            let mut e = [biasv; V];
+            let mut o = [biasv; V];
+            for j in 0..V {
+                let v = vld2q_u16(p.add(16 * j));
+                e[j] = v.0;
+                o[j] = v.1;
+            }
+            let next = vdupq_n_u16(*p.add(16 * V));
+            let mut sh = [biasv; V];
+            for j in 0..V {
+                let nxt = if j + 1 < V { e[j + 1] } else { next };
+                sh[j] = vextq_u16(e[j], nxt, 1);
+            }
+            let (k0, k1, k2) = (k[3 * ky], k[3 * ky + 1], k[3 * ky + 2]);
+            for j in 0..V {
+                acc[j] = fma(acc[j], e[j], k0);
+                acc[j] = fma(acc[j], o[j], k1);
+                acc[j] = fma(acc[j], sh[j], k2);
+            }
+        }
+        for (j, a) in acc.iter().enumerate() {
+            vst1q_u16(dst_row.add(x + 8 * j) as *mut u16, *a);
+        }
+    }
+}
+
 /// A 3x3 stride-2 depthwise convolution of an f16 plane that was copied into a zero-padded
 /// buffer, 32 output columns per pass. Each input row is loaded once per pass as pairs, the
 /// three horizontal taps are the even, odd and shifted-even lanes, and four output rows share
@@ -180,38 +222,26 @@ pub unsafe fn depthwise_s2_3x3_f16(
             let row_ptrs = [p0, p0.offset(in_stride), p0.offset(2 * in_stride)];
             let dst_row = output.offset(y * out_stride);
             let mut x = 0usize;
-            loop {
-                let mut acc = [biasv; 4];
-                for ky in 0..3 {
-                    let p = row_ptrs[ky].add(2 * x) as *const u16;
-                    let mut e = [biasv; 4];
-                    let mut o = [biasv; 4];
-                    for j in 0..4 {
-                        let v = vld2q_u16(p.add(16 * j));
-                        e[j] = v.0;
-                        o[j] = v.1;
-                    }
-                    let next = vdupq_n_u16(*p.add(64));
-                    let sh = [
-                        vextq_u16(e[0], e[1], 1),
-                        vextq_u16(e[1], e[2], 1),
-                        vextq_u16(e[2], e[3], 1),
-                        vextq_u16(e[3], next, 1),
-                    ];
-                    let (k0, k1, k2) = (k[3 * ky], k[3 * ky + 1], k[3 * ky + 2]);
-                    for j in 0..4 {
-                        acc[j] = fma(acc[j], e[j], k0);
-                        acc[j] = fma(acc[j], o[j], k1);
-                        acc[j] = fma(acc[j], sh[j], k2);
-                    }
+            while x + 32 <= width {
+                s2_pass::<4>(row_ptrs, &k, biasv, dst_row, x);
+                x += 32;
+            }
+            let mut rem = width - x;
+            if rem >= 25 {
+                s2_pass::<4>(row_ptrs, &k, biasv, dst_row, width - 32);
+            } else {
+                if rem >= 16 {
+                    s2_pass::<2>(row_ptrs, &k, biasv, dst_row, x);
+                    x += 16;
+                    rem -= 16;
                 }
-                for j in 0..4 {
-                    vst1q_u16(dst_row.add(x + 8 * j) as *mut u16, acc[j]);
+                if rem >= 8 {
+                    s2_pass::<1>(row_ptrs, &k, biasv, dst_row, x);
+                    rem -= 8;
                 }
-                if x + 32 >= width {
-                    break;
+                if rem > 0 {
+                    s2_pass::<1>(row_ptrs, &k, biasv, dst_row, width - 8);
                 }
-                x = (x + 32).min(width - 32);
             }
         }
     }
@@ -653,7 +683,7 @@ mod tests {
             return;
         }
         let k: Vec<f16> = (0..9).map(|t| h((t as f32 * 0.7 + 0.3).sin())).collect();
-        for width in [32usize, 33, 40, 64, 65, 72, 113] {
+        for width in [32usize, 33, 40, 41, 48, 57, 63, 64, 65, 72, 89, 113, 121] {
             for rows in [1usize, 2, 5] {
                 let stride = 2 * width + 1;
                 let height = 2 * rows + 1;
