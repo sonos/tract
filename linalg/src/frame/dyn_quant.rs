@@ -2319,6 +2319,7 @@ impl DynQuantGemm {
     ) -> TractResult<()> {
         let (m, k) = (self.m, self.k);
         if n == 0 {
+            y.fill(T::from_f32(0.0));
             return Ok(());
         }
         ensure!(x_layout.last_index(k, n) < x.len(), "input too short for its layout");
@@ -2354,6 +2355,7 @@ impl DynQuantGemm {
         let (m1, k1) = (self.m, self.k);
         let m2 = next.m;
         if n == 0 {
+            y.fill(T::from_f32(0.0));
             return Ok(());
         }
         ensure!(x_layout.last_index(k1, n) < x.len(), "input too short for its layout");
@@ -2956,6 +2958,11 @@ fn dequantize<T: DynQuantElem>(
 mod test {
     use super::*;
 
+    /// The quantisation spec computed directly, per element: each column's range
+    /// expanded to include zero when constant, parameters from the range as in
+    /// [`ColParams::set_range`], `q = round_ties_even(x * qs + zp)` clamped to
+    /// `[-128, 127]`, activations dequantised as `sx * (q - zp)`, weights as
+    /// `scale * w + offset`, all summed in f64.
     fn reference(
         w: &[i8],
         scale: &[f32],
@@ -2970,20 +2977,33 @@ mod test {
         let mut y = vec![0f32; m * n];
         for c in 0..n {
             let col: Vec<f32> = (0..k).map(|r| x[r * xl.row_stride + c * xl.col_stride]).collect();
-            let mut lo = col.iter().cloned().fold(f32::INFINITY, f32::min);
-            let mut hi = col.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+            let (mut lo, mut hi) = (
+                col.iter().cloned().fold(f32::INFINITY, f32::min),
+                col.iter().cloned().fold(f32::NEG_INFINITY, f32::max),
+            );
             if lo == hi {
-                (lo, hi) = (lo.min(0.0), hi.max(0.0));
+                lo = lo.min(0.0);
+                hi = hi.max(0.0);
             }
-            let qs = 255.0 / (hi - lo);
-            let zp = (-lo * qs).round() - 128.0;
-            let sx = (hi - lo) / 255.0;
+            let (qs, zp, sx) = if hi > lo {
+                let qs = 255.0 / (hi - lo);
+                (qs, (-lo * qs).round() - 128.0, (hi - lo) / 255.0)
+            } else {
+                (0.0, 0.0, 0.0)
+            };
+            let deq: Vec<f64> = col
+                .iter()
+                .map(|&v| {
+                    let q = (v * qs + zp) as f64;
+                    let q = q.round_ties_even().clamp(-128.0, 127.0);
+                    sx as f64 * (q - zp as f64)
+                })
+                .collect();
             for mi in 0..m {
-                let q = |r: usize| quantize(col[r], qs, zp) as i32 - zp as i32;
-                let acc: i32 = (0..k).map(|r| w[mi * k + r] as i32 * q(r)).sum();
-                let sum: i32 = (0..k).map(q).sum();
-                let off = offset.map_or(0.0, |o| o[mi] * sum as f32);
-                y[mi * n + c] = (acc as f32 * scale[mi] + off) * sx + bias[mi];
+                let off = offset.map_or(0.0, |o| o[mi] as f64);
+                let sum: f64 =
+                    (0..k).map(|r| (scale[mi] as f64 * w[mi * k + r] as f64 + off) * deq[r]).sum();
+                y[mi * n + c] = (sum + bias[mi] as f64) as f32;
             }
         }
         y
@@ -3095,6 +3115,34 @@ mod test {
                 }
             }
         }
+    }
+
+    #[test]
+    fn hand_computed_cases() {
+        let run1 = |w: &[i8], x: &[f32], bias: f32| {
+            let (m, k, n) = (1usize, x.len(), 1usize);
+            let gemm = DynQuantGemm::new(w, m, k, vec![1.0], Some(vec![bias])).unwrap();
+            let mut y = vec![0f32; m * n];
+            gemm.run(
+                &mut DynQuantScratch::default(),
+                x,
+                MatrixLayout { row_stride: n, col_stride: 1 },
+                n,
+                &mut y,
+                MatrixLayout { row_stride: n, col_stride: 1 },
+            )
+            .unwrap();
+            y[0]
+        };
+        // Range [-128, 127]: qs = 1, zp = 0, sx = 1. Ties round to even: 0.5 -> 0,
+        // 1.5 -> 2, 2.5 -> 2, so the three tapped outputs sum to 4, not 6.
+        assert!((run1(&[0, 0, 1, 1, 1], &[-128.0, 127.0, 0.5, 1.5, 2.5], 0.0) - 4.0).abs() < 1e-4);
+        // Constant column: the range expands to [0, 2] and dequantises back to 2.
+        assert!((run1(&[1, 1, 1], &[2.0, 2.0, 2.0], 0.5) - 6.5).abs() < 1e-4);
+        // All-zero column: empty range, only the bias remains.
+        assert!((run1(&[1, 1, 1], &[0.0, 0.0, 0.0], -1.25) + 1.25).abs() < 1e-4);
+        // k = 1: the single value is its own min and max.
+        assert!((run1(&[3], &[-4.0], 0.25) + 11.75).abs() < 1e-4);
     }
 
     fn ref_apply(
