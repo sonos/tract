@@ -31,18 +31,6 @@ pub unsafe fn conv_w4_f16(
 }
 
 #[cfg(target_arch = "aarch64")]
-#[inline(always)]
-fn by_tap(taps: &[f16], n: usize) -> Vec<f16> {
-    let mut by_tap = vec![f16::ZERO; 4 * n];
-    for t in 0..n {
-        for o in 0..4 {
-            by_tap[4 * t + o] = taps[o * n + t];
-        }
-    }
-    by_tap
-}
-
-#[cfg(target_arch = "aarch64")]
 #[allow(clippy::too_many_arguments)]
 #[target_feature(enable = "fp16")]
 unsafe fn strided<const S: usize>(
@@ -60,9 +48,21 @@ unsafe fn strided<const S: usize>(
         return 0;
     }
     let max_off = *offsets.iter().max().unwrap();
-    let by_tap = by_tap(taps, n);
+    let mut stack = [std::mem::MaybeUninit::<f16>::uninit(); 4 * 576];
+    let mut heap = vec![];
+    let by_tap: &mut [std::mem::MaybeUninit<f16>] = if n <= 576 {
+        &mut stack[..4 * n]
+    } else {
+        heap.resize(4 * n, std::mem::MaybeUninit::uninit());
+        &mut heap[..]
+    };
+    for t in 0..n {
+        for o in 0..4 {
+            by_tap[4 * t + o].write(taps[o * n + t]);
+        }
+    }
     let offptr = offsets.as_ptr();
-    let wptr = by_tap.as_ptr();
+    let wptr = by_tap.as_ptr() as *const f16;
     let bptr = bias.as_ptr();
     let oc_bytes = oc_stride * 2;
     let mut i = 0;
@@ -441,11 +441,11 @@ unsafe fn scalar(
     let n = offsets.len();
     unsafe {
         for i in from..len {
+            let base = input.offset((i as isize) * in_stride);
             for o in 0..4 {
                 let mut sum = f16::ZERO;
-                let base = input.offset((i as isize) * in_stride);
-                for t in 0..n {
-                    sum = crate::arm64::fma_f16(taps[o * n + t], *base.offset(offsets[t]), sum);
+                for (t, &off) in taps[o * n..(o + 1) * n].iter().zip(offsets) {
+                    sum = crate::arm64::fma_f16(*t, *base.offset(off), sum);
                 }
                 *output.offset(o as isize * oc_stride + i as isize) = sum + bias[o];
             }
