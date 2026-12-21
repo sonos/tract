@@ -155,7 +155,7 @@ anstyle-parse = "1.0.0"
 anstyle-query = "1.0.0"
 anyhow = "1.0.43"
 anymap3 = "1.0"
-approx = "0.5"
+approx = "0.7"
 # Templating that compiles to code rather than carrying a renderer: the parser is a
 # proc-macro dependency, so a rendered kernel costs no engine in the binary.
 askama = { version = "0.16", default-features = false, features = [ "derive", "std" ] }
@@ -179,7 +179,7 @@ dyn-hash = "1.0"
 env_logger = "0.11"
 erased-serde = "0.4"
 figment2 = { version = "0.11.5", default-features = false, features = ["toml"] }
-flatbuffers = "25.12.19"
+flatbuffers = "26.12.11"
 flate2 = "1.0.20"
 float-ord = "0.3.2"
 fs-err = "3"
@@ -194,7 +194,7 @@ icu_properties_data = "2.1"
 idna_adapter = "1.2.0"
 image = "0.25"
 inventory = "0.3.21"
-itertools = "0.15"
+itertools = "0.16"
 lazy_static = "1.5.0"
 libc = "0.2.164"
 libloading = "0.9"
@@ -204,8 +204,8 @@ log = "0.4.14"
 maplit = "1.0.2"
 memmap2 = "0.9"
 metal = { version = "0.33.0" }
-metrics = "0.24.6"
-metrics-util = { version = "0.20.4", default-features = false, features = ["debugging"] }
+metrics = "0.25.1"
+metrics-util = { version = "0.21.0", default-features = false, features = ["debugging"] }
 minijinja = { version = "3.0.0", features = ["serde"] }
 ndarray = "0.17"
 nom = "8.0.0"
