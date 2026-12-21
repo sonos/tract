@@ -143,6 +143,25 @@ unsafe fn vectorised<const N: usize>(
         let biasv = vdupq_n_f32(bias);
         let mut i = 0usize;
         if in_stride == 1 {
+            while i + 16 <= len {
+                let mut acc0 = biasv;
+                let mut acc1 = biasv;
+                let mut acc2 = biasv;
+                let mut acc3 = biasv;
+                for n in 0..N {
+                    let kn = vdupq_n_f32(k[n]);
+                    let p = input.offset(off[n]).add(i);
+                    acc0 = vfmaq_f32(acc0, vld1q_f32(p), kn);
+                    acc1 = vfmaq_f32(acc1, vld1q_f32(p.add(4)), kn);
+                    acc2 = vfmaq_f32(acc2, vld1q_f32(p.add(8)), kn);
+                    acc3 = vfmaq_f32(acc3, vld1q_f32(p.add(12)), kn);
+                }
+                vst1q_f32(output.add(i), acc0);
+                vst1q_f32(output.add(i + 4), acc1);
+                vst1q_f32(output.add(i + 8), acc2);
+                vst1q_f32(output.add(i + 12), acc3);
+                i += 16;
+            }
             while i + 8 <= len {
                 let mut acc0 = biasv;
                 let mut acc1 = biasv;
@@ -166,6 +185,25 @@ unsafe fn vectorised<const N: usize>(
                 i += 4;
             }
         } else if in_stride == 2 {
+            while i + 17 <= len {
+                let mut acc0 = biasv;
+                let mut acc1 = biasv;
+                let mut acc2 = biasv;
+                let mut acc3 = biasv;
+                for n in 0..N {
+                    let kn = vdupq_n_f32(k[n]);
+                    let p = input.offset(off[n]).offset(i as isize * 2);
+                    acc0 = vfmaq_f32(acc0, vld2q_f32(p).0, kn);
+                    acc1 = vfmaq_f32(acc1, vld2q_f32(p.add(8)).0, kn);
+                    acc2 = vfmaq_f32(acc2, vld2q_f32(p.add(16)).0, kn);
+                    acc3 = vfmaq_f32(acc3, vld2q_f32(p.add(24)).0, kn);
+                }
+                vst1q_f32(output.add(i), acc0);
+                vst1q_f32(output.add(i + 4), acc1);
+                vst1q_f32(output.add(i + 8), acc2);
+                vst1q_f32(output.add(i + 12), acc3);
+                i += 16;
+            }
             while i + 9 <= len {
                 let mut acc0 = biasv;
                 let mut acc1 = biasv;
@@ -193,6 +231,25 @@ unsafe fn vectorised<const N: usize>(
                 i += 4;
             }
         } else if in_stride == 3 {
+            while i + 17 <= len {
+                let mut acc0 = biasv;
+                let mut acc1 = biasv;
+                let mut acc2 = biasv;
+                let mut acc3 = biasv;
+                for n in 0..N {
+                    let kn = vdupq_n_f32(k[n]);
+                    let p = input.offset(off[n]).offset(i as isize * 3);
+                    acc0 = vfmaq_f32(acc0, vld3q_f32(p).0, kn);
+                    acc1 = vfmaq_f32(acc1, vld3q_f32(p.add(12)).0, kn);
+                    acc2 = vfmaq_f32(acc2, vld3q_f32(p.add(24)).0, kn);
+                    acc3 = vfmaq_f32(acc3, vld3q_f32(p.add(36)).0, kn);
+                }
+                vst1q_f32(output.add(i), acc0);
+                vst1q_f32(output.add(i + 4), acc1);
+                vst1q_f32(output.add(i + 8), acc2);
+                vst1q_f32(output.add(i + 12), acc3);
+                i += 16;
+            }
             while i + 9 <= len {
                 let mut acc0 = biasv;
                 let mut acc1 = biasv;
@@ -288,6 +345,36 @@ pub unsafe fn depthwise_c_f32(
             let iptr = input.offset(i as isize * in_stride);
             let optr = output.offset(i as isize * out_stride);
             let mut c = 0usize;
+            while c + 16 <= channels {
+                let b0 = vld1q_f32(bias.add(c));
+                let b1 = vld1q_f32(bias.add(c + 4));
+                let b2 = vld1q_f32(bias.add(c + 8));
+                let b3 = vld1q_f32(bias.add(c + 12));
+                let mut acc = [[b0, b1, b2, b3]; POSITIONS];
+                for (&kix, &off) in tap_indices.iter().zip(offsets) {
+                    let kt = kernel.add(kix * k_stride + c);
+                    let k0 = vld1q_f32(kt);
+                    let k1 = vld1q_f32(kt.add(4));
+                    let k2 = vld1q_f32(kt.add(8));
+                    let k3 = vld1q_f32(kt.add(12));
+                    let xt = iptr.offset(off).add(c);
+                    for (p, a) in acc.iter_mut().enumerate() {
+                        let x = xt.offset(p as isize * in_stride);
+                        a[0] = vfmaq_f32(a[0], vld1q_f32(x), k0);
+                        a[1] = vfmaq_f32(a[1], vld1q_f32(x.add(4)), k1);
+                        a[2] = vfmaq_f32(a[2], vld1q_f32(x.add(8)), k2);
+                        a[3] = vfmaq_f32(a[3], vld1q_f32(x.add(12)), k3);
+                    }
+                }
+                for (p, a) in acc.iter().enumerate() {
+                    let o = optr.offset(p as isize * out_stride).add(c);
+                    vst1q_f32(o, a[0]);
+                    vst1q_f32(o.add(4), a[1]);
+                    vst1q_f32(o.add(8), a[2]);
+                    vst1q_f32(o.add(12), a[3]);
+                }
+                c += 16;
+            }
             while c + 8 <= channels {
                 let (b0, b1) = (vld1q_f32(bias.add(c)), vld1q_f32(bias.add(c + 4)));
                 let mut acc = [[b0, b1]; POSITIONS];
