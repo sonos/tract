@@ -96,8 +96,12 @@ impl LazyPackedInput {
                 });
             match row_bytes {
                 16 => pack_panel_rows::<16>(self.k, base, k_stride_bytes, scratch, ahead),
+                24 => pack_panel_rows::<24>(self.k, base, k_stride_bytes, scratch, ahead),
                 32 => pack_panel_rows::<32>(self.k, base, k_stride_bytes, scratch, ahead),
+                48 => pack_panel_rows::<48>(self.k, base, k_stride_bytes, scratch, ahead),
                 64 => pack_panel_rows::<64>(self.k, base, k_stride_bytes, scratch, ahead),
+                96 => pack_panel_rows::<96>(self.k, base, k_stride_bytes, scratch, ahead),
+                128 => pack_panel_rows::<128>(self.k, base, k_stride_bytes, scratch, ahead),
                 _ => pack_panel_rows_bytes(self.k, base, k_stride_bytes, scratch, row_bytes, ahead),
             }
         }
@@ -335,6 +339,12 @@ mod tests {
         panels_match_eager(f16::datum_type(), 8, &[7, 53], 0, 1);
         panels_match_eager(f16::datum_type(), 32, &[5, 100], 0, 1);
         panels_match_eager(f16::datum_type(), 24, &[5, 70], 0, 1);
+        panels_match_eager(f16::datum_type(), 12, &[5, 70], 0, 1);
+        panels_match_eager(f16::datum_type(), 48, &[5, 100], 0, 1);
+        panels_match_eager(f32::datum_type(), 32, &[5, 100], 0, 1);
+        panels_match_eager(f32::datum_type(), 6, &[5, 70], 0, 1);
+        panels_match_eager(f32::datum_type(), 12, &[5, 70], 0, 1);
+        panels_match_eager(f32::datum_type(), 24, &[5, 100], 0, 1);
     }
 
     #[test]
