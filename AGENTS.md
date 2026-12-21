@@ -67,6 +67,13 @@ them on any conflict.
 - No new `unsafe` outside linalg kernels without explicit permission.
   `shunt_outside_unchecked` is a last resort, for surgical patches whose safety
   is locally obvious; reach for safe alternatives first.
+- Platform-specific CPU code lives in linalg: intrinsics, `asm!`,
+  `#[target_feature]`, `is_*_feature_detected!`, CPUID and CPU-model checks.
+  Register kernels in `linalg/src/routines.rs` (`Func`, `submit_routine!`) and
+  reach them through the registry; ask linalg (ISA, cache info) for tuning
+  choices. Core and the crates above it carry no `cfg(target_arch)` and no
+  `tract_linalg::<arch>::` path. Platform APIs (clock, threads) and test-only
+  gates are exempt.
 - No abstraction beyond the task — three similar lines beat a premature helper.
 - Bool knobs default to `false`: a behaviour that is on by default gets an
   opt-out named `TRACT_DISABLE_*`. Numeric knobs are tuning values: they default
