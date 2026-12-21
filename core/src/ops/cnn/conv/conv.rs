@@ -1676,12 +1676,6 @@ fn unpadded_planes_alias(
 /// same packed values to the same kernel. Override via `TRACT_LAZY_IM2COL_MIN_KERNEL`.
 const DEFAULT_LAZY_IM2COL_MIN_KERNEL: usize = 6;
 
-/// The default minimum kernel volume for convolutions over two or more spatial axes on x86_64.
-/// There, the eager matrix costs more than the gather from two taps on. A 1-D convolution keeps
-/// six taps: its short kernels (TDNN layers) slow down under the lazy gather. Other targets keep
-/// six taps until measured. Setting `TRACT_LAZY_IM2COL_MIN_KERNEL` overrides this as well.
-const DEFAULT_LAZY_IM2COL_MIN_KERNEL_X86_64_2D: usize = 2;
-
 /// The shortest output row a direct spatial convolution takes: its taps are repacked per zone and
 /// per four output channels, which a shorter row does not pay back against im2col.
 const MIN_DIRECT_SPATIAL_W: usize = 128;
@@ -1738,7 +1732,7 @@ crate::declare_knob!(
     prepare TRACT_LAZY_IM2COL_MIN_KERNEL,
     usize,
     DEFAULT_LAZY_IM2COL_MIN_KERNEL,
-    "Minimum convolution kernel volume before lazy im2col is preferred over eager. Defaults to 6, or to 2 for convolutions over two or more spatial axes on x86_64."
+    "Minimum convolution kernel volume before lazy im2col is preferred over eager."
 );
 crate::declare_knob!(
     prepare TRACT_LAZY_IM2COL_MAX_EAGER_BYTES,
@@ -1753,15 +1747,22 @@ crate::declare_knob!(
     "Input channels from which a stride-1 lazy im2col keeps the Pad over page-multiple channel planes when the cache geometry is unknown; 0 never keeps it."
 );
 
-fn lazy_im2col_min_kernel(spatial_rank: usize) -> usize {
-    if tract_linalg::isa::native().arch() == Some(tract_linalg::isa::Arch::X86_64)
-        && spatial_rank >= 2
-        && TRACT_LAZY_IM2COL_MIN_KERNEL.source() == tract_data::knobs::KnobSource::Default
-    {
-        return DEFAULT_LAZY_IM2COL_MIN_KERNEL_X86_64_2D;
-    }
+fn lazy_im2col_min_kernel() -> usize {
     TRACT_LAZY_IM2COL_MIN_KERNEL.get()
 }
+
+/// Default for `TRACT_LAZY_IM2COL_MAX_ROW_PANELS`: two row panels on x86_64, where writing the
+/// eager matrix costs about as much as a second gather, and one elsewhere.
+fn default_lazy_im2col_max_row_panels() -> usize {
+    if tract_linalg::isa::native().arch() == Some(tract_linalg::isa::Arch::X86_64) { 2 } else { 1 }
+}
+
+crate::declare_knob!(
+    prepare TRACT_LAZY_IM2COL_MAX_ROW_PANELS,
+    usize,
+    default_lazy_im2col_max_row_panels(),
+    "Row panels (output channels per group over the kernel's mr, rounded up) up to which a convolution below the lazy im2col kernel volume still runs lazy im2col; 0 never does. Defaults to 2 on x86_64, 1 elsewhere."
+);
 
 /// Default eager-Im2col scratch-size ceiling, in bytes, above which LazyIm2col is
 /// preferred regardless of kernel volume.
@@ -1812,7 +1813,7 @@ fn should_use_lazy(
     let kernel_volume = pool_spec.kernel_shape.iter().product::<usize>();
     // Primary rule: kernel volume. LazyIm2col's per-output-position gather indirection
     // is cheap relative to materialising the scratch for a sizeable kernel.
-    if kernel_volume >= lazy_im2col_min_kernel(pool_spec.kernel_shape.len()) {
+    if kernel_volume >= lazy_im2col_min_kernel() {
         return true;
     }
     // Shape-aware rule: prefer lazy when the eager scratch (`k·n·sizeof`) is large,
@@ -1829,18 +1830,17 @@ fn should_use_lazy(
     if kernel_volume == 1 {
         return false;
     }
-    // Single-panel rule. Both paths gather the same `k * n` elements: eager gathers
-    // them once into scratch the matmul then streams once per row panel, lazy
-    // re-gathers per row panel and builds nothing. Eager only pays for itself once
-    // there is more than one row panel to amortise the scratch over -- at a single
-    // panel lazy does the same gathers and skips the buffer entirely. Ask the kernel
-    // that will actually run rather than assuming its geometry.
+    // Row-panel rule. Eager gathers the `k * n` patch elements once, writes them to scratch,
+    // and the matmul streams that scratch once per row panel; lazy builds nothing and gathers
+    // them again for every row panel. Lazy pays off only while there are few row panels to
+    // amortise the scratch over. Ask the kernel that will actually run for its mr.
     let m = (pool_spec.output_channels / group).max(1);
     let mr = tract_linalg::MmmDispatch::native()
         .preferred_kernel(dt, Some(m), Some(k), Some(n))
         .map(|mmm| mmm.mr())
-        .unwrap_or(1);
-    m <= mr
+        .unwrap_or(1)
+        .max(1);
+    m.div_ceil(mr) <= TRACT_LAZY_IM2COL_MAX_ROW_PANELS.get()
 }
 
 #[allow(non_snake_case)]
@@ -2014,14 +2014,30 @@ mod test {
         )
     }
 
+    fn small_kernel_lazy(input_channels: usize, output_channels: usize, frames: usize) -> bool {
+        let spec = PoolSpec {
+            data_format: NCHW,
+            kernel_shape: tvec![3],
+            padding: crate::ops::cnn::PaddingSpec::Valid,
+            dilations: None,
+            strides: None,
+            input_channels,
+            output_channels,
+        };
+        should_use_lazy(&spec, 1, &[1, input_channels, frames], f32::datum_type())
+    }
+
     #[test]
-    fn lazy_im2col_min_kernel_keeps_six_taps_for_1d() {
-        let x86_64 = tract_linalg::isa::native().arch() == Some(tract_linalg::isa::Arch::X86_64);
-        assert_eq!(lazy_im2col_min_kernel(1), 6);
-        assert_eq!(lazy_im2col_min_kernel(2), if x86_64 { 2 } else { 6 });
-        let scope =
-            tract_data::knobs::KnobScope::new([("TRACT_LAZY_IM2COL_MIN_KERNEL", "4")]).unwrap();
-        assert_eq!(scope.enter(|| (lazy_im2col_min_kernel(1), lazy_im2col_min_kernel(2))), (4, 4));
+    fn small_kernel_lazy_im2col_follows_row_panels() {
+        assert!(!small_kernel_lazy(512, 512, 260));
+        assert!(small_kernel_lazy(512, 1, 260));
+        let never =
+            tract_data::knobs::KnobScope::new([("TRACT_LAZY_IM2COL_MAX_ROW_PANELS", "0")]).unwrap();
+        assert!(!never.enter(|| small_kernel_lazy(512, 1, 260)));
+        let many =
+            tract_data::knobs::KnobScope::new([("TRACT_LAZY_IM2COL_MAX_ROW_PANELS", "1000")])
+                .unwrap();
+        assert!(many.enter(|| small_kernel_lazy(512, 512, 260)));
     }
 
     #[test]
