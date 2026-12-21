@@ -20,8 +20,8 @@ crate::declare_knob!(
 );
 
 /// Replaces `node`, a [`Conv`] headed for lazy im2col, by a [`DirectConvAvx2`] computing the
-/// same bits: single-threaded executor, AVX2 and FMA, f32, one group, OIHW constant weights and
-/// constant bias, NCHW with a batch of one or CHW, a 2D kernel of more than one tap, equal strides
+/// same bits: single-threaded executor, AVX2 and FMA, f32, one group, OIHW plain constant weights and
+/// plain constant bias, NCHW with a batch of one or CHW, a 2D kernel of more than one tap, equal strides
 /// of 1, or of 2 over at most `TRACT_DIRECT_CONV_STRIDED_MAX_CHANNELS` input channels, and unit
 /// dilations. The bias is added only when the matrix product would add it.
 pub(super) fn try_wire(
@@ -84,6 +84,8 @@ pub(super) fn try_wire(
         return Ok(None);
     };
     if ci != s.input_channels
+        || !weights.is_plain_ram()
+        || !bias.is_plain_ram()
         || weights.shape() != [co, ci, kh, kw]
         || weights.datum_type() != DatumType::F32
         || bias.datum_type() != DatumType::F32
