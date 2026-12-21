@@ -12,7 +12,7 @@ from CPUID + (for selection among ties) the einsum kernel scorer.
 
 | Kernel | ISA | Tile M×N | Matmul instr | A packing | B packing | Build gate |
 |---|---|---|---|---|---|---|
-| `avx2_mmm_i32_8x8` | AVX2 | 8×8 (ymm) | `vpmaddubsw` emulation | `PackedFormat` i8 | `PackedFormat` i8 | always |
+| `avx2_mmm_i32_8x8` | AVX2 | 8×8 (ymm) | exact `vpmaddwd` on even/odd k | `PackedI8K4(8)` | `PackedI8K4(8)` | always |
 | `avx512vnni_mmm_i32_8x8` | AVX-512-VNNI | 8×8 (ymm) | `vpdpbusd` | `PackedI8K4(8)` | `PackedI8K4(8)` | always |
 | `avx512vnni_mmm_i32_16x16` | AVX-512-VNNI | 16×16 (zmm) | `vpdpbusd` ×16 rows | `PackedI8K4(16)` | `PackedI8K4(16)` | always* |
 | `avxvnni_mmm_i32_8x8` | AVX-VNNI (VEX) | 8×8 (ymm) | `{vex} vpdpbusd` | `PackedI8K4(8)` | `PackedI8K4(8)` | `tract_avxvnni` |
