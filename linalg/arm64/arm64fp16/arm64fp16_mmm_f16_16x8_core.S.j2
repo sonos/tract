@@ -30,7 +30,7 @@
 
     ldr         x2, [x0]
     cmp         x2, #1
-    b.ne        .non_linear
+    b.ne        .dispatch_loaded
 
     {% for r in range(16, 32) %}
         eor         v{{r}}.8b, v{{r}}.8b, v{{r}}.8b
@@ -151,7 +151,9 @@
 
     {% for col in range(8, 16) %}
         stp q{{ col * 2 }}, q{{ col * 2 + 1 }}, [ x5 ]
-        add x5, x5, x7
+        {% if col != 15 %}
+            add x5, x5, x7
+        {% endif %}
     {% endfor %}
 
     b           .store_done

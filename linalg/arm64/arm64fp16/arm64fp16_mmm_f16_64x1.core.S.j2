@@ -243,8 +243,8 @@
 
 .store_strides_contig:
 
-    {% for reg in range(24, 32) %}
-        st1 { v{{reg}}.8h }, [ x5 ], #16
+    {% for reg in range(24, 32, 2) %}
+        stp q{{reg}}, q{{reg + 1}}, [ x5 ], #32
     {% endfor %}
 
     b           .non_linear_loop

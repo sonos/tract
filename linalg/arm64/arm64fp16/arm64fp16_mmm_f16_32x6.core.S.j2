@@ -125,10 +125,12 @@
 
     {% for col in range(0, 6) %}
         mov x4, x5
-        {% for r in range(0, 4) %}
-            st1 { v{{ col * 4 + 8 + r }}.8h }, [ x4 ], 16
+        {% for r in range(0, 4, 2) %}
+            stp q{{ col * 4 + 8 + r }}, q{{ col * 4 + 8 + r + 1 }}, [ x4 ], #32
         {% endfor %}
-        add x5, x5, x7
+        {% if col != 5 %}
+            add x5, x5, x7
+        {% endif %}
     {% endfor %}
 
     b           .non_linear_loop
