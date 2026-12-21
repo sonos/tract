@@ -87,6 +87,7 @@ pub struct ScratchSpaceImpl<TI: LADatum> {
     pub(super) extracts_a: bool,
     /// One eager product plus one store: their per-tile specs are written directly.
     simple: Option<SimpleTile>,
+    border_direct: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -196,6 +197,7 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
         self.prefer_col_outer = false;
         self.extracts_a = false;
         self.simple = None;
+        self.border_direct = false;
         let mut seen_matmul = false;
         let mut offset = 0;
         let mut align = std::mem::size_of::<*const ()>();
@@ -381,6 +383,7 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
             }
         }
 
+        self.border_direct = partial_m_direct(ker, specs, self.remnant_down, ker.nr());
         self.generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(())
     }
@@ -583,17 +586,22 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
             // is set only together with a direct store, so the scratch copy
             // is skipped for the same tile. Every other kernel and every
             // short-N or non-contiguous store stays on the scratch path.
-            let direct = partial_m_direct(ker, specs, m_remnant, n_remnant);
-            for LocDependent {
-                spec,
-                ker_spec: uspec,
-                loc,
-                buffer_a,
-                buffer_b,
-                eager: _,
-                store: _,
-            } in &self.loc_dependent
+            let direct = self.border_direct
+                && down >= self.valid_down_tiles
+                && right < self.valid_right_tiles;
+            for LocDependent { spec, ker_spec: uspec, loc, buffer_a, buffer_b, eager, store: _ } in
+                &self.loc_dependent
             {
+                if let Some(e) = eager {
+                    let packing = if direct { e.packing | (m_remnant << 8) } else { e.packing };
+                    *tls.ker_specs::<TI>().get_unchecked_mut(*uspec) = FKS::AddMatMul {
+                        k: e.k,
+                        pa: (e.a_base as *const u8).add(down * e.a_panel_bytes),
+                        pb: (e.b_base as *const u8).add(right * e.b_panel_bytes),
+                        packing,
+                    };
+                    continue;
+                }
                 let loc = tls.blob.as_mut_ptr().add(*loc);
                 let spec = specs.get_unchecked(*spec);
                 let it = match spec {
