@@ -219,8 +219,6 @@ pub(crate) unsafe fn f16_sum_f32(src: &[f16]) -> f32 {
     f32::from_bits(out)
 }
 
-bail_stub!(aarch64; unsafe fn f16_sum_f32(&[f16]) -> f32);
-
 routine_ew_via_f32!(aarch64;
     arm64simd_sigmoid_f16_4n,
     4,
