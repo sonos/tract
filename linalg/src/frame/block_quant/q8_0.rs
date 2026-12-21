@@ -12,6 +12,35 @@ pub struct Q8_0F;
 /// The ggml Q8_0 block format.
 pub const Q8_0: Q8_0F = Q8_0F;
 
+impl Q8_0F {
+    /// Packs row-major offset-binary bytes (zero code 128) with one f16 scale per
+    /// 32 values. The caller must ensure the scales are representable as f16.
+    pub fn pack_prequantized(
+        &self,
+        codes: &[u8],
+        scales: &[f32],
+        m: usize,
+        k: usize,
+    ) -> TractResult<Blob> {
+        let block_len = self.block_len();
+        let block_bytes = self.block_bytes();
+        ensure!(k.is_multiple_of(block_len), "Q8_0 needs K a multiple of {block_len}, got {k}");
+        let blocks = m * (k / block_len);
+        ensure!(codes.len() == m * k && scales.len() == blocks);
+        let mut blob =
+            unsafe { Blob::for_layout(Layout::from_size_align(blocks * block_bytes, 128)?) };
+        for ((block, &scale), codes) in
+            blob.chunks_exact_mut(block_bytes).zip(scales).zip(codes.chunks_exact(block_len))
+        {
+            store_f16(block, scale);
+            for (signed, &code) in block[2..].iter_mut().zip(codes) {
+                *signed = code ^ 0x80;
+            }
+        }
+        Ok(blob)
+    }
+}
+
 fn quant_q8_0(block: &[f32], quant: &mut [u8]) {
     let amax = block.iter().fold(0f32, |acc, v| acc.max(v.abs()));
     let d = amax / 127.0;
