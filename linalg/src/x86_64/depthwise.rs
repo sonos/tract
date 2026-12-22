@@ -157,6 +157,7 @@ impl DepthwisePlane {
 
     /// The first and past-the-last 8-wide output vectors of a row whose lanes all read inside
     /// the row for every tap, the overread of a stride-2 load included.
+    #[cfg(target_arch = "x86_64")]
     fn clean_vectors(&self) -> (usize, usize) {
         let vectors = self.ow / 8;
         let clean = |v: usize| {
