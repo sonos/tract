@@ -127,7 +127,7 @@ avx2_mmm_i32_8x8_{{suffix}} proc
     shr             rcx,    2                      // rcx <- ceil(k/4) K=4 blocks
 
 {{L}}loop_4k_i8i8:
-    vmovdqu         ymm9,   [rax]
+    vmovdqu         ymm9,   ymmword ptr [rax]
     vpsllw          ymm8,   ymm9,   8
     vpsraw          ymm8,   ymm8,   8              // A[m], k = 0, 2
     vpsraw          ymm9,   ymm9,   8              // A[m], k = 1, 3
