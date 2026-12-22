@@ -11,6 +11,8 @@ name: CI slash command
 #   /ci py             -> alias of wheels
 #   /ci examples       -> Examples                 (examples.yml)
 #   /ci ex             -> alias of examples
+#   /ci windows        -> Windows unit tests, gnu + msvc (windows.yml)
+#   /ci win            -> alias of windows
 #   /ci blackwell [tests|bench|both] -> RTX 5090 / SM120 (cuda-blackwell.yml);
 #                         mode defaults to tests. Operator-only, see below.
 #   /ci 5090           -> alias of blackwell
@@ -117,6 +119,8 @@ jobs:
               'py': 'wheels.yml',
               'examples': 'examples.yml',
               'ex': 'examples.yml',
+              'windows': 'windows.yml',
+              'win': 'windows.yml',
               'blackwell': 'cuda-blackwell.yml',
               '5090': 'cuda-blackwell.yml',
               'bench': 'cli.yml',
@@ -148,7 +152,7 @@ jobs:
               return reject([
                 `Unknown \`/ci\` target: \`${target || '(none)'}\`.`,
                 '',
-                'Usage: `/ci skip-bench LEGS`, `/ci full`, `/ci cli` (aliases: `large-models`, `large`, `llm`), `/ci bench [all|PATTERNS|wgpu [PATTERNS]|wasm [PATTERNS]]` (alias: `benches`; `all` adds the nightly-only benches; PATTERNS: comma-separated bench-name globs like `*ppocr*`), `/ci rebench`, `/ci wheels` (aliases: `python`, `py`), `/ci examples` (alias: `ex`), `/ci blackwell [tests|bench|both]` (alias: `5090`), or `/ci bench-mt-ladder [ladder]` (default ladder `2,4,0`).',
+                'Usage: `/ci skip-bench LEGS`, `/ci full`, `/ci cli` (aliases: `large-models`, `large`, `llm`), `/ci bench [all|PATTERNS|wgpu [PATTERNS]|wasm [PATTERNS]]` (alias: `benches`; `all` adds the nightly-only benches; PATTERNS: comma-separated bench-name globs like `*ppocr*`), `/ci rebench`, `/ci wheels` (aliases: `python`, `py`), `/ci examples` (alias: `ex`), `/ci windows` (alias: `win`), `/ci blackwell [tests|bench|both]` (alias: `5090`), or `/ci bench-mt-ladder [ladder]` (default ladder `2,4,0`).',
               ].join('\n'));
             }
             const inputs = { pr_number: String(pr) };
@@ -159,6 +163,9 @@ jobs:
             }
             if (workflow === 'examples.yml') {
               plan = 'Examples (`examples.yml`). Check: `/ci examples`.';
+            }
+            if (workflow === 'windows.yml') {
+              plan = 'Windows unit tests, gnu and msvc (`windows.yml`). Check: `/ci windows`.';
             }
             if (workflow === 'wheels.yml') {
               plan = 'Python wheels and sdist (`wheels.yml`). Check: `/ci wheels`.';

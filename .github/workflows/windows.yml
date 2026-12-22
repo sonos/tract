@@ -3,6 +3,15 @@ name: Windows unit tests
 on:
 #  pull_request:
   workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "Optional PR number to test (from fork ok). Leave empty to run on selected branch."
+        required: false
+        type: number
+      comment_id:
+        description: "The /ci command comment to report on (set by ci-command.yml)."
+        required: false
+        type: string
   schedule:
     - cron:  '0 3 * * *'
 
@@ -18,7 +27,45 @@ permissions:
   contents: read
 
 jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      statuses: write
+      pull-requests: write
+    outputs:
+      test_ref: ${{ steps.set.outputs.test_ref }}
+      pr_number: ${{ steps.set.outputs.pr_number }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github/scripts
+          path: .ci-scripts
+          persist-credentials: false
+      - id: set
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const ci = require(`${process.env.GITHUB_WORKSPACE}/.ci-scripts/.github/scripts/ci-feedback.js`);
+            const prInput = context.payload.inputs?.pr_number;
+            core.setOutput('pr_number', prInput ? String(prInput) : '');
+            if (!prInput) {
+              core.setOutput('test_ref', process.env.GITHUB_SHA);
+              return;
+            }
+            const pr = await github.rest.pulls.get({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              pull_number: Number(prInput),
+            });
+            const sha = pr.data.head.sha;
+            core.setOutput('test_ref', sha);
+            await ci.status(github, context, { sha, target: 'windows', state: 'pending', description: 'Running' });
+            await ci.update(github, context, { commentId: context.payload.inputs?.comment_id, state: 'running' });
+
   windows:
+    needs: prepare
     strategy:
       matrix:
         os: [ windows-2022 ]
@@ -30,6 +77,7 @@ jobs:
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
+        ref: ${{ needs.prepare.outputs.test_ref }}
         persist-credentials: false
     - uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
       name: Install Rustup using win.rustup.rs
@@ -54,7 +102,7 @@ jobs:
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       with:
         key: ${{ matrix.toolchain }}
-        save-if: ${{ github.ref == 'refs/heads/main' }} # PR runs restore but don't save
+        save-if: ${{ github.event_name == 'schedule' }} # only the nightly saves; a /ci windows run builds PR code
     - name: Install LLVM and Clang
       uses: KyleMayes/install-llvm-action@ebc0426251bc40c7cd31162802432c68818ab8f0 # v2.0.9
       with:
@@ -76,3 +124,42 @@ jobs:
           cargo test -q --release -p test-onnx-core -p test-unit-core
       env:
         TRACT_LOG: info
+
+  report:
+    name: Report result to PR
+    needs: [ prepare, windows ]
+    if: ${{ always() && needs.prepare.outputs.pr_number != '' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      statuses: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          sparse-checkout: .github/scripts
+          path: .ci-scripts
+          persist-credentials: false
+      - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          PR_NUMBER: ${{ needs.prepare.outputs.pr_number }}
+          HEAD_SHA: ${{ needs.prepare.outputs.test_ref }}
+          COMMENT_ID: ${{ github.event.inputs.comment_id }}
+        with:
+          script: |
+            const ci = require(`${process.env.GITHUB_WORKSPACE}/.ci-scripts/.github/scripts/ci-feedback.js`);
+            const sha = process.env.HEAD_SHA;
+            const result = ci.jobs(process.env.NEEDS);
+            await ci.status(github, context, {
+              sha, target: 'windows', state: result.state,
+              description: { success: 'All jobs passed', cancelled: 'Cancelled' }[result.state] || `${result.failed.length} job(s) failed`,
+            });
+            await ci.update(github, context, {
+              commentId: process.env.COMMENT_ID,
+              issueNumber: process.env.PR_NUMBER,
+              fallbackHeader: `**Windows unit tests** · head \`${sha.slice(0, 9)}\``,
+              state: result.state,
+              sections: { tests: result.text },
+            });
