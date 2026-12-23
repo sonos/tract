@@ -159,8 +159,50 @@ where
                 b.len()
             );
             let kernel = UnicastImpl::<Self, T>::new();
-            for row in a.chunks_mut(b.len()) {
-                kernel.run(row, b)?;
+            let align = Self::alignment_bytes();
+            let items = Self::alignment_items();
+            let row_len = b.len();
+            let stride = row_len.div_ceil(items) * items;
+            let mut slots: [usize; 8] = [usize::MAX; 8];
+            let mut ensured = false;
+            for row in a.chunks_mut(row_len) {
+                // A broadcast whose row period is not a multiple of the kernel
+                // alignment leaves successive rows of `a` at different offsets from
+                // `b`. Put a copy of `b` in an aligned scratch row at the same offset
+                // as `a` so both operands reach the aligned kernel bulk together.
+                // Rows cycle through at most `items` offsets, so one copy per
+                // offset serves every row at that offset.
+                if row.as_ptr().align_offset(align) == b.as_ptr().align_offset(align) {
+                    kernel.run(row, b)?;
+                } else {
+                    let a_off = row.as_ptr().align_offset(align);
+                    let start = (items - a_off % items) % items;
+                    let slot = start % 8;
+                    let fresh = slots[slot] != start;
+                    if fresh {
+                        slots[slot] = start;
+                    }
+                    ALIGN_TMP.with(|cell| -> TractResult<()> {
+                        let mut buf = cell.borrow_mut();
+                        if !ensured {
+                            ensured = true;
+                            buf.ensure(
+                                (items.min(8) * stride + items) * std::mem::size_of::<T>(),
+                                align,
+                            );
+                        }
+                        let dst = unsafe {
+                            std::slice::from_raw_parts_mut(
+                                (buf.as_mut_ptr() as *mut T).add(slot * stride + start),
+                                row_len,
+                            )
+                        };
+                        if fresh {
+                            dst.copy_from_slice(b);
+                        }
+                        kernel.run(row, dst)
+                    })?;
+                }
             }
             Ok(())
         })
@@ -169,6 +211,7 @@ where
 
 std::thread_local! {
     static TMP: std::cell::RefCell<(TempBuffer, TempBuffer)> = std::cell::RefCell::new((TempBuffer::default(), TempBuffer::default()));
+    static ALIGN_TMP: std::cell::RefCell<TempBuffer> = std::cell::RefCell::new(TempBuffer::default());
 }
 
 pub(crate) fn unicast_with_alignment<T>(
