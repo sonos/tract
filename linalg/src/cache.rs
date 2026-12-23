@@ -571,20 +571,21 @@ mod qnx_syspage {
 
     #[cfg(any(target_os = "qnx", target_os = "nto"))]
     unsafe fn read_syspage() -> Option<CacheInfo> {
-        let base = libc::_syspage_ptr as *const u8;
+        let base = unsafe { libc::_syspage_ptr } as *const u8;
         if base.is_null() {
             return None;
         }
-        let num_cpu = u16::from_le_bytes([*base.add(6), *base.add(7)]) as usize;
+        let header = unsafe { std::slice::from_raw_parts(base, 8) };
+        let num_cpu = read_u16(header, 6)? as usize;
         if num_cpu == 0 {
             return None;
         }
-        let (cpuinfo, cacheattr) = syspage_arrays(base)?;
+        let (cpuinfo, cacheattr) = unsafe { syspage_arrays(base) }?;
         if cpuinfo.element_size < 4 || cacheattr.element_size < 22 {
             return None;
         }
-        let cpu_bytes = array_bytes(base, cpuinfo)?;
-        let cache_bytes = array_bytes(base, cacheattr)?;
+        let cpu_bytes = unsafe { array_bytes(base, cpuinfo) }?;
+        let cache_bytes = unsafe { array_bytes(base, cacheattr) }?;
         let n_cpu = (cpuinfo.entry_size as usize / cpuinfo.element_size as usize).min(num_cpu);
         let n_cache = cacheattr.entry_size as usize / cacheattr.element_size as usize;
         if n_cpu == 0 || n_cache == 0 {
@@ -630,21 +631,22 @@ mod qnx_syspage {
             // 8-byte header, system_private, version, five syspage_entry_info
             // fields, 160-byte architecture union, then asinfo/cpuinfo/cacheattr
             // as 6-byte syspage_array_info values.
-            Some((read_array_info(base, 206)?, read_array_info(base, 212)?))
+            Some(unsafe { (read_array_info(base, 206)?, read_array_info(base, 212)?) })
         }
         #[cfg(target_os = "nto")]
         {
-            let new_cpu = read_array_info(base, nto_new_cpuinfo_off())?;
-            let new_cache = read_array_info(base, nto_new_cacheattr_off())?;
+            let new_cpu = unsafe { read_array_info(base, nto_new_cpuinfo_off()) }?;
+            let new_cache = unsafe { read_array_info(base, nto_new_cacheattr_off()) }?;
             if new_cpu.entry_size != 0 && new_cpu.element_size != 0 {
                 return Some((new_cpu, new_cache));
             }
             // Deprecated arrays: old_cpuinfo at byte 24, old_cacheattr at 28.
             // Element size is the historical 32-byte record.
-            let old_cpu_off = u16::from_le_bytes([*base.add(24), *base.add(25)]);
-            let old_cpu_size = u16::from_le_bytes([*base.add(26), *base.add(27)]);
-            let old_cache_off = u16::from_le_bytes([*base.add(28), *base.add(29)]);
-            let old_cache_size = u16::from_le_bytes([*base.add(30), *base.add(31)]);
+            let old = unsafe { std::slice::from_raw_parts(base.add(24), 8) };
+            let old_cpu_off = read_u16(old, 0)?;
+            let old_cpu_size = read_u16(old, 2)?;
+            let old_cache_off = read_u16(old, 4)?;
+            let old_cache_size = read_u16(old, 6)?;
             Some((
                 ArrayInfo { entry_off: old_cpu_off, entry_size: old_cpu_size, element_size: 32 },
                 ArrayInfo {
@@ -674,10 +676,11 @@ mod qnx_syspage {
 
     #[cfg(any(target_os = "qnx", target_os = "nto"))]
     unsafe fn read_array_info(base: *const u8, off: usize) -> Option<ArrayInfo> {
+        let info = unsafe { std::slice::from_raw_parts(base.add(off), 6) };
         Some(ArrayInfo {
-            entry_off: read_u16(std::slice::from_raw_parts(base.add(off), 6), 0)?,
-            entry_size: read_u16(std::slice::from_raw_parts(base.add(off), 6), 2)?,
-            element_size: read_u16(std::slice::from_raw_parts(base.add(off), 6), 4)?,
+            entry_off: read_u16(info, 0)?,
+            entry_size: read_u16(info, 2)?,
+            element_size: read_u16(info, 4)?,
         })
     }
 
@@ -686,10 +689,9 @@ mod qnx_syspage {
         if info.entry_off == 0 || info.entry_size == 0 {
             return None;
         }
-        Some(std::slice::from_raw_parts(
-            base.add(info.entry_off as usize),
-            info.entry_size as usize,
-        ))
+        Some(unsafe {
+            std::slice::from_raw_parts(base.add(info.entry_off as usize), info.entry_size as usize)
+        })
     }
 
     #[cfg(any(target_os = "qnx", target_os = "nto"))]

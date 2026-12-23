@@ -65,3 +65,7 @@ default = ["transformers"]
 # those three operators are unknown and tract-transformers is not linked.
 transformers = ["dep:tract-transformers"]
 getrandom-js = ["tract-onnx-opl/getrandom-js"]
+
+# Older rustc, including the 1.91 MSRV CI job, does not know target_os = "qnx".
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("qnx"))'] }
