@@ -723,7 +723,12 @@ impl TensorInterface for Tensor {
         let dt = to_internal_dt(dt);
         let len = shape.iter().product::<usize>() * dt.size_of();
         anyhow::ensure!(len == data.len());
-        let tensor = unsafe { InternalTensor::from_raw_dt(dt, shape, data)? };
+        let tensor = if dt.is::<bool>() {
+            let bools: Vec<bool> = data.iter().map(|byte| *byte != 0).collect();
+            InternalTensor::from_shape(shape, &bools)?
+        } else {
+            unsafe { InternalTensor::from_raw_dt(dt, shape, data)? }
+        };
         Ok(Tensor(tensor.into_arc_tensor()))
     }
 
