@@ -26,6 +26,13 @@ tract_data::declare_knob!(
 );
 
 tract_data::declare_knob!(
+    global TRACT_DISABLE_DQL_LEAN,
+    bool,
+    false,
+    "aarch64: disable the lean fused SDOT DynQuantLinear path, forcing the legacy path."
+);
+
+tract_data::declare_knob!(
     global TRACT_CPU_AARCH64_KIND,
     Option<String>,
     None,
