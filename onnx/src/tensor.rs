@@ -283,7 +283,8 @@ fn is_external(t: &TensorProto) -> bool {
 
 /// An external tensor as a weight known by its initializer name, its bytes left unread: see
 /// [`NamedStorage`]. Given the model directory, the weight reads its bytes from its external file
-/// when needed; without one it has no source. `None` for a tensor whose data is in the proto.
+/// when needed; without one it has no source. `None` for a tensor whose data is in the proto, and
+/// for bools, whose bytes need decoding (any non-zero byte is true).
 pub fn named_external_tensor(
     t: &TensorProto,
     model_dir: Option<&str>,
@@ -292,6 +293,9 @@ pub fn named_external_tensor(
         return Ok(None);
     }
     let (dt, shape) = datum_type_and_shape(t)?;
+    if dt == DatumType::Bool {
+        return Ok(None);
+    }
     let source = match model_dir {
         Some(dir) => {
             let (location, offset, length) = external_data_range(t)?;
@@ -421,6 +425,29 @@ mod tests {
         let resolver = crate::data_resolver::FopenDataResolver;
         assert_eq!(load_tensor(&resolver, &raw, None)?, expected);
         assert_eq!(load_tensor(&resolver, &typed, None)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn external_bool_bytes_read_as_zero_or_one() -> TractResult<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join("bools.bin"), [0u8, 2, 0xff])?;
+        let entry = |key: &str, value: &str| crate::pb::StringStringEntryProto {
+            key: key.into(),
+            value: value.into(),
+        };
+        let proto = TensorProto {
+            dims: vec![3],
+            data_type: DataType::Bool as i32,
+            data_location: Some(tensor_proto::DataLocation::External as i32),
+            external_data: vec![entry("location", "bools.bin"), entry("length", "3")],
+            ..TensorProto::default()
+        };
+        let dir = dir.path().to_str().unwrap();
+        assert!(named_external_tensor(&proto, Some(dir))?.is_none());
+        let resolver = crate::data_resolver::FopenDataResolver;
+        let back = load_tensor(&resolver, &proto, Some(dir))?;
+        assert_eq!(back.try_as_plain_ram()?.as_bytes(), &[0, 1, 1]);
         Ok(())
     }
 
