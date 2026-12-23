@@ -8,6 +8,115 @@ pub fn register_all_ops(reg: &mut OnnxOpRegister) {
     reg.insert("QuantizeLinear", quantize_linear);
     reg.insert("DequantizeLinear", dequantize_linear);
     reg.insert("DynamicQuantizeLinear", dynamic_quantize_linear);
+    reg.insert("DynQuantLinear", dyn_quant_linear);
+}
+
+fn dyn_quant_linear(
+    _ctx: &ParsingContext,
+    node: &NodeProto,
+) -> TractResult<(Box<dyn InferenceOp>, Vec<String>)> {
+    let has_bias = node.input.len() > 3 && !node.input[3].is_empty();
+    let has_offset = node.input.len() > 4 && !node.input[4].is_empty();
+    ensure!(!has_offset || has_bias, "DynQuantLinear: w_offset (input 4) requires bias (input 3)");
+    let op = DynQuantLinearExpansion { k_axis: node.get_attr("k_axis")?, has_bias, has_offset };
+    Ok((expand(op), vec![]))
+}
+
+fn normalize_k_axis(k_axis: i64, rank: usize) -> TractResult<usize> {
+    let axis = if k_axis < 0 { k_axis + rank as i64 } else { k_axis };
+    ensure!(
+        (0..rank as i64).contains(&axis),
+        "DynQuantLinear: k_axis {k_axis} out of range for rank {rank}"
+    );
+    Ok(axis as usize)
+}
+
+/// `DynQuantLinear(x, wq, w_scale[, bias[, w_offset]])`: `wq` is a constant i8 `[m, k]` matrix,
+/// `w_scale`, `bias` and `w_offset` constant `[m]` vectors, `w_offset` requiring `bias`. Row `i` of
+/// the weights is `w_scale[i] * wq[i] + w_offset[i]`; `x` is quantised on the fly, see
+/// [`tract_core::ops::matmul::dyn_quant::DynQuantLinear`]. This is a tract-specific custom ONNX
+/// node (bare `DynQuantLinear`, not standard ONNX).
+#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+struct DynQuantLinearExpansion {
+    k_axis: i64,
+    has_bias: bool,
+    has_offset: bool,
+}
+
+impl Expansion for DynQuantLinearExpansion {
+    fn name(&self) -> StaticName {
+        "DynQuantLinear".into()
+    }
+
+    fn rules<'r, 'p: 'r, 's: 'r>(
+        &'s self,
+        s: &mut Solver<'r>,
+        inputs: &'p [TensorProxy],
+        outputs: &'p [TensorProxy],
+    ) -> TractResult<()> {
+        check_input_arity(inputs, 3 + self.has_bias as usize + self.has_offset as usize)?;
+        check_output_arity(outputs, 1)?;
+        // The activation may be f32 or f16; the output has the same element type.
+        s.equals(&inputs[0].datum_type, &outputs[0].datum_type)?;
+        s.equals(&inputs[0].rank, &outputs[0].rank)?;
+        let k_axis = self.k_axis;
+        s.given_2(&inputs[0].shape, &inputs[1].shape, move |s, x, w| {
+            ensure!(!w.is_empty(), "DynQuantLinear: weights shape is unknown");
+            let mut shape: TVec<TDim> = x.iter().cloned().collect();
+            let axis = normalize_k_axis(k_axis, shape.len())?;
+            ensure!(w.len() == 2, "DynQuantLinear: weights shape {w:?} is not a matrix");
+            ensure!(
+                x[axis] == w[1],
+                "DynQuantLinear: input dimension {:?} on k_axis {axis} differs from weights dimension {:?}",
+                x[axis],
+                w[1]
+            );
+            shape[axis] = w[0].clone();
+            s.equals(&outputs[0].shape, ShapeFactoid::from(shape))
+        })
+    }
+
+    fn wire(
+        &self,
+        prefix: &str,
+        target: &mut TypedModel,
+        inputs: &[OutletId],
+    ) -> TractResult<TVec<OutletId>> {
+        use tract_core::ops::matmul::dyn_quant::DynQuantLinear;
+        let konst = |ix: usize| -> TractResult<Arc<Tensor>> {
+            target
+                .outlet_fact(inputs[ix])?
+                .konst
+                .clone()
+                .with_context(|| format!("{prefix}: input {ix} must be constant"))
+        };
+        let (wq, scale) = (konst(1)?, konst(2)?);
+        ensure!(wq.rank() == 2, "{prefix}: weights must be a matrix");
+        let (m, k) = (wq.shape()[0], wq.shape()[1]);
+        let bias = if self.has_bias {
+            Some(konst(3)?.try_as_plain_ram()?.as_slice::<f32>()?.to_vec())
+        } else {
+            None
+        };
+        let offset = if self.has_offset {
+            Some(konst(4)?.try_as_plain_ram()?.as_slice::<f32>()?.to_vec())
+        } else {
+            None
+        };
+        let rank = target.outlet_fact(inputs[0])?.rank();
+        let k_axis = normalize_k_axis(self.k_axis, rank)?;
+        let mut gemm = tract_linalg::dyn_quant::DynQuantGemm::new(
+            wq.try_as_plain_ram()?.as_slice::<i8>()?,
+            m,
+            k,
+            scale.try_as_plain_ram()?.as_slice::<f32>()?.to_vec(),
+            bias,
+        )?;
+        if let Some(offset) = offset {
+            gemm = gemm.with_offset(offset)?;
+        }
+        target.wire_node(prefix, DynQuantLinear::new(Arc::new(gemm), k_axis), &[inputs[0]])
+    }
 }
 
 fn quantize_linear(
@@ -483,6 +592,269 @@ mod tests {
                     (b.0.to_bits(), b.1.to_bits()),
                     "{xs:?}"
                 );
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod dyn_quant_linear_tests {
+        use crate::pb::*;
+        use prost::Message;
+        use tract_hir::internal::*;
+
+        const SHAPE: [usize; 4] = [1, 4, 3, 5];
+        const K_AXIS: usize = 1;
+        const M: usize = 6;
+
+        fn value_info(name: &str, dims: &[i64], elem_type: i32) -> ValueInfoProto {
+            let dim = dims
+                .iter()
+                .map(|d| tensor_shape_proto::Dimension {
+                    denotation: String::new(),
+                    value: Some(tensor_shape_proto::dimension::Value::DimValue(*d)),
+                })
+                .collect();
+            ValueInfoProto {
+                name: name.to_string(),
+                r#type: Some(TypeProto {
+                    denotation: String::new(),
+                    value: Some(type_proto::Value::TensorType(type_proto::Tensor {
+                        elem_type,
+                        shape: Some(TensorShapeProto { dim }),
+                    })),
+                }),
+                doc_string: String::new(),
+            }
+        }
+
+        fn raw_tensor(name: &str, dims: &[i64], data_type: i32, bytes: &[u8]) -> TensorProto {
+            TensorProto {
+                dims: dims.to_vec(),
+                data_type,
+                name: name.to_string(),
+                raw_data: bytes.to_vec(),
+                ..TensorProto::default()
+            }
+        }
+
+        fn f32_bytes(v: &[f32]) -> Vec<u8> {
+            v.iter().flat_map(|x| x.to_le_bytes()).collect()
+        }
+
+        fn params() -> (Vec<i8>, Vec<f32>, Vec<f32>, Vec<f32>) {
+            let k = SHAPE[K_AXIS];
+            let w: Vec<i8> = (0..M * k).map(|i| ((i * 37 + 11) % 255) as i32 as i8 / 2).collect();
+            let scale: Vec<f32> = (0..M).map(|i| 0.011 + i as f32 * 0.0017).collect();
+            let bias: Vec<f32> = (0..M).map(|i| i as f32 * 0.07 - 0.4).collect();
+            let offset: Vec<f32> = (0..M).map(|i| 0.13 - i as f32 * 0.011).collect();
+            (w, scale, bias, offset)
+        }
+
+        fn load(
+            k_axis: i64,
+            with_bias: bool,
+            with_offset: bool,
+            offset_without_bias: bool,
+            elem_type: i32,
+        ) -> TractResult<std::sync::Arc<crate::TypedRunnableModel>> {
+            let (w, scale, bias, offset) = params();
+            let k = SHAPE[K_AXIS] as i64;
+            let mut initializer = vec![
+                raw_tensor(
+                    "wq",
+                    &[M as i64, k],
+                    tensor_proto::DataType::Int8 as i32,
+                    &w.iter().map(|&v| v as u8).collect::<Vec<_>>(),
+                ),
+                raw_tensor(
+                    "scale",
+                    &[M as i64],
+                    tensor_proto::DataType::Float as i32,
+                    &f32_bytes(&scale),
+                ),
+            ];
+            if with_bias {
+                initializer.push(raw_tensor(
+                    "bias",
+                    &[M as i64],
+                    tensor_proto::DataType::Float as i32,
+                    &f32_bytes(&bias),
+                ));
+            }
+            if with_offset {
+                initializer.push(raw_tensor(
+                    "woff",
+                    &[M as i64],
+                    tensor_proto::DataType::Float as i32,
+                    &f32_bytes(&offset),
+                ));
+            }
+            let mut inputs = vec!["x".to_string(), "wq".to_string(), "scale".to_string()];
+            if offset_without_bias && !with_bias {
+                inputs.push(String::new());
+                inputs.push("woff".to_string());
+            } else if with_bias {
+                inputs.push("bias".to_string());
+                if with_offset {
+                    inputs.push("woff".to_string());
+                }
+            }
+            let node = NodeProto {
+                name: "dql".to_string(),
+                op_type: "DynQuantLinear".to_string(),
+                input: inputs,
+                output: vec!["y".to_string()],
+                attribute: vec![AttributeProto {
+                    name: "k_axis".to_string(),
+                    r#type: attribute_proto::AttributeType::Int as i32,
+                    i: k_axis,
+                    ..AttributeProto::default()
+                }],
+                ..NodeProto::default()
+            };
+            let mut out_shape: Vec<i64> = SHAPE.iter().map(|&d| d as i64).collect();
+            out_shape[K_AXIS] = M as i64;
+            let graph = GraphProto {
+                node: vec![node],
+                name: "g".to_string(),
+                input: vec![value_info(
+                    "x",
+                    &SHAPE.iter().map(|&d| d as i64).collect::<Vec<_>>(),
+                    elem_type,
+                )],
+                output: vec![value_info("y", &out_shape, elem_type)],
+                initializer,
+                ..GraphProto::default()
+            };
+            let model = ModelProto {
+                ir_version: 8,
+                opset_import: vec![OperatorSetIdProto { domain: String::new(), version: 18 }],
+                graph: Some(graph),
+                ..ModelProto::default()
+            };
+            let mut buf = vec![];
+            model.encode(&mut buf).unwrap();
+            crate::onnx().model_for_read(&mut &*buf)?.into_optimized()?.into_runnable()
+        }
+
+        fn spec(x: &[f32], with_bias: bool, with_offset: bool) -> Vec<f32> {
+            let (w, scale, bias, offset) = params();
+            let k = SHAPE[K_AXIS];
+            let mut out_shape = SHAPE.to_vec();
+            out_shape[K_AXIS] = M;
+            let strides = |s: &[usize]| -> Vec<usize> {
+                let mut st = vec![1usize; s.len()];
+                for i in (0..s.len().saturating_sub(1)).rev() {
+                    st[i] = st[i + 1] * s[i + 1];
+                }
+                st
+            };
+            let (in_st, out_st) = (strides(&SHAPE), strides(&out_shape));
+            let no: usize = out_shape.iter().product();
+            let mut y = vec![0f32; no];
+            for idx in 0..no {
+                let mut coords = vec![0usize; SHAPE.len()];
+                let mut rem = idx;
+                for a in 0..SHAPE.len() {
+                    coords[a] = rem / out_st[a];
+                    rem %= out_st[a];
+                }
+                let mi = coords[K_AXIS];
+                let col: Vec<f32> = (0..k)
+                    .map(|r| {
+                        let mut c = coords.clone();
+                        c[K_AXIS] = r;
+                        x[c.iter().zip(&in_st).map(|(c, s)| c * s).sum::<usize>()]
+                    })
+                    .collect();
+                let (mut lo, mut hi) = (
+                    col.iter().cloned().fold(f32::INFINITY, f32::min),
+                    col.iter().cloned().fold(f32::NEG_INFINITY, f32::max),
+                );
+                if lo == hi {
+                    lo = lo.min(0.0);
+                    hi = hi.max(0.0);
+                }
+                let (qs, zp, sx) = if hi > lo {
+                    let qs = 255.0 / (hi - lo);
+                    (qs, (-lo * qs).round() - 128.0, (hi - lo) / 255.0)
+                } else {
+                    (0.0, 0.0, 0.0)
+                };
+                let sum: f64 = (0..k)
+                    .map(|r| {
+                        let q = (col[r] * qs + zp).round_ties_even().clamp(-128.0, 127.0);
+                        let off = if with_offset { offset[mi] as f64 } else { 0.0 };
+                        (scale[mi] as f64 * w[mi * k + r] as f64 + off)
+                            * sx as f64
+                            * (q as f64 - zp as f64)
+                    })
+                    .sum();
+                y[idx] = (sum + if with_bias { bias[mi] as f64 } else { 0.0 }) as f32;
+            }
+            y
+        }
+
+        fn run_case(
+            k_axis: i64,
+            with_bias: bool,
+            with_offset: bool,
+            elem_type: i32,
+        ) -> TractResult<()> {
+            let runnable = load(k_axis, with_bias, with_offset, false, elem_type)?;
+            let nx: usize = SHAPE.iter().product();
+            let xv: Vec<f32> = (0..nx).map(|i| ((i * 53 + 7) % 201) as f32 / 40.0 - 2.5).collect();
+            let (input_f32, tol) = if elem_type == tensor_proto::DataType::Float16 as i32 {
+                let h: Vec<_> = xv.iter().map(|&v| f16::from_f32(v)).collect();
+                (h.iter().map(|v| v.to_f32()).collect::<Vec<_>>(), 2e-2)
+            } else {
+                (xv.clone(), 1e-4)
+            };
+            let input = Tensor::from_shape(&SHAPE, &xv)?
+                .cast_to_dt(if elem_type == tensor_proto::DataType::Float16 as i32 {
+                    DatumType::F16
+                } else {
+                    DatumType::F32
+                })?
+                .into_owned();
+            let out = runnable.run(tvec!(input.into_tvalue()))?;
+            let got = out[0].cast_to::<f32>()?;
+            let want = spec(&input_f32, with_bias, with_offset);
+            let want_shape = [SHAPE[0], M, SHAPE[2], SHAPE[3]];
+            assert_eq!(got.shape(), &want_shape[..]);
+            for (g, w) in got.try_as_plain_ram()?.as_slice::<f32>()?.iter().zip(&want) {
+                assert!((g - w).abs() <= tol * w.abs().max(1.0), "{g} != {w}");
+            }
+            Ok(())
+        }
+
+        #[test]
+        fn loads_and_runs() -> TractResult<()> {
+            let f32t = tensor_proto::DataType::Float as i32;
+            run_case(1, false, false, f32t)?;
+            run_case(1, true, false, f32t)?;
+            run_case(1, true, true, f32t)?;
+            run_case(-3, true, true, f32t)?;
+            run_case(1, true, true, tensor_proto::DataType::Float16 as i32)
+        }
+
+        #[test]
+        fn bad_axis_is_an_error_not_a_panic() {
+            let f32t = tensor_proto::DataType::Float as i32;
+            for k_axis in [9i64, -9] {
+                match load(k_axis, true, false, false, f32t) {
+                    Err(e) => assert!(format!("{e:?}").contains("k_axis"), "{e:?}"),
+                    Ok(_) => panic!("k_axis {k_axis} loaded"),
+                }
+            }
+        }
+
+        #[test]
+        fn offset_without_bias_is_an_error() {
+            let f32t = tensor_proto::DataType::Float as i32;
+            match load(1, false, true, true, f32t) {
+                Err(e) => assert!(format!("{e:?}").contains("requires bias"), "{e:?}"),
+                Ok(_) => panic!("offset without bias loaded"),
             }
         }
     }
