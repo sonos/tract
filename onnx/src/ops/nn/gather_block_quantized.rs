@@ -1,6 +1,6 @@
 use crate::model::ParsingContext;
 use crate::pb::NodeProto;
-use tract_core::ops::array::{Gather, MultiBroadcastTo, TypedConcat};
+use tract_core::ops::array::{Gather, MultiBroadcastTo, Slice, TypedConcat};
 use tract_core::ops::cast::cast;
 use tract_core::ops::change_axes::AxisOp;
 use tract_core::ops::konst::Const;
@@ -12,29 +12,31 @@ use tract_linalg::block_quant::{BlockQuant, BlockQuantFact, BlockQuantStorage, Q
 /// com.microsoft GatherBlockQuantized: a `Gather` over a block-wise quantized table,
 /// dequantized on the way out.
 ///
-/// `data` is `[rows, cols / 2]` uint8 holding two 4-bit values per byte, low nibble first,
-/// quantized along the last axis in blocks of `block_size`. `scales` is
-/// `[rows, cols / block_size]` and the optional `zero_points` packs one 4-bit zero per
-/// block the same way; absent, the zero is 8. Output is `(value - zero) * scale`.
+/// `data` is a rank-2 uint8 table of 4-bit (low nibble first) or 8-bit values,
+/// quantized along the last axis in blocks of `block_size`. `scales` holds one scale
+/// per block, and optional `zero_points` packs one zero per block the same way as
+/// `data`. The default zero point is 8 or 128, respectively.
+/// Output is `(value - zero) * scale`.
 ///
-/// The rows are gathered *before* being dequantized, so the table stays 4-bit in memory
-/// and only the selected rows are widened — dequantizing the whole table up front would
-/// cost eight times its size for a vocabulary-sized embedding.
+/// The rows are gathered *before* being dequantized, so the table stays quantized in memory
+/// and only the selected rows are widened.
 ///
-/// There are two lowerings for that. `block_size` 32 over constant inputs is exactly
-/// tract's `Q4_0`, so the table becomes a single block-quant constant and the gather is
-/// core's `Gather`, which dequantizes the selected rows in `eval_bq`. Everything else
-/// (a runtime table, another block size) keeps the table as its original uint8 tensor and
-/// spells the dequantization out in the graph.
+/// There are two lowerings for that. For 4-bit constant inputs with `block_size` 32,
+/// the table becomes a `Q4_0` constant and core's `Gather` dequantizes the selected
+/// rows in `eval_bq`. Everything else (including 8-bit tables) keeps the table as its
+/// original uint8 tensor and spells the dequantization out in the graph.
 ///
-/// Scoped to what the ORT-GenAI exports emit: a rank-2 table, `bits=4`, uint8 storage,
-/// `gather_axis` 0 (which the operator requires for uint8) and `quantize_axis` the last.
+/// Supports rank-2 uint8 tables, `gather_axis` 0 and `quantize_axis` the last axis.
+/// The 8-bit path also supports a partial final block.
 pub fn gather_block_quantized(
     _ctx: &ParsingContext,
     node: &NodeProto,
 ) -> TractResult<(Box<dyn InferenceOp>, Vec<String>)> {
     let bits: usize = node.get_attr_opt("bits")?.unwrap_or(4);
-    ensure!(bits == 4, "GatherBlockQuantized: only bits=4 is supported (got {bits})");
+    ensure!(
+        matches!(bits, 4 | 8),
+        "GatherBlockQuantized: only bits=4 or 8 is supported (got {bits})"
+    );
     let block_size: usize = node.get_attr_opt("block_size")?.unwrap_or(128);
     ensure!(
         block_size >= 16 && block_size.is_power_of_two(),
@@ -48,11 +50,12 @@ pub fn gather_block_quantized(
         "GatherBlockQuantized: only the last axis can be the quantized one, got {quantize_axis}"
     );
     let has_zero_points = node.input.len() > 3 && !node.input[3].is_empty();
-    Ok((expand(GatherBlockQuantized { block_size, has_zero_points }), vec![]))
+    Ok((expand(GatherBlockQuantized { bits, block_size, has_zero_points }), vec![]))
 }
 
 #[derive(Debug, Clone)]
 struct GatherBlockQuantized {
+    bits: usize,
     block_size: usize,
     has_zero_points: bool,
 }
@@ -86,13 +89,14 @@ fn unpack_nibbles(
     )?[0])
 }
 
-/// Repeats each of the `blocks` per-block values `block_size` times along the last axis.
+/// Repeats each per-block value along the last axis, trimming a partial final block.
 fn expand_blocks(
     model: &mut TypedModel,
     prefix: &str,
     x: OutletId,
     blocks: &TDim,
     block_size: usize,
+    cols: &TDim,
 ) -> TractResult<OutletId> {
     let rank = model.outlet_fact(x)?.rank();
     let per_block = model.wire_node(format!("{prefix}.axis"), AxisOp::Add(rank), &[x])?[0];
@@ -103,15 +107,21 @@ fn expand_blocks(
         MultiBroadcastTo::new(ShapeFact::from_dims(shape)),
         &[per_block],
     )?[0];
-    Ok(model.wire_node(
+    let width = blocks.clone() * block_size;
+    let expanded = model.wire_node(
         format!("{prefix}.merge"),
-        AxisOp::Reshape(
-            rank - 1,
-            tvec![blocks.clone(), block_size.to_dim()],
-            tvec![blocks.clone() * block_size],
-        ),
+        AxisOp::Reshape(rank - 1, tvec![blocks.clone(), block_size.to_dim()], tvec![width.clone()]),
         &[broadcast],
-    )?[0])
+    )?[0];
+    if &width == cols {
+        Ok(expanded)
+    } else {
+        Ok(model.wire_node(
+            format!("{prefix}.trim"),
+            Slice::new(rank - 1, 0, cols.clone()),
+            &[expanded],
+        )?[0])
+    }
 }
 
 /// The value of an input that is a genuine initializer.
@@ -149,9 +159,10 @@ impl Expansion for GatherBlockQuantized {
         // Output takes the scales' type, and the indices' shape with the table's row
         // replaced by the dequantized column count.
         s.equals(&inputs[2].datum_type, &outputs[0].datum_type)?;
+        let values_per_byte = 8 / self.bits;
         s.given_2(&inputs[0].shape, &inputs[1].shape, move |s, data, indices| {
             let mut shape: TVec<TDim> = indices;
-            shape.push(data[1].clone() * 2);
+            shape.push(data[1].clone() * values_per_byte);
             s.equals(&outputs[0].shape, ShapeFactoid::from(shape))
         })
     }
@@ -174,14 +185,32 @@ impl Expansion for GatherBlockQuantized {
             data_fact.datum_type
         );
         let packed = data_fact.shape[1].clone();
-        let cols = packed.clone() * 2;
-        let blocks = model.outlet_fact(inputs[2])?.shape[1].clone();
+        let cols = packed.clone() * (8 / self.bits);
+        let scales_fact = model.outlet_fact(inputs[2])?;
+        if self.bits == 8 {
+            ensure!(
+                scales_fact.rank() == 2 && scales_fact.shape[0] == data_fact.shape[0],
+                "GatherBlockQuantized: expected a scale row for every table row"
+            );
+        }
+        let blocks = scales_fact.shape[1].clone();
         ensure!(
-            blocks.clone() * self.block_size == cols,
+            if self.bits == 4 {
+                blocks.clone() * self.block_size == cols
+            } else {
+                blocks == cols.divceil(self.block_size)
+            },
             "GatherBlockQuantized: {blocks} scales of block {} do not cover {cols} columns",
             self.block_size
         );
-        let dt = model.outlet_fact(inputs[2])?.datum_type;
+        if self.bits == 8 && self.has_zero_points {
+            let zeros_fact = model.outlet_fact(inputs[3])?;
+            ensure!(
+                zeros_fact.datum_type == u8::datum_type() && zeros_fact.shape == scales_fact.shape,
+                "GatherBlockQuantized: 8-bit zero points must match the scale shape with uint8 storage"
+            );
+        }
+        let dt = scales_fact.datum_type;
 
         let out = match self.wire_block_quant(prefix, model, inputs, &blocks)? {
             Some(out) => out,
@@ -212,7 +241,7 @@ impl GatherBlockQuantized {
         inputs: &[OutletId],
         blocks: &TDim,
     ) -> TractResult<Option<OutletId>> {
-        if self.block_size != Q4_0.block_len() {
+        if self.bits != 4 || self.block_size != Q4_0.block_len() {
             return Ok(None);
         }
         let Some(shape) = model.outlet_fact(inputs[0])?.shape.as_concrete().map(|s| s.to_vec())
@@ -287,6 +316,7 @@ impl GatherBlockQuantized {
                     gathered,
                     &blocks.to_dim(),
                     self.block_size,
+                    &cols.to_dim(),
                 )?;
                 out = wire_with_rank_broadcast(
                     format!("{prefix}.recentered"),
@@ -299,10 +329,10 @@ impl GatherBlockQuantized {
         Ok(Some(out))
     }
 
-    /// Spells the dequantization out in the graph, on the gathered rows: split the nibbles,
-    /// broadcast the per-block scales and zeros back over their block, and `(value - zero) *
-    /// scale`. Exact — the values are integral and below 256, where `/16` and the remainder
-    /// are exact in f32, and the scales are used as they come.
+    /// Spells the dequantization out in the graph, on the gathered rows: unpack nibbles
+    /// for 4-bit values, broadcast the per-block scales and zeros back over their block,
+    /// and compute `(value - zero) * scale`. The values and zero points are integral
+    /// and exactly representable in f32, and the scales are used as they come.
     fn wire_dequant_graph(
         &self,
         prefix: &str,
@@ -315,18 +345,28 @@ impl GatherBlockQuantized {
             model.wire_node(format!("{prefix}.rows"), Gather::new(0), &[inputs[0], inputs[1]])?[0];
         let rows =
             model.wire_node(format!("{prefix}.rows_f32"), cast(f32::datum_type()), &[rows])?[0];
-        let values = unpack_nibbles(model, &format!("{prefix}.values"), rows, packed)?;
+        let values = if self.bits == 4 {
+            unpack_nibbles(model, &format!("{prefix}.values"), rows, packed)?
+        } else {
+            rows
+        };
+        let cols = packed.clone() * (8 / self.bits);
 
         let scales =
             model.wire_node(format!("{prefix}.scales"), Gather::new(0), &[inputs[2], inputs[1]])?
                 [0];
         let scales =
             model.wire_node(format!("{prefix}.scales_f32"), cast(f32::datum_type()), &[scales])?[0];
-        let scales =
-            expand_blocks(model, &format!("{prefix}.scales_x"), scales, blocks, self.block_size)?;
+        let scales = expand_blocks(
+            model,
+            &format!("{prefix}.scales_x"),
+            scales,
+            blocks,
+            self.block_size,
+            &cols,
+        )?;
 
         let zeros = if self.has_zero_points {
-            let packed_zeros = model.outlet_fact(inputs[3])?.shape[1].clone();
             let z = model.wire_node(
                 format!("{prefix}.zeros"),
                 Gather::new(0),
@@ -334,10 +374,15 @@ impl GatherBlockQuantized {
             )?[0];
             let z =
                 model.wire_node(format!("{prefix}.zeros_f32"), cast(f32::datum_type()), &[z])?[0];
-            let z = unpack_nibbles(model, &format!("{prefix}.zeros_u"), z, &packed_zeros)?;
-            expand_blocks(model, &format!("{prefix}.zeros_x"), z, blocks, self.block_size)?
+            let z = if self.bits == 4 {
+                let packed_zeros = model.outlet_fact(inputs[3])?.shape[1].clone();
+                unpack_nibbles(model, &format!("{prefix}.zeros_u"), z, &packed_zeros)?
+            } else {
+                z
+            };
+            expand_blocks(model, &format!("{prefix}.zeros_x"), z, blocks, self.block_size, &cols)?
         } else {
-            model.add_const(format!("{prefix}.zeros"), tensor0(8f32))?
+            model.add_const(format!("{prefix}.zeros"), tensor0((1 << (self.bits - 1)) as f32))?
         };
 
         let centered =
