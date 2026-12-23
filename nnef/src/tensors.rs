@@ -167,13 +167,15 @@ fn header_dt(header: &Header) -> TractResult<Option<DatumType>> {
 
 /// The datum type and shape of a tensor file from its 128-byte header, when the payload after
 /// the header is the tensor's bytes as they lie in memory, so it can be read in place. None for
-/// the payloads that need decoding: bit-packed bools, strings, block-quantized weights.
+/// the payloads that need decoding: bools (any non-zero byte is true), strings, block-quantized
+/// weights.
 pub fn plain_payload_layout(header: &[u8; 128]) -> TractResult<Option<(DatumType, TVec<usize>)>> {
     let header = Header::read(&mut &header[..])?;
     let shape = header_shape(&header)?;
     let Some(dt) = header_dt(&header)? else { return Ok(None) };
     let len = shape.iter().product::<usize>();
     let in_place = dt.is_copy()
+        && dt != DatumType::Bool
         && dt.size_of() * 8 == header.bits_per_item as usize
         && len * dt.size_of() == header.data_size_bytes as usize;
     Ok(in_place.then_some((dt, shape)))
@@ -251,6 +253,12 @@ pub fn read_tensor(mut reader: impl Read) -> TractResult<Tensor> {
                     current_byte = reader.read_u8()?;
                 }
                 *value = ((current_byte >> (7 - bit_ix)) & 0x1) != 0;
+            }
+        } else if dt == DatumType::Bool {
+            let mut bytes = vec![0u8; plain.len()];
+            reader.read_exact(&mut bytes)?;
+            for (value, byte) in plain.as_slice_mut::<bool>()?.iter_mut().zip(bytes) {
+                *value = byte != 0;
             }
         } else {
             reader.read_exact(plain.as_bytes_mut())?;
@@ -478,6 +486,19 @@ mod test {
         write_tensor(&mut buffer, &t)?;
         let back = read_tensor(PeekRead { inner: &buffer })?;
         assert_eq!(t, back);
+        Ok(())
+    }
+
+    #[test]
+    fn eight_bit_bools_read_as_zero_or_one() -> TractResult<()> {
+        let mut buffer = Vec::<u8>::new();
+        write_tensor(&mut buffer, &tensor1(&[false, true, true]))?;
+        buffer[129] = 2;
+        buffer[130] = 0xff;
+        let header: &[u8; 128] = buffer[..128].try_into()?;
+        assert!(plain_payload_layout(header)?.is_none());
+        let back = read_tensor(buffer.as_slice())?;
+        assert_eq!(back.try_as_plain_ram()?.as_bytes(), &[0, 1, 1]);
         Ok(())
     }
 
