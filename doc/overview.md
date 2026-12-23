@@ -177,8 +177,10 @@ Rewriter::default()
 ```
 
 Use `Rewriter` for rules that fire on a single op type. The three guard macros
-(defined in `core/src/transform.rs`) provide early-return ergonomics inside a
-`TractResult<Option<TypedModelPatch>>` body:
+(defined in `core/src/transform.rs`) provide early-return ergonomics inside any
+`TractResult<Option<_>>` body — `Rewriter` closures, but equally the `declutter`,
+`fuse` and `codegen` hooks of `TypedOp` and the matcher helpers they call. Use
+them there, one condition per guard, instead of hand-written `return Ok(None)`:
 
 | Macro | Exits when |
 |---|---|
