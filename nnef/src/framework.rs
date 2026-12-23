@@ -332,9 +332,12 @@ impl tract_core::prelude::Framework<ProtoModel, TypedModel> for Nnef {
 
         let mut resources: HashMap<String, Arc<dyn Resource>> = Default::default();
 
+        let root = path
+            .canonicalize()
+            .with_context(|| format!("Canonicalizing NNEF model directory {path:?}"))?;
         // `walkdir::new` will first yield the given path at depth 0, but we don't want to load this
         // entry here: only its descendants at depth >= 1.
-        for entry in walkdir::WalkDir::new(path).min_depth(1) {
+        for entry in walkdir::WalkDir::new(&root).min_depth(1) {
             let entry =
                 entry.map_err(|e| format_err!("Can not walk directory {:?}: {:?}", path, e))?;
             // We don't want to load sub-directories themselves either.
@@ -344,10 +347,18 @@ impl tract_core::prelude::Framework<ProtoModel, TypedModel> for Nnef {
             let subpath = entry
                 .path()
                 .components()
-                .skip(path.components().count())
+                .skip(root.components().count())
                 .collect::<std::path::PathBuf>();
-            let mut stream = std::fs::File::open(entry.path())?;
-            read_stream(&subpath, &mut stream, Some((entry.path(), 0)), &mut resources, self)?;
+            let file = entry
+                .path()
+                .canonicalize()
+                .with_context(|| format!("Canonicalizing NNEF model file {:?}", entry.path()))?;
+            ensure!(
+                file.starts_with(&root),
+                "NNEF model file {subpath:?} resolves to {file:?}, outside the model directory {root:?}"
+            );
+            let mut stream = std::fs::File::open(&file)?;
+            read_stream(&subpath, &mut stream, Some((&file, 0)), &mut resources, self)?;
         }
         proto_model_from_resources(resources)
     }
@@ -596,6 +607,37 @@ mod tests {
             assert!(format!("{e:?}").contains("Invalid label"), "{e:?}");
         }
         assert!(!dir.path().parent().unwrap().join("evil.dat").exists());
+        Ok(())
+    }
+
+    /// A model directory loads files symlinked within it, and refuses files symlinked outside.
+    #[cfg(target_family = "unix")]
+    #[test]
+    fn model_dir_symlinks_stay_inside() -> TractResult<()> {
+        use std::os::unix::fs::symlink;
+        let temp = temp_dir::TempDir::new()?;
+        let model = temp.path().join("model");
+        std::fs::create_dir(&model)?;
+        std::fs::write(
+            model.join("graph.nnef"),
+            "version 1.0;\n\ngraph network() -> (w) {\n  \
+             w = variable<scalar>(label = \"w\", shape = [1]);\n}\n",
+        )?;
+        let mut dat = vec![];
+        crate::tensors::write_tensor(&mut dat, &tensor1(&[42f32]))?;
+        std::fs::write(model.join("inside.bin"), &dat)?;
+        std::fs::write(temp.path().join("outside.dat"), &dat)?;
+
+        symlink("inside.bin", model.join("w.dat"))?;
+        let proto = nnef().proto_model_for_path(&model)?;
+        assert_eq!(*proto.tensors[&Identifier::from("w")], tensor1(&[42f32]));
+
+        for target in [temp.path().join("outside.dat"), "../outside.dat".into()] {
+            std::fs::remove_file(model.join("w.dat"))?;
+            symlink(&target, model.join("w.dat"))?;
+            let e = nnef().proto_model_for_path(&model).unwrap_err();
+            assert!(format!("{e:?}").contains("outside the model directory"), "{e:?}");
+        }
         Ok(())
     }
     /// Tensors are read in file order whatever order the header lists them in, past any gap
