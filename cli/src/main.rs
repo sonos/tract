@@ -1255,3 +1255,17 @@ fn nnef(matches: &clap::ArgMatches) -> tract_nnef::internal::Nnef {
     }
     fw
 }
+
+#[cfg(test)]
+mod precision_policy {
+    /// The CLI links every crate that can declare a deviation, so its test binary sees them all.
+    #[test]
+    fn declared_deviations_match_the_policy() {
+        let policy = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../doc/precision-policy.md"
+        ))
+        .unwrap();
+        tract_core::tract_data::precision::check_against_policy(&policy).unwrap();
+    }
+}

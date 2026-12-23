@@ -23,6 +23,7 @@ dyn-clone.workspace = true
 dyn-hash.workspace = true
 half.workspace = true
 inventory.workspace = true
+log.workspace = true
 itertools.workspace = true
 libm.workspace = true
 maplit.workspace = true
