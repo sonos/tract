@@ -29,7 +29,6 @@ pub struct LazyPackedInput {
     k: usize,
     mn: usize,
     k_stride: isize,
-    prefetch_panels: usize,
 }
 
 impl LazyPackedInput {
@@ -70,37 +69,7 @@ impl LazyPackedInput {
             k,
             mn,
             k_stride,
-            prefetch_panels: crate::knobs::TRACT_LAZY_PACK_PREFETCH_PANELS.get(),
         }))
-    }
-
-    /// Pack a full panel whose mn axis is a contiguous run per k row: each row copies
-    /// `r` values straight into the panel, and the rows of a later panel are prefetched.
-    unsafe fn fill_full_panel(&self, i: usize, scratch: *mut u8) {
-        unsafe {
-            let size = self.tensor.datum_type().size_of();
-            let r = self.format.r;
-            let row_bytes = r * size;
-            let base = self
-                .tensor
-                .as_ptr_unchecked::<u8>()
-                .offset(self.byte_offset + (i * r * size) as isize);
-            let k_stride_bytes = self.k_stride * size as isize;
-            let ahead = i
-                .checked_add(self.prefetch_panels)
-                .filter(|p| self.prefetch_panels > 0 && p.saturating_mul(r) < self.mn)
-                .map(|p| {
-                    self.tensor
-                        .as_ptr_unchecked::<u8>()
-                        .offset(self.byte_offset + ((p * r) * size) as isize)
-                });
-            match row_bytes {
-                16 => pack_panel_rows::<16>(self.k, base, k_stride_bytes, scratch, ahead),
-                32 => pack_panel_rows::<32>(self.k, base, k_stride_bytes, scratch, ahead),
-                64 => pack_panel_rows::<64>(self.k, base, k_stride_bytes, scratch, ahead),
-                _ => pack_panel_rows_bytes(self.k, base, k_stride_bytes, scratch, row_bytes, ahead),
-            }
-        }
     }
 
     fn source_at(&self, k: usize, mn: usize) -> TractResult<f32> {
@@ -162,25 +131,23 @@ impl MMMInputValue for LazyPackedInput {
         );
         let dt = self.tensor.datum_type();
         unsafe {
-            if (i + 1) * r <= self.mn {
-                self.fill_full_panel(i, scratch);
-            } else {
+            if (i + 1) * r > self.mn {
                 // The kernel computes on the padding lanes before their results are
                 // discarded; garbage there decodes to denormals and stalls the fp pipeline.
                 let layout = self.scratch_panel_buffer_layout().unwrap();
                 std::ptr::write_bytes(scratch, 0, layout.size());
-                let src = self.tensor.as_ptr_unchecked::<u8>().offset(self.byte_offset);
-                dispatch_copy!(PackedFormat::pack_t(dt)(
-                    &self.format,
-                    scratch as _,
-                    src as *const _,
-                    self.mn,
-                    self.k_stride,
-                    1,
-                    0..self.k,
-                    i * r..(i + 1) * r
-                ));
             }
+            let src = self.tensor.as_ptr_unchecked::<u8>().offset(self.byte_offset);
+            dispatch_copy!(PackedFormat::pack_t(dt)(
+                &self.format,
+                scratch as _,
+                src as *const _,
+                self.mn,
+                self.k_stride,
+                1,
+                0..self.k,
+                i * r..(i + 1) * r
+            ));
         }
         Ok(scratch)
     }
@@ -211,61 +178,6 @@ impl MMMInputValue for LazyPackedInput {
             *slot = self.source_at(k, mn)?;
         }
         Ok(())
-    }
-}
-
-#[inline(always)]
-unsafe fn prefetch_l1(ptr: *const u8) {
-    #[cfg(target_arch = "aarch64")]
-    unsafe {
-        core::arch::asm!(
-            "prfm pldl1keep, [{0}]",
-            in(reg) ptr,
-            options(nostack, readonly, preserves_flags)
-        );
-    }
-    #[cfg(not(target_arch = "aarch64"))]
-    let _ = ptr;
-}
-
-#[inline(always)]
-unsafe fn pack_panel_rows<const ROW_BYTES: usize>(
-    k: usize,
-    src: *const u8,
-    k_stride_bytes: isize,
-    dst: *mut u8,
-    ahead: Option<*const u8>,
-) {
-    unsafe {
-        for row in 0..k {
-            let s = src.offset(row as isize * k_stride_bytes);
-            let d = dst.add(row * ROW_BYTES);
-            let value = s.cast::<[u8; ROW_BYTES]>().read_unaligned();
-            d.cast::<[u8; ROW_BYTES]>().write_unaligned(value);
-            if let Some(ahead) = ahead {
-                prefetch_l1(ahead.offset(row as isize * k_stride_bytes));
-            }
-        }
-    }
-}
-
-#[inline(always)]
-unsafe fn pack_panel_rows_bytes(
-    k: usize,
-    src: *const u8,
-    k_stride_bytes: isize,
-    dst: *mut u8,
-    row_bytes: usize,
-    ahead: Option<*const u8>,
-) {
-    unsafe {
-        for row in 0..k {
-            let s = src.offset(row as isize * k_stride_bytes);
-            std::ptr::copy_nonoverlapping(s, dst.add(row * row_bytes), row_bytes);
-            if let Some(ahead) = ahead {
-                prefetch_l1(ahead.offset(row as isize * k_stride_bytes));
-            }
-        }
     }
 }
 
@@ -328,13 +240,6 @@ mod tests {
     fn nchw_panels_match_eager_pack() {
         panels_match_eager(f16::datum_type(), 16, &[48, 400], 0, 1);
         panels_match_eager(f32::datum_type(), 8, &[3, 7, 100], 1, 2);
-    }
-
-    #[test]
-    fn row_copies_match_eager_pack() {
-        panels_match_eager(f16::datum_type(), 8, &[7, 53], 0, 1);
-        panels_match_eager(f16::datum_type(), 32, &[5, 100], 0, 1);
-        panels_match_eager(f16::datum_type(), 24, &[5, 70], 0, 1);
     }
 
     #[test]

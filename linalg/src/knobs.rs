@@ -103,13 +103,6 @@ tract_data::declare_knob!(
 );
 
 tract_data::declare_knob!(
-    global TRACT_LAZY_PACK_PREFETCH_PANELS,
-    usize,
-    8,
-    "Panels a lazily packed row-major matmul operand prefetches ahead of the panel it fills. 0 disables the prefetch."
-);
-
-tract_data::declare_knob!(
     global TRACT_RISCV64_TLB_REFRESH_FMAS,
     Option<usize>,
     None,
