@@ -45,6 +45,11 @@ them on any conflict.
 ## How to change a model
 - Use `TypedModelPatch` / `Rewriter` / `ModelTransform`. Do NOT hand-roll
   model-walk loops or rebuild a fresh TypedModel.
+- Guard every rule body — `declutter` / `fuse` / `codegen` hooks, `Rewriter`
+  closures, and matcher helpers returning `TractResult<Option<_>>` — with
+  `rule_if!` / `rule_if_some!` / `rule_if_let!` (`core/src/transform.rs`), one
+  condition per guard. No hand-written `return Ok(None)` or
+  `let … else { return Ok(None) }`.
 - Don't touch `pulse` / `pulse-opl` casually — subtle streaming invariants.
 
 ## Inspecting a model

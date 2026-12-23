@@ -9,6 +9,9 @@ use tract_data::TractResult;
 use crate::floats::FloatPrecisionTranslator;
 use crate::ops::nn::TypedModel;
 
+/// Rule guard: `rule_if!(cond)` returns `Ok(None)` from the enclosing function when `cond` is
+/// false. For any body returning `TractResult<Option<_>>`: `declutter`, `fuse` and `codegen`
+/// hooks, `Rewriter` closures, matcher helpers.
 #[macro_export]
 macro_rules! rule_if {
     ($cond:expr) => {
@@ -18,6 +21,8 @@ macro_rules! rule_if {
     };
 }
 
+/// Rule guard: `rule_if_let!(Pat { x, .. } = expr)` binds the pattern's variables, or returns
+/// `Ok(None)` from the enclosing function when `expr` does not match. See [`rule_if!`].
 #[macro_export]
 macro_rules! rule_if_let {
     ($pat:pat = $expr:expr) => {
@@ -27,6 +32,8 @@ macro_rules! rule_if_let {
     };
 }
 
+/// Rule guard: `rule_if_some!(x = expr)` binds `x` to the content of an `Option`, or returns
+/// `Ok(None)` from the enclosing function when `expr` is `None`. See [`rule_if!`].
 #[macro_export]
 macro_rules! rule_if_some {
     ($pat:pat = $expr:expr) => {

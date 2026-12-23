@@ -162,7 +162,10 @@ run the result) and **lowering** is the per-target `codegen` step that
 turns high-level ops into the primitives a specific machine actually
 runs. The subsections below give a small, non-exhaustive sampling of
 each; the source of truth is the `*::declutter` and `*::codegen`
-methods on the relevant ops.
+methods on the relevant ops. Those rules (and `fuse`) match a pattern
+through a sequence of `rule_if!` / `rule_if_some!` / `rule_if_let!`
+guards, each returning "no rewrite" when its condition fails; see
+[Model rewriting](overview.md#model-rewriting).
 
 ### Declutter
 
