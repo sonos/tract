@@ -354,6 +354,15 @@ pub type SoftmaxRowsF32 = fn(&mut [f32], usize);
 pub type ConvW4F32 =
     unsafe fn(*const f32, *mut f32, &[f32], &[isize], &[f32; 4], usize, isize, isize);
 
+/// f16 counterpart of [`ConvW4F32`], accumulating in f16. The last argument is one past the
+/// last readable input element, so a vector load may read a lane past the run while staying
+/// inside the input tensor.
+///
+/// # Safety
+/// As [`ConvW4F32`], and no vector load may read at or past `end`.
+pub type ConvW4F16 =
+    unsafe fn(*const f16, *mut f16, &[f16], &[isize], &[f16; 4], usize, isize, isize, *const f16);
+
 /// Builds the kernel behind a descriptor. The arm is what says which datum type the descriptor
 /// is for, so nothing repeats it as a field.
 #[allow(clippy::type_complexity)]
@@ -417,6 +426,10 @@ pub enum RoutineFactory {
         name: &'static str,
         run: ConvW4F32,
     },
+    ConvW4F16 {
+        name: &'static str,
+        run: ConvW4F16,
+    },
     /// A whole-buffer row softmax, a plain function like the depthwise one.
     SoftmaxRowsF32 {
         name: &'static str,
@@ -462,7 +475,8 @@ impl Routine {
             | RoutineFactory::F16Param(_)
             | RoutineFactory::F16Reduce(_)
             | RoutineFactory::DepthwiseWF16 { .. }
-            | RoutineFactory::DepthwiseCF16 { .. } => DatumType::F16,
+            | RoutineFactory::DepthwiseCF16 { .. }
+            | RoutineFactory::ConvW4F16 { .. } => DatumType::F16,
             RoutineFactory::LutU8 { .. } => DatumType::U8,
             RoutineFactory::BinF32 { .. } => DatumType::F32,
             RoutineFactory::BinF16 { .. } => DatumType::F16,
@@ -488,6 +502,7 @@ impl Routine {
             RoutineFactory::DepthwiseWF16 { name, .. } => name,
             RoutineFactory::DepthwiseCF16 { name, .. } => name,
             RoutineFactory::ConvW4F32 { name, .. } => name,
+            RoutineFactory::ConvW4F16 { name, .. } => name,
             RoutineFactory::SoftmaxRowsF32 { name, .. } => name,
             RoutineFactory::LutU8 { name, .. } => name(),
             RoutineFactory::BinF32 { name, .. }
@@ -744,6 +759,14 @@ pub fn conv_w4_f32() -> Option<ConvW4F32> {
     }
 }
 
+/// The four-channel f16 convolution kernel this host runs, `None` where none is written.
+pub fn conv_w4_f16() -> Option<ConvW4F16> {
+    match native_best(Func::ConvW4, DatumType::F16)?.factory {
+        RoutineFactory::ConvW4F16 { run, .. } => Some(run),
+        _ => None,
+    }
+}
+
 /// The whole-buffer row softmax this host runs, `None` where none is written. Optional like
 /// [`depthwise_w_f32`]: the softmax op keeps its per-row kernels for the machines without one.
 pub fn softmax_rows_f32() -> Option<SoftmaxRowsF32> {
@@ -814,6 +837,12 @@ macro_rules! submit_routine {
      $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
         submit_routine!(@@ $arch, $func,
             $crate::routines::RoutineFactory::ConvW4F32 { name: $name, run: $run }
+            $(, isa($($isa),+))? $(, boost($boost))?);
+    };
+    (@ $arch:expr; ConvW4F16, $func:ident, $name:literal, $run:path
+     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
+        submit_routine!(@@ $arch, $func,
+            $crate::routines::RoutineFactory::ConvW4F16 { name: $name, run: $run }
             $(, isa($($isa),+))? $(, boost($boost))?);
     };
     (@ $arch:expr; SoftmaxRowsF32, $func:ident, $name:literal, $run:path
@@ -1086,6 +1115,7 @@ mod tests {
                     | RoutineFactory::DepthwiseWF16 { name, .. }
                     | RoutineFactory::DepthwiseCF16 { name, .. }
                     | RoutineFactory::ConvW4F32 { name, .. }
+                    | RoutineFactory::ConvW4F16 { name, .. }
                     | RoutineFactory::SoftmaxRowsF32 { name, .. } => Ok(name),
                     RoutineFactory::LutU8 { name, .. } => lut_u8(&[0u8; 256]).map(|_| name()),
                     RoutineFactory::BinF32 { name, .. }

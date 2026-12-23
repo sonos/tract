@@ -762,12 +762,15 @@ impl Conv {
     }
 
     /// Whether this convolution becomes a [`super::DirectSpatialConv`] on this host: group-1 f32
-    /// NCHW over two spatial axes, at least two kernel taps, at most `MAX_DIRECT_SPATIAL_K` inputs
-    /// per output point, a stride along W of at most `MAX_DIRECT_SPATIAL_W_STRIDE`, the kernels it
-    /// needs, and an output row of at least `MIN_DIRECT_SPATIAL_W` points.
+    /// or f16 NCHW over two spatial axes, at least two kernel taps, at most `MAX_DIRECT_SPATIAL_K`
+    /// inputs per output point (`MAX_DIRECT_SPATIAL_F16_K` for f16), a stride along W of at most
+    /// `MAX_DIRECT_SPATIAL_W_STRIDE`, the kernels it needs, and an output row of at least
+    /// `MIN_DIRECT_SPATIAL_W` points.
     fn can_direct_spatial(&self, input_fact: &TypedFact) -> bool {
+        let is_f32 = input_fact.datum_type == f32::datum_type();
+        let is_f16 = input_fact.datum_type == f16::datum_type();
         if self.quantized
-            || input_fact.datum_type != f32::datum_type()
+            || !(is_f32 || is_f16)
             || self.pool_spec.data_format != crate::ops::nn::DataFormat::NCHW
             || self.group != 1
             || self.pool_spec.rank() != 2
@@ -782,9 +785,16 @@ impl Conv {
         {
             return false;
         }
-        if tract_linalg::routines::conv_w4_f32().is_none()
-            || (!self.output_channels().is_multiple_of(4)
-                && tract_linalg::routines::depthwise_w_f32().is_none())
+        if is_f32 {
+            if tract_linalg::routines::conv_w4_f32().is_none()
+                || (!self.output_channels().is_multiple_of(4)
+                    && tract_linalg::routines::depthwise_w_f32().is_none())
+            {
+                return false;
+            }
+        } else if self.input_channels() * kvol > MAX_DIRECT_SPATIAL_F16_K
+            || !self.output_channels().is_multiple_of(4)
+            || tract_linalg::routines::conv_w4_f16().is_none()
         {
             return false;
         }
@@ -1686,6 +1696,10 @@ const MIN_DIRECT_SPATIAL_W: usize = 128;
 /// The most inputs per output point a direct spatial convolution takes: past it, im2col's matrix
 /// product reuses each input load across more output channels than the four `conv_w4` computes.
 const MAX_DIRECT_SPATIAL_K: usize = 64;
+
+/// The f16 counterpart of [`MAX_DIRECT_SPATIAL_K`]: small recogniser stems stay on `conv_w4_f16`,
+/// while larger f16 kernel volumes are faster through im2col and a packed matrix product.
+const MAX_DIRECT_SPATIAL_F16_K: usize = 32;
 
 /// The widest stride along W a direct spatial convolution takes: past it, `conv_w4` gathers or
 /// reads its inputs one point at a time, where im2col packs each input once.
