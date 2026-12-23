@@ -834,7 +834,7 @@ fn f16_keeps_f32_intermediates() -> TractResult<()> {
     let sum_model = |dt: DatumType| {
         let mut model = TypedModel::default();
         let x = model.add_source("x", dt.fact([2, 4096]))?;
-        let y = model.wire_node("sum", Reduce { axes: tvec![1], reducer: Reducer::Sum }, &[x])?[0];
+        let y = model.wire_node("sum", Reduce::new(tvec![1], Reducer::Sum), &[x])?[0];
         model.select_output_outlets(&[y])?;
         Ok(model)
     };

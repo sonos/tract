@@ -96,7 +96,7 @@ impl Expansion for SkipSimplifiedLayerNorm {
         let x_cast = model.wire_node(format!("{prefix}.cast_x"), cast(stash), &[sum])?[0];
         let mean_sq = model.wire_node(
             format!("{prefix}.mean_sq"),
-            Reduce { axes: tvec![rank - 1], reducer: Reducer::MeanOfSquares },
+            Reduce::new(tvec![rank - 1], Reducer::MeanOfSquares),
             &[x_cast],
         )?[0];
         let eps = model.add_const(

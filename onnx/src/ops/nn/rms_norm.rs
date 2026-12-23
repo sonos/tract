@@ -84,7 +84,7 @@ impl Expansion for RmsNormalization {
         let x_cast = model.wire_node(format!("{prefix}.cast_x"), cast(stash_dt), &[inputs[0]])?[0];
         let mean_sq = model.wire_node(
             format!("{prefix}.mean_sq"),
-            Reduce { axes, reducer: Reducer::MeanOfSquares },
+            Reduce::new(axes, Reducer::MeanOfSquares),
             &[x_cast],
         )?[0];
         let eps = model.add_const(

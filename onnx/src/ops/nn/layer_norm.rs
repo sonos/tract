@@ -121,7 +121,7 @@ impl Expansion for LayerNorm {
         let axes: TVec<usize> = (axis..fact.rank()).collect();
         let reduced_sum_x = model.wire_node(
             format!("{prefix}.reduced_sum"),
-            Reduce { axes: axes.clone(), reducer: Reducer::Sum },
+            Reduce::new(axes.clone(), Reducer::Sum),
             &cast_x,
         )?;
         let len = axes.iter().map(|ax| fact.shape[*ax].clone()).product::<TDim>();
@@ -138,7 +138,7 @@ impl Expansion for LayerNorm {
         let dd = model.wire_node(format!("{prefix}.dd"), square(), &d)?;
         let reduced_sum_dd = model.wire_node(
             format!("{prefix}.reduced_sum_dd"),
-            Reduce { axes, reducer: Reducer::Sum },
+            Reduce::new(axes, Reducer::Sum),
             &dd,
         )?;
         let var = wire_with_rank_broadcast(

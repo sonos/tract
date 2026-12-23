@@ -98,18 +98,15 @@ impl Expansion for SkipLayerNorm {
         let count = model.wire_node(format!("{prefix}.count_f32"), cast(stash), &[count])?[0];
         let sum_x = model.wire_node(
             format!("{prefix}.sum_x"),
-            Reduce { axes: axes.clone(), reducer: Reducer::Sum },
+            Reduce::new(axes.clone(), Reducer::Sum),
             &[x],
         )?[0];
         let mean =
             wire_with_rank_broadcast(format!("{prefix}.mean"), model, div(), &[sum_x, count])?[0];
         let d = wire_with_rank_broadcast(format!("{prefix}.d"), model, sub(), &[x, mean])?[0];
         let dd = model.wire_node(format!("{prefix}.dd"), square(), &[d])?[0];
-        let sum_dd = model.wire_node(
-            format!("{prefix}.sum_dd"),
-            Reduce { axes, reducer: Reducer::Sum },
-            &[dd],
-        )?[0];
+        let sum_dd =
+            model.wire_node(format!("{prefix}.sum_dd"), Reduce::new(axes, Reducer::Sum), &[dd])?[0];
         let var =
             wire_with_rank_broadcast(format!("{prefix}.var"), model, div(), &[sum_dd, count])?[0];
         let eps = model.add_const(

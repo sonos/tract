@@ -510,10 +510,21 @@ fn any_bool(v: ArrayViewD<bool>, _: ()) -> bool {
     v.iter().any(|v| *v)
 }
 
+tract_data::declare_deviation!(
+    F4,
+    [tract_data::precision::TRACT_TOLERATE_RED_ACC = "f16"],
+    "f16 Reduce<Sum> rounds in half on the CPU: partials are combined in f16, and the \
+     arm64fp16 kernel accumulates in f16 lanes"
+);
+
 #[derive(Clone, Debug, new, Hash, PartialEq, Eq)]
 pub struct Reduce {
     pub axes: TVec<usize>,
     pub reducer: Reducer,
+    /// The type the reduction may not compute below, resolved at codegen from the precision
+    /// policy (deviation F4 for an f16 sum). `None` before codegen: the reducer's own rules.
+    #[new(default)]
+    pub compute_floor_dt: Option<DatumType>,
 }
 
 impl Op for Reduce {
@@ -521,7 +532,11 @@ impl Op for Reduce {
         format!("Reduce<{:?}>", self.reducer).into()
     }
     fn info(&self) -> TractResult<Vec<String>> {
-        Ok(vec![format!("axes: {:?}", self.axes)])
+        let mut info = vec![format!("axes: {:?}", self.axes)];
+        if let Some(floor) = self.compute_floor_dt {
+            info.push(format!("compute floor: {floor:?}"));
+        }
+        Ok(info)
     }
     op_as_typed_op!();
 }
@@ -530,7 +545,15 @@ impl EvalOp for Reduce {
     op_out_of_plan!();
 
     fn eval(&self, _ctx: &EvalContext, inputs: TVec<TValue>) -> TractResult<TVec<TValue>> {
-        Ok(tvec!(self.reducer.reduce(&self.axes, &inputs[0])?.into()))
+        let input = &inputs[0];
+        if let Some(floor) = self.compute_floor_dt
+            && floor.size_of() > input.datum_type().size_of()
+            && input.datum_type().is_float()
+        {
+            let wide = self.reducer.reduce(&self.axes, &*input.cast_to_dt(floor)?)?;
+            return Ok(tvec!(wide.cast_to_dt(input.datum_type())?.into_owned().into()));
+        }
+        Ok(tvec!(self.reducer.reduce(&self.axes, input)?.into()))
     }
 }
 
@@ -558,6 +581,20 @@ impl TypedOp for Reduce {
             inputs[0].datum_type
         };
         Ok(tvec!(dt.fact(shape)))
+    }
+
+    fn codegen(
+        &self,
+        model: &TypedModel,
+        node: &TypedNode,
+    ) -> TractResult<Option<TypedModelPatch>> {
+        rule_if!(self.compute_floor_dt.is_none());
+        rule_if!(self.reducer == Reducer::Sum);
+        let dt = model.outlet_fact(node.inputs[0])?.datum_type;
+        rule_if!(dt == f16::datum_type());
+        let floor = if F4.allowed(&model.properties)? { dt } else { f32::datum_type() };
+        let op = Reduce { compute_floor_dt: Some(floor), ..self.clone() };
+        Ok(Some(TypedModelPatch::replace_single_op(model, node, &node.inputs, op)?))
     }
 
     fn declutter(
@@ -679,6 +716,7 @@ impl Reduce {
             &node.name,
             Self {
                 reducer: self.reducer,
+                compute_floor_dt: None,
                 axes: prec_reduce
                     .axes
                     .iter()
@@ -857,6 +895,42 @@ fn is_square_through_axis_ops<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An f16 sum of 4096 ones down a non-last axis: summed in half, the running total stops
+    /// at 2048. The floor codegen resolves decides which of the two the optimized model returns.
+    fn f16_sum_of_ones(knobs: &[(&str, &str)], tolerate: Option<&str>) -> (DatumType, f32) {
+        tract_data::knobs::KnobScope::for_tests(knobs.iter().copied()).unwrap().enter(|| {
+            let mut model = TypedModel::default();
+            if let Some(formats) = tolerate {
+                model
+                    .properties
+                    .insert("tract.tolerate.red.acc".into(), rctensor0(formats.to_string()));
+            }
+            let x = model.add_source("x", f16::fact([4096, 2])).unwrap();
+            let sum = model.wire_node("sum", Reduce::new(tvec!(0), Reducer::Sum), &[x]).unwrap();
+            model.select_output_outlets(&sum).unwrap();
+            let model = model.into_optimized().unwrap();
+            let floor = model
+                .nodes()
+                .iter()
+                .find_map(|n| n.op_as::<Reduce>())
+                .and_then(|op| op.compute_floor_dt)
+                .unwrap();
+            let ones = tensor2(&[[f16::ONE; 2]; 4096]);
+            let out = model.into_runnable().unwrap().run(tvec!(ones.into())).unwrap();
+            (floor, out[0].try_as_plain_ram().unwrap().as_slice::<f16>().unwrap()[0].to_f32())
+        })
+    }
+
+    #[test]
+    fn f16_sum_floor_follows_the_profile_and_tolerance() {
+        let strict = [("TRACT_TOLERATE_PROFILE", "strict")];
+        assert_eq!(f16_sum_of_ones(&[], None), (DatumType::F16, 2048.0));
+        assert_eq!(f16_sum_of_ones(&strict, None), (DatumType::F32, 4096.0));
+        assert_eq!(f16_sum_of_ones(&strict, Some("f16")), (DatumType::F16, 2048.0));
+        let revoked = [("TRACT_TOLERATE_PROFILE", "strict"), ("TRACT_TOLERATE_RED_ACC", "none")];
+        assert_eq!(f16_sum_of_ones(&revoked, Some("f16")), (DatumType::F32, 4096.0));
+    }
 
     // Guards the f32 max reduction (max_t): the SIMD `max_f32` kernel result must
     // be returned (contiguous path), with the scalar fold used only for strided

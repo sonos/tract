@@ -77,7 +77,7 @@ impl Test for ReduceArgProblem {
         let mut model = TypedModel::default();
         model.properties.insert("tract-rt-test.id".to_string(), rctensor0(id.to_string()));
         let wire = model.add_source("input", f32::fact(self.input.shape()))?;
-        let op = Reduce { axes: tvec![self.axis], reducer: self.reducer };
+        let op = Reduce::new(tvec![self.axis], self.reducer);
         let output = model.wire_node("reduce", op, &[wire])?;
         model.select_output_outlets(&output)?;
         let mut output = runtime.prepare(model)?.run(tvec![input.into_tvalue()])?;
