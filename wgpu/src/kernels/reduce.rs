@@ -512,7 +512,7 @@ mod tests {
             for shape in [[3, 20, 17], [16, 9, 16], [2, 1000, 3]] {
                 let mut model = TypedModel::default();
                 let a = model.add_source("a", f32::fact(shape))?;
-                let y = model.wire_node("reduce", Reduce { axes: tvec![1, 2], reducer }, &[a])?[0];
+                let y = model.wire_node("reduce", Reduce::new(tvec![1, 2], reducer), &[a])?[0];
                 model.select_output_outlets(&[y])?;
                 let n: usize = shape.iter().product();
                 gpu_vs_cpu(model, Tensor::from_shape(&shape, &fill(7, n))?)?;
@@ -533,8 +533,7 @@ mod tests {
         for shape in [[64, 256], [8, 4096], [256, 128]] {
             let mut model = TypedModel::default();
             let a = model.add_source("a", f32::fact(shape))?;
-            let y =
-                model.wire_node("sum", Reduce { axes: tvec![1], reducer: Reducer::Sum }, &[a])?[0];
+            let y = model.wire_node("sum", Reduce::new(tvec![1], Reducer::Sum), &[a])?[0];
             model.select_output_outlets(&[y])?;
             let gpu = transformed(model.clone())?;
             ensure!(
@@ -599,11 +598,7 @@ mod tests {
         let build = |dt: DatumType| -> TractResult<TypedModel> {
             let mut model = TypedModel::default();
             let a = model.add_source("a", dt.fact(shape))?;
-            let y = model.wire_node(
-                "mean",
-                Reduce { axes: tvec![2, 3], reducer: Reducer::Mean },
-                &[a],
-            )?;
+            let y = model.wire_node("mean", Reduce::new(tvec![2, 3], Reducer::Mean), &[a])?;
             model.select_output_outlets(&y)?;
             Ok(model)
         };
@@ -707,11 +702,7 @@ mod tests {
         for shape in [[1usize, 16, 72, 128], [1, 32, 9, 16], [2, 8, 7, 13]] {
             let mut model = TypedModel::default();
             let x = model.add_source("x", f32::fact(shape))?;
-            let y = model.wire_node(
-                "mean",
-                Reduce { axes: tvec![2, 3], reducer: Reducer::Mean },
-                &[x],
-            )?[0];
+            let y = model.wire_node("mean", Reduce::new(tvec![2, 3], Reducer::Mean), &[x])?[0];
             model.select_output_outlets(&[y])?;
             gpu_vs_cpu(model, Tensor::from_shape(&shape, &fill(3, shape.iter().product()))?)
                 .with_context(|| format!("{shape:?}"))?;
@@ -728,8 +719,7 @@ mod tests {
         let shape = [1usize, 64, 72, 128];
         let mut model = TypedModel::default();
         let x = model.add_source("x", f32::fact(shape))?;
-        let y =
-            model.wire_node("mean", Reduce { axes: tvec![2, 3], reducer: Reducer::Mean }, &[x])?[0];
+        let y = model.wire_node("mean", Reduce::new(tvec![2, 3], Reducer::Mean), &[x])?[0];
         model.select_output_outlets(&[y])?;
         let rt = tract_core::runtime::runtime_for_name("wgpu")?.unwrap();
         let runnable = rt.prepare(model)?;

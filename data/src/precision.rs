@@ -31,6 +31,13 @@ crate::declare_knob!(
      that no tolerance grants, warning once for each; `strict` takes the compliant path instead."
 );
 
+crate::declare_tolerance!(
+    TRACT_TOLERATE_RED_ACC,
+    "red.acc",
+    "Formats reductions (sums, means, norm statistics, unfused softmax) may accumulate in, below \
+     their f32 floor."
+);
+
 /// The precision profile in force, from [`TRACT_TOLERATE_PROFILE`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Profile {

@@ -327,8 +327,7 @@ mod tests {
         };
         let ra = model.wire_node("ra", resize.clone(), &[a, scales])?[0];
         let rb = model.wire_node("rb", resize, &[b, scales])?[0];
-        let mean =
-            model.wire_node("mean", Reduce { axes: tvec!(1), reducer: Reducer::Mean }, &[src])?[0];
+        let mean = model.wire_node("mean", Reduce::new(tvec!(1), Reducer::Mean), &[src])?[0];
         let fine = model.wire_node("fine", TypedConcat::new(1), &[src, mean])?[0];
         let prod = model.wire_node("prod", mul(), &[ra, fine])?[0];
         let sum = model.wire_node("sum", add(), &[prod, rb])?[0];

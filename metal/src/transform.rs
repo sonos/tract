@@ -779,7 +779,7 @@ fn split_multi_axis_reduce(
     let mut axes = op.axes.clone();
     axes.sort();
     for (i, &axis) in axes.iter().rev().enumerate() {
-        let single = Reduce { axes: tvec![axis], reducer: op.reducer };
+        let single = Reduce::new(tvec![axis], op.reducer);
         wire = patch.wire_node(format!("{node_name}.axis_{i}"), single, &[wire])?[0];
     }
     patch.shunt_outside(model, node.id.into(), wire)?;

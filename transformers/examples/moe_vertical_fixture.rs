@@ -82,10 +82,10 @@ fn main() -> TractResult<()> {
         let cache_out = model.wire_node("cache_out", TypedConcat { axis: 1 }, &[cache, x])?[0];
         let history = model.wire_node(
             "history",
-            tract_nnef::tract_core::ops::nn::Reduce {
-                axes: tvec!(1),
-                reducer: tract_nnef::tract_core::ops::nn::Reducer::Sum,
-            },
+            tract_nnef::tract_core::ops::nn::Reduce::new(
+                tvec!(1),
+                tract_nnef::tract_core::ops::nn::Reducer::Sum,
+            ),
             &[cache_out],
         )?[0];
         let logits = model.wire_node(

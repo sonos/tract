@@ -2030,7 +2030,7 @@ fn wire_terminator_reduce(
     ensure!(!in_streaming.is_empty());
     let chunk_pos = in_streaming[0];
     let new_axis = chunked_axis_index(op.axes[0], chunk_pos);
-    let new_reduce = Reduce { axes: tvec!(new_axis), reducer: op.reducer };
+    let new_reduce = Reduce::new(tvec!(new_axis), op.reducer);
     let chunked_term =
         patch.wire_node(format!("{}.blockified", node.name), new_reduce, &[chunked_input])?[0];
 

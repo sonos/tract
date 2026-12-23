@@ -323,7 +323,7 @@ impl Expansion for AttentionOp {
                 model.wire_node(format!("{prefix}.flags"), cast(DatumType::U8), &blocked)?;
             let all = model.wire_node(
                 format!("{prefix}.all_blocked"),
-                Reduce { axes: tvec![3], reducer: Reducer::Min },
+                Reduce::new(tvec![3], Reducer::Min),
                 &flags,
             )?;
             let empty = model.wire_node(format!("{prefix}.empty"), cast(DatumType::Bool), &all)?[0];

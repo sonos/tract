@@ -42,6 +42,6 @@ fn de_reduce(builder: &mut ModelBuilder, invocation: &ResolvedInvocation) -> Tra
         _ => panic!(),
     };
     let axes = invocation.named_arg_as(builder, "axes")?;
-    let reduce = Reduce { axes, reducer };
+    let reduce = Reduce::new(axes, reducer);
     builder.wire(reduce, &[wire])
 }

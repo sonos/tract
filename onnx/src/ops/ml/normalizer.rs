@@ -86,7 +86,7 @@ impl Expansion for Normalizer {
                 let ax = model.wire_node(format!("{prefix}.abs"), abs(), &[x])?;
                 let d0 = model.wire_node(
                     format!("{prefix}.max"),
-                    Reduce { axes: tvec![axis], reducer: Reducer::Max },
+                    Reduce::new(tvec![axis], Reducer::Max),
                     &ax,
                 )?[0];
                 let d = wire_with_rank_broadcast(
@@ -101,7 +101,7 @@ impl Expansion for Normalizer {
                 let ax = model.wire_node(format!("{prefix}.abs"), abs(), &[x])?;
                 let d0 = model.wire_node(
                     format!("{prefix}.sum_abs"),
-                    Reduce { axes: tvec![axis], reducer: Reducer::Sum },
+                    Reduce::new(tvec![axis], Reducer::Sum),
                     &ax,
                 )?[0];
                 let d = wire_with_rank_broadcast(
@@ -116,7 +116,7 @@ impl Expansion for Normalizer {
                 let x2 = model.wire_node(format!("{prefix}.square"), square(), &[x])?;
                 let ss0 = model.wire_node(
                     format!("{prefix}.sum_sq"),
-                    Reduce { axes: tvec![axis], reducer: Reducer::Sum },
+                    Reduce::new(tvec![axis], Reducer::Sum),
                     &x2,
                 )?[0];
                 let ss = wire_with_rank_broadcast(

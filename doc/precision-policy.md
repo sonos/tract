@@ -330,7 +330,7 @@ a test checks the declarations against this table.
 | id | deviation | where | class | tolerance | way out |
 |---|---|---|---|---|---|
 | B1 | MeanOfSquares squares and sums in half (overflows) | CUDA `nn.cu`, `MeanOfSquaresOp` (MeanOp next to it uses float) | BUG | — | `acc_t = float` |
-| B2 | f16 sums on non-last axes are sequential half | CPU `core/src/ops/nn/reduce.rs` | BUG | `red.acc=f16` | f32 accumulation |
+| B2 | f16 sums on non-last axes are sequential half | CPU `core/src/ops/nn/reduce.rs` | BUG | — | folded into F4, the same site |
 | B3 | NNEF export fails for a matmul-shaped EinSum with acc ≠ input type | strict lowering in `prefix_matmul.rs` | BUG | — | done: falls back to `tract_core_einsum` (`a3a10320d`) |
 | B4 | `-INFINITY` masks and starting values under fast-math compilation | Metal, 4 `.metal` files | BUG | — | finite sentinels, mask addition safe |
 | B5 | `PrefixMatMul::eval` accumulates bf16 in bf16 (ndarray `dot` in the operating type); it is what runs a matmul a GPU backend leaves on the CPU | CPU `core/src/ops/einsum/prefix_matmul.rs` | BUG | — | done: evaluated through f32, rounded once (`aaec92953`) |
@@ -338,7 +338,7 @@ a test checks the declarations against this table.
 | F1 | Sum / Prod accumulate in half | CUDA `nn.cu` `AddOp` / `MulOp` | FIX | `red.acc=f16` | f32 acc |
 | F2 | Sum / Prod accumulate in half | Metal `nn_ops.metal` | FIX | `red.acc=f16` | f32 acc |
 | F3 | non-contiguous softmax sums in half | CPU `softmax` generic path | FIX | `red.acc=f16` | f32 sum |
-| F4 | `arm64fp16_sum_f16_32n` accumulates in half | CPU arm64fp16 | LEGACY | `red.acc=f16` | widen to f32 like the f16 mean; not free: 2.7x slower on a Cortex-A76 (FCVTL-bound, no FHM) |
+| F4 | f16 `Reduce<Sum>` rounds in half: partials combined in f16 on every CPU, sequential half on non-last axes (B2), and the `arm64fp16_sum_f16_32n` kernel accumulates in half lanes | CPU `core/src/ops/nn/reduce.rs` | LEGACY | `red.acc=f16` | `Reduce::compute_floor_dt`, resolved at codegen: f32 sums through f32. A fast f32 kernel is not free: 2.7x slower on a Cortex-A76 (FCVTL-bound, no FHM) |
 | F5 | f16 matvec accumulates `half2` partials, ignoring an f32 `compute_dt` | CUDA `mm_mv.cu` | FIX (measure) | `mm.acc=f16` | f32 partials |
 | F6 | MoeFfn casts x to f32 whatever its compute type | `MoeFfn::routed_linear_patch` | FIX | — | right for an unspecified f16/bf16 MoE once L6 lands; honour an explicit `compute_dt = f16` with f16 routed kernels (I4) |
 | L1 | dense ggml f32 / Q4_0 GEMM uses f16 tiles at f32 compute | Metal `ggml_mm_mv.metal` | LEGACY | `mm.w=f16, mm.act=f16` | f32-tile instantiation |
