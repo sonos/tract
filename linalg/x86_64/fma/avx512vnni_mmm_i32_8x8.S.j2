@@ -610,6 +610,7 @@ i128_shuffle dd              0, 4
     jmp     {{L}}non_linear_loop
 
 {{L}}store_strides_i32:
+{% include "i32_8x8_store.j2" %}
     {% for col in range(0, 8) %}
         mov r10,    r8
         {% for row in range(0, 4) %}

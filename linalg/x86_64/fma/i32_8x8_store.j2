@@ -1,0 +1,46 @@
+{#
+// vim: set syntax=asm :
+
+    Stores the i32 tile ymm0 .. ymm7, one column of eight rows each, where C is contiguous along
+    one of its axes. Falls through if it is not. ymm8 .. ymm15 are temporaries.
+
+    r8: C, rsi: row stride, rdx: column stride
+
+#}
+    cmp     rsi,    4
+    je      {{L}}store_i32_m_contiguous
+    cmp     rdx,    4
+    je      {{L}}store_i32_n_contiguous
+    jmp     {{L}}store_i32_scattered
+
+{{L}}store_i32_m_contiguous:
+    {% for col in range(0, 8) %}
+        vmovdqu     ymmword ptr [r8], ymm{{col}}
+        add         r8, rdx
+    {% endfor %}
+    jmp     {{L}}non_linear_loop
+
+{{L}}store_i32_n_contiguous:
+    {% for i in [0, 2, 4, 6] %}
+        vpunpckldq  ymm{{i + 8}}, ymm{{i}}, ymm{{i + 1}}
+        vpunpckhdq  ymm{{i + 9}}, ymm{{i}}, ymm{{i + 1}}
+    {% endfor %}
+    {% for i in [0, 4] %}
+        vpunpcklqdq ymm{{i}},     ymm{{i + 8}}, ymm{{i + 10}}
+        vpunpckhqdq ymm{{i + 1}}, ymm{{i + 8}}, ymm{{i + 10}}
+        vpunpcklqdq ymm{{i + 2}}, ymm{{i + 9}}, ymm{{i + 11}}
+        vpunpckhqdq ymm{{i + 3}}, ymm{{i + 9}}, ymm{{i + 11}}
+    {% endfor %}
+    {% for i in range(0, 4) %}
+        vinserti128 ymm8, ymm{{i}}, xmm{{i + 4}}, 1
+        vmovdqu     ymmword ptr [r8], ymm8
+        add         r8, rsi
+    {% endfor %}
+    {% for i in range(0, 4) %}
+        vperm2i128  ymm8, ymm{{i}}, ymm{{i + 4}}, 49
+        vmovdqu     ymmword ptr [r8], ymm8
+        add         r8, rsi
+    {% endfor %}
+    jmp     {{L}}non_linear_loop
+
+{{L}}store_i32_scattered:
