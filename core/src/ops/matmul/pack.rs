@@ -385,7 +385,8 @@ impl OptMatMulPack {
         if tensor.shape() != &*output_shape {
             return Ok(None);
         }
-        let Some(storage) = tensor.storage_as_mut::<PackedMatrixStorage>() else {
+        // SAFETY: a PackedMatrixStorage never exposes plain bytes.
+        let Some(storage) = (unsafe { tensor.storage_as_mut::<PackedMatrixStorage>() }) else {
             return Ok(None);
         };
         let fits = |value: &mut Box<dyn MMMInputValue>| {

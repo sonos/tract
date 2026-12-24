@@ -54,7 +54,8 @@ impl BlockQuantStorage {
     /// `dt` is the logical element type (e.g. f32, f16) — the type these
     /// weights represent when dequantized.
     pub fn into_tensor_with_shape(self, dt: DatumType, shape: &[usize]) -> Tensor {
-        Tensor::from_storage(dt, shape, self)
+        // SAFETY: this storage never exposes plain bytes.
+        unsafe { Tensor::from_storage(dt, shape, self) }
     }
 }
 
@@ -101,7 +102,7 @@ impl TensorStorage for BlockQuantStorage {
         None
     }
 
-    fn as_plain_ram_mut(&mut self) -> Option<&mut PlainStorage> {
+    unsafe fn as_plain_ram_mut(&mut self) -> Option<&mut PlainStorage> {
         None
     }
 

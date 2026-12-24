@@ -202,7 +202,8 @@ impl DeviceTensor {
     pub fn into_tensor(self) -> Tensor {
         let dt = self.datum_type();
         let shape: TVec<usize> = self.shape().into();
-        Tensor::from_storage(dt, &shape, self)
+        // SAFETY: this storage never exposes plain bytes.
+        unsafe { Tensor::from_storage(dt, &shape, self) }
     }
 
     /// The first `len` along `axis`, as a view keeping this tensor's strides.
@@ -382,7 +383,7 @@ impl TensorStorage for DeviceTensor {
         None
     }
 
-    fn as_plain_ram_mut(&mut self) -> Option<&mut PlainStorage> {
+    unsafe fn as_plain_ram_mut(&mut self) -> Option<&mut PlainStorage> {
         None
     }
 

@@ -78,7 +78,8 @@ impl PackedMatrixStorage {
     /// Convert to a Tensor with the given logical datum type.
     pub fn into_tensor(self, dt: DatumType) -> Tensor {
         let shape: TVec<usize> = self.batch_shape.clone();
-        Tensor::from_storage(dt, &shape, self)
+        // SAFETY: this storage never exposes plain bytes.
+        unsafe { Tensor::from_storage(dt, &shape, self) }
     }
 
     fn flat_index(&self, coords: &[usize]) -> usize {
@@ -117,7 +118,7 @@ impl TensorStorage for PackedMatrixStorage {
         None
     }
 
-    fn as_plain_ram_mut(&mut self) -> Option<&mut PlainStorage> {
+    unsafe fn as_plain_ram_mut(&mut self) -> Option<&mut PlainStorage> {
         None
     }
 
