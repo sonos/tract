@@ -19,6 +19,7 @@ pub mod rms_norm;
 pub mod rounding;
 pub mod sigmoid;
 pub mod silu;
+pub mod state_space;
 pub mod tanh;
 pub mod unicast;
 

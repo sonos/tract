@@ -846,6 +846,37 @@ pub fn softmax_rows_f32() -> Option<impl Fn(&mut [f32], usize) + Copy + Send + S
     })
 }
 
+/// One step of one head of a selective state-space recurrence, as `(state, decay, x, b, c,
+/// output)`: `state = decay * state + x (x) b`, then `output = state . c`, for a `[P, N]` state,
+/// `x` and `output` of P items, `b` and `c` of N. No product is fused with a sum, so the results
+/// do not depend on the machine.
+pub type SelectiveStepF32 = unsafe fn(&mut [f32], f32, &[f32], &[f32], &[f32], &mut [f32]);
+
+declare_routine! {
+    /// One step of one head of a selective state-space recurrence.
+    pub SELECTIVE_STEP_F32: F32, "selective_step", family "state space", SelectiveStepF32,
+        generic("generic", crate::generic::state_space::selective_step)
+}
+
+/// The [`SelectiveStepF32`] this host runs.
+///
+/// Panics if the lengths of the slices do not agree.
+#[allow(clippy::type_complexity)]
+pub fn selective_step_f32()
+-> impl Fn(&mut [f32], f32, &[f32], &[f32], &[f32], &mut [f32]) + Copy + Send + Sync {
+    let run = SELECTIVE_STEP_F32.best_here();
+    move |state: &mut [f32], decay, x: &[f32], b: &[f32], c: &[f32], output: &mut [f32]| {
+        assert!(state.len() == x.len() * b.len() && b.len() == c.len() && x.len() == output.len());
+        if b.is_empty() {
+            output.fill(0.);
+            return;
+        }
+        // SAFETY: the registry only hands out kernels whose instruction set this host offers,
+        // and the lengths are checked above.
+        unsafe { run(state, decay, x, b, c, output) }
+    }
+}
+
 /// An f16 sum into an f32 total, returned unrounded.
 pub type SumF16F32 = fn(&[f16]) -> f32;
 
