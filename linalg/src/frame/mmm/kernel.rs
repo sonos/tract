@@ -9,7 +9,12 @@ use crate::LADatum;
 pub trait MatMatMulKer: Clone + Debug + Send + Sync + 'static {
     type Acc: LADatum;
     fn name(&self) -> &str;
-    fn kernel(&self, op: &[FusedKerSpec<Self::Acc>]) -> isize;
+    /// Run the kernel over one tile, as `op` describes it.
+    ///
+    /// # Safety
+    /// The host CPU must support the instruction set this kernel is registered for, and every
+    /// pointer in `op` must be valid for the tile it describes.
+    unsafe fn kernel(&self, op: &[FusedKerSpec<Self::Acc>]) -> isize;
     fn mr(&self) -> usize;
     fn nr(&self) -> usize;
 
@@ -210,7 +215,7 @@ impl<const MR: usize, const NR: usize, Acc: LADatum> MatMatMulKer for DynKernel<
         (self.can_fuse)(spec)
     }
 
-    fn kernel(&self, op: &[FusedKerSpec<Self::Acc>]) -> isize {
+    unsafe fn kernel(&self, op: &[FusedKerSpec<Self::Acc>]) -> isize {
         unsafe { (self.kernel)(op) }
     }
 
