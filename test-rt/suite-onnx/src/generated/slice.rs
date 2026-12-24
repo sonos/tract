@@ -143,6 +143,37 @@ impl Test for ComputedSlice {
     }
 }
 
+#[derive(Debug, Clone)]
+struct StartPastEnd {
+    start: i64,
+    end: i64,
+    step: i64,
+}
+
+impl Test for StartPastEnd {
+    fn run_with_approx(
+        &self,
+        _id: &str,
+        runtime: &dyn Runtime,
+        _approx: Approximation,
+    ) -> TractResult<()> {
+        let x = tensor1(&[0f32, 1., 2., 3.]);
+        let graph = GraphProto {
+            input: vec![super::info("x", &x)],
+            output: vec![ValueInfoProto { name: "y".into(), ..Default::default() }],
+            initializer: vec![
+                super::proto("starts", &tensor1(&[self.start])),
+                super::proto("ends", &tensor1(&[self.end])),
+                super::proto("axes", &tensor1(&[0i64])),
+                super::proto("steps", &tensor1(&[self.step])),
+            ],
+            node: vec![node("Slice", &["x", "starts", "ends", "axes", "steps"], "y", vec![])],
+            ..Default::default()
+        };
+        check_slice(graph, tvec!(x.into_tvalue()), tensor1::<f32>(&[]), runtime)
+    }
+}
+
 fn node(op_type: &str, inputs: &[&str], output: &str, attribute: Vec<AttributeProto>) -> NodeProto {
     NodeProto {
         op_type: op_type.into(),
@@ -188,5 +219,8 @@ pub fn suite() -> TestSuite {
     suite.add_test("computed_start_symbolic_input", ComputedSlice::RuntimeStart { symbolic: true });
     suite.add_test("computed_table_ends_cast", ComputedSlice::ConstantTable { cast: true });
     suite.add_test("computed_table_ends", ComputedSlice::ConstantTable { cast: false });
+    suite.add_test("start_past_end", StartPastEnd { start: 3, end: 1, step: 1 });
+    suite.add_test("start_past_end_negative", StartPastEnd { start: -1, end: -3, step: 2 });
+    suite.add_test("start_past_end_backward", StartPastEnd { start: 1, end: 3, step: -1 });
     suite
 }
