@@ -198,23 +198,25 @@ mod test {
         if !super::super::has_rvv() {
             return;
         }
+        // SAFETY: the runners are called only past `has_rvv`, the f16 ones only past `has_zvfh`,
+        // and `Done` carries no pointer.
         #[allow(unused_mut)]
         let mut runners: Vec<Box<dyn Fn() -> isize>> = vec![
-            Box::new(|| rvv_mmm_f32_8x8.kernel(&[FusedKerSpec::Done])),
-            Box::new(|| rvv_mmm_f32_16x8.kernel(&[FusedKerSpec::Done])),
-            Box::new(|| rvv_mmm_f32_32x1.kernel(&[FusedKerSpec::Done])),
-            Box::new(|| rvv_mmm_f32_64x1.kernel(&[FusedKerSpec::Done])),
-            Box::new(|| rvv_mmm_i32_8x8.kernel(&[FusedKerSpec::Done])),
-            Box::new(|| rvv_mmm_i32_16x8.kernel(&[FusedKerSpec::Done])),
-            Box::new(|| rvv_mmm_i32_16x1.kernel(&[FusedKerSpec::Done])),
-            Box::new(|| rvv_mmm_i32_32x1.kernel(&[FusedKerSpec::Done])),
+            Box::new(|| unsafe { rvv_mmm_f32_8x8.kernel(&[FusedKerSpec::Done]) }),
+            Box::new(|| unsafe { rvv_mmm_f32_16x8.kernel(&[FusedKerSpec::Done]) }),
+            Box::new(|| unsafe { rvv_mmm_f32_32x1.kernel(&[FusedKerSpec::Done]) }),
+            Box::new(|| unsafe { rvv_mmm_f32_64x1.kernel(&[FusedKerSpec::Done]) }),
+            Box::new(|| unsafe { rvv_mmm_i32_8x8.kernel(&[FusedKerSpec::Done]) }),
+            Box::new(|| unsafe { rvv_mmm_i32_16x8.kernel(&[FusedKerSpec::Done]) }),
+            Box::new(|| unsafe { rvv_mmm_i32_16x1.kernel(&[FusedKerSpec::Done]) }),
+            Box::new(|| unsafe { rvv_mmm_i32_32x1.kernel(&[FusedKerSpec::Done]) }),
         ];
         #[cfg(tract_rvv_zvfh)]
         runners.extend::<Vec<Box<dyn Fn() -> isize>>>(vec![
-            Box::new(|| zvfh::rvv_mmm_f16_16x8.kernel(&[FusedKerSpec::Done])),
-            Box::new(|| zvfh::rvv_mmm_f16_32x8.kernel(&[FusedKerSpec::Done])),
-            Box::new(|| zvfh::rvv_mmm_f16_64x1.kernel(&[FusedKerSpec::Done])),
-            Box::new(|| zvfh::rvv_mmm_f16_128x1.kernel(&[FusedKerSpec::Done])),
+            Box::new(|| unsafe { zvfh::rvv_mmm_f16_16x8.kernel(&[FusedKerSpec::Done]) }),
+            Box::new(|| unsafe { zvfh::rvv_mmm_f16_32x8.kernel(&[FusedKerSpec::Done]) }),
+            Box::new(|| unsafe { zvfh::rvv_mmm_f16_64x1.kernel(&[FusedKerSpec::Done]) }),
+            Box::new(|| unsafe { zvfh::rvv_mmm_f16_128x1.kernel(&[FusedKerSpec::Done]) }),
         ]);
         for (((name, .., sew), ok), run) in GEOMETRIES.iter().zip(runnable()).zip(runners) {
             if *sew == 2 && !super::super::has_zvfh() {

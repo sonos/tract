@@ -143,7 +143,9 @@ pub fn poison_tail(ker: &impl MatMatMulKer<Acc = f32>, packing: usize) -> TractR
             FusedKerSpec::Store(c),
             FusedKerSpec::Done,
         ];
-        let err = ker.kernel(&ops);
+        // SAFETY: kernel tests run only where the host offers the kernel's instruction set, over
+        // buffers they own and size for the tile.
+        let err = unsafe { ker.kernel(&ops) };
         assert_eq!(err, 0);
         for m in 0..r {
             for n in 0..nr {

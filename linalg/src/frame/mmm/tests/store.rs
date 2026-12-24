@@ -76,7 +76,9 @@ where
     let v = vec![TC::max_value(); ker.mr() * ker.nr()];
     let c = mmm_stride_storage(&v, ker.nr());
     let non_linear = tvec![FusedKerSpec::Clear, FusedKerSpec::Store(c), FusedKerSpec::Done];
-    let err = ker.kernel(&non_linear);
+    // SAFETY: kernel tests run only where the host offers the kernel's instruction set, over
+    // buffers they own and size for the tile.
+    let err = unsafe { ker.kernel(&non_linear) };
     assert_eq!(err, 0);
     let expected = vec![TC::zero(); v.len()];
     display_error(&v, &expected, ker.mr(), ker.nr());
@@ -130,7 +132,9 @@ where
         }),
         FusedKerSpec::Done
     ];
-    let err = ker.kernel(&non_linear);
+    // SAFETY: kernel tests run only where the host offers the kernel's instruction set, over
+    // buffers they own and size for the tile.
+    let err = unsafe { ker.kernel(&non_linear) };
     assert_eq!(err, 0);
     let expected = pattern.cast_to::<TC>().unwrap().into_owned();
     let result = match layout {
@@ -204,7 +208,9 @@ where
         }),
         FusedKerSpec::Done,
     ];
-    let err = ker.kernel(&non_linear);
+    // SAFETY: kernel tests run only where the host offers the kernel's instruction set, over
+    // buffers they own and size for the tile.
+    let err = unsafe { ker.kernel(&non_linear) };
     assert_eq!(err, 0);
     let expected: Vec<TI> = cell.iter().map(|&v| v.as_()).collect();
     display_error(&result, &expected, mr, nr);

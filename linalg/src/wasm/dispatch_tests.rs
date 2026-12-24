@@ -245,7 +245,8 @@ fn check_madd_pairing<K: crate::mmm::MatMatMulKer<Acc = f32>>(ker: &K) {
             FusedKerSpec::Store(store),
             FusedKerSpec::Done,
         ];
-        assert_eq!(ker.kernel(&ops), 0);
+        // SAFETY: a simd128 kernel in a simd128 build, storing into `out`, sized for the tile.
+        assert_eq!(unsafe { ker.kernel(&ops) }, 0);
         out
     };
 
