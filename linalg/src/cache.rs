@@ -478,16 +478,20 @@ mod cpuid {
 /// Rust `target_os` from `nto` to `qnx` and compacted `syspage_entry`, so both
 /// layouts are read. Field offsets follow QNX SDP 8.0 `sys/syspage.h` and libc
 /// 0.2.191: `cpuinfo_entry` still ends with `ins_cache` then `data_cache`, and
-/// `cacheattr_entry` is `next`, `line_size`, `num_lines`, `flags`, a 32-bit
-/// `control` slot, then `ways`. Size is `line_size * num_lines`. Flags are a
-/// bitmask (`CACHE_FLAG_DATA` 0x2, `CACHE_FLAG_UNIFIED` 0x3, `CACHE_FLAG_SHARED`
-/// 0x4); `CACHE_LIST_END` is 0xff.
+/// the 32-byte `cacheattr_entry` is four `u32` (`next`, `line_size`,
+/// `num_lines`, `flags`), a `u16` `ways` at byte 16, three spare `u16`, then the
+/// 8-byte `control` pointer at byte 24. On the `nto` targets `ways` is read at
+/// byte 20, an offset not checked against an SDP 7 header. Size is
+/// `line_size * num_lines`. Flags are a bitmask (`CACHE_FLAG_DATA` 0x2,
+/// `CACHE_FLAG_UNIFIED` 0x3, `CACHE_FLAG_SHARED` 0x4); `CACHE_LIST_END` is 0xff.
 #[cfg(any(test, target_os = "qnx", target_os = "nto"))]
 mod qnx_syspage {
     use super::CacheInfo;
 
     const CACHE_FLAG_DATA: u32 = 0x0002;
     const CACHE_LIST_END: u32 = 0xff;
+    /// Byte offset of `ways` in `cacheattr_entry`.
+    const WAYS_OFFSET: usize = if cfg!(target_os = "nto") { 20 } else { 16 };
 
     #[derive(Clone, Copy, Debug, Default)]
     pub(super) struct CacheAttr {
@@ -499,6 +503,17 @@ mod qnx_syspage {
     }
 
     impl CacheAttr {
+        /// Decode one `cacheattr_entry` from the start of `e`.
+        pub(super) fn parse(e: &[u8]) -> Option<CacheAttr> {
+            Some(CacheAttr {
+                next: read_u32(e, 0)?,
+                line_size: read_u32(e, 4)?,
+                num_lines: read_u32(e, 8)?,
+                flags: read_u32(e, 12)?,
+                ways: read_u16(e, WAYS_OFFSET)?,
+            })
+        }
+
         fn bytes(self) -> usize {
             (self.line_size as usize).saturating_mul(self.num_lines as usize)
         }
@@ -581,7 +596,7 @@ mod qnx_syspage {
             return None;
         }
         let (cpuinfo, cacheattr) = unsafe { syspage_arrays(base) }?;
-        if cpuinfo.element_size < 4 || cacheattr.element_size < 22 {
+        if cpuinfo.element_size < 4 || (cacheattr.element_size as usize) < WAYS_OFFSET + 2 {
             return None;
         }
         let cpu_bytes = unsafe { array_bytes(base, cpuinfo) }?;
@@ -600,13 +615,7 @@ mod qnx_syspage {
         let mut attrs = Vec::with_capacity(n_cache);
         for i in 0..n_cache {
             let e = cache_bytes.get(i * cacheattr.element_size as usize..)?;
-            attrs.push(CacheAttr {
-                next: read_u32(e, 0)?,
-                line_size: read_u32(e, 4)?,
-                num_lines: read_u32(e, 8)?,
-                flags: read_u32(e, 12)?,
-                ways: read_u16(e, 20)?,
-            });
+            attrs.push(CacheAttr::parse(e)?);
         }
         Some(cache_info_from_chains(&data_cache, &attrs))
     }
@@ -694,12 +703,10 @@ mod qnx_syspage {
         })
     }
 
-    #[cfg(any(target_os = "qnx", target_os = "nto"))]
     fn read_u16(buf: &[u8], off: usize) -> Option<u16> {
         Some(u16::from_le_bytes(buf.get(off..off + 2)?.try_into().ok()?))
     }
 
-    #[cfg(any(target_os = "qnx", target_os = "nto"))]
     fn read_u32(buf: &[u8], off: usize) -> Option<u32> {
         Some(u32::from_le_bytes(buf.get(off..off + 4)?.try_into().ok()?))
     }
@@ -924,6 +931,25 @@ mod tests {
         assert_eq!(ci.l2, 512 * 1024);
         assert_eq!(ci.l3, 2 * 1024 * 1024);
         assert_eq!(ci.l2_sharers, 1);
+    }
+
+    #[test]
+    fn qnx8_cacheattr_entry_reads_ways_at_byte_16() {
+        use super::qnx_syspage::CacheAttr;
+        // The L1 data entry a Raspberry Pi 5 reports under QNX 8.0: 64-byte
+        // lines, 1024 lines, 4 ways, end of chain. The last eight bytes hold
+        // the `control` pointer, here an arbitrary non-zero value.
+        let mut e = [0u8; 32];
+        e[0..4].copy_from_slice(&0xffu32.to_le_bytes());
+        e[4..8].copy_from_slice(&64u32.to_le_bytes());
+        e[8..12].copy_from_slice(&1024u32.to_le_bytes());
+        e[12..16].copy_from_slice(&0x0002u32.to_le_bytes());
+        e[16..18].copy_from_slice(&4u16.to_le_bytes());
+        e[24..32].copy_from_slice(&0xffff_ff80_0012_3456u64.to_le_bytes());
+        let attr = CacheAttr::parse(&e).unwrap();
+        assert_eq!((attr.next, attr.line_size, attr.num_lines), (0xff, 64, 1024));
+        assert_eq!((attr.flags, attr.ways), (0x0002, 4));
+        assert!(CacheAttr::parse(&e[..17]).is_none());
     }
 
     #[test]
