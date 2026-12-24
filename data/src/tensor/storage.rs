@@ -22,7 +22,12 @@ pub trait TensorStorage: Send + Sync + fmt::Debug + fmt::Display + DynEq + Downc
     fn is_empty(&self) -> bool;
     fn deep_clone(&self) -> Box<dyn TensorStorage>;
     fn as_plain_ram(&self) -> Option<&PlainStorage>;
-    fn as_plain_ram_mut(&mut self) -> Option<&mut PlainStorage>;
+    /// The plain bytes this storage holds in ram, for writing.
+    ///
+    /// # Safety
+    /// The bytes must keep holding the values of the datum type and shape the storage stands
+    /// for, aligned for it: do not replace, shrink or rewrite them otherwise.
+    unsafe fn as_plain_ram_mut(&mut self) -> Option<&mut PlainStorage>;
     fn into_plain_ram(self: Box<Self>) -> Option<PlainStorage>;
     fn dyn_hash(&self, state: &mut dyn std::hash::Hasher);
     /// Build the `ExoticFact` that describes this storage for use in `TypedFact`.
@@ -217,7 +222,7 @@ impl TensorStorage for PlainStorage {
         Some(self)
     }
 
-    fn as_plain_ram_mut(&mut self) -> Option<&mut PlainStorage> {
+    unsafe fn as_plain_ram_mut(&mut self) -> Option<&mut PlainStorage> {
         Some(self)
     }
 
@@ -264,7 +269,9 @@ impl StorageKind {
     pub fn as_plain_ram_mut(&mut self) -> Option<&mut PlainStorage> {
         match self {
             StorageKind::Plain(d) => Some(d),
-            StorageKind::Exotic(o) => o.as_plain_ram_mut(),
+            // SAFETY: `StorageKind` is crate-private, and `Tensor` hands these bytes out only as
+            // typed views of its own datum type and length, or through its unsafe accessors.
+            StorageKind::Exotic(o) => unsafe { o.as_plain_ram_mut() },
         }
     }
 

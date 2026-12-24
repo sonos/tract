@@ -75,7 +75,9 @@ impl LazyHostStorage {
     pub fn into_tensor(self) -> Tensor {
         let dt = self.datum_type();
         let shape = self.shape();
-        Tensor::from_storage(dt, &shape, self)
+        // SAFETY: the plain bytes exposed are the readback of the device tensor this `dt` and
+        // `shape` come from.
+        unsafe { Tensor::from_storage(dt, &shape, self) }
     }
 
     /// The host tensor, brought back from the device on the first call.
@@ -151,14 +153,15 @@ impl TensorStorage for LazyHostStorage {
         self.host.get().and_then(|h| h.as_plain_ram_storage())
     }
 
-    fn as_plain_ram_mut(&mut self) -> Option<&mut PlainStorage> {
+    unsafe fn as_plain_ram_mut(&mut self) -> Option<&mut PlainStorage> {
         self.materialize().ok()?;
         // Writing to the host side detaches the device tensor: from here on
         // this is an ordinary host tensor, and nothing aliases device memory.
         // make_mut copies the bytes out only if the backend is still sharing
         // them, which is exactly when writing through would reach the device.
         self.device = None;
-        Arc::make_mut(self.host.get_mut()?).as_plain_ram_storage_mut()
+        // SAFETY: forwards this method's own contract to the host tensor it stands for.
+        unsafe { Arc::make_mut(self.host.get_mut()?).as_plain_ram_storage_mut() }
     }
 
     fn into_plain_ram(self: Box<Self>) -> Option<PlainStorage> {

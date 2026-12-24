@@ -505,11 +505,22 @@ impl Tensor {
         self.storage_as::<T>().context("Unexpected tensor storage type")
     }
 
-    pub fn storage_as_mut<T: TensorStorage>(&mut self) -> Option<&mut T> {
+    /// The storage, as its concrete type `T`, if it is one.
+    ///
+    /// # Safety
+    /// Any plain bytes the storage exposes must keep holding `len()` valid values of this
+    /// tensor's datum type, aligned for it: do not replace, shrink or rewrite them otherwise.
+    pub unsafe fn storage_as_mut<T: TensorStorage>(&mut self) -> Option<&mut T> {
         self.storage.as_storage_mut().downcast_mut::<T>()
     }
 
-    pub fn from_storage(
+    /// Wrap a storage as a tensor of datum type `dt` and shape `shape`.
+    ///
+    /// # Safety
+    /// Whenever `storage` exposes plain bytes (`as_plain_ram`, `as_plain_ram_mut`,
+    /// `materialize_plain_ram`, `into_plain_ram`), they must hold the product of `shape` valid
+    /// values of `dt`, aligned for `dt`.
+    pub unsafe fn from_storage(
         dt: DatumType,
         shape: &[usize],
         storage: impl TensorStorage + 'static,
@@ -553,8 +564,12 @@ impl Tensor {
 
     /// Mutable plain storage this tensor already holds in ram, if any. Never
     /// materializes.
+    ///
+    /// # Safety
+    /// The storage must keep holding `len()` valid values of this tensor's datum type, aligned
+    /// for it: do not replace, shrink or rewrite it otherwise.
     #[inline]
-    pub fn as_plain_ram_storage_mut(&mut self) -> Option<&mut PlainStorage> {
+    pub unsafe fn as_plain_ram_storage_mut(&mut self) -> Option<&mut PlainStorage> {
         self.storage.as_plain_ram_mut()
     }
 
@@ -3613,7 +3628,7 @@ mod tests {
         fn as_plain_ram(&self) -> Option<&PlainStorage> {
             self.here.get()
         }
-        fn as_plain_ram_mut(&mut self) -> Option<&mut PlainStorage> {
+        unsafe fn as_plain_ram_mut(&mut self) -> Option<&mut PlainStorage> {
             None
         }
         fn into_plain_ram(self: Box<Self>) -> Option<PlainStorage> {
@@ -3654,17 +3669,21 @@ mod tests {
             let row = shape[1..].iter().product::<usize>() * dt.size_of();
             let mut sliced: TVec<usize> = shape.into();
             sliced[0] = end - start;
-            Ok(Some(Tensor::from_storage(
-                dt,
-                &sliced,
-                LateStorage::new(&self.elsewhere[start * row..end * row]),
-            )))
+            // SAFETY: whole rows of the bytes this storage stands for, as `dt`.
+            Ok(Some(unsafe {
+                Tensor::from_storage(
+                    dt,
+                    &sliced,
+                    LateStorage::new(&self.elsewhere[start * row..end * row]),
+                )
+            }))
         }
     }
 
     fn late_tensor(shape: &[usize], values: &[f32]) -> Tensor {
         let host = Tensor::from_shape(shape, values).unwrap();
-        Tensor::from_storage(f32::datum_type(), shape, LateStorage::new(host.as_bytes()))
+        // SAFETY: the bytes of an f32 tensor of this shape.
+        unsafe { Tensor::from_storage(f32::datum_type(), shape, LateStorage::new(host.as_bytes())) }
     }
 
     #[test]

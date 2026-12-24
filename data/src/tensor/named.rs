@@ -95,7 +95,9 @@ impl NamedStorage {
     pub fn into_tensor(self) -> Tensor {
         let dt = self.dt;
         let shape = self.shape.clone();
-        Tensor::from_storage(dt, &shape, self)
+        // SAFETY: the plain bytes exposed are those of the host tensor, which `materialize` checks
+        // to be of this `dt` and `shape`.
+        unsafe { Tensor::from_storage(dt, &shape, self) }
     }
 
     pub fn name(&self) -> &str {
@@ -199,9 +201,11 @@ impl TensorStorage for NamedStorage {
         self.host.get().and_then(|h| h.as_plain_ram_storage())
     }
 
-    fn as_plain_ram_mut(&mut self) -> Option<&mut PlainStorage> {
+    unsafe fn as_plain_ram_mut(&mut self) -> Option<&mut PlainStorage> {
         self.materialize().ok()?;
-        Arc::make_mut(self.host.get_mut()?).as_plain_ram_storage_mut()
+        // SAFETY: forwards this method's own contract to the host tensor of the same `dt` and
+        // `shape`.
+        unsafe { Arc::make_mut(self.host.get_mut()?).as_plain_ram_storage_mut() }
     }
 
     fn into_plain_ram(self: Box<Self>) -> Option<PlainStorage> {
