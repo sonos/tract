@@ -1,5 +1,7 @@
 use tract_nnef::internal::*;
 use tract_nnef::ser::datum_type;
+use tract_nnef::tract_core::tract_linalg::multithread::par_chunks_mut;
+use tract_nnef::tract_core::tract_linalg::routines::selective_step_f32;
 
 use super::cast_f32::{from_f32, to_f32_vec};
 
@@ -117,29 +119,36 @@ impl EvalOp for Mamba2Recurrent {
         let g = to_f32_vec(&inputs[3])?;
         let mut state = to_f32_vec(&inputs[4])?;
 
-        let mut output = vec![0f32; x.len()];
-        for bi in 0..batch {
-            for si in 0..s_len {
-                for h in 0..heads {
+        // Heads do not depend on each other, so each one runs through all the steps by itself,
+        // its state staying in cache.
+        let mut by_head = vec![0f32; x.len()];
+        let mut parts: Vec<(&mut [f32], &mut [f32])> = state
+            .chunks_mut((head_dim * d_state).max(1))
+            .zip(by_head.chunks_mut((s_len * head_dim).max(1)))
+            .collect();
+        let selective_step = selective_step_f32();
+        // A single step is too short to pay for a launch.
+        let work = if s_len > 1 { x.len() * d_state } else { 0 };
+        par_chunks_mut(&mut parts, 1, work, |first, parts| {
+            for (ix, (state, output)) in parts.iter_mut().enumerate() {
+                let (bi, h) = ((first + ix) / heads, (first + ix) % heads);
+                for si in 0..s_len {
                     let gi = (bi * s_len + si) * heads + h;
-                    let xb = gi * head_dim;
                     let bcb = ((bi * s_len + si) * groups + h / ratio) * d_state;
-                    let b_row = &b[bcb..bcb + d_state];
-                    let c_row = &c[bcb..bcb + d_state];
-                    let decay = g[gi].exp();
-                    for p in 0..head_dim {
-                        let xp = x[xb + p];
-                        let sb = ((bi * heads + h) * head_dim + p) * d_state;
-                        let row = &mut state[sb..sb + d_state];
-                        let mut acc = 0f32;
-                        for n in 0..d_state {
-                            let next = row[n] * decay + xp * b_row[n];
-                            row[n] = next;
-                            acc += next * c_row[n];
-                        }
-                        output[xb + p] = acc;
-                    }
+                    let x = &x[gi * head_dim..][..head_dim];
+                    let (b, c) = (&b[bcb..][..d_state], &c[bcb..][..d_state]);
+                    let output = &mut output[si * head_dim..][..head_dim];
+                    selective_step(state, g[gi].exp(), x, b, c, output);
                 }
+            }
+            Ok(())
+        })?;
+        let mut output = vec![0f32; x.len()];
+        for (ix, from) in by_head.chunks((s_len * head_dim).max(1)).enumerate() {
+            let (bi, h) = (ix / heads, ix % heads);
+            for (si, row) in from.chunks(head_dim).enumerate() {
+                output[((bi * s_len + si) * heads + h) * head_dim..][..head_dim]
+                    .copy_from_slice(row);
             }
         }
         Ok(tvec![
@@ -177,4 +186,52 @@ impl TypedOp for Mamba2Recurrent {
         Ok(tvec![inputs[0].without_value(), inputs[4].without_value()])
     }
     as_op!();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn heads_side_by_side_match_the_recurrence() -> TractResult<()> {
+        let (batch, s_len, heads, groups, head_dim, d_state) = (2, 9, 6, 3, 5, 37);
+        let tensor = |shape: &[usize], seed: usize| {
+            let len = shape.iter().product::<usize>();
+            let values = (0..len).map(|i| ((i * 37 + seed) % 101) as f32 / 101. - 0.5);
+            Tensor::from_shape(shape, &values.collect::<Vec<_>>()).unwrap()
+        };
+        let x = tensor(&[batch, s_len, heads, head_dim], 1);
+        let b = tensor(&[batch, s_len, groups, d_state], 2);
+        let c = tensor(&[batch, s_len, groups, d_state], 3);
+        let log_decay = tensor(&[batch, s_len, heads], 4);
+        let state = tensor(&[batch, heads, head_dim, d_state], 5);
+
+        let mut expected = Tensor::zero::<f32>(x.shape())?;
+        let mut expected_state = state.clone();
+        {
+            let mut output = expected.to_plain_array_view_mut::<f32>()?;
+            let mut state = expected_state.to_plain_array_view_mut::<f32>()?;
+            let [x, b, c] = [&x, &b, &c].map(|t| t.to_plain_array_view::<f32>().unwrap());
+            let log_decay = log_decay.to_plain_array_view::<f32>()?;
+            for [bi, si, h, p] in tract_nnef::tract_ndarray::indices(x.shape())
+                .into_iter()
+                .map(|ix| [ix[0], ix[1], ix[2], ix[3]])
+            {
+                for n in 0..d_state {
+                    let group = h / (heads / groups);
+                    let state = &mut state[[bi, h, p, n]];
+                    *state = *state * log_decay[[bi, si, h]].exp()
+                        + x[[bi, si, h, p]] * b[[bi, si, group, n]];
+                    output[[bi, si, h, p]] += *state * c[[bi, si, group, n]];
+                }
+            }
+        }
+
+        let inputs: TVec<TValue> =
+            [x, b, c, log_decay, state].into_iter().map(|t| t.into_tvalue()).collect();
+        let found = Mamba2Recurrent::default().eval_out_of_plan(inputs)?.unwrap();
+        found[0].close_enough(&expected, Approximation::Approximate)?;
+        found[1].close_enough(&expected_state, Approximation::Approximate)?;
+        Ok(())
+    }
 }

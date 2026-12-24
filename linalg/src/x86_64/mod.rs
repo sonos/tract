@@ -128,6 +128,7 @@ pub mod panel_extract;
 pub mod quantize;
 pub mod rms_norm;
 pub mod softmax;
+pub mod state_space;
 pub mod unicast;
 
 /// A CPUID feature probe, answering false in a build that does not target x86_64: the
