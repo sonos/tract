@@ -280,10 +280,12 @@ impl Patcher {
         // PackedI8K4 writes the SMOPA K=4-inner layout in the same single pass.
         let ptr = unsafe { pack.as_slice_mut_unchecked::<T>().as_mut_ptr() };
         if let Some(pf) = geo.out_format.downcast_ref::<PackedFormat>() {
-            let mut w = pf.write_with_k_outer(ptr, geo.k, geo.n);
+            // SAFETY: `pack` holds the whole packed matrix for `geo.out_format`, `k` and `n`.
+            let mut w = unsafe { pf.write_with_k_outer(ptr, geo.k, geo.n) };
             self.run::<T, _>(geo, input, g, pad_value, &mut w)
         } else if let Some(p4) = geo.out_format.downcast_ref::<PackedI8K4>() {
-            let mut w = p4.write_with_k_outer(ptr, geo.k, geo.n);
+            // SAFETY: `pack` holds the whole packed matrix for `geo.out_format`, `k` and `n`.
+            let mut w = unsafe { p4.write_with_k_outer(ptr, geo.k, geo.n) };
             self.run::<T, _>(geo, input, g, pad_value, &mut w)
         } else {
             bail!("Im2Col: unsupported packing format {:?}", geo.out_format)

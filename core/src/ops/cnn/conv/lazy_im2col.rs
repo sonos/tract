@@ -738,15 +738,20 @@ impl LazyIm2colInput {
                 self.prefetch_panel(target);
             }
         }
+        // SAFETY: `packed` is the scratch panel sized by `scratch_panel_buffer_layout`, one
+        // panel of the packer for this `k`.
         if mn_range.len() == r && mn_start.is_multiple_of(r) {
-            let mut writer = self.im2col.packer.write_single_panel_with_k_outer(packed as *mut T);
+            let mut writer =
+                unsafe { self.im2col.packer.write_single_panel_with_k_outer(packed as *mut T) };
             self.write(&mut writer, k_range, mn_range);
         } else {
-            let mut writer = self.im2col.packer.write_with_k_outer(
-                packed as *mut T,
-                k_range.len(),
-                mn_range.len(),
-            );
+            let mut writer = unsafe {
+                self.im2col.packer.write_with_k_outer(
+                    packed as *mut T,
+                    k_range.len(),
+                    mn_range.len(),
+                )
+            };
             self.write(&mut writer, k_range, mn_range);
         }
         packed

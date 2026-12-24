@@ -501,30 +501,39 @@ impl PackedFormat {
         }
     }
 
-    pub fn write_with_k_outer<'p, T: Copy + Debug>(
+    /// # Safety
+    /// `pb` must be valid for writes of everything this writer will be fed, laid out by this
+    /// format for `k` and `mn`, for as long as the writer lives.
+    pub unsafe fn write_with_k_outer<'p, T: Copy + Debug>(
         &self,
         pb: *mut T,
         k: usize,
         mn: usize,
     ) -> KOutWriter<'p, T> {
-        KOutWriter::new(pb, self.r, self.single_panel_len(k), mn, k)
+        unsafe { KOutWriter::new(pb, self.r, self.single_panel_len(k), mn, k) }
     }
 
-    pub fn write_single_panel_with_k_outer<'p, T: Copy + Debug>(
+    /// # Safety
+    /// `pb` must be valid for writes of everything this writer will be fed, laid out by this
+    /// format for `k` and `mn`, for as long as the writer lives.
+    pub unsafe fn write_single_panel_with_k_outer<'p, T: Copy + Debug>(
         &self,
         pb: *mut T,
     ) -> KOutSinglePanelWriter<'p, T> {
-        KOutSinglePanelWriter::new(pb)
+        unsafe { KOutSinglePanelWriter::new(pb) }
     }
 
-    pub fn write_with_k_inner<'p, T: Copy + Debug>(
+    /// # Safety
+    /// `pb` must be valid for writes of everything this writer will be fed, laid out by this
+    /// format for `k` and `mn`, for as long as the writer lives.
+    pub unsafe fn write_with_k_inner<'p, T: Copy + Debug>(
         &self,
         pb: *mut T,
         k: usize,
         mn: usize,
     ) -> KInWriter<'p, T> {
         let panel_len = self.single_panel_len(k);
-        KInWriter::new(pb, panel_len, self.r, mn, k)
+        unsafe { KInWriter::new(pb, panel_len, self.r, mn, k) }
     }
 }
 
@@ -558,7 +567,10 @@ impl<'p, T> KOutSinglePanelWriter<'p, T>
 where
     T: Copy + std::fmt::Debug,
 {
-    pub fn new(ptr: *mut T) -> KOutSinglePanelWriter<'p, T> {
+    /// # Safety
+    /// The pointer must be valid for writes of every item the writer will be fed, laid out by its
+    /// panel geometry, for as long as the writer lives.
+    pub unsafe fn new(ptr: *mut T) -> KOutSinglePanelWriter<'p, T> {
         KOutSinglePanelWriter { ptr, _phantom: PhantomData }
     }
 }
@@ -607,7 +619,10 @@ impl<'p, T> KOutWriter<'p, T>
 where
     T: Copy + std::fmt::Debug,
 {
-    pub fn new(
+    /// # Safety
+    /// The pointer must be valid for writes of every item the writer will be fed, laid out by its
+    /// panel geometry, for as long as the writer lives.
+    pub unsafe fn new(
         ptr: *mut T,
         panel_width: usize,
         panel_len: usize,
@@ -732,7 +747,10 @@ impl<'p, T> KInWriter<'p, T>
 where
     T: Copy + Debug,
 {
-    pub fn new(
+    /// # Safety
+    /// The pointer must be valid for writes of every item the writer will be fed, laid out by its
+    /// panel geometry, for as long as the writer lives.
+    pub unsafe fn new(
         ptr: *mut T,
         panel_len: usize,
         panel_width: usize,
@@ -1170,7 +1188,10 @@ impl<'p, T> KOut4Writer<'p, T>
 where
     T: Copy + std::fmt::Debug,
 {
-    pub fn new(base: *mut T, r: usize, panel_len: usize, mn: usize) -> KOut4Writer<'p, T> {
+    /// # Safety
+    /// The pointer must be valid for writes of every item the writer will be fed, laid out by its
+    /// panel geometry, for as long as the writer lives.
+    pub unsafe fn new(base: *mut T, r: usize, panel_len: usize, mn: usize) -> KOut4Writer<'p, T> {
         let panels = mn.divceil(r).max(1);
         let last_panel_width = mn - (panels - 1) * r;
         KOut4Writer {
@@ -1274,13 +1295,16 @@ impl PackedI8K4 {
         self.align
     }
     // One-pass K-outer writer for the conv im2col patchers (fed: for each k, all mn).
-    pub fn write_with_k_outer<'p, T: Copy + std::fmt::Debug>(
+    /// # Safety
+    /// `pb` must be valid for writes of everything this writer will be fed, laid out by this
+    /// format for `k` and `mn`, for as long as the writer lives.
+    pub unsafe fn write_with_k_outer<'p, T: Copy + std::fmt::Debug>(
         &self,
         pb: *mut T,
         k: usize,
         mn: usize,
     ) -> KOut4Writer<'p, T> {
-        KOut4Writer::new(pb, self.r, self.panel(k), mn)
+        unsafe { KOut4Writer::new(pb, self.r, self.panel(k), mn) }
     }
     // K=4-inner pack from a (possibly strided) view: out[(k/4)*r*4 + m*4 + (k%4)] = src[m,k].
     pub fn pack_view(
@@ -2138,7 +2162,7 @@ mod test {
             assert_eq!(total, self.mn.div_ceil(self.r) * self.panel_len());
             let mut buf = vec![0i8; total];
             {
-                let mut w = packer.write_with_k_outer(buf.as_mut_ptr(), self.k, self.mn);
+                let mut w = unsafe { packer.write_with_k_outer(buf.as_mut_ptr(), self.k, self.mn) };
                 for kk in 0..self.k {
                     for m in 0..self.mn {
                         super::PackingWriter::write(&mut w, logical[[kk, m]]);
