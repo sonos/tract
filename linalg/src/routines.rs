@@ -40,6 +40,9 @@ pub enum Func {
     ReduceMax,
     ReduceMin,
     ReduceSum,
+    /// A sum returning its total in a type wider than its input: f16 summed into an f32 total,
+    /// left unrounded for the caller.
+    SumWide,
     Softmax2,
     RmsNorm,
     Lut,
@@ -87,7 +90,7 @@ impl Func {
         ]
     };
 
-    pub const ALL: [Func; 38] = [
+    pub const ALL: [Func; 39] = [
         Func::Sigmoid,
         Func::Tanh,
         Func::Silu,
@@ -126,6 +129,7 @@ impl Func {
         Func::SoftmaxRows,
         Func::DepthwiseRows,
         Func::DepthwiseS2,
+        Func::SumWide,
     ];
 
     /// Where this function sits in [`Self::ALL`], which is what indexes the dispatch table.
@@ -155,6 +159,7 @@ impl Func {
             Func::SoftmaxRows => 35,
             Func::DepthwiseRows => 36,
             Func::DepthwiseS2 => 37,
+            Func::SumWide => 38,
         }
     }
 
@@ -174,6 +179,7 @@ impl Func {
             Func::ReduceMax => "reduce_max",
             Func::ReduceMin => "reduce_min",
             Func::ReduceSum => "reduce_sum",
+            Func::SumWide => "sum_wide",
             Func::Softmax2 => "softmax2",
             Func::RmsNorm => "rms_norm",
             Func::Lut => "lut",
@@ -418,6 +424,11 @@ pub enum RoutineFactory {
         name: &'static str,
         run: unsafe fn(&mut [f32], f32),
     },
+    /// An f16 sum returning its f32 total unrounded.
+    F16SumF32 {
+        name: &'static str,
+        run: SumF16F32,
+    },
     /// A kernel built around a table, which the caller owns and hands over per op.
     LutU8 {
         name: fn() -> &'static str,
@@ -521,6 +532,7 @@ impl Routine {
             RoutineFactory::F16(_)
             | RoutineFactory::F16Param(_)
             | RoutineFactory::F16Reduce(_)
+            | RoutineFactory::F16SumF32 { .. }
             | RoutineFactory::DepthwiseWF16 { .. }
             | RoutineFactory::DepthwiseCF16 { .. }
             | RoutineFactory::DepthwiseRowsF16 { .. }
@@ -546,6 +558,7 @@ impl Routine {
             RoutineFactory::F16Reduce(f) => unsafe { f() }.name(),
             RoutineFactory::F32MapReduce(f) => unsafe { f() }.name(),
             RoutineFactory::RmsNormF32 { name, .. } => name,
+            RoutineFactory::F16SumF32 { name, .. } => name,
             RoutineFactory::DepthwiseWF32 { name, .. } => name,
             RoutineFactory::DepthwiseCF32 { name, .. } => name,
             RoutineFactory::DepthwiseWF16 { name, .. } => name,
@@ -716,6 +729,17 @@ pub fn rms_norm_f32() -> TractResult<impl Fn(&mut [f32], f32) + Copy + Send + Sy
             Ok(move |row: &mut [f32], eps| unsafe { run(row, eps) })
         }
         _ => bail!("rms_norm is not a plain function"),
+    }
+}
+
+/// An f16 sum into an f32 total, returned unrounded.
+pub type SumF16F32 = fn(&[f16]) -> f32;
+
+/// The f16 sum this host runs into an f32 total, returned unrounded.
+pub fn sum_f16_f32() -> TractResult<SumF16F32> {
+    match Func::SumWide.best_here(DatumType::F16)?.factory {
+        RoutineFactory::F16SumF32 { run, .. } => Ok(run),
+        _ => bail!("sum_wide for F16 is not a plain function"),
     }
 }
 
@@ -915,6 +939,12 @@ macro_rules! submit_routine {
      $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
         submit_routine!(@@ $arch, $func,
             $crate::routines::RoutineFactory::RmsNormF32 { name: $name, run: $run }
+            $(, isa($($isa),+))? $(, boost($boost))?);
+    };
+    (@ $arch:expr; F16SumF32, $func:ident, $name:literal, $run:path
+     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
+        submit_routine!(@@ $arch, $func,
+            $crate::routines::RoutineFactory::F16SumF32 { name: $name, run: $run }
             $(, isa($($isa),+))? $(, boost($boost))?);
     };
     (@ $arch:expr; DepthwiseWF32, $func:ident, $name:literal, $run:path
@@ -1231,6 +1261,7 @@ mod tests {
                     RoutineFactory::F32Reduce(_) => func.reduce_f32().map(|k| k.name()),
                     RoutineFactory::F16Reduce(_) => func.reduce_f16().map(|k| k.name()),
                     RoutineFactory::F32MapReduce(_) => func.map_reduce_f32().map(|k| k.name()),
+                    RoutineFactory::F16SumF32 { .. } => sum_f16_f32().map(|_| routine.name()),
                     RoutineFactory::RmsNormF32 { name, .. }
                     | RoutineFactory::DepthwiseWF32 { name, .. }
                     | RoutineFactory::DepthwiseCF32 { name, .. }

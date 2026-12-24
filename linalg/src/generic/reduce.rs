@@ -79,6 +79,27 @@ pub mod sum {
         },
         op(Sum)
     );
+
+    /// Sums `x` into an f32 total by widening it a block at a time into this host's f32 sum.
+    pub fn sum_f16_f32(x: &[f16]) -> f32 {
+        use crate::frame::reduce::Reduce;
+        const BLOCK: usize = 1024;
+        static SUM: std::sync::LazyLock<Box<dyn Reduce<f32>>> = std::sync::LazyLock::new(|| {
+            crate::routines::Func::ReduceSum
+                .reduce_f32()
+                .expect("the generic f32 sum is registered on every host")
+        });
+        let mut wide = [0f32; BLOCK];
+        let mut total = 0f32;
+        for block in x.chunks(BLOCK) {
+            let wide = &mut wide[..block.len()];
+            crate::frame::half_slice::f16_to_f32(block, wide);
+            total += SUM.run(wide).expect("an f32 sum returns Ok");
+        }
+        total
+    }
+
+    submit_routine!(F16SumF32, SumWide, "generic_sum_f16_f32", sum_f16_f32);
 }
 
 // Softmax generic implementation
@@ -275,6 +296,67 @@ mod f16_accumulators {
             let got = unsafe { sum::HSum8::red() }.run(&row).unwrap().to_f32();
             let err = (got - len as f32).abs() / len as f32;
             assert!(err < 0.01, "len {len}: summed to {got}, rel {err}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod sum_wide {
+    use super::*;
+    use tract_data::internal::f16;
+
+    type Sum = crate::routines::SumF16F32;
+
+    /// Every f16-to-f32 sum this host runs.
+    fn sums() -> Vec<(&'static str, Sum)> {
+        vec![
+            ("generic", sum::sum_f16_f32),
+            #[cfg(target_arch = "aarch64")]
+            ("arm64simd", crate::arm64::arm64simd_sum_f16_f32),
+        ]
+    }
+
+    #[test]
+    fn matches_f64_across_tail_lengths() {
+        for (which, sum) in sums() {
+            for len in
+                [0usize, 1, 2, 7, 8, 9, 15, 16, 17, 24, 25, 31, 32, 33, 40, 41, 127, 1000, 2049]
+            {
+                let data: Vec<f16> = (0..len)
+                    .map(|i| f16::from_f32((((i * 37) % 113) as f32 - 40.0) * 0.125))
+                    .collect();
+                let want: f64 = data.iter().map(|x| x.to_f32() as f64).sum();
+                let got = sum(&data) as f64;
+                assert!(
+                    (got - want).abs() <= want.abs().max(1.0) * 1e-6,
+                    "{which} len {len}: {got} vs {want}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn keeps_long_rows_and_sums_past_f16_range() {
+        for (which, sum) in sums() {
+            for len in [1024usize, 4096, 8192] {
+                assert_eq!(sum(&vec![f16::ONE; len]), len as f32, "{which} len {len}");
+            }
+            assert_eq!(sum(&[f16::from_f32(60000.0); 8]), 480000.0, "{which}");
+        }
+    }
+
+    #[test]
+    fn handles_special_values_and_offset_starts() {
+        let one = f16::ONE;
+        for (which, sum) in sums() {
+            assert_eq!(sum(&[f16::INFINITY, one]), f32::INFINITY, "{which}");
+            assert_eq!(sum(&[f16::NEG_INFINITY, one]), f32::NEG_INFINITY, "{which}");
+            assert!(sum(&[f16::INFINITY, f16::NEG_INFINITY]).is_nan(), "{which}");
+            assert!(sum(&[one, f16::NAN, one]).is_nan(), "{which}");
+            assert_eq!(sum(&[f16::NEG_ZERO, f16::NEG_ZERO]), 0.0, "{which}");
+            let data: Vec<f16> = (0..40).map(|i| f16::from_f32(i as f32 * 0.5 - 10.0)).collect();
+            let want: f32 = data[1..33].iter().map(|x| x.to_f32()).sum();
+            assert_eq!(sum(&data[1..33]), want, "{which}");
         }
     }
 }

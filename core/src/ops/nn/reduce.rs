@@ -377,12 +377,12 @@ impl Reducer {
     }
 }
 
-/// Elements widened at a time on targets without a vector f16 row sum.
+/// Trailing row length from which an f16 mean sums each row in place rather than widening the
+/// whole input to f32 first.
 const MEAN_F16_BLOCK: usize = 1024;
 
 /// Mean of an f16 tensor over the axes from `leading` on, which must not be empty. Rows are
-/// summed in f32 without making an f32 copy of the whole input: on aarch64 straight from the
-/// f16 elements, elsewhere by widening a block at a time into the host `ReduceSum` kernel.
+/// summed into f32 totals by the host's `SumWide` routine, without an f32 copy of the input.
 fn mean_f16_rows(input: &Tensor, leading: usize) -> TractResult<Tensor> {
     let mut shape: TVec<usize> = input.shape().into();
     let row_len = shape[leading..].iter().product::<usize>();
@@ -390,29 +390,14 @@ fn mean_f16_rows(input: &Tensor, leading: usize) -> TractResult<Tensor> {
     let mut output = Tensor::zero::<f16>(&shape)?;
     let plain = input.try_as_plain_ram()?;
     let src = plain.as_slice::<f16>()?;
-    #[cfg(not(target_arch = "aarch64"))]
-    let sum = Func::ReduceSum.reduce_f32()?;
+    let sum = tract_linalg::routines::sum_f16_f32()?;
     par_chunks_mut(
         output.try_as_plain_ram_mut()?.as_slice_mut::<f16>()?,
         1,
         src.len(),
         |first_row, means| {
-            #[cfg(not(target_arch = "aarch64"))]
-            let mut wide = [0f32; MEAN_F16_BLOCK];
             for (mean, row) in means.iter_mut().zip(src[first_row * row_len..].chunks(row_len)) {
-                #[cfg(target_arch = "aarch64")]
-                let total = tract_linalg::half_slice::f16_sum_f32(row);
-                #[cfg(not(target_arch = "aarch64"))]
-                let total = {
-                    let mut total = 0f32;
-                    for block in row.chunks(MEAN_F16_BLOCK) {
-                        let wide = &mut wide[..block.len()];
-                        tract_linalg::half_slice::f16_to_f32(block, wide);
-                        total += sum.run(wide)?;
-                    }
-                    total
-                };
-                *mean = f16::from_f32(total / row_len as f32);
+                *mean = f16::from_f32(sum(row) / row_len as f32);
             }
             Ok(())
         },
