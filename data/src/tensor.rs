@@ -1148,8 +1148,9 @@ impl Tensor {
     }
 
     pub fn insert_axis(&mut self, axis: usize) -> TractResult<()> {
+        let stride = self.strides.get(axis).map_or(1, |s| s * self.shape[axis] as isize);
         self.shape.insert(axis, 1);
-        self.strides.insert(axis, self.strides.get(axis).copied().unwrap_or(1));
+        self.strides.insert(axis, stride);
         Ok(())
     }
 
@@ -2828,6 +2829,15 @@ mod tests {
 
     fn qi8(zero_point: i32, scale: f32) -> DatumType {
         DatumType::QI8(QParams::ZpScale { zero_point, scale })
+    }
+
+    #[test]
+    fn insert_axis_keeps_natural_strides() {
+        for axis in 0..=2 {
+            let mut t = Tensor::zero::<f32>(&[3, 5]).unwrap();
+            t.insert_axis(axis).unwrap();
+            assert_eq!(t.strides(), &*Tensor::natural_strides(t.shape()), "axis {axis}");
+        }
     }
 
     // Quantizing casts round the scaled value before adding the zero point, as
