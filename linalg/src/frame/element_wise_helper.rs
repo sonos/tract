@@ -127,7 +127,7 @@ where
 }
 
 std::thread_local! {
-    static TMP: std::cell::RefCell<TempBuffer> = std::cell::RefCell::new(TempBuffer::default());
+    static TMP: std::cell::RefCell<TempBuffer> = const { std::cell::RefCell::new(TempBuffer::EMPTY) };
 }
 
 /// Thread-local scratch block with a stable pointer, grown on demand by [`TempBuffer::ensure`].
@@ -139,11 +139,14 @@ pub struct TempBuffer {
 
 impl Default for TempBuffer {
     fn default() -> Self {
-        TempBuffer { layout: Layout::new::<()>(), buffer: std::ptr::null_mut() }
+        Self::EMPTY
     }
 }
 
 impl TempBuffer {
+    const EMPTY: TempBuffer =
+        TempBuffer { layout: Layout::new::<()>(), buffer: std::ptr::null_mut() };
+
     /// Grows the block to at least `size` bytes aligned to `alignment`, which must be a power of two.
     /// Previous contents are not preserved.
     pub fn ensure(&mut self, size: usize, alignment: usize) {
