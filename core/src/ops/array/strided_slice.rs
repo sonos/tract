@@ -149,6 +149,9 @@ impl StridedSlice {
                 return Ok(Dim { begin: 0.to_dim(), end: 0.to_dim(), stride, shrink: false });
             }
         }
+        if (end.clone() - &begin).as_i64().is_some_and(|len| len * (stride as i64) < 0) {
+            return Ok(Dim { begin: 0.to_dim(), end: 0.to_dim(), stride, shrink: false });
+        }
         Ok(Dim { begin, end, stride, shrink: false })
     }
 
