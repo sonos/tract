@@ -128,19 +128,40 @@ impl Hash for Blob {
     }
 }
 
+#[inline]
+fn checked_layout(size: usize, align: usize) -> Layout {
+    match Layout::from_size_align(size, align) {
+        Ok(layout) => layout,
+        Err(_) => invalid_layout(size, align),
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn invalid_layout(size: usize, align: usize) -> ! {
+    panic!("invalid blob layout: {size} bytes aligned to {align}")
+}
+
 impl Blob {
+    /// Allocate `size` uninitialized bytes aligned to `align`.
+    ///
+    /// Panics if `align` is not a power of two or the size overflows when rounded up to it.
+    ///
+    /// # Safety
+    /// The bytes are uninitialized: write them before reading.
     #[inline]
     pub unsafe fn new_for_size_and_align(size: usize, align: usize) -> Blob {
-        unsafe { Self::for_layout(Layout::from_size_align_unchecked(size, align)) }
+        unsafe { Self::for_layout(checked_layout(size, align)) }
     }
 
     #[inline]
     pub unsafe fn ensure_size_and_align(&mut self, size: usize, align: usize) {
         if size > self.layout.size() || align > self.layout.align() {
+            let layout = checked_layout(size, align);
             if let Some(data) = NonNull::new(self.data) {
                 unsafe { free_block(data, self.block_layout()) };
             }
-            self.layout = unsafe { Layout::from_size_align_unchecked(size, align) };
+            self.layout = layout;
             (self.data, self.block) = unsafe { allocate_block(self.layout) };
             assert!(!self.data.is_null());
         }
@@ -253,3 +274,20 @@ impl TryFrom<&[u8]> for Blob {
 
 unsafe impl Send for Blob {}
 unsafe impl Sync for Blob {}
+
+#[cfg(test)]
+mod tests {
+    use crate::prelude::*;
+
+    #[test]
+    #[should_panic(expected = "invalid blob layout")]
+    fn zero_alignment_is_refused() {
+        let _ = Tensor::zero_aligned::<u8>(&[4], 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid blob layout")]
+    fn non_power_of_two_alignment_is_refused() {
+        let _ = Tensor::zero_aligned::<u8>(&[4], 3);
+    }
+}
