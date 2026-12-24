@@ -750,8 +750,7 @@ impl EvalOp for OptBinByScalar {
         // Same as OptBinUnicast: the fast path uses at_prefix + as_slice_mut
         // and relies on natural C-order strides for the slice math. Fall back
         // to the generic eval if either operand has non-natural strides or a
-        // storage size that doesn't match its declared shape (e.g. after
-        // Tensor::insert_axis which leaves non-natural strides behind).
+        // storage size that doesn't match its declared shape.
         let a_natural = a.len() == a.shape().iter().product::<usize>()
             && a.strides() == &*Tensor::natural_strides(a.shape());
         let b_natural = b.len() == b.shape().iter().product::<usize>()
@@ -887,13 +886,11 @@ impl EvalOp for OptBinUnicast {
         // The unicast fast path indexes each input's storage via at_prefix +
         // as_slice_mut, which uses `strides[i-1]` to size the resulting slice
         // (data/src/tensor/view.rs:99). That formula only matches ∏(shape[i..])
-        // when the tensor has natural C-order strides. Producers like
-        // Tensor::insert_axis leave non-natural strides on a tensor (e.g.
-        // shape `[1, 1, 640]` with strides `[1, 1, 1]` after two insert_axis
-        // on a `[640]` tensor), which silently breaks the slice math. Fall
-        // back to the generic broadcasting eval when either operand is not in
-        // natural strides (or has a storage size that doesn't match the
-        // declared shape).
+        // when the tensor has natural C-order strides: others, such as shape
+        // `[1, 1, 640]` with strides `[1, 1, 1]`, silently break the slice
+        // math. Fall back to the generic broadcasting eval when either operand
+        // is not in natural strides (or has a storage size that doesn't match
+        // the declared shape).
         let a_natural = a.len() == a.shape().iter().product::<usize>()
             && a.strides() == &*Tensor::natural_strides(a.shape());
         let b_natural = b.len() == b.shape().iter().product::<usize>()
@@ -1651,9 +1648,8 @@ mod tests {
     }
 
     /// Reproducer for the OptBinUnicast panic seen on Nemotron decoder CI
-    /// (cuda-lovelace + Darwin). A 1-D tensor that goes through `insert_axis`
-    /// twice ends up with declared shape `[1, 1, 640]` but strides `[1, 1, 1]`
-    /// instead of the natural `[640, 640, 1]`. TensorView::at_prefix then
+    /// (cuda-lovelace + Darwin): a tensor of shape `[1, 1, 640]` with strides
+    /// `[1, 1, 1]` instead of the natural `[640, 640, 1]`. TensorView::at_prefix then
     /// returns a view whose `len()` reads `strides[1] = 1`, so the unicast
     /// kernel sees `a.len = 1, b.len = 640` and OOBs into the tile buffer.
     ///
@@ -1663,24 +1659,16 @@ mod tests {
     /// `BinMiniOp::eval` and produces correct output.
     #[test]
     fn opt_bin_unicast_falls_back_on_non_natural_strides() {
-        // Construct `a` the way the LSTM bias path does: build a 640-element
-        // 1-D tensor, then insert two leading unit dims.
         let a_data: Vec<f32> = (0..640).map(|i| i as f32).collect();
         let mut a = tensor1(&a_data);
-        a.insert_axis(0).unwrap();
-        a.insert_axis(0).unwrap();
-        assert_eq!(a.shape(), &[1, 1, 640]);
-        assert_eq!(a.strides(), &[1, 1, 1]);
+        // SAFETY: the same 640 items, contiguous along the last axis; the strides of the two unit axes
+        // are never walked. No safe constructor makes such strides.
+        unsafe { a.set_geometry_unchecked(&[1, 1, 640], &[1, 1, 1]) };
         assert_ne!(a.strides(), &*Tensor::natural_strides(a.shape()));
 
         // `b` is a normal contiguous tensor of the same declared shape.
         let b_data: Vec<f32> = vec![1.0; 640];
-        let mut b = tensor1(&b_data);
-        b.insert_axis(0).unwrap();
-        b.insert_axis(0).unwrap();
-        // Reset b to natural strides so we exercise only the a-broken path
-        // and let the b-side go through cleanly.
-        b = b.into_shape(&[1, 1, 640]).unwrap();
+        let b = tensor1(&b_data).into_shape(&[1, 1, 640]).unwrap();
 
         let linalg_fn = Func::BinUnicast(BinOp::Add)
             .bin(f32::datum_type())
