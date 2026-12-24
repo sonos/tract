@@ -38,7 +38,7 @@ impl ElementWiseKer<f32> for WasmSigmoid4Relaxed {
     }
 
     #[cfg(target_feature = "relaxed-simd")]
-    fn run(buf: &mut [f32], _: ()) {
+    unsafe fn run(buf: &mut [f32], _: ()) {
         use std::arch::wasm32::*;
 
         debug_assert!(buf.len() % Self::nr() == 0);
@@ -114,7 +114,7 @@ impl ElementWiseKer<f32> for WasmSigmoid4Relaxed {
         }
     }
     #[cfg(not(target_feature = "relaxed-simd"))]
-    fn run(_buf: &mut [f32], _: ()) {
+    unsafe fn run(_buf: &mut [f32], _: ()) {
         panic!("WasmSigmoid4Relaxed: kernel not built for this target")
     }
 }
@@ -150,7 +150,7 @@ impl ElementWiseKer<f32> for WasmTanh4Relaxed {
     }
 
     #[cfg(target_feature = "relaxed-simd")]
-    fn run(buf: &mut [f32], _: ()) {
+    unsafe fn run(buf: &mut [f32], _: ()) {
         use std::arch::wasm32::*;
 
         debug_assert!(buf.len() % Self::nr() == 0);
@@ -220,7 +220,7 @@ impl ElementWiseKer<f32> for WasmTanh4Relaxed {
         }
     }
     #[cfg(not(target_feature = "relaxed-simd"))]
-    fn run(_buf: &mut [f32], _: ()) {
+    unsafe fn run(_buf: &mut [f32], _: ()) {
         panic!("WasmTanh4Relaxed: kernel not built for this target")
     }
 }

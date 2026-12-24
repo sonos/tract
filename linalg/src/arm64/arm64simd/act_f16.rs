@@ -282,7 +282,10 @@ fn silu_lut() -> &'static [u16; 1 << 16] {
             .iter_mut()
             .enumerate()
             .for_each(|(bits, v)| *v = f16::from_bits(bits as u16).to_f32());
-        super::arm64simd_silu_f32_4n_fused::run(widened, ());
+        // SAFETY: a NEON kernel, which every aarch64 host runs, over a whole aligned tensor.
+        unsafe {
+            super::arm64simd_silu_f32_4n_fused::run(widened, ());
+        }
         let mut lut = Box::new([0u16; 1 << 16]);
         lut.iter_mut()
             .zip(widened.iter())
@@ -367,8 +370,11 @@ mod silu_f16_agreement {
         let all: Vec<f16> = (0..=u16::MAX).map(f16::from_bits).collect();
         let mut roundtrip = all.clone();
         let mut lut = all;
-        arm64simd_silu_f16_4n::ew().run(&mut roundtrip).unwrap();
-        arm64simd_silu_f16_lut_8n::ew().run(&mut lut).unwrap();
+        // SAFETY: NEON kernels, which every aarch64 host runs.
+        unsafe {
+            arm64simd_silu_f16_4n::ew().run(&mut roundtrip).unwrap();
+            arm64simd_silu_f16_lut_8n::ew().run(&mut lut).unwrap();
+        }
         let mismatch = roundtrip
             .iter()
             .zip(&lut)

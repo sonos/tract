@@ -218,7 +218,8 @@ impl Func {
     /// The f32 kernel this host runs for `func`.
     pub fn ew_f32(self) -> TractResult<Box<dyn ElementWise<f32>>> {
         match self.best_here(DatumType::F32)?.factory {
-            RoutineFactory::F32(f) => Ok(f()),
+            // SAFETY: `best_here` only picks kernels whose instruction set this host offers.
+            RoutineFactory::F32(f) => Ok(unsafe { f() }),
             // `Routine::dt` reads the arm, so `best_for` already filtered the datum type. The
             // shape it cannot filter: asking a scalar-parameter routine for a plain one is a
             // caller's mistake, not a missing kernel.
@@ -229,7 +230,8 @@ impl Func {
     /// The f16 kernel this host runs for `func`.
     pub fn ew_f16(self) -> TractResult<Box<dyn ElementWise<f16>>> {
         match self.best_here(DatumType::F16)?.factory {
-            RoutineFactory::F16(f) => Ok(f()),
+            // SAFETY: `best_here` only picks kernels whose instruction set this host offers.
+            RoutineFactory::F16(f) => Ok(unsafe { f() }),
             _ => bail!("{} is not a plain element-wise kernel", self.name()),
         }
     }
@@ -237,7 +239,8 @@ impl Func {
     /// The f32 kernel this host runs for `func`, which takes a scalar parameter.
     pub fn ew_f32_param(self) -> TractResult<Box<dyn ElementWise<f32, f32>>> {
         match self.best_here(DatumType::F32)?.factory {
-            RoutineFactory::F32Param(f) => Ok(f()),
+            // SAFETY: `best_here` only picks kernels whose instruction set this host offers.
+            RoutineFactory::F32Param(f) => Ok(unsafe { f() }),
             _ => bail!("{} is not a scalar-parameter kernel", self.name()),
         }
     }
@@ -245,7 +248,8 @@ impl Func {
     /// The f16 kernel this host runs for `func`, which takes a scalar parameter.
     pub fn ew_f16_param(self) -> TractResult<Box<dyn ElementWise<f16, f16>>> {
         match self.best_here(DatumType::F16)?.factory {
-            RoutineFactory::F16Param(f) => Ok(f()),
+            // SAFETY: `best_here` only picks kernels whose instruction set this host offers.
+            RoutineFactory::F16Param(f) => Ok(unsafe { f() }),
             _ => bail!("{} is not a scalar-parameter kernel", self.name()),
         }
     }
@@ -253,7 +257,8 @@ impl Func {
     /// The f32 reduction this host runs for `func`.
     pub fn reduce_f32(self) -> TractResult<Box<dyn Reduce<f32>>> {
         match self.best_here(DatumType::F32)?.factory {
-            RoutineFactory::F32Reduce(f) => Ok(f()),
+            // SAFETY: `best_here` only picks kernels whose instruction set this host offers.
+            RoutineFactory::F32Reduce(f) => Ok(unsafe { f() }),
             _ => bail!("{} is not a reduction", self.name()),
         }
     }
@@ -261,7 +266,8 @@ impl Func {
     /// The f16 reduction this host runs for `func`.
     pub fn reduce_f16(self) -> TractResult<Box<dyn Reduce<f16>>> {
         match self.best_here(DatumType::F16)?.factory {
-            RoutineFactory::F16Reduce(f) => Ok(f()),
+            // SAFETY: `best_here` only picks kernels whose instruction set this host offers.
+            RoutineFactory::F16Reduce(f) => Ok(unsafe { f() }),
             _ => bail!("{} is not a reduction", self.name()),
         }
     }
@@ -269,7 +275,8 @@ impl Func {
     /// The f32 map-reduction this host runs for `func`.
     pub fn map_reduce_f32(self) -> TractResult<Box<dyn MapReduce<f32, f32>>> {
         match self.best_here(DatumType::F32)?.factory {
-            RoutineFactory::F32MapReduce(f) => Ok(f()),
+            // SAFETY: `best_here` only picks kernels whose instruction set this host offers.
+            RoutineFactory::F32MapReduce(f) => Ok(unsafe { f() }),
             _ => bail!("{} is not a map-reduction", self.name()),
         }
     }
@@ -281,7 +288,8 @@ impl Func {
         match native_best(self, dt)?.factory {
             RoutineFactory::BinF32 { make, .. }
             | RoutineFactory::BinF16 { make, .. }
-            | RoutineFactory::BinBF16 { make, .. } => Some(make()),
+            // SAFETY: `native_best` only picks kernels whose instruction set this host offers.
+            | RoutineFactory::BinBF16 { make, .. } => Some(unsafe { make() }),
             _ => None,
         }
     }
@@ -376,7 +384,7 @@ pub type DepthwiseS2F16 = unsafe fn(*const f16, *mut f16, &[f16], f16, usize, us
 /// multiple of 4: per row, the row max, `exp(x - max)` summed, then a multiply by `1 / sum`,
 /// with the same arithmetic and summation order as the per-row [`Func::ReduceMax`],
 /// [`Func::Softmax2`] and [`Func::MulByScalar`] kernels of the same host.
-pub type SoftmaxRowsF32 = fn(&mut [f32], usize);
+pub type SoftmaxRowsF32 = unsafe fn(&mut [f32], usize);
 
 /// Four convolution output runs of `len` contiguous points, channel `o` written from
 /// `output.offset(o * oc_stride)`. Point `i` of channel `o` is `bias[o]` plus every
@@ -394,21 +402,21 @@ pub type ConvW4F32 =
 /// is for, so nothing repeats it as a field.
 #[allow(clippy::type_complexity)]
 pub enum RoutineFactory {
-    F32(fn() -> Box<dyn ElementWise<f32>>),
-    F16(fn() -> Box<dyn ElementWise<f16>>),
+    F32(unsafe fn() -> Box<dyn ElementWise<f32>>),
+    F16(unsafe fn() -> Box<dyn ElementWise<f16>>),
     /// A kernel taking one scalar of its own datum type, applied to every element.
-    F32Param(fn() -> Box<dyn ElementWise<f32, f32>>),
-    F16Param(fn() -> Box<dyn ElementWise<f16, f16>>),
+    F32Param(unsafe fn() -> Box<dyn ElementWise<f32, f32>>),
+    F16Param(unsafe fn() -> Box<dyn ElementWise<f16, f16>>),
     /// A kernel folding a slice to one value.
-    F32Reduce(fn() -> Box<dyn Reduce<f32>>),
-    F16Reduce(fn() -> Box<dyn Reduce<f16>>),
+    F32Reduce(unsafe fn() -> Box<dyn Reduce<f32>>),
+    F16Reduce(unsafe fn() -> Box<dyn Reduce<f16>>),
     /// A kernel rewriting a slice and folding it in the same pass.
-    F32MapReduce(fn() -> Box<dyn MapReduce<f32, f32>>),
+    F32MapReduce(unsafe fn() -> Box<dyn MapReduce<f32, f32>>),
     /// A kernel that is a plain function rather than a boxed object, so its name is a field:
     /// there is no object to ask for one.
     RmsNormF32 {
         name: &'static str,
-        run: fn(&mut [f32], f32),
+        run: unsafe fn(&mut [f32], f32),
     },
     /// A kernel built around a table, which the caller owns and hands over per op.
     LutU8 {
@@ -419,15 +427,15 @@ pub enum RoutineFactory {
     /// datum type is the arm and the name a field.
     BinF32 {
         name: fn() -> &'static str,
-        make: fn() -> Box<crate::BinFn>,
+        make: unsafe fn() -> Box<crate::BinFn>,
     },
     BinF16 {
         name: fn() -> &'static str,
-        make: fn() -> Box<crate::BinFn>,
+        make: unsafe fn() -> Box<crate::BinFn>,
     },
     BinBF16 {
         name: fn() -> &'static str,
-        make: fn() -> Box<crate::BinFn>,
+        make: unsafe fn() -> Box<crate::BinFn>,
     },
     /// A depthwise inner-loop kernel, a plain function rather than a boxed object, so its name
     /// is a field.
@@ -528,14 +536,15 @@ impl Routine {
     /// disagree with the kernel it names. Building is metadata-only work and safe anywhere;
     /// running what it builds is not.
     pub fn name(&self) -> &'static str {
+        // SAFETY: the runners built here are dropped once named, never run.
         match self.factory {
-            RoutineFactory::F32(f) => f().name(),
-            RoutineFactory::F16(f) => f().name(),
-            RoutineFactory::F32Param(f) => f().name(),
-            RoutineFactory::F16Param(f) => f().name(),
-            RoutineFactory::F32Reduce(f) => f().name(),
-            RoutineFactory::F16Reduce(f) => f().name(),
-            RoutineFactory::F32MapReduce(f) => f().name(),
+            RoutineFactory::F32(f) => unsafe { f() }.name(),
+            RoutineFactory::F16(f) => unsafe { f() }.name(),
+            RoutineFactory::F32Param(f) => unsafe { f() }.name(),
+            RoutineFactory::F16Param(f) => unsafe { f() }.name(),
+            RoutineFactory::F32Reduce(f) => unsafe { f() }.name(),
+            RoutineFactory::F16Reduce(f) => unsafe { f() }.name(),
+            RoutineFactory::F32MapReduce(f) => unsafe { f() }.name(),
             RoutineFactory::RmsNormF32 { name, .. } => name,
             RoutineFactory::DepthwiseWF32 { name, .. } => name,
             RoutineFactory::DepthwiseCF32 { name, .. } => name,
@@ -700,9 +709,12 @@ fn native_best(func: Func, dt: DatumType) -> Option<&'static Routine> {
 }
 
 /// The fused row-wise RmsNorm this host runs: the row and the epsilon, in place.
-pub fn rms_norm_f32() -> TractResult<fn(&mut [f32], f32)> {
+pub fn rms_norm_f32() -> TractResult<impl Fn(&mut [f32], f32) + Copy + Send + Sync> {
     match Func::RmsNorm.best_here(DatumType::F32)?.factory {
-        RoutineFactory::RmsNormF32 { run, .. } => Ok(run),
+        // SAFETY: `best_here` only picks kernels whose instruction set this host offers.
+        RoutineFactory::RmsNormF32 { run, .. } => {
+            Ok(move |row: &mut [f32], eps| unsafe { run(row, eps) })
+        }
         _ => bail!("rms_norm is not a plain function"),
     }
 }
@@ -856,9 +868,18 @@ pub fn conv_w4_f32() -> Option<ConvW4F32> {
 
 /// The whole-buffer row softmax this host runs, `None` where none is written. Optional like
 /// [`depthwise_w_f32`]: the softmax op keeps its per-row kernels for the machines without one.
-pub fn softmax_rows_f32() -> Option<SoftmaxRowsF32> {
+///
+/// Panics unless `row_len` is a non-zero multiple of 4.
+pub fn softmax_rows_f32() -> Option<impl Fn(&mut [f32], usize) + Copy + Send + Sync> {
     match native_best(Func::SoftmaxRows, DatumType::F32)?.factory {
-        RoutineFactory::SoftmaxRowsF32 { run, .. } => Some(run),
+        RoutineFactory::SoftmaxRowsF32 { run, .. } => {
+            Some(move |buf: &mut [f32], row_len: usize| {
+                assert!(row_len > 0 && row_len.is_multiple_of(4), "softmax rows of {row_len}");
+                // SAFETY: `native_best` only picks kernels whose instruction set this host offers,
+                // and the row length is checked above.
+                unsafe { run(buf, row_len) }
+            })
+        }
         _ => None,
     }
 }
@@ -1016,29 +1037,25 @@ macro_rules! submit_routine {
     (@ $arch:expr; F32Reduce, $func:ident, $ker:path
      $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
         submit_routine!(@@ $arch, $func,
-            $crate::routines::RoutineFactory::F32Reduce(|| $crate::routines::reduce_of::<$ker, _>())
+            $crate::routines::RoutineFactory::F32Reduce($crate::routines::reduce_of::<$ker, _>)
             $(, isa($($isa),+))? $(, boost($boost))?);
     };
     (@ $arch:expr; F16Reduce, $func:ident, $ker:path
      $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
         submit_routine!(@@ $arch, $func,
-            $crate::routines::RoutineFactory::F16Reduce(|| $crate::routines::reduce_of::<$ker, _>())
+            $crate::routines::RoutineFactory::F16Reduce($crate::routines::reduce_of::<$ker, _>)
             $(, isa($($isa),+))? $(, boost($boost))?);
     };
     (@ $arch:expr; F32MapReduce, $func:ident, $ker:path
      $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
         submit_routine!(@@ $arch, $func,
-            $crate::routines::RoutineFactory::F32MapReduce(
-                || $crate::routines::map_reduce_of::<$ker, _>()
-            )
+            $crate::routines::RoutineFactory::F32MapReduce($crate::routines::map_reduce_of::<$ker, _>)
             $(, isa($($isa),+))? $(, boost($boost))?);
     };
     (@ $arch:expr; $factory:ident, $func:ident, $ker:path
      $(, isa($($isa:ident),+))? $(, boost($boost:expr))? $(, round_trip($round_trip:expr))?) => {
         submit_routine!(@@ $arch, $func,
-            $crate::routines::RoutineFactory::$factory(
-                || $crate::routines::factory_of::<$ker, _, _>()
-            )
+            $crate::routines::RoutineFactory::$factory($crate::routines::factory_of::<$ker, _, _>)
             $(, isa($($isa),+))? $(, boost($boost))? $(, round_trip($round_trip))?);
     };
 
@@ -1090,30 +1107,36 @@ pub fn lut_of<K: crate::lut::LutKer + 'static>(table: &[u8]) -> Box<dyn Lut> {
 }
 
 /// The `red()` of a reduction kernel, as its factory arm wants it.
-pub fn reduce_of<K, T>() -> Box<dyn Reduce<T>>
+/// # Safety
+/// The host CPU must support the instruction set `K` is registered for.
+pub unsafe fn reduce_of<K, T>() -> Box<dyn Reduce<T>>
 where
     T: crate::LADatum,
     K: ReduceKer<T> + Clone,
 {
-    K::red()
+    unsafe { K::red() }
 }
 
 /// The `red()` of a map-reduction kernel, as its factory arm wants it.
-pub fn map_reduce_of<K, T>() -> Box<dyn MapReduce<T, T>>
+/// # Safety
+/// The host CPU must support the instruction set `K` is registered for.
+pub unsafe fn map_reduce_of<K, T>() -> Box<dyn MapReduce<T, T>>
 where
     T: crate::LADatum,
     K: MapReduceKer<T, T> + Clone,
 {
-    K::red()
+    unsafe { K::red() }
 }
 
-pub fn factory_of<K, T, P>() -> Box<dyn ElementWise<T, P>>
+/// # Safety
+/// The host CPU must support the instruction set `K` is registered for.
+pub unsafe fn factory_of<K, T, P>() -> Box<dyn ElementWise<T, P>>
 where
     T: crate::LADatum,
     P: Copy + Send + Sync + std::fmt::Debug + 'static + Default,
     K: ElementWiseKer<T, P> + Clone,
 {
-    K::ew()
+    unsafe { K::ew() }
 }
 
 #[cfg(test)]

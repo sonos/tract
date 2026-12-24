@@ -105,7 +105,8 @@ pub mod test {
                 }
                 outputs.clear();
                 outputs.extend_from_slice(&inputs);
-                K::ew().run(&mut outputs).unwrap();
+                // SAFETY: these tests run only where the host offers the kernel's instruction set.
+                unsafe { K::ew() }.run(&mut outputs).unwrap();
                 for (x, y) in inputs.iter().zip(outputs.iter()) {
                     let signed = if *x < T::zero() { *y <= T::zero() } else { *y >= T::zero() };
                     proptest::prop_assert!(

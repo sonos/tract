@@ -91,6 +91,14 @@ macro_rules! ew_kernel {
             #[allow(non_camel_case_types)]
             pub struct $func;
 
+            const _: () = {
+                #[allow(unused_imports)]
+                use crate::frame::element_wise::ElementWiseKer;
+                impl $func {
+                    $run
+                }
+            };
+
             impl crate::frame::element_wise::ElementWiseKer<$ti, $params> for $func {
                 #[inline(always)]
                 fn name() -> &'static str {
@@ -104,7 +112,10 @@ macro_rules! ew_kernel {
                 fn alignment_items() -> usize {
                     $alignment_items
                 }
-                $run
+                #[inline(always)]
+                unsafe fn run(vec: &mut [$ti], params: $params) {
+                    $func::run(vec, params)
+                }
             }
         }
     };
@@ -221,7 +232,11 @@ macro_rules! ew_kernel_via_f32 {
                 while i < buf.len() {
                     let n = ($chunk).min(buf.len() - i);
                     unsafe { $cvt_in(&buf[i..i + n], &mut s[..n]) };
-                    <$f32_kernel>::run(&mut s[..n], f32_params);
+                    // SAFETY: this kernel is registered for an instruction set covering the f32 one
+                    // it wraps, and chunks are multiples of nr in the aligned scratch.
+                    unsafe {
+                        crate::frame::element_wise::run_ew::<$f32_kernel, f32, _>(&mut s[..n], f32_params)
+                    };
                     unsafe { $cvt_out(&s[..n], &mut buf[i..i + n]) };
                     i += n;
                 }
@@ -323,7 +338,7 @@ where
 
 dyn_clone::clone_trait_object!(<T, Params> ElementWise<T, Params> where T: Copy, Params: Copy);
 
-#[derive(Debug, Clone, new)]
+#[derive(Debug, Clone)]
 pub struct ElementWiseImpl<K, T, Params = ()>
 where
     T: LADatum,
@@ -331,6 +346,21 @@ where
     K: ElementWiseKer<T, Params> + Clone,
 {
     phantom: PhantomData<(K, T, Params)>,
+}
+
+impl<K, T, Params> ElementWiseImpl<K, T, Params>
+where
+    T: LADatum,
+    Params: Copy + Send + Sync + Debug + 'static + Default,
+    K: ElementWiseKer<T, Params> + Clone,
+{
+    /// A runner over the kernel `K`.
+    ///
+    /// # Safety
+    /// The host CPU must support the instruction set `K` is registered for.
+    pub unsafe fn new() -> Self {
+        ElementWiseImpl { phantom: PhantomData }
+    }
 }
 
 impl<K, T, Params> ElementWise<T, Params> for ElementWiseImpl<K, T, Params>
@@ -343,8 +373,30 @@ where
         K::name()
     }
     fn run_with_params(&self, vec: &mut [T], params: Params) -> TractResult<()> {
-        map_slice_with_alignment(vec, |data| K::run(data, params), K::nr(), K::alignment_bytes())
+        // SAFETY: `new` is unsafe, its caller vouched for the instruction set, and the helper
+        // hands the kernel nr-sized aligned slices.
+        map_slice_with_alignment(
+            vec,
+            |data| unsafe { K::run(data, params) },
+            K::nr(),
+            K::alignment_bytes(),
+        )
     }
+}
+
+/// Run the kernel `K` through its trait, whatever inherent items share its name.
+///
+/// # Safety
+/// As `ElementWiseKer::run`.
+#[allow(dead_code)]
+#[inline(always)]
+pub(crate) unsafe fn run_ew<K, T, Params>(vec: &mut [T], params: Params)
+where
+    K: ElementWiseKer<T, Params>,
+    T: LADatum,
+    Params: Copy + Send + Sync + Debug + 'static + Default,
+{
+    unsafe { K::run(vec, params) }
 }
 
 pub trait ElementWiseKer<T, Params = ()>:
@@ -359,9 +411,14 @@ where
     }
     fn alignment_items() -> usize;
     fn nr() -> usize;
-    fn run(vec: &mut [T], params: Params);
-    fn ew() -> Box<dyn ElementWise<T, Params>> {
-        Box::new(ElementWiseImpl::<Self, T, Params>::new())
+    /// # Safety
+    /// The host CPU must support the instruction set this kernel is registered for, and `vec`
+    /// must be a multiple of `nr()` items aligned to `alignment_bytes()`.
+    unsafe fn run(vec: &mut [T], params: Params);
+    /// # Safety
+    /// The host CPU must support the instruction set this kernel is registered for.
+    unsafe fn ew() -> Box<dyn ElementWise<T, Params>> {
+        Box::new(unsafe { ElementWiseImpl::<Self, T, Params>::new() })
     }
 }
 
@@ -411,7 +468,8 @@ pub mod test {
         crate::setup_test_logger();
         let values = invariant_sweep::<T>();
         let mut found = values.clone();
-        K::ew().run(&mut found).unwrap();
+        // SAFETY: these tests run only where the host offers the kernel's instruction set.
+        unsafe { K::ew() }.run(&mut found).unwrap();
         for (x, y) in values.iter().zip(found.iter()) {
             proptest::prop_assert!(
                 invariant(*x, *y),
@@ -443,7 +501,8 @@ pub mod test {
         Params: Copy + Send + Sync + Debug + 'static + Default,
     {
         crate::setup_test_logger();
-        let op = ElementWiseImpl::<K, T, Params>::new();
+        // SAFETY: these tests run only where the host offers the kernel's instruction set.
+        let op = unsafe { ElementWiseImpl::<K, T, Params>::new() };
         let mut values = values.to_vec();
         while values.len() < K::nr() {
             values.push(T::zero());

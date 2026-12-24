@@ -84,7 +84,8 @@ pub mod test {
             })
             .collect();
         let mut found = input;
-        K::ew().run(&mut found).unwrap();
+        // SAFETY: these tests run only where the host offers the kernel's instruction set.
+        unsafe { K::ew() }.run(&mut found).unwrap();
         tensor1(&found)
             .close_enough(&tensor1(&expected), Approximation::Ulp(3))
             .map_err(|e| TestCaseError::fail(e.root_cause().to_string()))
@@ -103,7 +104,8 @@ pub mod test {
             .map(|x| x.as_())
             .collect();
         let mut found = input.clone();
-        K::ew().run(&mut found).unwrap();
+        // SAFETY: these tests run only where the host offers the kernel's instruction set.
+        unsafe { K::ew() }.run(&mut found).unwrap();
         for (x, y) in input.iter().zip(found.iter()) {
             let x: f32 = x.as_();
             let y: f32 = y.as_();

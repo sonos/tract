@@ -271,7 +271,8 @@ mod f16_accumulators {
     fn plain_sum_keeps_long_rows() {
         for len in [1024usize, 4096, 8192] {
             let row: Vec<f16> = vec![f16::from_f32(1.0); len];
-            let got = sum::HSum8::red().run(&row).unwrap().to_f32();
+            // SAFETY: a generic kernel, which every host runs.
+            let got = unsafe { sum::HSum8::red() }.run(&row).unwrap().to_f32();
             let err = (got - len as f32).abs() / len as f32;
             assert!(err < 0.01, "len {len}: summed to {got}, rel {err}");
         }

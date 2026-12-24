@@ -436,7 +436,8 @@ mod test {
             (0..=u16::MAX).map(f16::from_bits).filter(|x| x.is_finite()).collect();
         xs.truncate(xs.len() / 8 * 8);
         let mut ys = xs.clone();
-        arm64fp16_gelu_f16_8n::run(&mut ys, ());
+        // SAFETY: the test returns early on hosts without fp16 arithmetic.
+        unsafe { <arm64fp16_gelu_f16_8n as ElementWiseKer<f16>>::run(&mut ys, ()) };
         for (x, y) in xs.iter().zip(&ys) {
             let want = reference(x.to_f64());
             let err = (y.to_f64() - want).abs();

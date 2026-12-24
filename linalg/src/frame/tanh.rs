@@ -83,7 +83,8 @@ pub mod test {
                         .iter()
                         .map(|x| <f32 as num_traits::AsPrimitive<$t>>::as_(*x))
                         .collect();
-                    <$ker>::ew().run(&mut input).unwrap();
+                    // SAFETY: these tests run only where the host offers the kernel's instruction set.
+                    unsafe { <$ker>::ew() }.run(&mut input).unwrap();
                     // The input clamp stops short of saturation, so the tails land a few
                     // ulps inside ±1 instead of on it.
                     tensor1(&input)
@@ -138,7 +139,8 @@ pub mod test {
                 }
                 outputs.clear();
                 outputs.extend_from_slice(&inputs);
-                K::ew().run(&mut outputs).unwrap();
+                // SAFETY: these tests run only where the host offers the kernel's instruction set.
+                unsafe { K::ew() }.run(&mut outputs).unwrap();
                 for (x, y) in inputs.iter().zip(outputs.iter()) {
                     proptest::prop_assert!(
                         *y >= -T::one() && *y <= T::one(),

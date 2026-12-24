@@ -33,7 +33,7 @@ impl ElementWiseKer<f32> for WasmGelu4 {
     }
 
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    fn run(buf: &mut [f32], _: ()) {
+    unsafe fn run(buf: &mut [f32], _: ()) {
         use std::arch::wasm32::*;
 
         debug_assert!(buf.len() % Self::nr() == 0);
@@ -103,7 +103,7 @@ impl ElementWiseKer<f32> for WasmGelu4 {
             }
         }
     }
-    bail_stub!(wasm32; fn run(&mut [f32], ()));
+    bail_stub!(wasm32; unsafe fn run(&mut [f32], ()));
 }
 
 #[derive(Clone, Debug)]
@@ -127,7 +127,7 @@ impl ElementWiseKer<f32> for WasmSilu4 {
     }
 
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    fn run(buf: &mut [f32], _: ()) {
+    unsafe fn run(buf: &mut [f32], _: ()) {
         use std::arch::wasm32::*;
 
         debug_assert!(buf.len() % Self::nr() == 0);
@@ -201,7 +201,7 @@ impl ElementWiseKer<f32> for WasmSilu4 {
             }
         }
     }
-    bail_stub!(wasm32; fn run(&mut [f32], ()));
+    bail_stub!(wasm32; unsafe fn run(&mut [f32], ()));
 }
 
 #[derive(Clone, Debug)]
@@ -225,7 +225,7 @@ impl ElementWiseKer<f32> for WasmErf4 {
     }
 
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-    fn run(buf: &mut [f32], _: ()) {
+    unsafe fn run(buf: &mut [f32], _: ()) {
         use std::arch::wasm32::*;
 
         debug_assert!(buf.len() % Self::nr() == 0);
@@ -278,7 +278,7 @@ impl ElementWiseKer<f32> for WasmErf4 {
             }
         }
     }
-    bail_stub!(wasm32; fn run(&mut [f32], ()));
+    bail_stub!(wasm32; unsafe fn run(&mut [f32], ()));
 }
 
 submit_routine!(wasm32; F32, Gelu, WasmGelu4);
