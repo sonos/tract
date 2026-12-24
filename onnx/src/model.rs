@@ -247,7 +247,10 @@ impl Default for Onnx {
             op_register: Default::default(),
             use_output_shapes: Default::default(),
             ignore_output_types: Default::default(),
+            #[cfg(not(any(target_os = "qnx", target_os = "nto")))]
             provider: Arc::new(data_resolver::MmapDataResolver),
+            #[cfg(any(target_os = "qnx", target_os = "nto"))]
+            provider: Arc::new(data_resolver::FopenDataResolver),
             ignore_value_info: false,
             lazy_external_data: false,
         }
