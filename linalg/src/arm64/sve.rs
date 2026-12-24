@@ -60,10 +60,13 @@ mod sve_sys {
     }
 }
 
-/// Public Rust wrapper for the VLA SVE2 RmsNorm kernel. Matches the
-/// `fn(&mut [f32], f32)` shape the RmsNorm routine declares.
+/// Public Rust wrapper for the VLA SVE2 RmsNorm kernel, in the shape the RmsNorm routine
+/// declares.
+///
+/// # Safety
+/// The host CPU must support SVE2.
 #[cfg(tract_sve)]
-pub fn sve_rms_norm_f32(buf: &mut [f32], eps: f32) {
+pub unsafe fn sve_rms_norm_f32(buf: &mut [f32], eps: f32) {
     if buf.is_empty() {
         return;
     }
@@ -332,7 +335,10 @@ mod rms_norm_tests {
         }
         let mut sve_buf: Vec<f32> = (0..n).map(&f).collect();
         let mut ref_buf = sve_buf.clone();
-        sve_rms_norm_f32(&mut sve_buf, 1e-5);
+        // SAFETY: the test returns early on hosts without SVE2.
+        unsafe {
+            sve_rms_norm_f32(&mut sve_buf, 1e-5);
+        }
         scalar_ref(&mut ref_buf, 1e-5);
         close_enough(&sve_buf, &ref_buf, n);
     }
@@ -340,7 +346,10 @@ mod rms_norm_tests {
     #[test]
     fn empty_is_noop() {
         let mut x: Vec<f32> = vec![];
-        sve_rms_norm_f32(&mut x, 1e-5);
+        // SAFETY: the test returns early on hosts without SVE2.
+        unsafe {
+            sve_rms_norm_f32(&mut x, 1e-5);
+        }
         assert!(x.is_empty());
     }
 
@@ -384,7 +393,10 @@ mod rms_norm_tests {
             let x: Vec<f32> = (0..n).map(|i| (i as f32 * 0.11).sin() * 2.5).collect();
             let mut sve_out = x.clone();
             let mut neon_out = x.clone();
-            sve_rms_norm_f32(&mut sve_out, 1e-5);
+            // SAFETY: the test returns early on hosts without SVE2.
+            unsafe {
+                sve_rms_norm_f32(&mut sve_out, 1e-5);
+            }
             crate::arm64::arm64simd_rms_norm_f32(&mut neon_out, 1e-5);
             close_enough(&sve_out, &neon_out, n);
         }

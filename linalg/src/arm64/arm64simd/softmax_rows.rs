@@ -2,8 +2,11 @@
 /// row: the row max, `exp(x - max)` with the same arithmetic as the generic `Softmax2` kernel's
 /// NEON path, summed in its order, then a multiply by `1 / sum`; a row holding a NaN comes out
 /// all NaN, as through the per-row kernels. Rows go in pairs so two exp chains overlap.
+///
+/// # Safety
+/// `row_len` must be a non-zero multiple of 4.
 #[cfg(target_arch = "aarch64")]
-pub fn softmax_rows_f32(buf: &mut [f32], row_len: usize) {
+pub unsafe fn softmax_rows_f32(buf: &mut [f32], row_len: usize) {
     use std::arch::aarch64::*;
     debug_assert!(row_len > 0 && row_len.is_multiple_of(4));
 
@@ -140,7 +143,7 @@ pub fn softmax_rows_f32(buf: &mut [f32], row_len: usize) {
     }
 }
 
-bail_stub!(aarch64; pub fn softmax_rows_f32(&mut [f32], usize));
+bail_stub!(aarch64; pub unsafe fn softmax_rows_f32(&mut [f32], usize));
 
 submit_routine!(aarch64; SoftmaxRowsF32, SoftmaxRows, "arm64simd_softmax_rows_f32", softmax_rows_f32);
 
@@ -174,7 +177,10 @@ mod tests {
                 let mut want = base.clone();
                 per_row(&mut want, row_len);
                 let mut got = base.clone();
-                softmax_rows_f32(&mut got, row_len);
+                // SAFETY: every row length here is a non-zero multiple of 4.
+                unsafe {
+                    softmax_rows_f32(&mut got, row_len);
+                }
                 assert_eq!(bits(&got), bits(&want), "rows={rows} row_len={row_len}");
             }
         }
@@ -191,7 +197,10 @@ mod tests {
         let mut want = base.clone();
         per_row(&mut want, row_len);
         let mut got = base.clone();
-        softmax_rows_f32(&mut got, row_len);
+        // SAFETY: every row length here is a non-zero multiple of 4.
+        unsafe {
+            softmax_rows_f32(&mut got, row_len);
+        }
         assert!(got[..row_len].iter().all(|x| x.is_nan()));
         for r in 1..4 {
             let (g, w) = (&got[r * row_len..][..row_len], &want[r * row_len..][..row_len]);

@@ -27,20 +27,20 @@ macro_rules! bench_triple {
         let mut tg = aligned_input();
         let sg = unsafe { tg.as_slice_mut_unchecked::<f16>() };
         group.bench_function("generic", |b| {
-            b.iter(|| <$pred>::run(sg, ($($param)?)))
+            b.iter(|| unsafe { <$pred>::run(sg, ($($param)?)) })
         });
         if std::is_x86_feature_detected!("avx512f") {
             let mut tr = aligned_input();
             let sr = unsafe { tr.as_slice_mut_unchecked::<f16>() };
             group.bench_function("avx512_f32roundtrip", |b| {
-                b.iter(|| <$roundtrip>::run(sr, ($($param)?)))
+                b.iter(|| unsafe { <$roundtrip>::run(sr, ($($param)?)) })
             });
         }
         if std::is_x86_feature_detected!("avx512fp16") {
             let mut tn = aligned_input();
             let sn = unsafe { tn.as_slice_mut_unchecked::<f16>() };
             group.bench_function("avx512fp16_native", |b| {
-                b.iter(|| <$native>::run(sn, ($($param)?)))
+                b.iter(|| unsafe { <$native>::run(sn, ($($param)?)) })
             });
         }
         group.finish();

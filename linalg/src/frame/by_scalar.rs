@@ -8,13 +8,27 @@ use tract_data::internal::*;
 
 /// Generic implementation struct that unify all by scalar kernels.
 /// A by scalar operation is an ElementWise operation with a scalar paramerer.
-#[derive(Debug, Clone, new)]
+#[derive(Debug, Clone)]
 pub struct ByScalarImpl<K, T>
 where
     T: LADatum,
     K: ByScalarKer<T> + Clone,
 {
     phantom: PhantomData<(K, T)>,
+}
+
+impl<K, T> ByScalarImpl<K, T>
+where
+    T: LADatum,
+    K: ByScalarKer<T> + Clone,
+{
+    /// A runner over the kernel `K`.
+    ///
+    /// # Safety
+    /// The host CPU must support the instruction set `K` is registered for.
+    pub unsafe fn new() -> Self {
+        ByScalarImpl { phantom: PhantomData }
+    }
 }
 
 impl<K, T> ElementWise<T, T> for ByScalarImpl<K, T>
@@ -26,7 +40,14 @@ where
         K::name()
     }
     fn run_with_params(&self, vec: &mut [T], params: T) -> TractResult<()> {
-        map_slice_with_alignment(vec, |data| K::run(data, params), K::nr(), K::alignment_bytes())
+        // SAFETY: `new` is unsafe, its caller vouched for the instruction set, and the helper
+        // hands the kernel nr-sized aligned slices.
+        map_slice_with_alignment(
+            vec,
+            |data| unsafe { K::run(data, params) },
+            K::nr(),
+            K::alignment_bytes(),
+        )
     }
 }
 
@@ -34,7 +55,9 @@ pub trait ByScalarKer<T>: ElementWiseKer<T, T>
 where
     T: LADatum,
 {
-    fn bin() -> Box<BinFn> {
+    /// # Safety
+    /// The host CPU must support the instruction set this kernel is registered for.
+    unsafe fn bin() -> Box<BinFn> {
         Box::new(|a: &mut TensorViewMut, b: &TensorView| {
             let a = a.as_slice_mut::<T>()?;
             let b = b.as_slice::<T>()?;
@@ -47,7 +70,8 @@ where
                 b.len(),
                 a.len()
             );
-            let ew = Self::ew();
+            // SAFETY: `bin` is unsafe, its caller vouched for the instruction set.
+            let ew = unsafe { Self::ew() };
             for (block, &scalar) in a.chunks_mut(a.len() / b.len()).zip(b) {
                 ew.run_with_params(block, scalar)?;
             }

@@ -50,13 +50,13 @@ macro_rules! bench_pair {
         let mut tp = aligned_input();
         let sp = unsafe { tp.as_slice_mut_unchecked::<f32>() };
         group.bench_function($pred_label, |b| {
-            b.iter(|| <$pred>::run(sp, ($($param)?)))
+            b.iter(|| unsafe { <$pred>::run(sp, ($($param)?)) })
         });
         if std::is_x86_feature_detected!("avx512f") {
             let mut ta = aligned_input();
             let sa = unsafe { ta.as_slice_mut_unchecked::<f32>() };
             group.bench_function("avx512", |b| {
-                b.iter(|| <$avx512>::run(sa, ($($param)?)))
+                b.iter(|| unsafe { <$avx512>::run(sa, ($($param)?)) })
             });
         }
         group.finish();

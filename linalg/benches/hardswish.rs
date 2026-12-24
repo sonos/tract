@@ -13,7 +13,7 @@ fn hardswish_f32(c: &mut Criterion) {
     group.bench_function("linalg", |b| b.iter(|| linalg32(input)));
     #[cfg(target_arch = "aarch64")]
     group.bench_function("linalg-asm", |b| {
-        b.iter(|| tract_linalg::arm64::arm64simd_hardswish_f32_8n::run(input, ()))
+        b.iter(|| unsafe { tract_linalg::arm64::arm64simd_hardswish_f32_8n::run(input, ()) })
     });
 }
 

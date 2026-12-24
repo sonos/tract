@@ -27,13 +27,15 @@ fn erf_f32(c: &mut Criterion) {
         let mut tp = aligned_input();
         let sp = unsafe { tp.as_slice_mut_unchecked::<f32>() };
         g.bench_function("generic", |b| {
-            b.iter(|| tract_linalg::generic::erf::generic_erf_f32_4n::run(sp, ()))
+            b.iter(|| unsafe { tract_linalg::generic::erf::generic_erf_f32_4n::run(sp, ()) })
         });
         if std::is_x86_feature_detected!("avx512f") {
             let mut ta = aligned_input();
             let sa = unsafe { ta.as_slice_mut_unchecked::<f32>() };
             g.bench_function("avx512", |b| {
-                b.iter(|| tract_linalg::x86_64::erf::x86_64_avx512_erf_f32_64n::run(sa, ()))
+                b.iter(|| unsafe {
+                    tract_linalg::x86_64::erf::x86_64_avx512_erf_f32_64n::run(sa, ())
+                })
             });
         }
         g.finish();

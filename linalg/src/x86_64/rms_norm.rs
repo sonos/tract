@@ -113,15 +113,19 @@ unsafe fn rms_norm_f32_inner(buf: &mut [f32], eps: f32) {
     }
 }
 
+/// RmsNorm in place over `buf`, with the AVX-512 kernel.
+///
+/// # Safety
+/// The host CPU must support AVX-512F.
 #[cfg(target_arch = "x86_64")]
-pub fn rms_norm_f32(buf: &mut [f32], eps: f32) {
+pub unsafe fn rms_norm_f32(buf: &mut [f32], eps: f32) {
     if buf.is_empty() {
         return;
     }
     unsafe { rms_norm_f32_inner(buf, eps) }
 }
 
-bail_stub!(x86_64; pub fn rms_norm_f32(&mut [f32], f32));
+bail_stub!(x86_64; pub unsafe fn rms_norm_f32(&mut [f32], f32));
 
 submit_routine!(x86_64; RmsNormF32, RmsNorm, "x86_64_avx512_rms_norm_f32", rms_norm_f32,
 
@@ -156,7 +160,8 @@ mod tests {
         }
         let mut x: Vec<f32> = (0..64).map(|i| (i as f32 * 0.13).sin() * 5.0).collect();
         let mut y = x.clone();
-        rms_norm_f32(&mut x, 1e-5);
+        // SAFETY: the test returns early on hosts without AVX-512F.
+        unsafe { rms_norm_f32(&mut x, 1e-5) };
         ref_rms_norm(&mut y, 1e-5);
         close_enough(&x, &y, 1e-5);
     }
@@ -170,7 +175,8 @@ mod tests {
         let n = 1024 + 17;
         let mut x: Vec<f32> = (0..n).map(|i| (i as f32 * 0.07).cos() * 3.0).collect();
         let mut y = x.clone();
-        rms_norm_f32(&mut x, 1e-5);
+        // SAFETY: the test returns early on hosts without AVX-512F.
+        unsafe { rms_norm_f32(&mut x, 1e-5) };
         ref_rms_norm(&mut y, 1e-5);
         close_enough(&x, &y, 1e-4);
     }
@@ -183,7 +189,8 @@ mod tests {
         // Shorter than 64 -> all scalar tail.
         let mut x: Vec<f32> = vec![0.5, -1.5, 2.5, -3.5, 0.0, 4.0, -4.0, 1.0];
         let mut y = x.clone();
-        rms_norm_f32(&mut x, 1e-5);
+        // SAFETY: the test returns early on hosts without AVX-512F.
+        unsafe { rms_norm_f32(&mut x, 1e-5) };
         ref_rms_norm(&mut y, 1e-5);
         close_enough(&x, &y, 1e-5);
     }
@@ -194,7 +201,8 @@ mod tests {
             return;
         }
         let mut x: Vec<f32> = vec![];
-        rms_norm_f32(&mut x, 1e-5);
+        // SAFETY: the test returns early on hosts without AVX-512F.
+        unsafe { rms_norm_f32(&mut x, 1e-5) };
         assert!(x.is_empty());
     }
 }
