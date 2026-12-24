@@ -24,7 +24,8 @@ pub struct LutImpl<K: LutKer> {
 }
 
 impl<K: LutKer> LutImpl<K> {
-    pub fn new(table: &[u8]) -> LutImpl<K> {
+    /// Build a lookup table mapping every `u8` input `x` to `table[x]`.
+    pub fn new(table: &[u8; 256]) -> LutImpl<K> {
         unsafe {
             LutImpl {
                 table: Tensor::from_raw_aligned::<u8>(
@@ -88,7 +89,7 @@ pub mod test {
 
     #[derive(Debug)]
     pub struct LutProblem {
-        pub table: Vec<u8>,
+        pub table: [u8; 256],
         pub data: Vec<u8>,
     }
 
@@ -97,12 +98,11 @@ pub mod test {
         type Strategy = BoxedStrategy<Self>;
 
         fn arbitrary_with(_p: ()) -> Self::Strategy {
-            proptest::collection::vec(any::<u8>(), 1..256)
-                .prop_flat_map(|table| {
-                    let data = proptest::collection::vec(0..table.len() as u8, 0..100);
-                    (Just(table), data)
-                })
-                .prop_map(|(table, data)| LutProblem { table, data })
+            (
+                proptest::collection::vec(any::<u8>(), 256),
+                proptest::collection::vec(any::<u8>(), 0..100),
+            )
+                .prop_map(|(table, data)| LutProblem { table: table.try_into().unwrap(), data })
                 .boxed()
         }
     }
@@ -139,7 +139,7 @@ pub mod test {
 
                 #[test]
                 fn test_empty() {
-                    let pb = LutProblem { table: vec![0], data: vec![] };
+                    let pb = LutProblem { table: [0; 256], data: vec![] };
                     assert_eq!(pb.test::<$ker>(), pb.reference())
                 }
             }

@@ -421,7 +421,7 @@ pub enum RoutineFactory {
     /// A kernel built around a table, which the caller owns and hands over per op.
     LutU8 {
         name: fn() -> &'static str,
-        make: fn(&[u8]) -> Box<dyn Lut>,
+        make: fn(&[u8; 256]) -> Box<dyn Lut>,
     },
     /// A binary kernel, over two tensor views. Type-erased like the views themselves, so the
     /// datum type is the arm and the name a field.
@@ -885,7 +885,7 @@ pub fn softmax_rows_f32() -> Option<impl Fn(&mut [f32], usize) + Copy + Send + S
 }
 
 /// The look-up table kernel this host runs, over the table the caller owns.
-pub fn lut_u8(table: &[u8]) -> TractResult<Box<dyn Lut>> {
+pub fn lut_u8(table: &[u8; 256]) -> TractResult<Box<dyn Lut>> {
     match Func::Lut.best_here(DatumType::U8)?.factory {
         RoutineFactory::LutU8 { make, .. } => Ok(make(table)),
         _ => bail!("lut is not a table kernel"),
@@ -1102,7 +1102,7 @@ macro_rules! settled {
 }
 
 /// A look-up table kernel over `table`, as its factory arm wants it.
-pub fn lut_of<K: crate::lut::LutKer + 'static>(table: &[u8]) -> Box<dyn Lut> {
+pub fn lut_of<K: crate::lut::LutKer + 'static>(table: &[u8; 256]) -> Box<dyn Lut> {
     Box::new(crate::lut::LutImpl::<K>::new(table))
 }
 
