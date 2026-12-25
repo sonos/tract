@@ -97,11 +97,17 @@ pub fn set_default_executor(executor: Executor) {
     *default = executor;
 }
 
+/// Run `f` with `pool` as this thread's executor, then restore the previous one, also when `f`
+/// panics.
 pub fn multithread_tract_scope<R, F: FnOnce() -> R>(pool: Executor, f: F) -> R {
-    let previous = TLS_EXECUTOR_OVERRIDE.replace(Some(pool));
-    let result = f();
-    TLS_EXECUTOR_OVERRIDE.set(previous);
-    result
+    struct Restore(Option<Executor>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TLS_EXECUTOR_OVERRIDE.set(self.0.take());
+        }
+    }
+    let _restore = Restore(TLS_EXECUTOR_OVERRIDE.replace(Some(pool)));
+    f()
 }
 
 /// Threshold (in panels) below which the rayon MMM dispatcher skips
@@ -689,7 +695,8 @@ mod chain_tests {
 #[cfg(all(test, feature = "multithread-mm", not(target_os = "wasi")))]
 mod chunk_tests {
     use super::{
-        Executor, current_threading_element_threshold, multithread_tract_scope, par_chunks_mut,
+        Executor, current_executor_threads, current_threading_element_threshold,
+        multithread_tract_scope, par_chunks_mut,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -698,6 +705,20 @@ mod chunk_tests {
         return Executor::RayonGlobal;
         #[cfg(not(target_family = "wasm"))]
         Executor::multithread(4)
+    }
+
+    #[test]
+    #[cfg(not(target_family = "wasm"))]
+    fn scope_restores_the_executor_after_a_panic() {
+        let before = current_executor_threads();
+        let caught = std::panic::catch_unwind(|| {
+            multithread_tract_scope(pool(), || {
+                assert_ne!(current_executor_threads(), before);
+                panic!("unwind through the scope");
+            })
+        });
+        assert!(caught.is_err());
+        assert_eq!(current_executor_threads(), before);
     }
 
     /// A tensor that only just clears the element threshold stays one call on
