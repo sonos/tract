@@ -1,3 +1,4 @@
+mod byte_sum;
 pub mod clamped_swiglu;
 mod data_formats;
 pub(crate) mod detect_hard_swish;
@@ -12,6 +13,7 @@ pub mod rms_norm;
 pub mod silu;
 mod softmax;
 
+pub use self::byte_sum::OptByteSum;
 pub use self::clamped_swiglu::ClampedSwiGlu;
 pub use self::data_formats::{BaseDataShape, DataFormat, DataShape, SymDataShape};
 pub use self::gelu_approximate::GeluApproximate;
