@@ -97,7 +97,7 @@ fn test_typed_model() -> anyhow::Result<()> {
     assert_eq!(model.input_count()?, 1);
     assert_eq!(model.output_count()?, 1);
     assert_eq!(model.input_name(0)?, "data");
-    assert_eq!(model.output_name(0)?, "conv_53");
+    assert_eq!(model.output_name(0)?, "mobilenetv20_output_flatten0_reshape0");
     assert_eq!(model.input_fact(0)?.to_string(), "1,3,224,224,f32");
     assert_eq!(model.output_fact(0)?.to_string(), "1,1000,f32");
     Ok(())

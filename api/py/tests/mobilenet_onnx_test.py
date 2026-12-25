@@ -87,7 +87,7 @@ def test_typed_model():
     assert model.input_count() == 1
     assert model.output_count() == 1
     assert model.input_name(0) == "data"
-    assert model.output_name(0) == "conv_53"
+    assert model.output_name(0) == "mobilenetv20_output_flatten0_reshape0"
     assert str(model.input_fact(0)) == "1,3,224,224,f32"
     assert str(model.output_fact(0)) == "1,1000,f32"
 
