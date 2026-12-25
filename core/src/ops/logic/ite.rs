@@ -1,5 +1,9 @@
 use crate::internal::*;
 
+/// Runs `then_body` or `else_body` depending on its first input, a single boolean.
+///
+/// Both bodies must have the same output facts, values aside, unless the condition is a known
+/// constant: the output facts are then those of the selected body.
 #[derive(Debug, Clone, Default)]
 pub struct IfThenElse {
     pub then_body: TypedModel,
@@ -29,6 +33,11 @@ impl TypedOp for IfThenElse {
         ensure!(inputs[0].shape.volume() == 1.to_dim());
         ensure!(self.then_body.inputs.len() == self.then_input_mapping.len());
         ensure!(self.else_body.inputs.len() == self.else_input_mapping.len());
+        if let Some(cond) = &inputs[0].konst {
+            let body =
+                if cond.cast_to_scalar::<bool>()? { &self.then_body } else { &self.else_body };
+            return (0..body.outputs.len()).map(|i| body.output_fact(i).cloned()).collect();
+        }
         let mut facts = tvec!();
         for i in 0..self.then_body.outputs.len() {
             ensure!(
