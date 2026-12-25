@@ -2311,4 +2311,85 @@ mod test {
         }
         Tensor::from_shape(&[1, oc, h, w], &out).unwrap()
     }
+
+    /// The optimized model of a quantized conv, checked against a naive one. The input and the
+    /// kernel are u8, both with a zero point.
+    fn check_quantized(
+        (ic, h, w): (usize, usize, usize),
+        oc: usize,
+        kernel_size: usize,
+        stride: usize,
+        group: usize,
+    ) -> TractResult<TypedModel> {
+        let pad = kernel_size / 2;
+        let bytes = |shape: &[usize], step: usize| {
+            let data = (0..shape.iter().product()).map(|i: usize| (i * step % 251) as u8);
+            tract_ndarray::ArrayD::from_shape_vec(shape, data.collect()).unwrap()
+        };
+        let input = bytes(&[1, ic, h, w], 7);
+        let kernel = bytes(&[oc, ic / group, kernel_size, kernel_size], 31);
+        let (x0, k0) = (113u8, 90u8);
+        let mut model = TypedModel::default();
+        let x = model.add_source("x", u8::fact([1, ic, h, w]))?;
+        let mut inputs = tvec!(x);
+        for (ix, tensor) in [
+            kernel.clone().into_tensor(),
+            tensor0(0i32),
+            tensor0(x0 as i32),
+            tensor0(1f32),
+            tensor0(k0 as i32),
+            tensor0(1f32),
+            tensor0(0i32),
+            tensor0(1f32),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            inputs.push(model.add_const(format!("c{ix}"), tensor)?);
+        }
+        let op = Conv {
+            pool_spec: PoolSpec {
+                data_format: NCHW,
+                kernel_shape: tvec!(kernel_size, kernel_size),
+                padding: Explicit(tvec![pad, pad], tvec![pad, pad]),
+                dilations: None,
+                strides: Some(tvec![stride, stride]),
+                input_channels: ic,
+                output_channels: oc,
+            },
+            kernel_fmt: KernelFormat::OIHW,
+            group,
+            compute_dt: Some(i32::datum_type()),
+            out_dt: i32::datum_type(),
+            quantized: true,
+        };
+        let y = model.wire_node("conv", op, &inputs)?;
+        model.select_output_outlets(&y)?;
+        let model = model.into_optimized()?;
+        let found =
+            model.clone().into_runnable()?.run(tvec!(input.clone().into_tensor().into_tvalue()))?;
+        let at = |c: usize, y: usize, x: usize| {
+            let inside = (pad..h + pad).contains(&y) && (pad..w + pad).contains(&x);
+            if inside { input[[0, c, y - pad, x - pad]] as i32 - x0 as i32 } else { 0 }
+        };
+        let icg = ic / group;
+        for (ix, found) in found[0].to_plain_array_view::<i32>()?.indexed_iter() {
+            let mut expected = 0;
+            for (c, ky, kx) in tract_itertools::iproduct!(0..icg, 0..kernel_size, 0..kernel_size) {
+                let weight = kernel[[ix[1], c, ky, kx]] as i32 - k0 as i32;
+                let c = ix[1] / (oc / group) * icg + c;
+                expected += weight * at(c, ix[2] * stride + ky, ix[3] * stride + kx);
+            }
+            ensure!(*found == expected, "{ix:?}: {found} instead of {expected}");
+        }
+        Ok(model)
+    }
+
+    #[test]
+    fn quantized_pointwise_conv_is_one_product() -> TractResult<()> {
+        let model = check_quantized((35, 6, 7), 9, 1, 1, 1)?;
+        let product = model.nodes().iter().find(|n| n.op_is::<OptMatMul>()).unwrap();
+        ensure!(product.outputs[0].fact.shape.iter().any(|dim| *dim == 42.to_dim()));
+        Ok(())
+    }
 }
