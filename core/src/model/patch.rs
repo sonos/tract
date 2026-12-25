@@ -341,12 +341,16 @@ where
             for succ in succs {
                 target.add_edge(replace_by, succ)?;
             }
+            let names_an_output =
+                target.outputs.contains(&replace_by) && target.outlet_label(replace_by).is_some();
             for o in target.outputs.iter_mut() {
                 if *o == outlet {
                     *o = replace_by;
                 }
             }
-            if let Some(label) = target.outlet_labels.remove(&outlet) {
+            if let Some(label) = target.outlet_labels.remove(&outlet)
+                && !names_an_output
+            {
                 target.set_outlet_label(replace_by, label)?;
             }
         }
@@ -394,6 +398,28 @@ where
                 target.nodes[*n].name = target.unique_name(&target.nodes[*n].name).to_string();
             }
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shunt_keeps_the_label_of_a_model_output() -> TractResult<()> {
+        let mut model = TypedModel::default();
+        let x = model.add_source("x", f32::fact([4]))?;
+        let logits = model.wire_node("neg", crate::ops::math::neg(), &[x])?[0];
+        let tmp = model.wire_node("noop", crate::ops::identity::Identity, &[logits])?[0];
+        let probs = model.wire_node("exp", crate::ops::math::exp(), &[tmp])?[0];
+        for (outlet, label) in [(logits, "logits"), (tmp, "tmp"), (probs, "probs")] {
+            model.set_outlet_label(outlet, label.to_string())?;
+        }
+        model.select_output_outlets(&[logits, probs])?;
+        let model = model.into_decluttered()?;
+        let labels: Vec<_> = model.outputs.iter().map(|o| model.outlet_label(*o)).collect();
+        assert_eq!(labels, [Some("logits"), Some("probs")]);
         Ok(())
     }
 }
