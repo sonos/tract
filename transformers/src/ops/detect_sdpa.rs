@@ -397,15 +397,18 @@ fn single(positions: &TVec<usize>) -> Option<Option<usize>> {
     }
 }
 
-/// Axis ops bringing an operand to `[1, H, a, b]`: drop the unit axes, merge the head axes (in
-/// the given order) into `H`, and keep the two tail axes. Fails unless every axis is covered.
+/// Axis ops bringing an operand to `[B, H, a, b]`: drop the unit axes, put the batch axis first (a
+/// unit axis if there is none), merge the head axes (in the given order) into `H`, and keep the two
+/// tail axes. Fails unless every axis is covered.
 fn canonical_ops(
     shape: &[TDim],
     units: &[usize],
+    batch: Option<usize>,
     heads: &[usize],
     tail: [usize; 2],
 ) -> Option<TVec<AxisOp>> {
-    let order: TVec<usize> = units.iter().chain(heads.iter()).chain(tail.iter()).copied().collect();
+    let order: TVec<usize> =
+        units.iter().chain(batch.iter()).chain(heads.iter()).chain(tail.iter()).copied().collect();
     let mut sorted = order.clone();
     sorted.sort();
     if sorted.iter().copied().ne(0..shape.len()) {
@@ -413,13 +416,16 @@ fn canonical_ops(
     }
     let mut ops = perm_to_ops(&order);
     ops.extend(units.iter().map(|_| AxisOp::Rm(0)));
+    let first_head = batch.is_some() as usize;
     let dims: TVec<TDim> = heads.iter().map(|&h| shape[h].clone()).collect();
     match dims.len() {
-        0 => ops.push(AxisOp::Add(0)),
+        0 => ops.push(AxisOp::Add(first_head)),
         1 => (),
-        _ => ops.push(AxisOp::Reshape(0, dims.clone(), tvec![dims.iter().product()])),
+        _ => ops.push(AxisOp::Reshape(first_head, dims.clone(), tvec![dims.iter().product()])),
     }
-    ops.push(AxisOp::Add(0));
+    if batch.is_none() {
+        ops.push(AxisOp::Add(0));
+    }
     Some(simplify_axis_ops(ops))
 }
 
@@ -476,7 +482,12 @@ fn wire_head_repeat(
 
 /// The leading (head) axes of an attention einsum, in flat head order: kv-head axes, present in
 /// both operands, then query-group axes, present on the score side only.
+///
+/// The outermost axis is a batch, kept apart, if both operands have it and its extent is not a
+/// number: the head counts must be known.
 struct Heads {
+    /// Positions of the batch axis in the score-side operand, in K or V, and in the output.
+    batch: Option<(usize, usize, usize)>,
     /// Positions in the score-side operand (Q, or the probabilities).
     first: TVec<usize>,
     /// Positions of the kv-head axes in K or V.
@@ -487,17 +498,27 @@ struct Heads {
 
 impl Heads {
     /// From (first, second, out) position triples, sorted by `key` (the score layout order).
-    /// Fails if a kv-head axis comes after a query-group axis: `Sdpa` groups are kv-major.
+    /// `shape` is the one of the score-side operand. Fails if a kv-head axis comes after a
+    /// query-group axis: `Sdpa` groups are kv-major.
     fn new(
         mut leads: TVec<(usize, Option<usize>, usize)>,
+        shape: &[TDim],
         key: impl Fn(&(usize, Option<usize>, usize)) -> usize,
     ) -> Option<Heads> {
         leads.sort_by_key(key);
+        let batch = match leads.first() {
+            Some(&(first, Some(second), out)) if shape[first].to_usize().is_err() => {
+                leads.remove(0);
+                Some((first, second, out))
+            }
+            _ => None,
+        };
         let kv = leads.iter().take_while(|l| l.1.is_some()).count();
         if leads[kv..].iter().any(|l| l.1.is_some()) {
             return None;
         }
         Some(Heads {
+            batch,
             first: leads.iter().map(|l| l.0).collect(),
             second: leads.iter().filter_map(|l| l.1).collect(),
             out: leads.iter().map(|l| l.2).collect(),
@@ -508,6 +529,8 @@ impl Heads {
 /// Fuse decomposed attention as exporters emit it from eager attention code: `EinSum(q, k)`;
 /// any of head reshapes, float casts, a scalar scale and an additive mask; `Softmax` over the
 /// keys; head reshapes, casts and a NaN replacement; then `EinSum(probs, v)`.
+///
+/// An outermost axis of symbolic extent is the batch, on every operand and on the mask.
 ///
 /// Rows and keys must be the last two score axes. The leading axes are heads: kv heads (in Q and
 /// K, or in the probabilities and V) first, then query groups. Unit axes an einsum sums away are
@@ -568,7 +591,7 @@ pub fn detect_sdpa_chain_rule(
     rule_if_some!(q_rows = q_rows);
     rule_if_some!(k_keys = k_keys);
     rule_if_some!((q_head, k_head) = head);
-    rule_if_some!(qk_heads = Heads::new(qk_leads, |l| l.2));
+    rule_if_some!(qk_heads = Heads::new(qk_leads, &q_fact.shape, |l| l.2));
     for (&q, &k) in qk_heads.first.iter().zip(qk_heads.second.iter()) {
         rule_if!(q_fact.shape[q] == k_fact.shape[k]);
     }
@@ -602,9 +625,15 @@ pub fn detect_sdpa_chain_rule(
     rule_if_some!(v_keys = v_keys);
     rule_if_some!(rows_out = rows_out);
     rule_if_some!((v_vdim, out_vdim) = vdim);
-    rule_if_some!(pv_heads = Heads::new(pv_leads, |l| l.0));
+    rule_if_some!(pv_heads = Heads::new(pv_leads, &s_fact.shape, |l| l.0));
     for (&s, &v) in pv_heads.first.iter().zip(pv_heads.second.iter()) {
         rule_if!(s_fact.shape[s] == v_fact.shape[v]);
+    }
+    rule_if!(qk_heads.batch.is_some() == pv_heads.batch.is_some());
+    let batch = qk_heads.batch.map(|(q, _, _)| &q_fact.shape[q]);
+    if let (Some((_, k, _)), Some((s, v, _))) = (qk_heads.batch, pv_heads.batch) {
+        let others = [&k_fact.shape[k], &s_fact.shape[s], &v_fact.shape[v]];
+        rule_if!(others.into_iter().all(|dim| Some(dim) == batch));
     }
     let pv_lead_dims: TVec<TDim> =
         pv_heads.first.iter().map(|&s| s_fact.shape[s].clone()).collect();
@@ -629,7 +658,7 @@ pub fn detect_sdpa_chain_rule(
         DatumType::F32
     };
 
-    // Operands as [1, heads, rows or keys, dim].
+    // Operands as [batch, heads, rows or keys, dim].
     let (q_src, q_replay, q_scale) = match peel_scalar_mul(model, qk_node.inputs[q_slot])? {
         Some(peeled) => peeled,
         None => (qk_node.inputs[q_slot], vec![], 1.0),
@@ -639,18 +668,39 @@ pub fn detect_sdpa_chain_rule(
         None => (qk_node.inputs[k_slot], vec![], 1.0),
     };
     rule_if_some!(
-        q_ops = canonical_ops(&q_fact.shape, &q_units, &qk_heads.first, [q_rows, q_head])
+        q_ops = canonical_ops(
+            &q_fact.shape,
+            &q_units,
+            qk_heads.batch.map(|b| b.0),
+            &qk_heads.first,
+            [q_rows, q_head]
+        )
     );
     rule_if_some!(
-        k_ops = canonical_ops(&k_fact.shape, &k_units, &qk_heads.second, [k_keys, k_head])
+        k_ops = canonical_ops(
+            &k_fact.shape,
+            &k_units,
+            qk_heads.batch.map(|b| b.1),
+            &qk_heads.second,
+            [k_keys, k_head]
+        )
     );
     rule_if_some!(
-        v_ops = canonical_ops(&v_fact.shape, &v_units, &pv_heads.second, [v_keys, v_vdim])
+        v_ops = canonical_ops(
+            &v_fact.shape,
+            &v_units,
+            pv_heads.batch.map(|b| b.1),
+            &pv_heads.second,
+            [v_keys, v_vdim]
+        )
     );
     let k_heads: TDim = qk_heads.second.iter().map(|&k| k_fact.shape[k].clone()).product();
     let v_heads: TDim = pv_heads.second.iter().map(|&v| v_fact.shape[v].clone()).product();
     rule_if_some!(mut k_heads = k_heads.to_usize().ok());
     rule_if_some!(v_heads = v_heads.to_usize().ok());
+    rule_if_some!(q_heads = hq.to_usize().ok());
+    rule_if!(k_heads > 0 && v_heads > 0);
+    rule_if!(q_heads % k_heads == 0 && q_heads % v_heads == 0);
 
     let mut patch = TypedModelPatch::new(format!("Fuse attention chain into SDPA at {node_name}"));
     let wire_ops = |patch: &mut TypedModelPatch,
@@ -708,6 +758,15 @@ pub fn detect_sdpa_chain_rule(
         if m_shape[..mr - 2].iter().all(|d| d.is_one()) {
             ops.extend((0..mr - 2).map(|_| AxisOp::Rm(0)));
             ops.extend([AxisOp::Add(0), AxisOp::Add(0)]);
+        } else if let Some(batch) = batch {
+            rule_if!(mr == sr && mr >= 3 && &m_shape[0] == batch && &score_shape[0] == batch);
+            let heads: TVec<TDim> = m_shape[1..mr - 2].into();
+            rule_if!(heads.iter().all(|d| d.is_one()) || *heads == score_shape[1..sr - 2]);
+            match heads.len() {
+                0 => ops.push(AxisOp::Add(1)),
+                1 => (),
+                _ => ops.push(AxisOp::Reshape(1, heads.clone(), tvec![heads.iter().product()])),
+            }
         } else {
             rule_if!(mr == sr && m_shape[..mr - 2] == score_shape[..sr - 2]);
             if mr > 3 {
@@ -736,19 +795,28 @@ pub fn detect_sdpa_chain_rule(
         let nan = patch.wire_node(format!("{node_name}.is_nan"), is_nan(), &[wire])?[0];
         wire = patch.wire_node(format!("{node_name}.nan_replace"), Iff, &[nan, fill, wire])?[0];
     }
-    // [1, H, rows, vdim] to the probabilities' leading axes, rows, vdim; then to the value
+    // [B, H, rows, vdim] to the probabilities' leading axes, rows, vdim; then to the value
     // einsum's output order, with its unit axes.
-    let mut out_ops = tvec![AxisOp::Rm(0)];
+    let mut out_ops = tvec![];
+    if batch.is_none() {
+        out_ops.push(AxisOp::Rm(0));
+    }
+    let first_head = batch.is_some() as usize;
     match pv_lead_dims.len() {
-        0 => out_ops.push(AxisOp::Rm(0)),
+        0 => out_ops.push(AxisOp::Rm(first_head)),
         1 => (),
-        _ => out_ops.push(AxisOp::Reshape(0, tvec![hq], pv_lead_dims.clone())),
+        _ => out_ops.push(AxisOp::Reshape(first_head, tvec![hq], pv_lead_dims.clone())),
     }
     if rows_out.is_none() {
-        out_ops.push(AxisOp::Rm(pv_lead_dims.len()));
+        out_ops.push(AxisOp::Rm(first_head + pv_lead_dims.len()));
     }
-    let targets: TVec<usize> =
-        pv_heads.out.iter().copied().chain(rows_out).chain([out_vdim]).collect();
+    let batch_out = pv_heads.batch.map(|b| b.2);
+    let targets: TVec<usize> = batch_out
+        .into_iter()
+        .chain(pv_heads.out.iter().copied())
+        .chain(rows_out)
+        .chain([out_vdim])
+        .collect();
     let mut order: TVec<usize> = (0..targets.len()).collect();
     order.sort_by_key(|&i| targets[i]);
     out_ops.extend(perm_to_ops(&order));
@@ -938,6 +1006,72 @@ mod tests {
             seq_tensor(&[s, h, d], 0.3),
         ];
         fuse_and_compare(model, inputs, Approximation::Close)?;
+        Ok(())
+    }
+
+    /// Grouped-query attention as torch exports it for any number of rows: a symbolic batch in
+    /// front of the heads and of the mask, K and V in their few heads, V not transposed.
+    #[test]
+    fn grouped_queries_with_a_symbolic_batch() -> TractResult<()> {
+        let (b, kv, g, s, d) = (3, 2, 4, 5, 8);
+        let dt = f32::datum_type();
+        for mask_heads in [1, kv * g] {
+            let mut model = TypedModel::default();
+            let batch = model.symbols.sym("B").to_dim();
+            let fact = |dims: &[usize]| {
+                let dims = dims.iter().map(|d| d.to_dim());
+                dt.fact([batch.clone()].into_iter().chain(dims).collect::<TVec<_>>())
+            };
+            let q = model.add_source("q", fact(&[kv * g, s, d]))?;
+            let k = model.add_source("k", fact(&[kv, s, d]))?;
+            let v = model.add_source("v", fact(&[s, kv, d]))?;
+            let mask = model.add_source("mask", fact(&[mask_heads, s, s]))?;
+            let q = model.wire_node("q.fold", reshape(1, &[kv * g], &[kv, g]), &[q])?[0];
+            let scores = model.wire_node("qk", einsum("acbmk,acnk->acbmn", dt), &[q, k])?[0];
+            let unfold = reshape(1, &[kv, g], &[kv * g]);
+            let scores = model.wire_node("qk.heads", unfold.clone(), &[scores])?[0];
+            let scale = model.add_const("scale", tensor4(&[[[[0.35f32]]]]))?;
+            let scores = model.wire_node("scores.scaled", mul(), &[scores, scale])?[0];
+            let scores = model.wire_node("scores.masked", add(), &[scores, mask])?[0];
+            let softmax = Softmax::new(tvec![3], None, SoftmaxKind::Softmax);
+            let probs = model.wire_node("softmax", softmax, &[scores])?[0];
+            let probs = model.wire_node("p.fold", reshape(1, &[kv * g], &[kv, g]), &[probs])?[0];
+            let out = model.wire_node("pv", einsum("acbmk,akcn->acbmn", dt), &[probs, v])?[0];
+            let out = model.wire_node("out", unfold, &[out])?;
+            model.select_output_outlets(&out)?;
+            let mask: Vec<f32> = (0..b * mask_heads * s * s)
+                .map(|i| if i % s > i / s % s || i % 7 == 6 { f32::MIN } else { 0.0 })
+                .collect();
+            let inputs = tvec![
+                seq_tensor(&[b, kv * g, s, d], 0.1),
+                seq_tensor(&[b, kv, s, d], 0.2),
+                seq_tensor(&[b, s, kv, d], 0.3),
+                Tensor::from_shape(&[b, mask_heads, s, s], &mask)?,
+            ];
+            let fused = fuse_and_compare(model, inputs, Approximation::Close)?;
+            let sdpa = fused.nodes().iter().find(|n| n.op_is::<Sdpa>()).unwrap();
+            let heads = &fused.outlet_fact(sdpa.inputs[1])?.shape[1];
+            ensure!(heads == &kv.to_dim(), "K is repeated: {fused}");
+        }
+        Ok(())
+    }
+
+    /// An axis of symbolic extent in Q alone is neither the batch nor a number of heads.
+    #[test]
+    fn a_symbolic_group_of_queries_is_left_alone() -> TractResult<()> {
+        let dt = f32::datum_type();
+        let mut model = TypedModel::default();
+        let [b, g] = ["B", "G"].map(|sym| model.symbols.sym(sym).to_dim());
+        let q = model.add_source("q", dt.fact(dims!(b, g, 5, 8)))?;
+        let k = model.add_source("k", dt.fact(dims!(b, 5, 8)))?;
+        let v = model.add_source("v", dt.fact(dims!(b, 5, 8)))?;
+        let scores = model.wire_node("qk", einsum("bgmk,bnk->bgmn", dt), &[q, k])?;
+        let softmax = Softmax::new(tvec![3], None, SoftmaxKind::Softmax);
+        let probs = model.wire_node("softmax", softmax, &scores)?[0];
+        let out = model.wire_node("pv", einsum("bgmn,bnv->bgmv", dt), &[probs, v])?;
+        model.select_output_outlets(&out)?;
+        DetectSdpaTransform.transform(&mut model)?;
+        ensure!(!model.nodes().iter().any(|n| n.op_is::<Sdpa>()), "fused: {model}");
         Ok(())
     }
 
