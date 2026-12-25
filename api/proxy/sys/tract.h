@@ -29,6 +29,10 @@
  * Used as a return type of functions that can encounter errors.
  * If the function encountered an error, you can retrieve it using the `tract_get_last_error`
  * function
+ *
+ * A panic inside tract is reported as an error too. An object the call was changing, such as a
+ * model or a state, must then be destroyed, not used again. On the CPU, a run does not change its
+ * runnable, which can serve the next one.
  */
 typedef enum TRACT_RESULT {
   /**
