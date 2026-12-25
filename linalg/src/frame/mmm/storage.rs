@@ -280,11 +280,26 @@ impl OutputStore {
                 self.panel_row_byte_stride as usize * down
                     + self.panel_col_byte_stride as usize * right,
             );
-            for y in 0..height as isize {
+            let item = std::mem::size_of::<T>() as isize;
+            if src_rs == item && self.row_byte_stride == item {
                 for x in 0..width as isize {
-                    let value = src.offset(y * src_rs + x * src_cs) as *const T;
-                    let dst = dst.offset(y * self.row_byte_stride + x * self.col_byte_stride);
-                    *(dst as *mut T) = *value;
+                    let src = src.offset(x * src_cs) as *const T;
+                    let dst = dst.offset(x * self.col_byte_stride) as *mut T;
+                    dst.copy_from_nonoverlapping(src, height);
+                }
+            } else if src_cs == item && self.col_byte_stride == item {
+                for y in 0..height as isize {
+                    let src = src.offset(y * src_rs) as *const T;
+                    let dst = dst.offset(y * self.row_byte_stride) as *mut T;
+                    dst.copy_from_nonoverlapping(src, width);
+                }
+            } else {
+                for y in 0..height as isize {
+                    for x in 0..width as isize {
+                        let value = src.offset(y * src_rs + x * src_cs) as *const T;
+                        let dst = dst.offset(y * self.row_byte_stride + x * self.col_byte_stride);
+                        *(dst as *mut T) = *value;
+                    }
                 }
             }
         }
@@ -309,4 +324,42 @@ pub struct OutputStoreKer {
     pub col_byte_stride: isize,
     /// Item byte size, or [`BF16_ITEM_SIZE`]: see [`ker_item_size`].
     pub item_size: usize,
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    /// The live part of a tile of 4 rows by 5 columns, the second one both ways, reaches C and
+    /// nothing else does, whichever of rows and columns are contiguous in the tile and in C.
+    #[test]
+    fn partial_tile_whatever_is_contiguous() -> TractResult<()> {
+        let (mr, nr, height, width) = (4, 5, 3, 2);
+        let tile: Vec<i32> = (1..=20).collect();
+        for (tile_row, tile_col) in [(1, mr), (nr, 1)] {
+            for (c_row, c_col) in [(1, 8), (10, 1), (2, 20)] {
+                let mut c = Tensor::zero::<i32>(&[200])?;
+                let store = OutputStoreSpec::Strides {
+                    row_byte_stride: 4 * c_row,
+                    col_byte_stride: 4 * c_col,
+                    mr,
+                    nr,
+                };
+                let from = OutputStoreKer {
+                    ptr: tile.as_ptr() as _,
+                    row_byte_stride: 4 * tile_row as isize,
+                    col_byte_stride: 4 * tile_col as isize,
+                    item_size: 4,
+                };
+                unsafe { store.wrap(&mut c.view_mut()).set_from_tile(1, 1, height, width, &from) };
+                let mut expected = vec![0; 200];
+                for (row, col) in tract_data::itertools::iproduct!(0..height, 0..width) {
+                    let at = (mr + row) as isize * c_row + (nr + col) as isize * c_col;
+                    expected[at as usize] = tile[row * tile_row + col * tile_col];
+                }
+                assert_eq!(unsafe { c.as_slice_unchecked::<i32>() }, expected);
+            }
+        }
+        Ok(())
+    }
 }
