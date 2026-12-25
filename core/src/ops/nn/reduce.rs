@@ -587,6 +587,9 @@ impl TypedOp for Reduce {
         model: &TypedModel,
         node: &TypedNode,
     ) -> TractResult<Option<TypedModelPatch>> {
+        if let Some(patch) = super::OptByteSum::fuse(self, model, node)? {
+            return Ok(Some(patch));
+        }
         rule_if!(self.compute_floor_dt.is_none());
         rule_if!(self.reducer == Reducer::Sum);
         let dt = model.outlet_fact(node.inputs[0])?.datum_type;
