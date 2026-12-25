@@ -186,7 +186,7 @@ impl InferenceOp for If {
             then_input_mapping: self.then_input_mapping.clone(),
             else_input_mapping: self.else_input_mapping.clone(),
         };
-        target.wire_node(self.name(), op, &inputs)
+        target.wire_node(&node.name, op, &inputs)
     }
 
     as_op!();
