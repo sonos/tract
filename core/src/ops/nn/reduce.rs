@@ -104,6 +104,10 @@ impl Reducer {
                 Sum => {
                     if dt.is_float() {
                         dispatch_floatlike!(Self::sum(dt)(self, axes, input))
+                    } else if dt == DatumType::I32 {
+                        self.sum::<i32>(axes, input)
+                    } else if dt == DatumType::I64 {
+                        self.sum::<i64>(axes, input)
                     } else {
                         r!(Self::reduce_t(dt)(
                             self,
@@ -171,6 +175,11 @@ impl Reducer {
     {
         if axes.len() == 0 {
             return input.to_owned();
+        }
+        if input.len() == 0 {
+            let mut shape: TVec<usize> = input.shape().into();
+            axes.iter().for_each(|&axis| shape[axis] = 1);
+            return Tensor::zero::<T>(&shape).unwrap();
         }
 
         // use tract-optimized path only when single reuction axis and is at end
@@ -1078,5 +1087,34 @@ mod tests {
             let want = (0..r).map(|i| data[i * c + j]).fold(f32::MAX, f32::min);
             assert_eq!(g, want, "col {j}");
         }
+    }
+
+    /// The sums of i64 past the i32 range, over the last axis, others, several and none left.
+    #[test]
+    fn sum_of_i64_keeps_its_64_bits() -> TractResult<()> {
+        let values: Vec<i64> = (0..24).map(|i| (i - 7) << 33).collect();
+        let input = Tensor::from_shape(&[2, 3, 4], &values)?;
+        for axes in [&[0usize][..], &[1], &[2], &[0, 2], &[1, 2], &[0, 1, 2]] {
+            let found = Reducer::Sum.reduce(axes, &input)?;
+            let mut expected = input.to_plain_array_view::<i64>()?.to_owned();
+            for &axis in axes {
+                expected = expected.sum_axis(Axis(axis)).insert_axis(Axis(axis));
+            }
+            assert_eq!(found, expected.into_tensor(), "{axes:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn sum_over_an_empty_axis_is_zero() -> TractResult<()> {
+        for dt in [DatumType::F32, DatumType::I32, DatumType::I64] {
+            for axes in [&[1usize][..], &[2], &[1, 2]] {
+                let input = Tensor::zero_dt(dt, &[2, 3, 0])?;
+                let shape = (0..3).map(|ax| if axes.contains(&ax) { 1 } else { input.shape()[ax] });
+                let expected = Tensor::zero_dt(dt, &shape.collect_vec())?;
+                assert_eq!(Reducer::Sum.reduce(axes, &input)?, expected, "{dt:?} {axes:?}");
+            }
+        }
+        Ok(())
     }
 }
