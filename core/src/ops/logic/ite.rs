@@ -35,7 +35,7 @@ impl TypedOp for IfThenElse {
                 self.then_body.output_fact(i)?.without_value()
                     == self.else_body.output_fact(i)?.without_value()
             );
-            facts.push(self.then_body.output_fact(i)?.clone());
+            facts.push(self.then_body.output_fact(i)?.without_value());
         }
         Ok(facts)
     }
