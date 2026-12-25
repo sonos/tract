@@ -60,6 +60,28 @@ mod sve_sys {
     }
 }
 
+/// Whether the host has SVE vectors no longer than the NEON ones, `TRACT_SVE_DISABLE` or not. The
+/// kernels here have at most eight accumulators in flight, the NEON ones sixteen and more: only
+/// longer vectors make up for it.
+#[cfg(tract_sve)]
+pub(super) fn is_neon_sized() -> bool {
+    std::arch::is_aarch64_feature_detected!("sve") && rdvl_bytes() <= 16
+}
+
+#[cfg(tract_sve)]
+fn boost() -> isize {
+    if is_neon_sized() { crate::isa::NEVER_PREFERRED } else { 0 }
+}
+
+/// The bf16 kernels are never preferred for their plain f32 packing. With vectors no longer than
+/// the NEON ones they also rank below the bf16 kernels of NEON.
+#[cfg(tract_sve_bf16)]
+fn bf16_boost() -> isize {
+    use crate::isa::{Isa, NEVER_PREFERRED, peer_of};
+    NEVER_PREFERRED
+        + if is_neon_sized() { peer_of(Isa::Aarch64Sve2, Isa::Aarch64Bf16) - 1 } else { 0 }
+}
+
 /// Public Rust wrapper for the VLA SVE2 RmsNorm kernel, in the shape the RmsNorm routine
 /// declares.
 ///
@@ -77,7 +99,7 @@ pub unsafe fn sve_rms_norm_f32(buf: &mut [f32], eps: f32) {
 MMMRustKernel!(aarch64; sve_sys::sve_mmm_f32_kernel => sve_mmm_f32_8x8<f32>(8, 8)
     isa(Aarch64Sve2)
     can_fuse(CAN_FUSE)
-
+    boost(boost)
 );
 
 // The VLA SVE f32 GEMV kernel (arm64/sve/sve_mmv_f32_64x1.c), MR=64 NR=1,
@@ -86,7 +108,7 @@ MMMRustKernel!(aarch64; sve_sys::sve_mmm_f32_kernel => sve_mmm_f32_8x8<f32>(8, 8
 MMMRustKernel!(aarch64; sve_sys::sve_mmv_f32_64x1_kernel => sve_mmv_f32_64x1<f32>(64, 1)
     isa(Aarch64Sve2)
     can_fuse(CAN_FUSE)
-
+    boost(boost)
 );
 
 // The SVE f32 kernels built with +bf16: packing 1 is bf16 x bf16 by K pairs into f32 with
@@ -96,7 +118,7 @@ MMMRustKernel!(aarch64; sve_sys::sve_mmm_f32_bf16_kernel => sve_bf16_mmm_f32_8x8
     isa(Aarch64Sve2, Aarch64Bf16)
     can_fuse(CAN_FUSE)
     packing[1] = bf16bf16 => |k| k.with_packing(crate::pack::PackedHalfPairs::bf16(8), crate::pack::PackedHalfPairs::bf16(8));
-    boost(|| crate::isa::NEVER_PREFERRED)
+    boost(bf16_boost)
     store(bf16)
 );
 
@@ -105,7 +127,7 @@ MMMRustKernel!(aarch64; sve_sys::sve_mmv_f32_bf16_64x1_kernel => sve_bf16_mmv_f3
     isa(Aarch64Sve2, Aarch64Bf16)
     can_fuse(CAN_FUSE)
     packing[1] = bf16bf16 => |k| k.with_packing(crate::pack::PackedHalfPairs::bf16(64), crate::pack::PackedHalfPairs::bf16(1));
-    boost(|| crate::isa::NEVER_PREFERRED)
+    boost(bf16_boost)
     store(bf16)
 );
 
@@ -120,7 +142,7 @@ MMMRustKernel!(aarch64; sve_sys::sve_mmm_i32_kernel => sve_mmm_i32_8x8<i32>(8, 8
         PackedFormat::new(DatumType::I8, 8, 16),
         PackedFormat::new(DatumType::I8, 8, 16),
     );
-
+    boost(boost)
     store(i8)
 );
 
@@ -135,7 +157,7 @@ MMMRustKernel!(aarch64; sve_sys::sve_mmm_i32_64x1_kernel => sve_mmm_i32_64x1<i32
         PackedFormat::new(DatumType::I8, 64, 16),
         PackedFormat::new(DatumType::I8, 1, 1),
     );
-
+    boost(boost)
     store(i8)
 );
 
@@ -145,7 +167,7 @@ MMMRustKernel!(aarch64; sve_sys::sve_mmm_i32_64x1_kernel => sve_mmm_i32_64x1<i32
 MMMRustKernel!(aarch64; sve_sys::sve_mmm_f16_kernel => sve_mmm_f16_8x8<f16>(8, 8)
     isa(Aarch64Sve2, Aarch64Fp16)
     can_fuse(CAN_FUSE)
-
+    boost(boost)
 );
 
 // The VLA SVE f16 GEMV kernel (arm64/sve/sve_mmv_f16_64x1.c), MR=64 NR=1,
@@ -154,7 +176,7 @@ MMMRustKernel!(aarch64; sve_sys::sve_mmm_f16_kernel => sve_mmm_f16_8x8<f16>(8, 8
 MMMRustKernel!(aarch64; sve_sys::sve_mmv_f16_64x1_kernel => sve_mmv_f16_64x1<f16>(64, 1)
     isa(Aarch64Sve2, Aarch64Fp16)
     can_fuse(CAN_FUSE)
-
+    boost(boost)
 );
 
 // SVE / SVE2 backend.
@@ -268,7 +290,7 @@ inventory::submit! {
         arch: Some(crate::isa::Arch::Aarch64),
         precedence: 6,
         name: "sve2",
-        applies: |isa| isa.has(crate::isa::Isa::Aarch64Sve2),
+        applies: |isa| isa.has(crate::isa::Isa::Aarch64Sve2) && !is_neon_sized(),
         preferred: sve2_preferred,
     }
 }
@@ -295,7 +317,11 @@ inventory::submit! {
         arch: Some(crate::isa::Arch::Aarch64),
         precedence: 7,
         name: "sve2-fp16",
-        applies: |isa| isa.has(crate::isa::Isa::Aarch64Sve2) && isa.has(crate::isa::Isa::Aarch64Fp16),
+        applies: |isa| {
+            isa.has(crate::isa::Isa::Aarch64Sve2)
+                && isa.has(crate::isa::Isa::Aarch64Fp16)
+                && !is_neon_sized()
+        },
         preferred: sve2_fp16_preferred,
     }
 }
@@ -410,11 +436,11 @@ mod tests {
     use tract_data::internal::*;
 
     /// bf16 weights against bf16 activations go to the bf16 builds of the SVE kernels on SVE2
-    /// hosts with FEAT_BF16, on their K-pair packing.
+    /// hosts with FEAT_BF16 and vectors longer than the NEON ones, on their K-pair packing.
     #[test]
     fn sve2_bf16_dispatch() -> TractResult<()> {
         let isa = crate::isa::native();
-        if !isa.has(Isa::Aarch64Sve2) || !isa.has(Isa::Aarch64Bf16) {
+        if !isa.has(Isa::Aarch64Sve2) || !isa.has(Isa::Aarch64Bf16) || is_neon_sized() {
             return Ok(());
         }
         let dispatch = crate::MmmDispatch::native();
@@ -436,5 +462,44 @@ mod tests {
             assert!(pe.is_none());
         }
         Ok(())
+    }
+}
+
+#[cfg(all(test, tract_sve))]
+mod dispatch_tests {
+    use super::*;
+    use tract_data::internal::*;
+
+    /// With vectors no longer than the NEON ones, no product goes to an SVE kernel, whether the
+    /// number of columns is known or not.
+    #[test]
+    fn neon_sized_vectors_leave_the_products_to_neon() {
+        if !is_neon_sized() {
+            return;
+        }
+        let isa = crate::isa::native();
+        let dispatch = crate::MmmDispatch::native();
+        for (accumulator, item, has_neon_kernels) in [
+            (DatumType::F32, DatumType::F32, true),
+            (DatumType::F32, DatumType::BF16, isa.has(crate::isa::Isa::Aarch64Bf16)),
+            (DatumType::F16, DatumType::F16, !cfg!(feature = "no_fp16")),
+            (DatumType::I32, DatumType::I8, true),
+        ] {
+            if !has_neon_kernels {
+                continue;
+            }
+            for n in [Some(1), Some(4), Some(8), None] {
+                let mut query = Query::plain(accumulator, Some(150), Some(45), n);
+                query.weight = item.into();
+                query.activation = item;
+                let mut chosen = dispatch.suitable(&query);
+                retain_best(&mut chosen);
+                chosen.extend(dispatch.pick(&query));
+                assert!(!chosen.is_empty(), "{item:?} n={n:?}: no kernel");
+                for (mmm, _, _) in chosen {
+                    assert!(!mmm.name().starts_with("sve_"), "{item:?} n={n:?}: {mmm:?}");
+                }
+            }
+        }
     }
 }

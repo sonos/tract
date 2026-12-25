@@ -199,8 +199,11 @@ mod tests {
     fn bf16_activations_run_on_bfdot() -> TractResult<()> {
         let isa = crate::isa::native();
         let matrix_unit = isa.has(Isa::Aarch64Sme) || isa.has(Isa::Aarch64AppleAmx);
-        let sve_bf16 = cfg!(tract_sve_bf16) && isa.has(Isa::Aarch64Sve2);
-        if !isa.has(Isa::Aarch64Bf16) || sve_bf16 {
+        #[cfg(tract_sve_bf16)]
+        if isa.has(Isa::Aarch64Sve2) && !crate::arm64::sve::is_neon_sized() {
+            return Ok(());
+        }
+        if !isa.has(Isa::Aarch64Bf16) {
             return Ok(());
         }
         let dispatch = crate::MmmDispatch::native();
@@ -300,7 +303,7 @@ mod sdot_n1_tests {
     }
 
     /// The NEON tier picks the SDOT 64x1 when FEAT_DotProd is present. SVE2 names its own 64x1
-    /// at a higher precedence, and that host keeps it.
+    /// at a higher precedence, and a host with vectors longer than the NEON ones keeps it.
     #[test]
     fn n1_int8_prefers_sdot_64x1() {
         let isa = crate::isa::native();
@@ -315,7 +318,7 @@ mod sdot_n1_tests {
 
     fn n1_i32_kernel(isa: &crate::isa::IsaSet) -> &'static str {
         #[cfg(tract_sve)]
-        if isa.has(Isa::Aarch64Sve2) {
+        if isa.has(Isa::Aarch64Sve2) && !crate::arm64::sve::is_neon_sized() {
             return super::super::sve::sve_mmm_i32_64x1.name.as_str();
         }
         let _ = isa;
