@@ -545,7 +545,8 @@ inventory::submit! {
 
 /// bf16 weights against bf16 activations on the BFDOT kernels: the GEMV for a single column, the
 /// tile otherwise. On SME or Apple AMX hosts only the GEMV, which reads half the bytes of the f32
-/// one; their matrix units keep the GEMMs. SVE2 hosts leave bf16 to the SVE kernels.
+/// one; their matrix units keep the GEMMs. SVE2 hosts with vectors longer than the NEON ones leave
+/// bf16 to the SVE kernels.
 #[cfg(tract_arm64_bf16)]
 fn arm64bf16_preferred(
     isa: &IsaSet,
@@ -557,7 +558,8 @@ fn arm64bf16_preferred(
     if dt != DatumType::F32 || !bf16_weights || query.activation != DatumType::BF16 {
         return None;
     }
-    if cfg!(tract_sve_bf16) && isa.has(Isa::Aarch64Sve2) {
+    #[cfg(tract_sve_bf16)]
+    if isa.has(Isa::Aarch64Sve2) && !sve::is_neon_sized() {
         return None;
     }
     if query.n == Some(1) {
