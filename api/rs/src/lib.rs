@@ -339,8 +339,9 @@ impl InferenceModelInterface for InferenceModel {
     }
 
     fn output_name(&self, id: usize) -> Result<String> {
-        let node = self.0.outputs[id].node;
-        Ok(self.0.node(node).name.to_string())
+        let outlet = self.0.outputs[id];
+        let label = self.0.outlet_label(outlet);
+        Ok(label.unwrap_or(&self.0.node(outlet.node).name).to_string())
     }
 
     fn input_fact(&self, id: usize) -> Result<InferenceFact> {
@@ -403,8 +404,9 @@ impl ModelInterface for Model {
     }
 
     fn output_name(&self, id: usize) -> Result<String> {
-        let node = self.0.outputs[id].node;
-        Ok(self.0.node(node).name.to_string())
+        let outlet = self.0.outputs[id];
+        let label = self.0.outlet_label(outlet);
+        Ok(label.unwrap_or(&self.0.node(outlet.node).name).to_string())
     }
 
     fn input_fact(&self, id: usize) -> Result<Fact> {
