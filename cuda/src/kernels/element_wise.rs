@@ -7,6 +7,8 @@ use crate::context::{TractCudaStream, cuda_context};
 use crate::kernels::launch_args::TractLaunchArgs;
 use crate::kernels::*;
 
+const THREADS_PER_BLOCK: usize = 256;
+
 const ALL_OP_NAMES: &[&str] = &[
     "neg",
     "abs",
@@ -70,6 +72,18 @@ pub fn dispatch_eval(
     input: &DeviceTensor,
     output: &DeviceTensor,
 ) -> TractResult<()> {
+    let vectorized = [input, output].iter().all(|t| t.buffer_offset::<usize>().is_multiple_of(16));
+    launch(stream, mini_op, input, output, vectorized)
+}
+
+/// Computes 16-byte segments if `vectorized`, which takes buffers aligned to them.
+fn launch(
+    stream: &TractCudaStream,
+    mini_op: &dyn ElementWiseMiniOp,
+    input: &DeviceTensor,
+    output: &DeviceTensor,
+    vectorized: bool,
+) -> TractResult<()> {
     ensure!(output.shape() == input.shape());
     ensure!(output.datum_type() == input.datum_type());
 
@@ -80,15 +94,21 @@ pub fn dispatch_eval(
     let func = cuda_context().load_pipeline(LibraryName::ElementWise, kname)?;
 
     let len = input.len();
+    let segment = if vectorized { 16 / input.datum_type().size_of() } else { 1 };
 
     let i_view = get_cuda_view(input);
     let o_view = get_cuda_view(output);
 
-    let cfg = LaunchConfig::for_num_elems(len as _);
+    let cfg = LaunchConfig {
+        grid_dim: (len.max(1).div_ceil(segment * THREADS_PER_BLOCK) as _, 1, 1),
+        block_dim: (THREADS_PER_BLOCK as _, 1, 1),
+        shared_mem_bytes: 0,
+    };
     let mut launch_args = TractLaunchArgs::new(stream, &func);
     launch_args.push_view(&i_view);
     launch_args.push_view(&o_view);
     launch_args.push_i32(len);
+    launch_args.push_i32(vectorized as i32);
 
     launch_args.launch(cfg)
 }
@@ -183,6 +203,40 @@ mod tests {
                 out.as_plain_ram().unwrap().as_slice::<bool>()?,
                 &[false, true, false, false]
             );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn test_element_wise_segments() -> TractResult<()> {
+        let ops: [(&dyn ElementWiseMiniOp, DatumType); 6] = [
+            (&math::Neg {}, f32::datum_type()),
+            (&math::Neg {}, f16::datum_type()),
+            (&math::Neg {}, bf16::datum_type()),
+            (&tract_core::ops::logic::BitNot {}, i64::datum_type()),
+            (&tract_core::ops::logic::BitNot {}, u8::datum_type()),
+            (&tract_core::ops::logic::Not {}, bool::datum_type()),
+        ];
+        with_cuda_stream(|stream| {
+            for (op, dt) in ops {
+                let around_a_block = THREADS_PER_BLOCK * 16 / dt.size_of();
+                for len in [1, 2, 15, 16, 17, around_a_block - 1, around_a_block + 1] {
+                    let values: Vec<i64> = (0..len as i64).map(|i| i % 100).collect();
+                    let input = tensor1(&values).cast_to_dt(dt)?.into_owned();
+                    let device_input = input.clone().into_device()?;
+                    let mut expected = input;
+                    op.eval_in_place(&mut expected, None)?;
+                    for vectorized in [false, true] {
+                        let output = DeviceTensor::uninitialized_dt(dt, &[len])?;
+                        launch(stream, op, &device_input, &output, vectorized)?;
+                        stream.synchronize()?;
+                        let output = output.to_host()?.into_tensor();
+                        output
+                            .close_enough(&expected, Approximation::Exact)
+                            .with_context(|| format!("{dt:?} {len} vectorized: {vectorized}"))?;
+                    }
+                }
+            }
             Ok(())
         })
     }
