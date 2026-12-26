@@ -132,13 +132,22 @@ pub fn reshape(builder: &mut ModelBuilder, invocation: &ResolvedInvocation) -> T
     let input_shape = builder.model.outlet_fact(input)?.shape.to_tvec();
     let start: usize = invocation.named_arg_as(builder, "axis_start")?;
     let count: i64 = invocation.named_arg_as(builder, "axis_count")?;
-    let count = if count == -1 { input_shape.len() - start } else { count as usize };
+    let rank = input_shape.len();
+    ensure!(start <= rank, "reshape axis_start {start} is beyond the input rank {rank}");
+    let count = if count == -1 { rank - start } else { count as usize };
+    ensure!(
+        count <= rank - start,
+        "reshape axis_count {count} from axis_start {start} is beyond the input rank {rank}"
+    );
     let replacement =
         convert_to_shape_input(builder, invocation, "shape")?.to::<Arc<Tensor>>(builder)?;
     let mut replacement: TVec<TDim> = replacement.try_as_plain_ram()?.as_slice::<TDim>()?.into();
     for i in 0..replacement.len() {
         if replacement[i] == 0.to_dim() {
-            replacement[i] = input_shape[i + start].clone();
+            replacement[i] = input_shape
+                .get(i + start)
+                .with_context(|| format!("reshape shape keeps axis {} the input lacks", i + start))?
+                .clone();
         }
     }
     if let Some(pos) = replacement.iter().position(|d| *d == (-1).to_dim()) {
@@ -355,7 +364,13 @@ pub fn pad(builder: &mut ModelBuilder, invocation: &ResolvedInvocation) -> Tract
     use tract_core::ops::array::Pad;
     let wire = tvec!(invocation.named_arg_as(builder, "input")?);
     let padding: TVec<TVec<usize>> = invocation.named_arg_as(builder, "padding")?;
-    let padding: Vec<(usize, usize)> = padding.iter().map(|a| (a[0], a[1])).collect();
+    let padding: Vec<(usize, usize)> = padding
+        .iter()
+        .map(|a| {
+            ensure!(a.len() == 2, "pad expects (before, after) pairs, got {a:?}");
+            Ok((a[0], a[1]))
+        })
+        .collect::<TractResult<_>>()?;
     let value: Tensor = tensor0(invocation.named_arg_as::<f32>(builder, "value")?);
     let border: String = invocation.named_arg_as(builder, "border")?;
     let mode = pad_mode(&border, value)?;
@@ -403,6 +418,8 @@ pub fn read_conv_parameters(
     kernel_shape: &[usize],
     input_fact: &TypedFact,
 ) -> TractResult<(usize, PoolSpec)> {
+    ensure!(kernel_shape.len() >= 2, "Convolution kernel needs a rank of at least 2");
+    ensure!(input_fact.rank() >= 2, "Convolution input needs a rank of at least 2");
     let mut group = invocation.named_arg_as(builder, "groups").unwrap_or(0);
     if group == 0 {
         group = kernel_shape[0]
@@ -914,6 +931,7 @@ pub fn unstack(builder: &mut ModelBuilder, invocation: &ResolvedInvocation) -> T
     let axis: usize = invocation.named_arg_as(builder, "axis")?;
 
     let input_fact = builder.model.outlet_fact(wire[0])?.clone();
+    ensure!(axis < input_fact.rank(), "unstack axis {axis} is beyond the input rank");
 
     (0..input_fact.shape[axis].clone().to_i32()?)
         .map(|start_int| {

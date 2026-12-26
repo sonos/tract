@@ -1,0 +1,8 @@
+version 1.0;
+
+graph network(input) -> (output)
+{
+    input = external<scalar>(shape = [2, 3]);
+    filter = external<scalar>(shape = [3]);
+    output = conv(input, filter, 0.0);
+}

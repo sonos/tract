@@ -162,6 +162,7 @@ fn de_scan(builder: &mut ModelBuilder, invocation: &ResolvedInvocation) -> Tract
         {
             input_mapping.push(InputMapping::Scan(ScanInfo { axis: *axis, chunk: *chunk }));
             let mut fact = builder.model.outlet_fact(*wire)?.clone();
+            ensure!(*axis < fact.rank(), "scan axis {axis} is beyond the rank of {}", par.id.0);
             fact.shape.set(*axis, chunk.abs().to_dim());
             (*wire, fact)
         } else if let Some((_, wire)) =
@@ -185,7 +186,8 @@ fn de_scan(builder: &mut ModelBuilder, invocation: &ResolvedInvocation) -> Tract
             Value::Wire(body.model.add_source(par.id.0.to_string(), inner_fact)?),
         );
     }
-    body.wire_body(fragment.body.as_deref().unwrap()).context("wiring scan body")?;
+    let fragment_body = fragment.body.as_deref().context("scan body fragment has no body")?;
+    body.wire_body(fragment_body).context("wiring scan body")?;
     let body_outputs = fragment
         .decl
         .results
