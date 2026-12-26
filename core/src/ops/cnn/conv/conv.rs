@@ -18,7 +18,7 @@ use crate::ops::cnn::conv::lazy_im2col::LazyIm2colParams;
 use crate::ops::cnn::wire_reshape_bias_for_bin;
 use crate::ops::einsum::EinSum;
 use crate::ops::math::{Add, Div, Mul, Sub};
-use crate::ops::math::{add, div, mul, sub};
+use crate::ops::math::{add, div, mul, neg, sub};
 use crate::ops::matmul::ModePicker;
 use crate::ops::matmul::optimized::AddMatMulGeometry;
 use crate::ops::matmul::optimized::MapOutputAxisToInput;
@@ -1203,12 +1203,10 @@ impl Conv {
             bias = patch.wire_node(&renamed_bias, sub(), &[bias, operand])?[0];
         } else if bin.0.is::<Sub>() {
             bias = patch.wire_node(&renamed_bias, sub(), &[operand, bias])?[0];
+            kernel = patch.wire_node(&renamed_kernel, neg(), &[kernel])?[0];
         } else if bin.0.is::<Div>() && succ_outlet.slot == 0 {
             bias = patch.wire_node(&renamed_bias, div(), &[bias, operand])?[0];
             kernel = patch.wire_node(&renamed_kernel, div(), &[kernel, operand_for_kernel])?[0];
-        } else if bin.0.is::<Div>() {
-            bias = patch.wire_node(&renamed_bias, div(), &[operand, bias])?[0];
-            kernel = patch.wire_node(&renamed_kernel, div(), &[operand_for_kernel, kernel])?[0];
         } else if bin.0.is::<Add>() {
             bias = patch.wire_node(&renamed_bias, add(), &[bias, operand])?[0];
         } else if bin.0.is::<Mul>() {
