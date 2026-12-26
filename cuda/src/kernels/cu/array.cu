@@ -351,28 +351,26 @@ INSTANTIATE_DIAG_GATHER(bf16, __nv_bfloat16)
 // (pre × n_indices × post) for output.  `n_indices` here is the *flat*
 // indices count (product of the indices tensor's shape).  Negative indices
 // wrap with `a_size`, matching the CPU contract; an index still outside
-// [0, a_size) yields 0.
+// [0, a_size) yields 0. The rows of `post` elements are spread over the blocks
+// as in copy_last2.
 #define INSTANTIATE_GATHER(name, T)                                            \
     extern "C" __global__ void gather_##name(                                  \
         const T *data, const int64_t *indices, T *output, const int32_t pre,   \
         const int32_t a_size, const int32_t post, const int32_t n_indices) {   \
-        const int32_t i_post = blockIdx.x * blockDim.x + threadIdx.x;          \
-        if (i_post >= post)                                                    \
+        const int32_t rows = blockDim.x / post;                                \
+        const int32_t row =                                                    \
+            rows ? blockIdx.x * rows + threadIdx.x / post : blockIdx.x;        \
+        const int32_t i_pre = row / n_indices;                                 \
+        if (i_pre >= pre)                                                      \
             return;                                                            \
-        const int32_t i_n = blockIdx.y;                                        \
-        const int32_t i_pre = blockIdx.z;                                      \
-        int64_t k = indices[i_n];                                              \
+        int64_t k = indices[row % n_indices];                                  \
         if (k < 0)                                                             \
             k += a_size;                                                       \
-        const int64_t out_off =                                                \
-            ((int64_t)i_pre * n_indices + i_n) * post + i_post;                \
-        if (k < 0 || k >= a_size) {                                            \
-            output[out_off] = (T)0;                                            \
-            return;                                                            \
-        }                                                                      \
-        const int64_t in_off =                                                 \
-            ((int64_t)i_pre * a_size + k) * post + i_post;                     \
-        output[out_off] = data[in_off];                                        \
+        const bool in_range = k >= 0 && k < a_size;                            \
+        const T *in = data + ((int64_t)i_pre * a_size + k) * post;             \
+        T *out = output + (int64_t)row * post;                                 \
+        for (int32_t i = threadIdx.x % post; i < post; i += blockDim.x)        \
+            out[i] = in_range ? in[i] : (T)0;                                  \
     }
 
 INSTANTIATE_GATHER(f32, float)
