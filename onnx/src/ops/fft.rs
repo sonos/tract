@@ -99,7 +99,15 @@ impl Expansion for Dft17 {
         }
         let length_input = if self.has_length_input { Some(1) } else { None };
         if self.axis >= 0 {
-            dft_rules(s, inputs, outputs, 1, self.inverse, self.onesided, length_input)
+            dft_rules(
+                s,
+                inputs,
+                outputs,
+                self.axis as usize,
+                self.inverse,
+                self.onesided,
+                length_input,
+            )
         } else {
             s.given(&inputs[0].rank, move |s, rank| {
                 dft_rules(
@@ -722,5 +730,20 @@ mod tests {
 
         let expected = tensor3(&[[[0f32], [1.], [2.], [3.]]]);
         output[0].close_enough(&expected, Approximation::Approximate)
+    }
+
+    #[test]
+    fn dft17_types_along_its_own_axis() -> TractResult<()> {
+        let mut model = InferenceModel::default();
+        let x = model.add_source("x", f32::fact([1, 4, 6, 2]).into())?;
+        let dft = Dft17 { axis: 2, inverse: false, onesided: true, has_length_input: false };
+        let y = model.wire_node("dft", expand(dft), &[x])?;
+        model.select_output_outlets(&y)?;
+        let typed = model.into_typed()?;
+        assert_eq!(
+            typed.outlet_fact(typed.output_outlets()?[0])?.shape,
+            f32::fact([1, 4, 4, 2]).shape
+        );
+        Ok(())
     }
 }
