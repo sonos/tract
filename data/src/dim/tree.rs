@@ -281,7 +281,7 @@ impl TDim {
                     .ok()
                     .map(|x| x as i64)
             }),
-            Div(a, q) => Some(a.maybe_eval_to_i64(values)? / *q as i64),
+            Div(a, q) => a.maybe_eval_to_i64(values)?.checked_div(*q as i64),
             MulInt(p, a) => a.maybe_eval_to_i64(values)?.checked_mul(*p),
             Ge(a, b) => Some((a.maybe_eval_to_i64(values)? >= b.maybe_eval_to_i64(values)?) as i64),
             Eq(a, b) => Some((a.maybe_eval_to_i64(values)? == b.maybe_eval_to_i64(values)?) as i64),
@@ -317,7 +317,10 @@ impl TDim {
                 it.eval_to_i64(values)
                     .and_then(|x| ((acc as usize).broadcast(x as usize)).map(|x| x as i64))
             }),
-            Div(a, q) => Ok(a.eval_to_i64(values)? / *q as i64),
+            Div(a, q) => {
+                let a = a.eval_to_i64(values)?;
+                a.checked_div(*q as i64).with_context(|| format!("Division by zero ({a} / {q})"))
+            }
             MulInt(p, a) => {
                 let x = a.eval_to_i64(values)?;
                 x.checked_mul(*p)
@@ -482,6 +485,7 @@ impl TDim {
                 forms
             }
             MulInt(p, a) => a.wiggle().into_iter().map(|a| MulInt(*p, b!(a))).collect(),
+            Div(_, 0) => vec![self.clone()],
             Div(a, q) => {
                 let mut forms = vec![];
                 for num in a.wiggle() {
@@ -849,6 +853,7 @@ impl TDim {
                     (_, s) => MulInt(coef, Box::new(s)), // Case #6: Otherwise, return the original
                 }
             }
+            Div(a, 0) => Div(b!(a.simplify_rec(scope, scenario, extra)), 0),
             Div(a, q) => {
                 if q == 1 {
                     return a.simplify_rec(scope, scenario, extra);
@@ -1200,7 +1205,7 @@ impl TDim {
             }
             Min(terms) => terms.iter().filter_map(|t| t.inclusive_bound(scope, true)).min(),
             Max(terms) => terms.iter().filter_map(|t| t.inclusive_bound(scope, false)).max(),
-            Div(a, q) => a.inclusive_bound(scope, upper).map(|x| x / (*q as i64)),
+            Div(a, q) => a.inclusive_bound(scope, upper)?.checked_div(*q as i64),
             Broadcast(terms) => {
                 if upper {
                     Max(terms.clone()).inclusive_bound(scope, true)
@@ -1301,6 +1306,7 @@ impl TDim {
             Mul(terms) => terms.iter().map(|t| t.gcd()).fold(1u64, |a, b| a.saturating_mul(b)),
             Min(terms) => terms.iter().map(|t| t.gcd()).reduce(|a, b| a.gcd(&b)).unwrap(),
             Max(terms) => terms.iter().map(|t| t.gcd()).reduce(|a, b| a.gcd(&b)).unwrap(),
+            Div(_, 0) => 1,
             Div(a, q) => {
                 if a.gcd() % *q == 0 {
                     a.gcd() / *q
@@ -1676,6 +1682,19 @@ impl<I: AsPrimitive<u64> + PrimInt> ops::Rem<I> for TDim {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A dimension divided by zero stays unevaluated: evaluating it is an error, never a panic.
+    #[test]
+    fn div_by_zero_does_not_evaluate() {
+        let scope = SymbolScope::default();
+        let x = scope.sym("x");
+        let values = SymbolValues::default().with(&x, 4);
+        for dim in [TDim::from(x.clone()) / 0u64, TDim::Val(4) / 0u64, (TDim::from(x) + 3) / 0u64] {
+            assert_eq!(dim.maybe_eval_to_i64(&values), None, "{dim}");
+            assert!(dim.eval_to_i64(&values).is_err(), "{dim}");
+            assert!(dim.to_i64().is_err(), "{dim}");
+        }
+    }
 
     macro_rules! b( ($e:expr) => { Box::new($e) } );
 

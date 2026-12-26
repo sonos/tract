@@ -1,0 +1,7 @@
+version 1.0;
+
+graph g(x) -> (y)
+{
+    x = external<scalar>(shape = [1, 1, 8, 8]);
+    y = max_pool(x, size = [1, 1, 2, 2], stride = [1, 1, 0, 0], border = "ignore");
+}

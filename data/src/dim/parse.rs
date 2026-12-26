@@ -2,7 +2,7 @@ use super::*;
 use nom::branch::alt;
 use nom::bytes::complete::tag;
 use nom::character::complete::{alpha1, alphanumeric1, digit1, one_of};
-use nom::combinator::{all_consuming, map, map_res, recognize};
+use nom::combinator::{all_consuming, map, map_res, recognize, verify};
 use nom::multi::{fold, many0, separated_list0};
 use nom::sequence::{delimited, pair, preceded, separated_pair};
 use nom::{IResult, Parser};
@@ -77,7 +77,7 @@ macro_rules! bin {
 bin!(add, sub, sub, "+", |a, b| a + b);
 bin!(sub, mul, mul, "-", |a, b| a - b);
 bin!(mul, div, div, "*", |a, b| a * b);
-bin!(div, atom, |_s, i| numeric(i), "/", |a, b| a / b);
+bin!(div, atom, |_s, i| verify(numeric, |q| *q != 0).parse(i), "/", |a, b| a / b);
 
 fn atom<'i>(symbol_table: &SymbolScope, i: &'i str) -> R<'i, TDim> {
     alt((
@@ -154,6 +154,14 @@ mod test {
             parse_tdim(&table, "-y").unwrap(),
             TDim::MulInt(-1, Box::new(table.sym("y").into()))
         );
+    }
+
+    #[test]
+    fn parse_div_by_zero() {
+        let table = SymbolScope::default();
+        assert!(parse_tdim(&table, "1/0").is_err());
+        assert!(parse_tdim(&table, "x/0").is_err());
+        assert!(parse_assertion(&table, "x >= 1/0").is_err());
     }
 
     #[test]
