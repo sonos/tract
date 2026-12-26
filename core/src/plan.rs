@@ -231,6 +231,12 @@ impl Clone for TurnState {
 pub trait TurnStateHandler: Send + Sync + Debug {
     fn before_plan_eval(&self, turn: &mut TurnState) -> TractResult<()>;
     fn after_plan_eval(&self, turn: &mut TurnState) -> TractResult<()>;
+
+    /// Runs `turn`, the whole evaluation with the two hooks above. A handler overrides it to hold
+    /// something for the turn and let it go however the turn ends, by an error or a panic too.
+    fn around_plan_eval(&self, turn: &mut dyn FnMut() -> TractResult<()>) -> TractResult<()> {
+        turn()
+    }
 }
 
 impl Debug for TurnState {
@@ -811,6 +817,22 @@ where
         ) -> Result<TVec<TValue>, E>,
         E: Into<anyhow::Error> + Send + Sync + 'static,
     {
+        match self.plan.turn_handler.clone() {
+            Some(handler) => handler.around_plan_eval(&mut || self.eval_turn(&mut eval)),
+            None => self.eval_turn(eval),
+        }
+    }
+
+    fn eval_turn<Eval, E>(&mut self, mut eval: Eval) -> TractResult<()>
+    where
+        Eval: for<'a, 'b, 'c> FnMut(
+            &'a EvalContext<'a>,
+            Option<&'b mut (dyn OpState + 'static)>,
+            &'c Node<F, O>,
+            TVec<TValue>,
+        ) -> Result<TVec<TValue>, E>,
+        E: Into<anyhow::Error> + Send + Sync + 'static,
+    {
         {
             self.ready_turn();
             self.plan
@@ -1240,6 +1262,42 @@ mod test {
             assert_eq!(inputs.capacity(), cap);
             assert_eq!(*state.output(0)?, tensor1(&input).into());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_turn_handler_sees_the_end_of_a_turn_that_fails() -> TractResult<()> {
+        #[derive(Debug, Default, Clone)]
+        struct Outcomes(Arc<std::sync::Mutex<Vec<bool>>>);
+        impl TurnStateHandler for Outcomes {
+            fn before_plan_eval(&self, _: &mut TurnState) -> TractResult<()> {
+                Ok(())
+            }
+            fn after_plan_eval(&self, _: &mut TurnState) -> TractResult<()> {
+                Ok(())
+            }
+            fn around_plan_eval(
+                &self,
+                turn: &mut dyn FnMut() -> TractResult<()>,
+            ) -> TractResult<()> {
+                let result = turn();
+                self.0.lock().unwrap().push(result.is_ok());
+                result
+            }
+        }
+        let mut model = TypedModel::default();
+        let a = model.add_source("a", f32::fact([1]))?;
+        let b = model.wire_node("b", crate::ops::math::neg(), &[a])?;
+        model.select_output_outlets(&b)?;
+        let outcomes = Outcomes::default();
+        let plan = TypedSimplePlan::build(model, &RunOptions::default())?;
+        let plan = Arc::new(plan.with_turn_handler(outcomes.clone()));
+        let mut state = SimpleState::new(&plan)?;
+        state.run(tvec!(tensor1(&[1f32]).into()))?;
+        let failed = state
+            .run_plan_with_eval(tvec!(tensor1(&[1f32]).into()), |_, _, node, _| bail!("{node}"));
+        assert!(failed.is_err());
+        assert_eq!(*outcomes.0.lock().unwrap(), [true, false]);
         Ok(())
     }
 
