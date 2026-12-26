@@ -261,7 +261,7 @@ impl Sdpa {
             }
         }
 
-        let scale = self
+        let mut scale = self
             .scale
             .as_ref()
             .map(|t| *t.try_as_plain_ram().unwrap().to_scalar::<f32>().unwrap())
@@ -282,11 +282,13 @@ impl Sdpa {
             );
         };
 
-        // Unmasked, the scale goes on Q rather than on the much larger score tensor.
-        if mask.is_none() {
-            let scale = tensor0(scale).cast_to_dt(input_facts[0].datum_type)?.into_owned();
-            let scale = graph.add_const("scale", scale)?;
-            q = wire_with_rank_broadcast("scale_q", &mut graph, math::mul(), &[q, scale])?[0];
+        // Unmasked, the scale goes on Q rather than on the much larger score tensor. In f16 it always
+        // does: scores can be in range and overflow before they are scaled.
+        if mask.is_none() || compute_dt == f16::datum_type() {
+            let on_q = tensor0(scale).cast_to_dt(input_facts[0].datum_type)?.into_owned();
+            let on_q = graph.add_const("scale", on_q)?;
+            q = wire_with_rank_broadcast("scale_q", &mut graph, math::mul(), &[q, on_q])?[0];
+            scale = 1.0;
         }
 
         let scores_einsum = self.wire_einsum("bhgmk,bhgnk->bhgmn", compute_dt)?;
