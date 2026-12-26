@@ -69,11 +69,15 @@ them on any conflict.
   real model round-trips.
 
 ## Idioms / avoid
-- tract aims at being panic-free. The line is the one `SECURITY.md` draws: a
-  panic reachable through the facade (`api/rs`), the C or Python bindings, or a
-  model file — whatever the model, input or argument — is a bug that needs
-  fixing: return an error (`ensure!`, `bail!`, `?`, checked arithmetic)
-  instead. An implementation-crate item may rely on preconditions the facade
+- tract aims at being panic-free for whatever a caller controls. The line is
+  the one `SECURITY.md` draws: a panic that a model file, an input or an
+  argument can trigger through the facade (`api/rs`) or the C or Python
+  bindings is a bug. Validate where the value enters and return an error
+  (`ensure!`, `bail!`, `?`, checked arithmetic). Invariants tract establishes
+  itself (registry contents, kernel contracts, shapes checked upstream) are not
+  error cases: state them with `expect` or `unreachable!` naming the invariant,
+  and keep `Result`s and checks off hot paths for failures that cannot happen.
+  An implementation-crate item may rely on preconditions the facade
   establishes; state them in its doc comment. A test must not rely on a panic
   tract happens to have; to exercise panic handling, raise the panic in the
   test.
