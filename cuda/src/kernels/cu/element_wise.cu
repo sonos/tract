@@ -125,12 +125,33 @@ static __device__ __forceinline__ __half op_hard_swish(__half x) {
 
 template <typename T> static __device__ __forceinline__ T op_bitnot(T x) { return ~x; }
 
+/* dst = op(x) over packed tensors of k elements. With `vectorized`, x and dst are 16-byte
+   aligned and each thread takes one 16-byte segment; otherwise one element. */
+template <typename T, typename Op>
+static __device__ __forceinline__ void unary(const T *x, T *dst, int32_t k, int32_t vectorized,
+                                             Op op) {
+    constexpr int VEC = 16 / sizeof(T);
+    const int64_t tid = (int64_t)blockIdx.x * blockDim.x + threadIdx.x;
+    const int64_t base = vectorized ? tid * VEC : tid;
+    if (vectorized && base + VEC <= k) {
+        alignas(16) T v[VEC];
+        *reinterpret_cast<uint4 *>(v) = *reinterpret_cast<const uint4 *>(x + base);
+#pragma unroll
+        for (int j = 0; j < VEC; j++) {
+            v[j] = op(v[j]);
+        }
+        *reinterpret_cast<uint4 *>(dst + base) = *reinterpret_cast<const uint4 *>(v);
+    } else {
+        const int64_t end = vectorized ? k : base + 1;
+        for (int64_t i = base; i < end && i < k; i++) {
+            dst[i] = op(x[i]);
+        }
+    }
+}
+
 #define DEFINE_UNARY_KERNEL(name, tname, T, OP)                                                    \
-    extern "C" __global__ void name##_##tname(const T *x, T *dst, int32_t k) {                     \
-        int i = blockIdx.x * blockDim.x + threadIdx.x;                                             \
-        if (i < k) {                                                                               \
-            dst[i] = OP(x[i]);                                                                     \
-        }                                                                                          \
+    extern "C" __global__ void name##_##tname(const T *x, T *dst, int32_t k, int32_t vectorized) { \
+        unary(x, dst, k, vectorized, [](T v) -> T { return OP(v); });                              \
     }
 
 #define DEFINE_OP_FOR_ALL_TYPES(name, OP)                                                          \
