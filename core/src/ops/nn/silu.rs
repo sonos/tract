@@ -7,8 +7,8 @@ use tract_data::half::f16;
 use tract_linalg::routines::Func;
 
 element_wise!(silu, Silu,
-    [f16] => |_, xs| { Func::Silu.ew_f16()?.run(xs) },
-    [f32] => |_, xs| { Func::Silu.ew_f32()?.run(xs) };
+    [f16] => |_, xs| { Func::Silu.ew_f16()?.run(xs); Ok(()) },
+    [f32] => |_, xs| { Func::Silu.ew_f32()?.run(xs); Ok(()) };
     cost: |dt| {tvec!((Cost::FMA(dt), 12), (Cost::Div(dt), 1))};
     declutter: detect_silu
 );

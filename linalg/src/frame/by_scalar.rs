@@ -39,7 +39,7 @@ where
     fn name(&self) -> &'static str {
         K::name()
     }
-    fn run_with_params(&self, vec: &mut [T], params: T) -> TractResult<()> {
+    fn run_with_params(&self, vec: &mut [T], params: T) {
         // SAFETY: `new` is unsafe, its caller vouched for the instruction set, and the helper
         // hands the kernel nr-sized aligned slices.
         map_slice_with_alignment(
@@ -73,7 +73,7 @@ where
             // SAFETY: `bin` is unsafe, its caller vouched for the instruction set.
             let ew = unsafe { Self::ew() };
             for (block, &scalar) in a.chunks_mut(a.len() / b.len()).zip(b) {
-                ew.run_with_params(block, scalar)?;
+                ew.run_with_params(block, scalar);
             }
             Ok(())
         })

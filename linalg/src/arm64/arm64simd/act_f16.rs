@@ -376,8 +376,8 @@ mod silu_f16_agreement {
         let mut lut = all;
         // SAFETY: NEON kernels, which every aarch64 host runs.
         unsafe {
-            arm64simd_silu_f16_4n::ew().run(&mut roundtrip).unwrap();
-            arm64simd_silu_f16_lut_8n::ew().run(&mut lut).unwrap();
+            arm64simd_silu_f16_4n::ew().run(&mut roundtrip);
+            arm64simd_silu_f16_lut_8n::ew().run(&mut lut);
         }
         let mismatch = roundtrip
             .iter()

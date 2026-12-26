@@ -304,7 +304,7 @@ impl Softmax {
     }
 
     fn softmax_inner_slice_f16(&self, slice: &mut [f16], kind: SoftmaxKind) -> TractResult<()> {
-        let max = Func::ReduceMax.reduce_f16()?.run(slice)?;
+        let max = Func::ReduceMax.reduce_f16()?.run(slice);
         match kind {
             SoftmaxKind::Softmax => {
                 // The sum accumulates in f32: a row long enough for the running
@@ -316,7 +316,7 @@ impl Softmax {
                     sum += x.to_f32();
                 });
                 let rsum = f16::from_f32(sum.recip());
-                Func::MulByScalar.ew_f16_param()?.run_with_params(slice, rsum)?;
+                Func::MulByScalar.ew_f16_param()?.run_with_params(slice, rsum);
             }
             SoftmaxKind::LogSoftmax => {
                 let mut exp_sum = 0f32;
@@ -355,11 +355,11 @@ fn softmax_inner_slice_f32(
     kind: SoftmaxKind,
     kernels: &F32Kernels,
 ) -> TractResult<()> {
-    let max = kernels.max.run(slice)?;
+    let max = kernels.max.run(slice);
     match kind {
         SoftmaxKind::Softmax => {
-            let sum = kernels.exp_sum.run_with_params(slice, max)?;
-            kernels.scale.run_with_params(slice, sum.recip())?;
+            let sum = kernels.exp_sum.run_with_params(slice, max);
+            kernels.scale.run_with_params(slice, sum.recip());
         }
         SoftmaxKind::LogSoftmax => {
             let mut exp_sum = f32::zero();

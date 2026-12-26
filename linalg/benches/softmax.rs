@@ -63,21 +63,21 @@ fn softmax_f32(c: &mut Criterion) {
     #[cfg(target_arch = "x86_64")]
     group.bench_function("loop1/iasm", |b| {
         b.iter(|| unsafe {
-            tract_linalg::x86_64::max::x86_64_fma_max_f32_32n::red().run(input).unwrap();
+            tract_linalg::x86_64::max::x86_64_fma_max_f32_32n::red().run(input);
         })
     });
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx512f") {
         group.bench_function("loop1/avx512", |b| {
             b.iter(|| unsafe {
-                tract_linalg::x86_64::max::x86_64_avx512_max_f32_64n::red().run(input).unwrap();
+                tract_linalg::x86_64::max::x86_64_avx512_max_f32_64n::red().run(input);
             })
         });
     }
     #[cfg(target_arch = "aarch64")]
     group.bench_function("loop1/intr", |b| {
         b.iter(|| unsafe {
-            tract_linalg::arm64::arm64simd_max_f32_16n::red().run(input).unwrap();
+            tract_linalg::arm64::arm64simd_max_f32_16n::red().run(input);
         })
     });
     group.bench_function("loop2/naive", |b| b.iter(|| loop2_f32(input, 1.0)));
@@ -89,7 +89,6 @@ fn softmax_f32(c: &mut Criterion) {
         b.iter(|| unsafe {
             tract_linalg::x86_64::softmax::x86_64_fma_softmax2_f32_32n::red()
                 .run_with_params(input, 10.)
-                .unwrap()
         });
     });
     #[cfg(target_arch = "x86_64")]
@@ -98,7 +97,6 @@ fn softmax_f32(c: &mut Criterion) {
             b.iter(|| unsafe {
                 tract_linalg::x86_64::softmax::x86_64_avx512_softmax2_f32_64n::red()
                     .run_with_params(input, 10.)
-                    .unwrap()
             });
         });
     }
@@ -113,15 +111,12 @@ fn softmax_f32(c: &mut Criterion) {
         b.iter(|| unsafe {
             tract_linalg::x86_64::by_scalar::x86_64_avx_f32_mul_by_scalar_32n::ew()
                 .run_with_params(input, 0.21)
-                .unwrap()
         });
     });
     #[cfg(target_arch = "aarch64")]
     group.bench_function("loop3/iasm", |b| {
         b.iter(|| unsafe {
-            tract_linalg::arm64::arm64simd_mul_by_scalar_f32_16n::ew()
-                .run_with_params(input, 0.21)
-                .unwrap()
+            tract_linalg::arm64::arm64simd_mul_by_scalar_f32_16n::ew().run_with_params(input, 0.21)
         });
     });
 }
