@@ -7,18 +7,12 @@ use tract_core::ops::math::add;
 use tract_core::ops::nn::{Reduce, Reducer};
 use tract_hir::internal::*;
 use tract_hir::ops::logic::wire_with_rank_broadcast;
-use tract_linalg::block_quant::{BlockQuantFact, BlockQuantStorage, Q2_0_T, Q4_0};
+use tract_linalg::block_quant::{
+    BlockQuant, BlockQuantFact, BlockQuantStorage, Q2_0_T, Q4_0, Q8_0,
+};
 
-// com.microsoft MatMulNBits: Y = A @ dequant(B)^T (+ bias)
-//   A:           float [.., K]
-//   B (Q4):      uint8 [N, n_blocks, blob]   (blob = block_size/2, two 4-bit weights per byte)
-//   scales:      float [N * n_blocks]
-//   zero_points: uint8 [N * ceil(n_blocks/2)] packed (optional; default 8)
-//   bias:        float [N] (optional)
-// block_size 32 + K a multiple of 32 keeps the weight as a Q4_0 block-quant constant
-// (dequantized inside the matmul packer), with a zero point carried as a separate low-rank
-// correction; any other shape dequantizes the constant to a plain float [N, K] weight and
-// emits a plain matmul (EinSum).
+/// Imports com.microsoft MatMulNBits with 2-, 4-, or 8-bit constant weights and optional
+/// packed uint8 zero points and bias.
 pub fn mat_mul_nbits(
     _ctx: &ParsingContext,
     node: &NodeProto,
@@ -28,9 +22,14 @@ pub fn mat_mul_nbits(
     let bits: usize = node.get_attr_opt("bits")?.unwrap_or(4);
     let block_size: usize = node.get_attr("block_size")?;
     ensure!(
-        bits == 4 || bits == 2,
-        "MatMulNBits: only bits=4 and bits=2 are supported (got {bits})"
+        matches!(bits, 2 | 4 | 8),
+        "MatMulNBits: only bits=2, bits=4, and bits=8 are supported (got {bits})"
     );
+    ensure!(block_size > 0, "MatMulNBits: block_size must be positive");
+    if bits == 8 {
+        let weight_prepacked: i64 = node.get_attr_opt("weight_prepacked")?.unwrap_or(0);
+        ensure!(weight_prepacked == 0, "MatMulNBits: prepacked 8-bit weights are unsupported");
+    }
     let mut opt = crate::model::optional_inputs(node).skip(3);
     let zp_input = opt.next().unwrap();
     let gidx_input = opt.next().unwrap();
@@ -124,10 +123,12 @@ impl Expansion for MatMulNBits {
         let blob = block_size.div_ceil(per_byte);
         let zp_blob = n_blocks.div_ceil(per_byte);
         let mask = ((1u16 << bits) - 1) as u8;
-        // The code that dequantizes to zero when the export is symmetric, and the base the
-        // block-quant formats bake in: 8 for Q4_0's `(code - 8) * s`, 1 for Q2_0_T's
-        // `(code - 1) * s`.
-        let (default_zero, base) = if bits == 4 { (8f32, 8f32) } else { (2f32, 1f32) };
+        let (default_zero, base) = match bits {
+            2 => (2f32, 1f32),
+            4 => (8f32, 8f32),
+            8 => (128f32, 128f32),
+            _ => unreachable!(),
+        };
 
         // Read the constant quantized weight, scales and (optional) zero points. The weight
         // need not be an initializer: tied-embedding exports reach it through a reshape, and
@@ -167,7 +168,16 @@ impl Expansion for MatMulNBits {
             None => None,
         };
 
-        // Unpack the nibbles (logical row-major) and the per-block zero point.
+        if bits == 8 {
+            ensure!(b.len() == n * n_blocks * blob, "MatMulNBits: unexpected weight size");
+            ensure!(scales.len() == n * n_blocks, "MatMulNBits: unexpected scales size");
+            ensure!(
+                zp.is_none_or(|zp| zp.len() == n * zp_blob),
+                "MatMulNBits: unexpected zero_points size"
+            );
+        }
+
+        // Unpack row-major weight codes and per-block zero points.
         let mut q_logical = vec![0u8; n * k];
         let mut zeros = vec![0f32; n * n_blocks];
         for col in 0..n {
@@ -197,31 +207,29 @@ impl Expansion for MatMulNBits {
             model.wire_node(format!("{prefix}.cast_a"), cast(f32::datum_type()), &[inputs[0]])?[0];
         let lead: String = "abcdefgh".chars().take(rank - 1).collect();
 
-        // block_size 32 + K a multiple of 32 maps onto tract's Q4_0 block-quant format: the
-        // weight stays int4 in memory and is dequantized inside the matmul packer, instead of
-        // materializing a full f32 weight. Anything else (other block sizes, a partial last
-        // block) falls back to the f32 weight.
-        //
-        // Q4_0 fixes the zero point at 8, so an asymmetric weight is split as
-        // `(q - z) * s == (q - 8) * s + (8 - z) * s`. The second term is constant within a
-        // block, so it contributes `sum_b (8 - z) * s * sum_{k in b} A[k]`: the block sums of
-        // the activations against a `[N, K/32]` constant. Both terms use the f16-rounded
-        // scale the packer stores, so the split is exact against the rounded weight.
-        let y = if block_size % 32 == 0 && k % 32 == 0 && (bits == 2 || block_size == 32) {
-            // Both formats block by 32. A wider quantization block holds one scale for
-            // several of them, so it is split by repeating that scale, which changes nothing
-            // about what the weight dequantizes to.
+        let can_pack = block_size.is_multiple_of(32)
+            && k.is_multiple_of(32)
+            && match bits {
+                2 => true,
+                4 => block_size == 32,
+                8 => {
+                    k.is_multiple_of(block_size)
+                        && scales.iter().all(|&s| s.is_finite() && f16::from_f32(s).to_f32() == s)
+                }
+                _ => unreachable!(),
+            };
+        let y = if can_pack {
+            // A wider quantization block repeats its scale across the packed 32-value blocks.
             let per_32: Vec<f32> = if block_size == 32 {
                 scales.to_vec()
             } else {
                 scales.iter().flat_map(|s| std::iter::repeat_n(*s, block_size / 32)).collect()
             };
-            let bq: Box<dyn tract_linalg::block_quant::BlockQuant> =
-                if bits == 4 { Box::new(Q4_0) } else { Box::new(Q2_0_T) };
-            let weights = if bits == 4 {
-                Q4_0.pack_prequantized(&q_logical, &per_32, n, k)?
-            } else {
-                Q2_0_T.pack_prequantized(&q_logical, &per_32, n, k)?
+            let (bq, weights): (Box<dyn BlockQuant>, _) = match bits {
+                2 => (Box::new(Q2_0_T), Q2_0_T.pack_prequantized(&q_logical, &per_32, n, k)?),
+                4 => (Box::new(Q4_0), Q4_0.pack_prequantized(&q_logical, &per_32, n, k)?),
+                8 => (Box::new(Q8_0), Q8_0.pack_prequantized(&q_logical, &per_32, n, k)?),
+                _ => unreachable!(),
             };
             let bqs = BlockQuantStorage::new(bq.clone(), n, k, Arc::new(weights))?;
             let fact = Box::new(BlockQuantFact::new(bq, tvec!(1, n, k)));
@@ -242,14 +250,13 @@ impl Expansion for MatMulNBits {
                 EinSum::new(axes, f32::datum_type()),
                 &[a, wq],
             )?[0];
+            // The packed format uses its fixed zero point `base`. The per-block
+            // correction (base - z) * s multiplies the sum of the activations in that block.
             let offsets: Vec<f32> = zeros
                 .iter()
                 .zip(scales)
                 .map(|(z, s)| (base - z) * f16::from_f32(*s).to_f32())
                 .collect();
-            // Zero only when the export's zero point already coincides with the format's,
-            // which a symmetric int4 export does and a 2-bit one (whose default is 2, not
-            // Q2_0_T's 1) does not.
             if offsets.iter().any(|o| *o != 0.) {
                 let offsets = model.add_const(
                     format!("{prefix}.zp_offsets"),
