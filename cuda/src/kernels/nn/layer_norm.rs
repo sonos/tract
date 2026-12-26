@@ -5,8 +5,8 @@ use cudarc::driver::{LaunchConfig, PushKernelArg};
 use tract_core::internal::*;
 use tract_gpu::tensor::DeviceTensor;
 
-const ROWS_PER_BLOCK: usize = 4;
-const MAX_VECTORS_PER_LANE: usize = 8;
+/// Narrow rows share a block of this many warps.
+const MIN_WARPS_PER_BLOCK: usize = 4;
 
 pub fn is_supported_dt(dt: DatumType) -> bool {
     matches!(dt, DatumType::F32 | DatumType::F16 | DatumType::BF16)
@@ -16,9 +16,7 @@ pub fn kernel_names() -> Vec<String> {
     let mut names = vec![];
     for t in ["f32", "f16"] {
         for affine in ["", "_affine"] {
-            for nv in 1..=MAX_VECTORS_PER_LANE {
-                names.push(format!("layer_norm_rows{nv}{affine}_{t}"));
-            }
+            names.push(format!("layer_norm_rows{affine}_{t}"));
             names.push(format!("layer_norm{affine}_small_{t}"));
             names.push(format!("layer_norm{affine}_{t}"));
         }
@@ -26,10 +24,11 @@ pub fn kernel_names() -> Vec<String> {
     names
 }
 
-/// Vectors per lane for the warp-per-row kernel, when the rows are contiguous, short enough to
-/// sit in registers, and every row starts on a 16-byte boundary.
-fn vectors_per_lane(
+/// The warps that hold a row, one 16-byte vector per lane, when the rows are contiguous, short
+/// enough for a block, and every row, the scale and the bias start on a 16-byte boundary.
+fn warps_per_row(
     input: &DeviceTensor,
+    affine: Option<(&DeviceTensor, &DeviceTensor)>,
     output: &DeviceTensor,
     shape_nd3: &[usize],
 ) -> Option<usize> {
@@ -37,13 +36,14 @@ fn vectors_per_lane(
     let vec = 16 / elem;
     let cols = shape_nd3[1];
     let aligned = |t: &DeviceTensor| t.buffer_offset::<usize>().is_multiple_of(16);
-    let nv = cols.div_ceil(WARP_SIZE * vec);
+    let warps = cols.div_ceil(WARP_SIZE * vec);
     (shape_nd3[2] == 1
         && cols.is_multiple_of(vec)
-        && nv <= MAX_VECTORS_PER_LANE
+        && warps * WARP_SIZE <= MAX_THREADS
         && aligned(input)
+        && affine.is_none_or(|(scale, bias)| aligned(scale) && aligned(bias))
         && aligned(output))
-    .then_some(nv)
+    .then_some(warps)
 }
 
 pub fn cuda_layer_norm_dispatch(
@@ -60,6 +60,9 @@ pub fn cuda_layer_norm_dispatch(
             ensure!(t.datum_type() == DatumType::F32 && t.len() == input.shape()[axis]);
         }
     }
+    if output.len() == 0 {
+        return Ok(());
+    }
     crate::with_cuda_stream(|stream| {
         let tname = DeviceTensor::tname(input.datum_type())?;
         let aname = if affine.is_some() { "_affine" } else { "" };
@@ -68,9 +71,10 @@ pub fn cuda_layer_norm_dispatch(
         let o_view = get_cuda_view(output);
         let s_view = affine.map(|(s, _)| get_cuda_view(s)).unwrap_or_else(|| get_cuda_view(output));
         let b_view = affine.map(|(_, b)| get_cuda_view(b)).unwrap_or_else(|| get_cuda_view(output));
-        if let Some(nv) = vectors_per_lane(input, output, &shape_nd3) {
+        if let Some(warps) = warps_per_row(input, affine, output, &shape_nd3) {
+            let rows_per_block = (MIN_WARPS_PER_BLOCK / warps).max(1);
             let func = cuda_context()
-                .load_pipeline(LibraryName::NN, format!("layer_norm_rows{nv}{aname}_{tname}"))?;
+                .load_pipeline(LibraryName::NN, format!("layer_norm_rows{aname}_{tname}"))?;
             let mut args = TractLaunchArgs::new(stream, &func);
             args.push_view(&i_view);
             args.push_view(&s_view);
@@ -78,10 +82,11 @@ pub fn cuda_layer_norm_dispatch(
             args.push_view(&o_view);
             args.push_i32(shape_nd3[0]);
             args.push_i32(shape_nd3[1]);
+            args.push_i32(warps);
             args.push::<f32>(eps);
             args.launch(LaunchConfig {
-                grid_dim: (shape_nd3[0].div_ceil(ROWS_PER_BLOCK) as _, 1, 1),
-                block_dim: ((ROWS_PER_BLOCK * WARP_SIZE) as _, 1, 1),
+                grid_dim: (shape_nd3[0].div_ceil(rows_per_block) as _, 1, 1),
+                block_dim: ((rows_per_block * warps * WARP_SIZE) as _, 1, 1),
                 shared_mem_bytes: 0,
             })
         } else {
@@ -117,3 +122,20 @@ crate::register_cuda_op!(tract_core::ops::nn::LayerNorm, |source, node, op| {
         dispatch: cuda_layer_norm_dispatch,
     })))
 });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_tensors() -> TractResult<()> {
+        crate::with_cuda_stream(|_| {
+            for shape in [[2, 0], [0, 64]] {
+                let input = DeviceTensor::uninitialized_dt(f32::datum_type(), &shape)?;
+                let output = DeviceTensor::uninitialized_dt(f32::datum_type(), &shape)?;
+                cuda_layer_norm_dispatch(&input, None, 1, 1e-5, &output)?;
+            }
+            Ok(())
+        })
+    }
+}

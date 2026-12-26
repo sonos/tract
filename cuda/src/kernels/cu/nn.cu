@@ -986,58 +986,75 @@ __device__ void rms_norm_body(const InT *x, const InT *residual, const float *sc
     INSTANTIATE_RMS_NORM_SCALED(_rbf16, __nv_bfloat16, iname, InT, oname, OutT, \
                                 bname, block_size)
 
-// Layer norm, one warp per contiguous row: the row is held in registers (`NV` 16-byte
-// vectors per lane), so it is read once, its variance taken from the centered values, and
-// written once. Requires rows of at most NV * 32 vectors and 16-byte aligned rows.
-template <typename T, int NV, bool AFFINE>
+// Layer norm over contiguous rows, one 16-byte vector per lane: `warps` warps hold a row, so it is
+// read once, its variance taken from the centered values, and written once. Requires rows of at
+// most warps * 32 whole vectors, 16-byte aligned like the scale and the bias.
+template <typename T, bool AFFINE>
 __device__ void layer_norm_rows(const T *x, const float *scale, const float *bias, T *dst,
-                                const int32_t rows, const int32_t cols, const float eps) {
+                                const int32_t rows, const int32_t cols, const int32_t warps,
+                                const float eps) {
     constexpr int VEC = 16 / sizeof(T);
-    const int row = blockIdx.x * (blockDim.x / WARP_SIZE) + threadIdx.x / WARP_SIZE;
-    const int lane = threadIdx.x % WARP_SIZE;
-    if (row >= rows) {
-        return;
-    }
-    const T *xr = x + (size_t)row * cols;
-    T *dr = dst + (size_t)row * cols;
+    __shared__ float s_sum[MAX_THREADS / WARP_SIZE];
+    __shared__ float s_sq[MAX_THREADS / WARP_SIZE];
+    const int row_threads = warps * WARP_SIZE;
+    const int row_in_block = threadIdx.x / row_threads;
+    const int row = blockIdx.x * (blockDim.x / row_threads) + row_in_block;
+    const int c = (threadIdx.x % row_threads) * VEC;
+    const size_t at = (size_t)row * cols + c;
+    const bool held = row < rows && c < cols;
+    const auto row_sum = [&](const float *v, float *shared) {
+        float sum = 0.0f;
+        _Pragma("unroll") for (int j = 0; j < VEC; j++) {
+            sum += v[j];
+        }
+        sum = warp_reduce_sum(sum);
+        if (warps > 1) {
+            if (threadIdx.x % WARP_SIZE == 0) {
+                shared[threadIdx.x / WARP_SIZE] = sum;
+            }
+            __syncthreads();
+            sum = 0.0f;
+            for (int w = 0; w < warps; w++) {
+                sum += shared[row_in_block * warps + w];
+            }
+        }
+        return sum;
+    };
 
-    float v[NV][VEC];
-    float sum = 0.0f;
-    _Pragma("unroll") for (int k = 0; k < NV; k++) {
-        const int c = (k * WARP_SIZE + lane) * VEC;
-        if (c < cols) {
-            alignas(16) T e[VEC];
-            *reinterpret_cast<uint4 *>(e) = *reinterpret_cast<const uint4 *>(xr + c);
-            _Pragma("unroll") for (int j = 0; j < VEC; j++) {
-                v[k][j] = (float)e[j];
-                sum += v[k][j];
-            }
+    float v[VEC] = {};
+    if (held) {
+        alignas(16) T e[VEC];
+        *reinterpret_cast<uint4 *>(e) = *reinterpret_cast<const uint4 *>(x + at);
+        _Pragma("unroll") for (int j = 0; j < VEC; j++) {
+            v[j] = (float)e[j];
         }
     }
-    const float mean = warp_reduce_sum(sum) / cols;
-    float sq = 0.0f;
-    _Pragma("unroll") for (int k = 0; k < NV; k++) {
-        if ((k * WARP_SIZE + lane) * VEC < cols) {
-            _Pragma("unroll") for (int j = 0; j < VEC; j++) {
-                const float d = v[k][j] - mean;
-                sq += d * d;
-            }
+    const float mean = row_sum(v, s_sum) / cols;
+    float sq[VEC] = {};
+    if (held) {
+        _Pragma("unroll") for (int j = 0; j < VEC; j++) {
+            v[j] -= mean;
+            sq[j] = v[j] * v[j];
         }
     }
-    const float inv = rsqrtf(warp_reduce_sum(sq) / cols + eps);
-    _Pragma("unroll") for (int k = 0; k < NV; k++) {
-        const int c = (k * WARP_SIZE + lane) * VEC;
-        if (c < cols) {
-            alignas(16) T e[VEC];
-            _Pragma("unroll") for (int j = 0; j < VEC; j++) {
-                float y = (v[k][j] - mean) * inv;
-                if constexpr (AFFINE) {
-                    y = y * scale[c + j] + bias[c + j];
-                }
-                e[j] = (T)y;
+    const float inv = rsqrtf(row_sum(sq, s_sq) / cols + eps);
+    if (held) {
+        alignas(16) T e[VEC];
+        alignas(16) float s[VEC], b[VEC];
+        if constexpr (AFFINE) {
+            _Pragma("unroll") for (int j = 0; j < VEC; j += 4) {
+                *reinterpret_cast<float4 *>(s + j) = *reinterpret_cast<const float4 *>(scale + c + j);
+                *reinterpret_cast<float4 *>(b + j) = *reinterpret_cast<const float4 *>(bias + c + j);
             }
-            *reinterpret_cast<uint4 *>(dr + c) = *reinterpret_cast<const uint4 *>(e);
         }
+        _Pragma("unroll") for (int j = 0; j < VEC; j++) {
+            float y = v[j] * inv;
+            if constexpr (AFFINE) {
+                y = y * s[j] + b[j];
+            }
+            e[j] = (T)y;
+        }
+        *reinterpret_cast<uint4 *>(dst + at) = *reinterpret_cast<const uint4 *>(e);
     }
 }
 
@@ -1089,11 +1106,13 @@ __device__ void layer_norm_strided(const T *x, const float *scale, const float *
     }
 }
 
-#define INSTANTIATE_LAYER_NORM_ROWS(tname, T, nv, affine, aname)                \
-    extern "C" __global__ void layer_norm_rows##nv##aname##_##tname(            \
+#define INSTANTIATE_LAYER_NORM_ROWS(tname, T, affine, aname)                    \
+    extern "C" __global__ void layer_norm_rows##aname##_##tname(                \
         const T *x, const float *scale, const float *bias, T *dst,              \
-        const int32_t rows, const int32_t cols, const float eps) {              \
-        layer_norm_rows<T, nv, affine>(x, scale, bias, dst, rows, cols, eps);   \
+        const int32_t rows, const int32_t cols, const int32_t warps,            \
+        const float eps) {                                                      \
+        layer_norm_rows<T, affine>(x, scale, bias, dst, rows, cols, warps,      \
+                                   eps);                                        \
     }
 
 #define INSTANTIATE_LAYER_NORM_STRIDED(tname, T, bname, block_size, affine,     \
@@ -1109,14 +1128,7 @@ __device__ void layer_norm_strided(const T *x, const float *scale, const float *
     }
 
 #define INSTANTIATE_LAYER_NORM_AFFINE(tname, T, affine, aname)                  \
-    INSTANTIATE_LAYER_NORM_ROWS(tname, T, 1, affine, aname)                     \
-    INSTANTIATE_LAYER_NORM_ROWS(tname, T, 2, affine, aname)                     \
-    INSTANTIATE_LAYER_NORM_ROWS(tname, T, 3, affine, aname)                     \
-    INSTANTIATE_LAYER_NORM_ROWS(tname, T, 4, affine, aname)                     \
-    INSTANTIATE_LAYER_NORM_ROWS(tname, T, 5, affine, aname)                     \
-    INSTANTIATE_LAYER_NORM_ROWS(tname, T, 6, affine, aname)                     \
-    INSTANTIATE_LAYER_NORM_ROWS(tname, T, 7, affine, aname)                     \
-    INSTANTIATE_LAYER_NORM_ROWS(tname, T, 8, affine, aname)                     \
+    INSTANTIATE_LAYER_NORM_ROWS(tname, T, affine, aname)                        \
     INSTANTIATE_LAYER_NORM_STRIDED(tname, T, small_, 32, affine, aname)         \
     INSTANTIATE_LAYER_NORM_STRIDED(tname, T, , 1024, affine, aname)
 
