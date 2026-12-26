@@ -312,18 +312,13 @@ impl PaddingSpec {
         adjustment: usize,
         upper: bool,
     ) -> TractResult<ComputedPaddedDim<D>> {
-        if (kernel - 1) * dilation < stride {
-            bail!(
-                "Invalid axis geometry for SAME padding: expect (kernel_len - 1) * dilation > stride - 1"
-            );
-        }
         let kernel_field = (kernel - 1) * dilation + 1;
-        let crop = kernel_field + adjustment - stride;
+        let crop = (kernel_field + adjustment).saturating_sub(stride);
         let lower_crop = crop / 2;
         let higher_crop = crop - lower_crop;
         let (before, after) =
             if upper { (lower_crop, higher_crop) } else { (higher_crop, lower_crop) };
-        let deconvoluted = (convoluted.clone() - 1) * stride + kernel_field - before - after;
+        let deconvoluted = convoluted.clone() * stride;
         Ok(ComputedPaddedDim::new(deconvoluted, convoluted.clone(), before.into(), after.into()))
     }
 }
@@ -397,6 +392,25 @@ mod tests {
     #[test]
     fn same_upper() {
         assert_eq!(PS::same(&7usize, 1usize, 1, 2, true), ComputedPaddedDim::new(7, 4, 0, 0));
+    }
+
+    #[test]
+    fn same_deconv() {
+        for (kernel, stride, adjustment, small, large) in
+            [(1, 2, 0, 0, 0), (2, 2, 0, 0, 0), (3, 2, 0, 0, 1), (3, 2, 1, 1, 1), (4, 2, 1, 1, 2)]
+        {
+            for (padding, before, after) in
+                [(PS::SameUpper, small, large), (PS::SameLower, large, small)]
+            {
+                assert_eq!(
+                    padding
+                        .compute_one_for_deconv(0, &5usize, kernel, 1, stride, adjustment)
+                        .unwrap(),
+                    ComputedPaddedDim::new(5 * stride, 5, before, after),
+                    "{padding:?} kernel={kernel} stride={stride} adjustment={adjustment}"
+                );
+            }
+        }
     }
 
     // 0 1 2 3 4 5 6 7 8 9 a b
