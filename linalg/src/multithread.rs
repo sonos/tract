@@ -4,6 +4,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 #[cfg(feature = "multithread-mm")]
+use crate::spin_pool::SpinPool;
+#[cfg(feature = "multithread-mm")]
 use rayon::{ThreadPool, ThreadPoolBuilder};
 
 use tract_data::internal::num_integer::Integer;
@@ -28,6 +30,10 @@ pub enum Executor {
     /// route is rayon's global pool, accessed via `into_par_iter` directly.
     #[cfg(feature = "multithread-mm")]
     RayonGlobal,
+    /// A [`SpinPool`]: persistent workers that spin between regions, the
+    /// calling thread taking part in each one.
+    #[cfg(feature = "multithread-mm")]
+    Spin(Arc<SpinPool>),
 }
 
 impl Executor {
@@ -55,6 +61,46 @@ impl Executor {
             Err(e) => panic!("Failed to build a {n}-thread pool: {e}"),
         }
     }
+
+    /// An `n`-thread [`SpinPool`]: the caller plus `n - 1` workers.
+    ///
+    /// Unless `TRACT_SPIN_POOL_SPIN_US` fixes the spin, building the pool
+    /// times a mid-size f32 matmul on one thread and on the pool, and moves the
+    /// pool to [`SpinPool::narrow_spin`] when the split is less than 1.3 times
+    /// faster.
+    ///
+    /// On wasm targets that cannot spawn threads this returns
+    /// [`Executor::RayonGlobal`], as [`Executor::multithread_with_name`] does.
+    #[cfg(feature = "multithread-mm")]
+    pub fn spin(n: usize) -> Executor {
+        match SpinPool::new(n, "tract-spin") {
+            Ok(pool) => {
+                let pool = Arc::new(pool);
+                if n > 1
+                    && !pool.spin_is_fixed()
+                    && split_matmul_speedup(Executor::Spin(pool.clone())).is_some_and(|s| s < 1.3)
+                {
+                    pool.narrow_spin();
+                }
+                Executor::Spin(pool)
+            }
+            Err(_) if cfg!(target_family = "wasm") => Executor::RayonGlobal,
+            Err(e) => panic!("Failed to build a {n}-thread spin pool: {e}"),
+        }
+    }
+
+    /// Threads a parallel region of this executor runs on.
+    pub fn threads(&self) -> usize {
+        match self {
+            Executor::SingleThread => 1,
+            #[cfg(feature = "multithread-mm")]
+            Executor::MultiThread(pool) => pool.current_num_threads().max(1),
+            #[cfg(feature = "multithread-mm")]
+            Executor::RayonGlobal => rayon::current_num_threads().max(1),
+            #[cfg(feature = "multithread-mm")]
+            Executor::Spin(pool) => pool.threads(),
+        }
+    }
 }
 
 static DEFAULT_EXECUTOR: Mutex<Executor> = Mutex::new(Executor::SingleThread);
@@ -69,16 +115,8 @@ thread_local! {
 ///
 /// Read at kernel-pick time, which is before the rayon install at dispatch, so
 /// the Apple matrix policy can score a kernel by the pool that will run it.
-/// The policy is macOS-only; other targets compile this and do not call it.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub fn current_executor_threads() -> usize {
-    match current_tract_executor() {
-        Executor::SingleThread => 1,
-        #[cfg(feature = "multithread-mm")]
-        Executor::MultiThread(pool) => pool.current_num_threads().max(1),
-        #[cfg(feature = "multithread-mm")]
-        Executor::RayonGlobal => rayon::current_num_threads().max(1),
-    }
+    current_tract_executor().threads()
 }
 
 pub fn current_tract_executor() -> Executor {
@@ -95,6 +133,54 @@ pub fn set_default_executor(executor: Executor) {
     let mut default = DEFAULT_EXECUTOR.lock().unwrap();
     DEFAULT_IS_SINGLE_THREAD.store(matches!(executor, Executor::SingleThread), Ordering::Release);
     *default = executor;
+}
+
+/// How many times faster a 128x768x768 f32 matmul runs on `executor` than on
+/// one thread, from the best of three runs each, or `None` where no kernel
+/// or packing is available.
+#[cfg(feature = "multithread-mm")]
+fn split_matmul_speedup(executor: Executor) -> Option<f64> {
+    use crate::mmm::AsInputValue;
+    use crate::mmm::FusedSpec;
+    use tract_data::internal::DatumType;
+    let (m, k, n) = (128, 768, 768);
+    let mmm =
+        crate::MmmDispatch::native().preferred_kernel(DatumType::F32, Some(m), Some(k), Some(n))?;
+    let packing = mmm.packings().first()?;
+    let pa = packing.0.prepare_one(&Tensor::zero::<f32>(&[m, k]).ok()?, 1, 0).ok()?;
+    let pb = packing.1.prepare_one(&Tensor::zero::<f32>(&[k, n]).ok()?, 0, 1).ok()?;
+    let mut c = Tensor::zero::<f32>(&[m, n]).ok()?;
+    let mut scratch = unsafe { mmm.allocate_scratch_space() };
+    let mut best = |executor: Executor| -> Option<std::time::Duration> {
+        multithread_tract_scope(executor, || {
+            (0..4)
+                .map(|_| {
+                    let start = std::time::Instant::now();
+                    // SAFETY: `c` is an m x n f32 tensor matching the kernel's
+                    // store view, and `pa` / `pb` were packed by this kernel's
+                    // own first packing for the same m, k, n.
+                    let run = unsafe {
+                        let specs = [
+                            FusedSpec::AddMatMul {
+                                a: AsInputValue::Borrowed(&*pa),
+                                b: AsInputValue::Borrowed(&*pb),
+                                packing: 0,
+                            },
+                            FusedSpec::Store(mmm.c_view(Some(0), Some(1)).wrap(&mut c.view_mut())),
+                        ];
+                        mmm.run_with_scratch_space(m, n, scratch.as_mut(), &specs)
+                    };
+                    run.ok().map(|_| start.elapsed())
+                })
+                .skip(1)
+                .try_fold(std::time::Duration::MAX, |acc, t| t.map(|t| acc.min(t)))
+        })
+    };
+    let one = best(Executor::SingleThread)?;
+    let split = best(executor)?;
+    let speedup = one.as_secs_f64() / split.as_secs_f64().max(1e-9);
+    log::debug!("spin pool: split matmul speedup {speedup:.2}");
+    Some(speedup)
 }
 
 pub fn multithread_tract_scope<R, F: FnOnce() -> R>(pool: Executor, f: F) -> R {
@@ -237,7 +323,11 @@ pub fn par_chunks_mut<T: Send>(
                 pool.install(|| run(out))
             }
             Executor::RayonGlobal => run(out),
-            // SingleThread, or a one-thread MultiThread pool, runs inline serially.
+            Executor::Spin(pool) if pool.threads() > 1 => pool
+                .for_each_owned(out.chunks_mut(chunk_rows * row_len).collect(), |i, chunk| {
+                    f(i * chunk_rows, chunk)
+                }),
+            // SingleThread, or a one-thread pool, runs inline serially.
             _ => f(0, out),
         }
     }
@@ -338,11 +428,7 @@ pub fn par_bin(
         // `4 * threads` split did that to every tensor that merely cleared one.
         if threshold == 0 || a.len() / threshold >= 2 {
             let executor = current_tract_executor();
-            let nth = match &executor {
-                Executor::MultiThread(pool) => pool.current_num_threads(),
-                Executor::RayonGlobal => rayon::current_num_threads(),
-                Executor::SingleThread => 1,
-            };
+            let nth = executor.threads();
             if nth > 1 {
                 // Every thread gets a block once launched; more with the work, up to `4 * nth`.
                 let by_work =
@@ -353,6 +439,21 @@ pub fn par_bin(
                 if n_blocks * per_block > 1 {
                     a.try_as_plain_ram_mut()?;
                     let a_bytes = a.as_bytes_mut();
+                    if let Executor::Spin(pool) = &executor {
+                        let parts = a_bytes
+                            .chunks_mut(period * a_item)
+                            .enumerate()
+                            .flat_map(|(block, block_bytes)| {
+                                block_bytes
+                                    .chunks_mut(chunk * a_item)
+                                    .enumerate()
+                                    .map(move |(i, part)| (block, i * chunk, part))
+                            })
+                            .collect();
+                        return pool.for_each_owned(parts, |_, (block, offset, part)| {
+                            call(block, offset, part)
+                        });
+                    }
                     let run = |a_bytes: &mut [u8]| {
                         a_bytes.par_chunks_mut(period * a_item).enumerate().try_for_each(
                             |(block, block_bytes)| {
@@ -391,11 +492,7 @@ fn chain_workers(len: usize) -> usize {
         if len < current_threading_element_threshold() {
             return 1;
         }
-        match current_tract_executor() {
-            Executor::MultiThread(pool) => pool.current_num_threads(),
-            Executor::RayonGlobal => rayon::current_num_threads(),
-            Executor::SingleThread => 1,
-        }
+        current_executor_threads()
     }
     #[cfg(not(feature = "multithread-mm"))]
     {
@@ -544,13 +641,20 @@ pub fn par_bin_chain(steps: &[BinChainStep], a: &mut Tensor) -> TractResult<()> 
         let n_chunks = a_len / chunk;
         if a_len >= current_threading_element_threshold() && n_chunks > 1 {
             let executor = current_tract_executor();
-            let nth = match &executor {
-                Executor::MultiThread(pool) => pool.current_num_threads(),
-                Executor::RayonGlobal => rayon::current_num_threads(),
-                Executor::SingleThread => 1,
-            };
+            let nth = executor.threads();
             if nth > 1 {
                 let per_worker = n_chunks.div_ceil(nth);
+                if let Executor::Spin(pool) = &executor {
+                    return pool.for_each_owned(
+                        a_bytes.chunks_mut(per_worker * chunk_bytes).collect(),
+                        |w, worker| {
+                            worker
+                                .chunks_mut(chunk_bytes)
+                                .enumerate()
+                                .try_for_each(|(i, c)| call(w * per_worker + i, c))
+                        },
+                    );
+                }
                 let run = |a_bytes: &mut [u8]| {
                     a_bytes.par_chunks_mut(per_worker * chunk_bytes).enumerate().try_for_each(
                         |(w, worker)| {
