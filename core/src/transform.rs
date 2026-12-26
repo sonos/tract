@@ -569,6 +569,10 @@ inventory::submit! {
                 .map_err(|e| anyhow::anyhow!("parsing 'from' datum type: {e}"))?;
             let to_dt: DatumType = config.to.parse()
                 .map_err(|e| anyhow::anyhow!("parsing 'to' datum type: {e}"))?;
+            anyhow::ensure!(
+                from_dt.is_float() && to_dt.is_float(),
+                "float_precision translates between float types, got {from_dt:?} to {to_dt:?}"
+            );
             let filter = NodeFilter { include: config.include, exclude: config.exclude };
             Ok(Box::new(float_translator(from_dt, to_dt, filter).keeping_io(config.keep_io)))
         },

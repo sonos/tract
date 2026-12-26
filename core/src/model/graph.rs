@@ -192,19 +192,19 @@ where
 
     /// Get the `ix`-th input tensor type information.
     pub fn input_fact(&self, ix: usize) -> TractResult<&F> {
-        let input = self.input_outlets()?[ix];
+        let input = *self.input_outlets()?.get(ix).with_context(|| format!("No input #{ix}"))?;
         self.outlet_fact(input)
     }
 
     /// Get the `ix`-th input tensor type information, mutably.
     pub fn input_fact_mut(&mut self, ix: usize) -> TractResult<&mut F> {
-        let input = self.input_outlets()?[ix];
+        let input = *self.input_outlets()?.get(ix).with_context(|| format!("No input #{ix}"))?;
         self.outlet_fact_mut(input)
     }
 
     /// Set the `ix`-th input tensor type information.
     pub fn set_input_fact(&mut self, input: usize, fact: F) -> TractResult<()> {
-        let outlet = self.inputs[input];
+        let outlet = *self.inputs.get(input).with_context(|| format!("No input #{input}"))?;
         self.set_outlet_fact(outlet, fact)
     }
 
@@ -288,19 +288,19 @@ where
 
     /// Get the `ix`-th input tensor type information.
     pub fn output_fact(&self, ix: usize) -> TractResult<&F> {
-        let output = self.output_outlets()?[ix];
+        let output = *self.output_outlets()?.get(ix).with_context(|| format!("No output #{ix}"))?;
         self.outlet_fact(output)
     }
 
     /// Get the `ix`-th input tensor type information, mutably.
     pub fn output_fact_mut(&mut self, ix: usize) -> TractResult<&mut F> {
-        let output = self.output_outlets()?[ix];
+        let output = *self.output_outlets()?.get(ix).with_context(|| format!("No output #{ix}"))?;
         self.outlet_fact_mut(output)
     }
 
     /// Set the `ix`-th output tensor type information.
     pub fn set_output_fact(&mut self, output: usize, fact: F) -> TractResult<()> {
-        let outlet = self.outputs[output];
+        let outlet = *self.outputs.get(output).with_context(|| format!("No output #{output}"))?;
         self.set_outlet_fact(outlet, fact)
     }
 

@@ -48,26 +48,28 @@ pub trait Runnable: Any + Downcast + Debug + Send + Sync + 'static {
         self.typed_model()?.name()
     }
 
+    /// The default reads `typed_model()`: a runnable returning `None` there must override it.
     fn input_count(&self) -> usize {
-        self.typed_model().context("Fallback implementation on typed_model()").unwrap().inputs.len()
+        self.typed_model()
+            .expect("runnable without typed_model() overrides input_count")
+            .inputs
+            .len()
     }
+    /// The default reads `typed_model()`: a runnable returning `None` there must override it.
     fn output_count(&self) -> usize {
         self.typed_model()
-            .context("Fallback implementation on typed_model()")
-            .unwrap()
+            .expect("runnable without typed_model() overrides output_count")
             .outputs
             .len()
     }
     fn input_fact(&self, ix: usize) -> TractResult<&TypedFact> {
         self.typed_model()
-            .context("Fallback implementation on typed_model()")
-            .unwrap()
+            .context("Runnable has no typed model to read input facts from")?
             .input_fact(ix)
     }
     fn output_fact(&self, ix: usize) -> TractResult<&TypedFact> {
         self.typed_model()
-            .context("Fallback implementation on typed_model()")
-            .unwrap()
+            .context("Runnable has no typed model to read output facts from")?
             .output_fact(ix)
     }
     fn properties(&self) -> &HashMap<String, Arc<Tensor>> {

@@ -1118,9 +1118,22 @@ pub unsafe extern "C" fn tract_tensor_from_bytes(
     wrap(|| unsafe {
         check_not_null!(tensor);
         *tensor = std::ptr::null_mut();
-        let shape = std::slice::from_raw_parts(shape, rank);
-        let len = shape.iter().product::<usize>();
-        let data = std::slice::from_raw_parts(data as *const u8, len * datum_type.size_of());
+        let shape = if rank == 0 {
+            &[]
+        } else {
+            check_not_null!(shape);
+            std::slice::from_raw_parts(shape, rank)
+        };
+        let len = shape
+            .iter()
+            .try_fold(datum_type.size_of(), |acc, &d| acc.checked_mul(d))
+            .context("Tensor byte size overflows usize")?;
+        let data = if len == 0 {
+            &[]
+        } else {
+            check_not_null!(data);
+            std::slice::from_raw_parts(data as *const u8, len)
+        };
         let it = Tensor::from_bytes(datum_type, shape, data)?;
         *tensor = Box::into_raw(Box::new(TractTensor(it)));
         Ok(())

@@ -334,12 +334,12 @@ impl InferenceModelInterface for InferenceModel {
     }
 
     fn input_name(&self, id: usize) -> Result<String> {
-        let node = self.0.inputs[id].node;
+        let node = self.0.inputs.get(id).with_context(|| format!("No input #{id}"))?.node;
         Ok(self.0.node(node).name.to_string())
     }
 
     fn output_name(&self, id: usize) -> Result<String> {
-        let outlet = self.0.outputs[id];
+        let outlet = *self.0.outputs.get(id).with_context(|| format!("No output #{id}"))?;
         let label = self.0.outlet_label(outlet);
         Ok(label.unwrap_or(&self.0.node(outlet.node).name).to_string())
     }
@@ -399,12 +399,12 @@ impl ModelInterface for Model {
     }
 
     fn input_name(&self, id: usize) -> Result<String> {
-        let node = self.0.inputs[id].node;
+        let node = self.0.inputs.get(id).with_context(|| format!("No input #{id}"))?.node;
         Ok(self.0.node(node).name.to_string())
     }
 
     fn output_name(&self, id: usize) -> Result<String> {
-        let outlet = self.0.outputs[id];
+        let outlet = *self.0.outputs.get(id).with_context(|| format!("No output #{id}"))?;
         let label = self.0.outlet_label(outlet);
         Ok(label.unwrap_or(&self.0.node(outlet.node).name).to_string())
     }
@@ -588,7 +588,7 @@ impl RunnableInterface for Runnable {
         if let Some(inputs) = inputs {
             let inputs = inputs
                 .into_iter()
-                .map(|v| Ok(v.try_into().unwrap().0.into_tvalue()))
+                .map(|v| Ok(v.try_into().map_err(Into::into)?.0.into_tvalue()))
                 .collect::<TractResult<TVec<_>>>()?;
 
             tract_libcli::profile::profile(
@@ -723,8 +723,11 @@ impl TensorInterface for Tensor {
 
     fn from_bytes(dt: DatumType, shape: &[usize], data: &[u8]) -> Result<Self> {
         let dt = to_internal_dt(dt);
-        let len = shape.iter().product::<usize>() * dt.size_of();
-        anyhow::ensure!(len == data.len());
+        let len = shape
+            .iter()
+            .try_fold(dt.size_of(), |acc, &d| acc.checked_mul(d))
+            .context("Tensor byte size overflows usize")?;
+        anyhow::ensure!(len == data.len(), "Expected {len} bytes, got {}", data.len());
         let tensor = if dt.is::<bool>() {
             let bools: Vec<bool> = data.iter().map(|byte| *byte != 0).collect();
             InternalTensor::from_shape(shape, &bools)?

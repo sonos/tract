@@ -178,21 +178,13 @@ pub struct FloatPrecision {
     exclude: Option<Vec<String>>,
 }
 
-fn datum_type_to_str(dt: DatumType) -> &'static str {
-    match dt {
-        DatumType::F16 => "f16",
-        DatumType::BF16 => "bf16",
-        DatumType::F32 => "f32",
-        DatumType::F64 => "f64",
-        _ => panic!("FloatPrecision only supports float datum types (F16, BF16, F32, F64)"),
-    }
-}
-
 impl FloatPrecision {
+    /// Translates `from` floats to `to` floats. Both must be float types (F16, BF16, F32, F64):
+    /// applying the transform fails otherwise.
     pub fn new(from: DatumType, to: DatumType) -> Self {
         Self {
-            from: datum_type_to_str(from).to_string(),
-            to: datum_type_to_str(to).to_string(),
+            from: format!("{from:?}").to_lowercase(),
+            to: format!("{to:?}").to_lowercase(),
             include: None,
             exclude: None,
         }

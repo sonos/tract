@@ -580,7 +580,11 @@ unsafe impl Sync for Tensor {}
 
 impl TensorInterface for Tensor {
     fn from_bytes(dt: DatumType, shape: &[usize], data: &[u8]) -> Result<Self> {
-        anyhow::ensure!(data.len() == shape.iter().product::<usize>() * dt.size_of());
+        let len = shape
+            .iter()
+            .try_fold(dt.size_of(), |acc, &d| acc.checked_mul(d))
+            .context("Tensor byte size overflows usize")?;
+        anyhow::ensure!(len == data.len(), "Expected {len} bytes, got {}", data.len());
         let mut value = null_mut();
         check!(sys::tract_tensor_from_bytes(
             dt as _,
