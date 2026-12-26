@@ -207,10 +207,15 @@ fn de_squeeze(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
     op.ensure_inputs(1)?;
     let mut wire = tvec!(op.inputs[0]);
     let prefix = op.prefix;
-    let rank = op.facts()?[0].rank();
-    let squeeze_dims = options.squeeze_dims().context("SQUEEZE without squeeze_dims")?;
-    for (ix, axis) in squeeze_dims.iter().sorted().enumerate() {
-        let axis = resolve_axis(axis as i64, rank)?;
+    let shape = op.facts()?[0].shape.clone();
+    let axes: Vec<usize> = match options.squeeze_dims().filter(|dims| !dims.is_empty()) {
+        Some(dims) => dims
+            .iter()
+            .map(|axis| resolve_axis(axis as i64, shape.rank()))
+            .collect::<TractResult<_>>()?,
+        None => (0..shape.rank()).filter(|&axis| shape[axis].is_one()).collect(),
+    };
+    for (ix, axis) in axes.into_iter().sorted_by(|a, b| b.cmp(a)).dedup().enumerate() {
         wire = op.ctx.target.wire_node(format!("{prefix}.{ix}"), AxisOp::Rm(axis), &wire)?;
     }
     Ok(wire)

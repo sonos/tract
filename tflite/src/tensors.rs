@@ -171,7 +171,7 @@ mod test {
     use crate::tflite::{
         ActivationFunctionType, AddOptions, AddOptionsArgs, Buffer, BufferArgs, BuiltinOperator,
         BuiltinOptions, Model, ModelArgs, Operator, OperatorArgs, OperatorCode, OperatorCodeArgs,
-        SubGraph, SubGraphArgs, TensorArgs, TensorType,
+        SqueezeOptions, SqueezeOptionsArgs, SubGraph, SubGraphArgs, TensorArgs, TensorType,
     };
     use flatbuffers::FlatBufferBuilder;
     use tract_core::internal::*;
@@ -192,9 +192,10 @@ mod test {
         opcode_index: u32,
         inputs: &'a [i32],
         outputs: &'a [i32],
+        squeeze_dims: Option<&'a [i32]>,
     }
 
-    /// A one-operator TFLite model. ADD gets its options; other operators get none.
+    /// A one-operator TFLite model. ADD and SQUEEZE get their options; other operators get none.
     fn model_bytes(tensors: &[FlatTensor], op: FlatOp, inputs: &[i32], outputs: &[i32]) -> Vec<u8> {
         let mut fb = FlatBufferBuilder::new();
         let mut buffers = vec![Buffer::create(&mut fb, &BufferArgs::default())];
@@ -225,6 +226,10 @@ mod test {
                 },
             );
             (BuiltinOptions::AddOptions, Some(add.as_union_value()))
+        } else if op.code == BuiltinOperator::SQUEEZE {
+            let squeeze_dims = op.squeeze_dims.map(|dims| fb.create_vector(dims));
+            let squeeze = SqueezeOptions::create(&mut fb, &SqueezeOptionsArgs { squeeze_dims });
+            (BuiltinOptions::SqueezeOptions, Some(squeeze.as_union_value()))
         } else {
             (BuiltinOptions::NONE, None)
         };
@@ -255,7 +260,12 @@ mod test {
         let subgraphs = fb.create_vector(&[subgraph]);
         let code = OperatorCode::create(
             &mut fb,
-            &OperatorCodeArgs { builtin_code: op.code, version: 1, ..OperatorCodeArgs::default() },
+            &OperatorCodeArgs {
+                deprecated_builtin_code: op.code.0 as i8,
+                builtin_code: op.code,
+                version: 1,
+                ..OperatorCodeArgs::default()
+            },
         );
         let operator_codes = fb.create_vector(&[code]);
         let model = Model::create(
@@ -290,7 +300,7 @@ mod test {
     }
 
     fn add(inputs: &'static [i32], outputs: &'static [i32], opcode_index: u32) -> FlatOp<'static> {
-        FlatOp { code: BuiltinOperator::ADD, opcode_index, inputs, outputs }
+        FlatOp { code: BuiltinOperator::ADD, opcode_index, inputs, outputs, squeeze_dims: None }
     }
 
     /// TFLite reads a tensor without a shape as a scalar: flatbuffers drops
@@ -331,7 +341,30 @@ mod test {
             opcode_index: 0,
             inputs: &[0, 1],
             outputs: &[2],
+            squeeze_dims: None,
         };
         assert!(load(&model_bytes(&tensors, op, &[0], &[2])).is_err());
+    }
+
+    fn squeezed_shape(squeeze_dims: Option<&[i32]>) -> TractResult<TVec<usize>> {
+        let tensors = [float("x", Some(&[2, 1, 1, 3, 1])), float("y", None)];
+        let op = FlatOp {
+            code: BuiltinOperator::SQUEEZE,
+            opcode_index: 0,
+            inputs: &[0],
+            outputs: &[1],
+            squeeze_dims,
+        };
+        let model = load(&model_bytes(&tensors, op, &[0], &[1]))?;
+        let fact = model.outlet_fact(model.output_outlets()?[0])?;
+        Ok(fact.shape.as_concrete().context("concrete shape")?.into())
+    }
+
+    #[test]
+    fn squeeze_removes_the_listed_axes() -> TractResult<()> {
+        assert_eq!(&*squeezed_shape(Some(&[1, 2]))?, &[2, 3, 1]);
+        assert_eq!(&*squeezed_shape(Some(&[-1, 1]))?, &[2, 1, 3]);
+        assert_eq!(&*squeezed_shape(None)?, &[2, 3]);
+        Ok(())
     }
 }
