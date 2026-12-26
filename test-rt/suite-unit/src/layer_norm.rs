@@ -155,7 +155,11 @@ pub fn suite() -> TractResult<TestSuite> {
     suite.add("rows_1280_f16", rows::<f16>(&[3, 1280], 1, false));
     suite.add("rows_2048_affine_f16", rows::<f16>(&[5, 2048], 1, true));
     suite.add("rows_1024_affine_f32", rows::<f32>(&[5, 1024], 1, true));
-    suite.add("rows_too_long_f16", rows::<f16>(&[3, 2056], 1, true));
+    suite.add("rows_2056_affine_f16", rows::<f16>(&[3, 2056], 1, true));
+    suite.add("rows_96_affine_f32", rows::<f32>(&[11, 96], 1, true));
+    suite.add("longest_rows_f16", rows::<f16>(&[2, 8192], 1, true));
+    suite.add("longest_rows_f32", rows::<f32>(&[2, 4096], 1, false));
+    suite.add("rows_too_long_f16", rows::<f16>(&[3, 8200], 1, true));
     suite.add("rows_not_vector_multiple_f32", rows::<f32>(&[4, 50], 1, true));
     suite.add("strided_axis_affine_f32", rows::<f32>(&[2, 96, 33], 1, true));
     suite.add("many_rows_f32", rows::<f32>(&[70000, 8], 1, true));
