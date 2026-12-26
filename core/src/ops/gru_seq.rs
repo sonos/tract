@@ -221,11 +221,35 @@ impl GruSeq {
         let mut h_next = Tensor::zero::<f32>(&[batch, h])?;
         let mut y = Array3::<f32>::zeros((batch, if self.emit_y { t_len } else { 0 }, h));
 
+        #[cfg(feature = "portable-simd")]
+        let r_view = (batch == 1 && h > 0).then(|| r.to_plain_array_view::<f32>().ok()).flatten();
+        #[cfg(feature = "portable-simd")]
+        let r_rows = r_view.as_ref().and_then(|r| r.as_slice()).filter(|r| r.len() == 3 * h * h);
+
         for step in 0..t_len {
             let t = if self.chunk < 0 { t_len - 1 - step } else { step };
 
             // rh = h_prev . R^T (+ R-side bias), written into the same buffer each step.
-            {
+            #[cfg(feature = "portable-simd")]
+            let direct = match r_rows {
+                Some(r_rows) => {
+                    let bias = rb
+                        .as_ref()
+                        .map(|b| b.as_slice().context("R-side bias not contiguous"))
+                        .transpose()?;
+                    simd::mat_vec(
+                        r_rows,
+                        ht.try_as_plain_ram()?.as_slice::<f32>()?,
+                        bias,
+                        rh.try_as_plain_ram_mut()?.as_slice_mut::<f32>()?,
+                    );
+                    true
+                }
+                None => false,
+            };
+            #[cfg(not(feature = "portable-simd"))]
+            let direct = false;
+            if !direct {
                 // ht is [batch, h]; the product wants [h, batch], which the packer
                 // reaches by stride, so the state never needs transposing into a
                 // temporary.
@@ -279,6 +303,141 @@ impl GruSeq {
         let mut h_out = ht;
         h_out.insert_axis(1)?; // back to [batch, 1, hidden]
         Ok(tvec!(y.into_tensor().into(), h_out.into()))
+    }
+}
+
+/// The recurrent product of a single sequence, taken in std::simd straight on the
+/// rows of `R`, so that a step neither packs the state nor goes through the matmul
+/// dispatch. Behind the `portable-simd` feature, which needs a nightly compiler.
+#[cfg(feature = "portable-simd")]
+mod simd {
+    use std::simd::StdFloat;
+    use std::simd::prelude::*;
+
+    /// Whether `mul_add` is one instruction where the kernel is compiled for the
+    /// baseline target. Elsewhere it is a library call per lane, so the baseline
+    /// kernel multiplies and adds separately.
+    const BASELINE_FMA: bool = cfg!(any(target_feature = "fma", target_arch = "aarch64"));
+
+    /// `out = r . v (+ bias)`, `r` row-major with `v.len()` columns: eight rows at a
+    /// time, each row's dot product in a vector of its own, the eight summed across
+    /// at the end into one vector of eight results.
+    #[inline(always)]
+    fn body<const FMA: bool>(r: &[f32], v: &[f32], bias: Option<&[f32]>, out: &mut [f32]) {
+        let k = v.len();
+        let (v8, v_rest) = v.as_chunks::<8>();
+        let n = v8.len();
+        let dot = |row: &[f32], v: &[f32]| row.iter().zip(v).map(|(a, b)| a * b).sum::<f32>();
+        let blocks = r.chunks_exact(8 * k).zip(out.as_chunks_mut::<8>().0);
+        for (b, (block, sums_out)) in blocks.enumerate() {
+            let rows: [&[[f32; 8]]; 8] =
+                std::array::from_fn(|j| block[j * k..][..n * 8].as_chunks().0);
+            let mut acc = [f32x8::splat(0.0); 8];
+            for (c, x) in v8.iter().enumerate() {
+                let x = f32x8::from_array(*x);
+                for (a, row) in acc.iter_mut().zip(&rows) {
+                    // Resliced to `n` where it is read, so that `c` is known to be in
+                    // range and the loop keeps no bounds check.
+                    let w = f32x8::from_array(row[..n][c]);
+                    *a = if FMA { w.mul_add(x, *a) } else { w * x + *a };
+                }
+            }
+            let mut sums = sum_across(acc);
+            if !v_rest.is_empty() {
+                let tail: [f32; 8] =
+                    std::array::from_fn(|j| dot(&block[j * k + n * 8..(j + 1) * k], v_rest));
+                sums += f32x8::from_array(tail);
+            }
+            if let Some(bias) = bias {
+                sums += f32x8::from_slice(&bias[b * 8..b * 8 + 8]);
+            }
+            *sums_out = sums.to_array();
+        }
+        let done = out.len() / 8 * 8;
+        for (i, row) in (done..).zip(r[done * k..].chunks_exact(k)) {
+            out[i] = dot(row, v) + bias.map_or(0.0, |b| b[i]);
+        }
+    }
+
+    /// Lane `j` of the result is the sum of the lanes of `acc[j]`. The pairing steps
+    /// shuffle within each 128-bit half (`vhaddps` on x86, `uzp` on Arm), so only the
+    /// last step crosses halves.
+    #[inline(always)]
+    fn sum_across(acc: [f32x8; 8]) -> f32x8 {
+        /// Per half: [a0+a1, a2+a3, b0+b1, b2+b3].
+        #[inline(always)]
+        fn pair(a: f32x8, b: f32x8) -> f32x8 {
+            let even = simd_swizzle!(a, b, [0, 2, 8, 10, 4, 6, 12, 14]);
+            let odd = simd_swizzle!(a, b, [1, 3, 9, 11, 5, 7, 13, 15]);
+            even + odd
+        }
+        let p01 = pair(acc[0], acc[1]);
+        let p23 = pair(acc[2], acc[3]);
+        let p45 = pair(acc[4], acc[5]);
+        let p67 = pair(acc[6], acc[7]);
+        // Lower half: the first four lanes of rows 0-3, upper half: the last four.
+        let q0123 = pair(p01, p23);
+        let q4567 = pair(p45, p67);
+        let low = simd_swizzle!(q0123, q4567, [0, 1, 2, 3, 8, 9, 10, 11]);
+        let high = simd_swizzle!(q0123, q4567, [4, 5, 6, 7, 12, 13, 14, 15]);
+        low + high
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,fma")]
+    fn body_avx2(r: &[f32], v: &[f32], bias: Option<&[f32]>, out: &mut [f32]) {
+        body::<true>(r, v, bias, out)
+    }
+
+    /// `out = r . v (+ bias)`, `r` being `out.len()` rows of `v.len()` columns.
+    pub fn mat_vec(r: &[f32], v: &[f32], bias: Option<&[f32]>, out: &mut [f32]) {
+        assert!(!v.is_empty() && r.len() == out.len() * v.len());
+        assert!(bias.is_none_or(|b| b.len() == out.len()));
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("fma") && std::arch::is_x86_feature_detected!("avx2")
+        {
+            // SAFETY: the CPU has AVX2 and FMA.
+            return unsafe { body_avx2(r, v, bias, out) };
+        }
+        body::<BASELINE_FMA>(r, v, bias, out)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        type Kernel = fn(&[f32], &[f32], Option<&[f32]>, &mut [f32]);
+
+        /// The kernel picked for this machine and both baseline forms against the
+        /// plain product, over whole blocks of eight rows and rows left over, whole
+        /// chunks of eight columns and columns left over.
+        #[test]
+        fn mat_vec_is_the_plain_product() {
+            let kernels: [(&str, Kernel); 3] = [
+                ("picked", super::mat_vec),
+                ("fused", super::body::<true>),
+                ("unfused", super::body::<false>),
+            ];
+            for (rows, k) in [(192, 64), (24, 16), (13, 7), (9, 70), (3, 3), (16, 1)] {
+                let r: Vec<f32> =
+                    (0..rows * k).map(|i| ((i * 37 % 101) as f32 - 50.0) / 50.0).collect();
+                let v: Vec<f32> = (0..k).map(|i| ((i * 13 % 17) as f32 - 8.0) / 8.0).collect();
+                let b: Vec<f32> = (0..rows).map(|i| i as f32 * 0.01).collect();
+                for (name, kernel) in kernels {
+                    for bias in [Some(&b[..]), None] {
+                        let mut out = vec![f32::NAN; rows];
+                        kernel(&r, &v, bias, &mut out);
+                        for i in 0..rows {
+                            let want = (0..k).map(|c| r[i * k + c] * v[c]).sum::<f32>()
+                                + bias.map_or(0.0, |b| b[i]);
+                            assert!(
+                                (out[i] - want).abs() < 1e-4,
+                                "{name} {rows}x{k} row {i}: {} instead of {want}",
+                                out[i]
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
