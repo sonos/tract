@@ -859,13 +859,16 @@ impl CoerceFrom<Value> for bool {
 
 impl CoerceFrom<Value> for usize {
     fn coerce(builder: &mut ModelBuilder, from: &Value) -> TractResult<Self> {
-        Ok(i64::coerce(builder, from)? as usize)
+        let value = i64::coerce(builder, from)?;
+        usize::try_from(value)
+            .with_context(|| format!("Expected a non-negative integer, got {value}"))
     }
 }
 
 impl CoerceFrom<Value> for isize {
     fn coerce(builder: &mut ModelBuilder, from: &Value) -> TractResult<Self> {
-        Ok(i64::coerce(builder, from)? as isize)
+        let value = i64::coerce(builder, from)?;
+        isize::try_from(value).with_context(|| format!("Integer {value} does not fit an isize"))
     }
 }
 

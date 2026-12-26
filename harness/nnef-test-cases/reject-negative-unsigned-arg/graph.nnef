@@ -1,0 +1,7 @@
+version 1.0;
+
+graph network(input) -> (output)
+{
+    input = external<scalar>(shape = [2, 3]);
+    output = concat([input, input], axis = -1);
+}
