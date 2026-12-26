@@ -11,6 +11,8 @@ mod ocr_depthwise9;
 #[cfg(target_arch = "x86_64")]
 mod ocr_winograd_avx2;
 mod q_sum_b;
+#[cfg(target_arch = "x86_64")]
+mod winograd;
 mod winograd_f16;
 
 use crate::internal::*;
