@@ -115,14 +115,6 @@ fn general() -> BoxedStrategy<DeconvProblem> {
                 1usize..4,                         // group
             )
         })
-        .prop_filter(
-            "dilation, strides and shapes in SAME",
-            |(_, _, pad, _, _, _, hwk, _, strides, dilations, _)| {
-                pad == &PaddingSpec::Valid
-                    || tract_itertools::izip!(hwk, dilations, strides)
-                        .all(|(k, d, s)| (k - 1) * d > s - 1)
-            },
-        )
         .prop_flat_map(
             |(
                 df,
@@ -298,7 +290,7 @@ impl DeconvProblem {
             tvec![(0, 0); valid_output_shape_geo.len()]
         } else {
             tract_itertools::izip!(input_shape.hw_dims(), &valid_output_shape_geo, &self.strides)
-                .map(|(i, o, s)| o - i * s)
+                .map(|(i, o, s)| o.saturating_sub(i * s))
                 .map(|total| (total / 2, total - total / 2))
                 .collect()
         };
@@ -596,6 +588,15 @@ pub fn suite() -> TractResult<TestSuite> {
             group: 1,
         },
     );
+
+    for (name, stride) in
+        [("same_upper_kernel_equals_stride", 2), ("same_upper_kernel_below_stride", 3)]
+    {
+        let mut problem = nchw_2x2_s2(1, 2, 3, 4, 5);
+        problem.padding = PaddingSpec::SameUpper;
+        problem.strides = tvec!(stride; 2);
+        suite.add(name, problem);
+    }
 
     suite.add(
         "channel_0",
