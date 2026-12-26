@@ -1,3 +1,4 @@
+pub mod broadcast;
 pub mod conv_nhwc;
 pub mod deconv_as_matmul;
 pub mod float_gather_indices;
