@@ -224,6 +224,23 @@ fn sme_preferred(
     }
 }
 
+/// The int8 SME2 tile computes 32x32 outputs whatever is left of them, and pays its streaming mode
+/// entry on each call. Below a full tile in either direction, the NEON kernels stay ahead unless K
+/// is long enough to make up for it: the narrower the output, the longer, with a step at the 8
+/// columns that fit one NEON tile. A dimension the caller could not pin counts as a large one.
+fn i32_neon_ahead(query: &Query) -> bool {
+    let (m, n) = (query.m.unwrap_or(usize::MAX), query.n.unwrap_or(usize::MAX));
+    let (narrow, wide) = (m.min(n), m.max(n));
+    let min_k = match (narrow, wide) {
+        (32.., _) => 0,
+        (9.., 64..) => 1792usize.div_ceil(narrow),
+        (4.., 64..) => 960,
+        (17.., 32..) => 4000usize.div_ceil(narrow),
+        _ => return true,
+    };
+    query.k.is_some_and(|k| k < min_k)
+}
+
 fn sme2_preferred(
     _isa: &IsaSet,
     dt: DatumType,
@@ -232,7 +249,7 @@ fn sme2_preferred(
 ) -> Option<&'static str> {
     match (dt, query.n) {
         (DatumType::F32, Some(1)) => Some(sme_mmv_f32_64x1.name.as_str()),
-        (DatumType::I32, Some(1)) => None,
+        (DatumType::I32, _) if i32_neon_ahead(query) => None,
         (DatumType::I32, _) => Some(sme_qmmm_i32_32x32.name.as_str()),
         _ => None,
     }
@@ -261,6 +278,7 @@ inventory::submit! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Scaler;
     use crate::frame::mmm::tests::packed_packed::PackedPackedProblem;
     use tract_data::internal::Approximation;
     use tract_data::internal::TractResult;
@@ -625,5 +643,119 @@ mod tests {
         for (i, (got, exp)) in v.iter().zip(expected.iter()).enumerate() {
             assert_eq!(got, exp, "mismatch at idx {i}: got {got} expected {exp}");
         }
+    }
+
+    #[test]
+    fn sme2_int8_tile_leaves_narrow_outputs_to_neon() {
+        if !crate::isa::native().has(crate::isa::Isa::Aarch64Sme2) {
+            return;
+        }
+        let dispatch = crate::MmmDispatch::native();
+        let on_sme = |m, k, n| {
+            let kernel = dispatch.preferred_kernel(DatumType::I32, m, k, n).unwrap();
+            kernel.name() == sme_qmmm_i32_32x32.name
+        };
+        for (m, k, n, expected) in [
+            (256, 2048, 1, false),
+            (1, 9, 3136, false),
+            (3, 2048, 256, false),
+            (320, 959, 7, false),
+            (320, 960, 7, true),
+            (8, 1024, 256, true),
+            (63, 1024, 8, false),
+            (256, 199, 9, false),
+            (256, 200, 9, true),
+            (256, 128, 14, true),
+            (14, 256, 256, true),
+            (128, 64, 28, true),
+            (32, 142, 28, false),
+            (32, 143, 28, true),
+            (32, 1024, 16, false),
+            (32, 8, 32, true),
+            (512, 512, 512, true),
+        ] {
+            assert_eq!(on_sme(Some(m), Some(k), Some(n)), expected, "{m}x{k}x{n}");
+        }
+        assert!(on_sme(Some(256), Some(64), None));
+        assert!(on_sme(None, None, None));
+        assert!(on_sme(None, None, Some(16)));
+        assert!(!on_sme(None, Some(512), Some(8)));
+    }
+
+    /// Requantization of `values`, the accumulators of one tile, to a row-major or column-major
+    /// i8 output, against [`Scaler`] for the products that reach the one-pass path and for those
+    /// that do not.
+    fn check_requant(values: &[i32], scaler: Scaler, by_rows: bool) -> TractResult<()> {
+        use crate::BinOp;
+        use crate::frame::mmm::{AsInputValue, FusedSpec};
+        use tract_data::internal::*;
+        let mmm: &dyn MatMatMul = &*sme_qmmm_i32_32x32;
+        let (a, b) = &mmm.packings()[1];
+        let zeros = Tensor::zero::<i8>(&[32, 4])?;
+        let a = a.prepare_one(&zeros, 1, 0)?;
+        let b = b.prepare_one(&zeros, 1, 0)?;
+        let values = tensor1(values).into_shape(&[32, 32])?;
+        let (zero_point, hi, lo) = (tensor0(3i32), tensor0(127i32), tensor0(-128i32));
+        let mut output = Tensor::zero::<i8>(&[32, 32])?;
+        let (m_axis, n_axis) = if by_rows { (0, 1) } else { (1, 0) };
+        unsafe {
+            mmm.run(
+                32,
+                32,
+                &[
+                    FusedSpec::AddMatMul {
+                        a: AsInputValue::Borrowed(&*a),
+                        b: AsInputValue::Borrowed(&*b),
+                        packing: 1,
+                    },
+                    FusedSpec::AddUnicast(
+                        mmm.c_view(Some(m_axis), Some(n_axis)).wrap(&mut values.clone().view_mut()),
+                    ),
+                    scaler.as_fused_spec(),
+                    FusedSpec::BinScalar(&zero_point, BinOp::Add),
+                    FusedSpec::BinScalar(&hi, BinOp::Min),
+                    FusedSpec::BinScalar(&lo, BinOp::Max),
+                    FusedSpec::Store(
+                        mmm.c_view(Some(m_axis), Some(n_axis)).wrap(&mut output.view_mut()),
+                    ),
+                ],
+            )?;
+        }
+        let expected: Vec<i8> = values
+            .try_as_plain_ram()?
+            .as_slice::<i32>()?
+            .iter()
+            .map(|v| (scaler * *v).wrapping_add(3).clamp(-128, 127) as i8)
+            .collect();
+        ensure!(
+            output.try_as_plain_ram()?.as_slice::<i8>()? == expected,
+            "{scaler:?} by_rows:{by_rows}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sme_qmmm_requantizes_like_scaler() -> TractResult<()> {
+        if !crate::isa::native().has(crate::isa::Isa::Aarch64Sme2) {
+            return Ok(());
+        }
+        // A multiplier of 1 << 30 makes every multiple of half a step a tie.
+        for mult in [1 << 30, 3 << 29, 1_431_655_765, i32::MAX, -(1 << 30), -1_431_655_765] {
+            for shift in [-3, 0, 1, 2, 3, 7, 12, 20, 30, 32] {
+                let scaler = Scaler::from_fuse_params(shift, RoundingPolicy::Even, mult);
+                let half_step = 1i64 << shift.clamp(0, 30);
+                let around: Vec<i32> =
+                    (-512..512i64).map(|i| (i / 4 * half_step + i % 4 - 1) as i32).collect();
+                let mut wide: Vec<i32> =
+                    (0..1024).map(|i: i32| i.wrapping_mul(0x9E37_79B1u32 as i32)).collect();
+                wide[..4].copy_from_slice(&[i32::MIN, i32::MAX, 0, -1]);
+                for values in [&around, &wide] {
+                    for by_rows in [true, false] {
+                        check_requant(values, scaler, by_rows)?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 }
