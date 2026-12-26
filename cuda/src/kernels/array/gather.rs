@@ -1,5 +1,6 @@
 use crate::context::{TractCudaStream, cuda_context};
 use crate::kernels::launch_args::TractLaunchArgs;
+use crate::kernels::utils::cuda_launch_cfg_for_cpy;
 use crate::kernels::{LibraryName, MAX_THREADS, get_cuda_view};
 use anyhow::ensure;
 use cudarc::driver::{CudaStream, LaunchConfig, PushKernelArg};
@@ -74,6 +75,9 @@ impl Gather {
             indices.shape(),
             output.shape()
         );
+        if expected == 0 {
+            return Ok(());
+        }
 
         let d_view = get_cuda_view(data);
         let i_view = get_cuda_view(indices);
@@ -91,14 +95,7 @@ impl Gather {
         launch_args.push::<i32>(post as i32);
         launch_args.push::<i32>(n_indices as i32);
 
-        let block_x = post.clamp(32, MAX_THREADS);
-        let grid_x = post.div_ceil(block_x);
-        let cfg = LaunchConfig {
-            grid_dim: (grid_x as _, n_indices as _, pre as _),
-            block_dim: (block_x as _, 1, 1),
-            shared_mem_bytes: 0,
-        };
-        launch_args.launch(cfg)
+        launch_args.launch(cuda_launch_cfg_for_cpy(&[pre * n_indices, post]))
     }
 }
 
@@ -246,6 +243,29 @@ mod tests {
     #[test]
     fn test_gather_scalar_index() -> TractResult<()> {
         run_against_cpu(&[5, 8], &[], &[3], 0)
+    }
+
+    /// More indices, and more axes before the gathered one, than a grid dimension other than x
+    /// holds.
+    #[test]
+    fn test_gather_beyond_a_grid_dimension() -> TractResult<()> {
+        let indices: Vec<i64> = (0..70000).map(|i| i * 7 % 10).collect();
+        run_against_cpu(&[2, 10, 3], &[70000], &indices, 1)?;
+        run_against_cpu(&[70000, 10], &[2], &[9, 0], 1)
+    }
+
+    /// Rows a block does not hold, and rows it holds a few of.
+    #[test]
+    fn test_gather_row_lengths() -> TractResult<()> {
+        for post in [1, 3, 100, 255, 256, 257, 1000] {
+            run_against_cpu(&[2, 7, post], &[5], &[6, -1, 0, 3, -7], 1)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_gather_no_index() -> TractResult<()> {
+        run_against_cpu(&[5, 8], &[0], &[], 0)
     }
 
     #[test]
