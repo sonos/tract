@@ -27,7 +27,7 @@ def test_zero_divisor_is_a_parse_error(tmp_path):
     assert "panicked" not in str(error.value)
 
 
-def test_runnable_serves_after_a_panic(tmp_path):
+def test_runnable_serves_after_a_failed_run(tmp_path):
     (tmp_path / "graph.nnef").write_text(
         """version 1.0;
 extension tract_registry tract_core;
@@ -41,7 +41,8 @@ graph divide(a, b) -> (y) {
     runnable = tract.nnef().load(tmp_path).into_runnable()
     a = numpy.array([6, 8])
     for _ in range(3):
-        with pytest.raises(tract.TractError, match="tract panicked.*divide by zero"):
+        with pytest.raises(tract.TractError, match="Division by zero") as error:
             runnable.run([a, numpy.array([2, 0])])
+        assert "panicked" not in str(error.value)
         [y] = runnable.run([a, numpy.array([2, 4])])
         assert y.to_numpy().tolist() == [3, 2]

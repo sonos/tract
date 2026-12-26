@@ -1,0 +1,10 @@
+version 1.0;
+
+extension tract_registry tract_core;
+
+graph g(a, b) -> (y)
+{
+    a = tract_core_external(shape = [4], datum_type = "i64");
+    b = tract_core_external(shape = [4], datum_type = "i64");
+    y = div(a, b);
+}

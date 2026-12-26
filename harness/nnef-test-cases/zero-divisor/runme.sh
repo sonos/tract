@@ -20,3 +20,14 @@ do
     ! grep -q panicked $tmp/stderr.txt
     grep -q "${case#*:}" $tmp/stderr.txt
 done
+
+for opt in '' '-O'
+do
+    if $TRACT_RUN div $opt -i 'a:4,i64=6,8,10,12' -i 'b:4,i64=2,0,5,3' run 2> $tmp/stderr.txt
+    then
+        echo "dividing by a zero input should have failed" >&2
+        exit 1
+    fi
+    ! grep -q panicked $tmp/stderr.txt
+    grep -q "Division by zero" $tmp/stderr.txt
+done
