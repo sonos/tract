@@ -136,6 +136,14 @@ macro_rules! mmm_q_scale_tests {
                     }
 
                     #[test]
+                    fn [<return_q_scale_nonpot_halves_ $policy:lower>]() {
+                        let ker = $ker;
+                        let len = (ker.mr() * ker.nr()) as i64;
+                        let v = (0..len).map(|i| (i - len / 2) as i32).collect();
+                        QScaleProblem::new(ker.clone(), v, Scaler::new(0.75, RoundingPolicy::$policy)).run()
+                    }
+
+                    #[test]
                     fn [<return_q_scale_bigpot_ $policy:lower>]() {
                         let ker = $ker;
                         let len = (ker.mr() * ker.nr()) as i64;
