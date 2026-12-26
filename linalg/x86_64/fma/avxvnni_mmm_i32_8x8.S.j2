@@ -136,11 +136,11 @@ avxvnni_mmm_i32_8x8_{{suffix}} proc
     shr             rcx,    2                      // rcx <- ceil(k/4) K=4 blocks
 
     mov             r8d,    0x01010101
-    movd            xmm11,  r8d
+    vmovd           xmm11,  r8d
     vpbroadcastd    ymm11,  xmm11                  // ymm11 <- u8 ones (sum of B)
 
     mov             r8d,    0x80808080
-    movd            xmm12,  r8d
+    vmovd           xmm12,  r8d
     vpbroadcastd    ymm12,  xmm12                  // ymm12 <- byte 0x80 (A + 128)
 
     vpxor           ymm10,  ymm10,  ymm10          // ymm10 <- per-col sum_k B[n]
@@ -166,7 +166,7 @@ avxvnni_mmm_i32_8x8_{{suffix}} proc
     vpslld          ymm10,  ymm10,  7              // lane n <- 128 * sum_k B[n]
     {% for n in range(0, 8) %}
     mov             r8d,    {{n}}
-    movd            xmm14,  r8d
+    vmovd           xmm14,  r8d
     vpbroadcastd    ymm14,  xmm14                  // index = n in every lane
     vpermd          ymm15,  ymm14,  ymm10          // splat 128*sum_k B[n]
     vpsubd          ymm{{n}}, ymm{{n}}, ymm15
@@ -215,10 +215,10 @@ avxvnni_mmm_i32_8x8_{{suffix}} proc
                 mov al, [ r8 ]
                 add r8, rsi
                 movsx eax, al
-                pinsrd xmm10, eax, {{lane}}
+                vpinsrd xmm{{10 + half}}, xmm{{10 + half}}, eax, {{lane}}
             {% endfor %}
-            vperm2f128  ymm10,   ymm10,   ymm10,  1
         {% endfor %}
+        vinserti128 ymm10, ymm10, xmm11, 1
         vpaddd ymm{{col}}, ymm{{col}}, ymm10
         add r10, rbx
     {% endfor %}
@@ -229,15 +229,14 @@ avxvnni_mmm_i32_8x8_{{suffix}} proc
 
     mov     eax,    0
 {% for i in range(0, 4) %}
-    pinsrd  xmm14, eax, {{i}}
+    vpinsrd xmm14, xmm14, eax, {{i}}
     add     eax,    esi
 {% endfor %}
-    vpermq          ymm14, ymm14, 78 // 0b01001110
 {% for i in range(0, 4) %}
-    pinsrd  xmm14, eax, {{i}}
+    vpinsrd xmm15, xmm15, eax, {{i}}
     add     eax,    esi
 {% endfor %}
-    vpermq          ymm14, ymm14, 78 // 0b01001110
+    vinserti128     ymm14, ymm14, xmm15, 1
 
 
 {% if msvc %}
@@ -285,16 +284,16 @@ i128_shuffle dd              0, 4
     vbroadcastss    ymm8, dword ptr [rdi + 24] // multi
 
     mov             rax, 1
-    movq            xmm9, rax
+    vmovq           xmm9, rax
     vpbroadcastq    ymm9, xmm9              // ymm9 <- 1
 
     mov             rax, [ rdi + 8 ]        // xmm10 <- shift + 31
     add             rax, 31
-    movq            xmm10, rax
+    vmovq           xmm10, rax
     vpbroadcastq    ymm10, xmm10
 
     mov             rax, 1
-    movq            xmm11, rax
+    vmovq           xmm11, rax
     vpsubq          ymm12, ymm10, ymm9      // shift+31 - 1
     vpsllq          ymm11, ymm9, xmm12      // ymm11 <- 1 << (shift + 31 - 1)
 
@@ -489,7 +488,7 @@ i128_shuffle dd              0, 4
 
 {{L}}q_shl:
     mov             eax, [ rdi + 8 ]        // xmm10 <- -shift (8 times)
-    movd            xmm10, eax
+    vmovd           xmm10, eax
     vpbroadcastd    ymm10, xmm10
 
 {% for i in range(0, 8) %}
@@ -501,18 +500,18 @@ i128_shuffle dd              0, 4
     mov             r8, [ rdi + 16 ]        // policy
 
     mov             eax, 1
-    movd            xmm9, eax
+    vmovd           xmm9, eax
     vpbroadcastd    ymm9, xmm9              // ymm9 <- 1u32 (8 times)
 
     mov             eax, [ rdi + 8 ]        // xmm10 <- shift (8 times)
-    movd            xmm10, eax
+    vmovd           xmm10, eax
     vpbroadcastd    ymm10, xmm10
 
     mov             ebx, 1
     mov             cl, al
     sub             cl, 1                  // rcx <- shift -1
     sal             ebx, cl                // rbx <- (1 << (shift - 1))
-    movd            xmm11, ebx
+    vmovd           xmm11, ebx
     vpbroadcastd    ymm11, xmm11            // ymm11 <- "half"
 
     vpxor           ymm12, ymm12, ymm12     // ymm12 <- zeroes
@@ -604,13 +603,13 @@ i128_shuffle dd              0, 4
     {% for col in range(0, 8) %}
         mov r10, r8
         {% for row in range(0, 4) %}
-            extractps   ebx, xmm{{col}}, {{row}}
+            vextractps  ebx, xmm{{col}}, {{row}}
             mov         byte ptr [r10], bl
             add         r10, rsi
         {% endfor %}
         vperm2f128  ymm{{col}},   ymm{{col}},   ymm{{col}},  1
         {% for row in range(0, 4) %}
-            extractps   ebx, xmm{{col}}, {{row}}
+            vextractps  ebx, xmm{{col}}, {{row}}
             mov         byte ptr [r10], bl
             add         r10, rsi
         {% endfor %}
@@ -623,13 +622,13 @@ i128_shuffle dd              0, 4
     {% for col in range(0, 8) %}
         mov r10,    r8
         {% for row in range(0, 4) %}
-            extractps   ebx, xmm{{col}}, {{row}}
+            vextractps  ebx, xmm{{col}}, {{row}}
             mov         dword ptr [r10], ebx
             add         r10, rsi
         {% endfor %}
         vperm2f128  ymm{{col}},   ymm{{col}},   ymm{{col}},  1
         {% for row in range(0, 4) %}
-            extractps   ebx, xmm{{col}}, {{row}}
+            vextractps  ebx, xmm{{col}}, {{row}}
             mov         dword ptr [r10], ebx
             add         r10, rsi
         {% endfor %}

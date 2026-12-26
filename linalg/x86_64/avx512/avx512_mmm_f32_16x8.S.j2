@@ -74,19 +74,19 @@ Windows ABI:
     mov     eax,    0
 
 {% for i in range(0, 4) %}
-    pinsrd  xmm14, eax, {{i}}
+    vpinsrd xmm14, xmm14, eax, {{i}}
     add     eax,    esi
 {% endfor %}
 {% for i in range(0, 4) %}
-    pinsrd  xmm15, eax, {{i}}
+    vpinsrd xmm15, xmm15, eax, {{i}}
     add     eax,    esi
 {% endfor %}
 {% for i in range(0, 4) %}
-    pinsrd  xmm12, eax, {{i}}
+    vpinsrd xmm12, xmm12, eax, {{i}}
     add     eax,    esi
 {% endfor %}
 {% for i in range(0, 4) %}
-    pinsrd  xmm13, eax, {{i}}
+    vpinsrd xmm13, xmm13, eax, {{i}}
     add     eax,    esi
 {% endfor %}
 

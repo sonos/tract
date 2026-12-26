@@ -822,11 +822,11 @@ Windows ABI:
 {{L}}add_unicast_generic:
     mov     eax,    0
 {% for i in range(0, 4) %}
-    pinsrd  xmm14, eax, {{i}}
+    vpinsrd xmm14, xmm14, eax, {{i}}
     add     eax,    esi
 {% endfor %}
 {% for i in range(0, 4) %}
-    pinsrd  xmm15, eax, {{i}}
+    vpinsrd xmm15, xmm15, eax, {{i}}
     add     eax,    esi
 {% endfor %}
 
@@ -876,7 +876,7 @@ Windows ABI:
     {% for vec in range(0, 4) %}
         {% for half in range(0, 2) %}
             {% if half == 0 %}
-                movaps xmm9, xmm{{vec}}
+                vmovaps xmm9, xmm{{vec}}
             {% else %}
                 vperm2f128 ymm9, ymm{{vec}}, ymm{{vec}}, 1
             {% endif %}
@@ -909,7 +909,7 @@ Windows ABI:
 
     {% for vec in range(0, 4) %}
         {% for row in range(0, 8) %}
-            pextrw      word ptr [r8], xmm{{vec}}, {{row}}
+            vpextrw     word ptr [r8], xmm{{vec}}, {{row}}
             add         r8, rsi
         {% endfor %}
     {% endfor %}
