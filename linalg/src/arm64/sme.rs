@@ -375,6 +375,15 @@ mod tests {
     }
 
     #[test]
+    fn sme_f16_unicast_f32_accumulator() -> TractResult<()> {
+        use crate::frame::mmm::tests::frame::f16_unicast_f32_accumulator;
+        let ker = &*sme_mmm_f32_32x32;
+        // The PP-OCRv5 recognizer's first failing fused matmul (issue #3699).
+        f16_unicast_f32_accumulator(ker, 3, 128, 240, 120)?;
+        f16_unicast_f32_accumulator(ker, 3, 35, 5, 37)
+    }
+
+    #[test]
     fn sme_mmm_f32_32x32_k1() {
         if !has_sme() {
             eprintln!("SME not present, skipping");
