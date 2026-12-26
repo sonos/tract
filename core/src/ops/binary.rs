@@ -433,6 +433,14 @@ impl TypedOp for TypedBinOp {
 
         Ok(None)
     }
+
+    fn fuse(&self, model: &TypedModel, node: &TypedNode) -> TractResult<Option<TypedModelPatch>> {
+        if self.0.is::<crate::ops::quant::Scale>() {
+            return crate::ops::quant::fuse_requantize(model, node);
+        }
+        Ok(None)
+    }
+
     as_op!();
 }
 
