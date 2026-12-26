@@ -125,7 +125,7 @@ where
             pattern_aligned.as_ptr() as *const TI,
         ),
         FusedKerSpec::Store(OutputStoreKer {
-            ptr: result.as_bytes_mut().as_mut_ptr(),
+            ptr: result.as_bytes_mut().unwrap().as_mut_ptr(),
             row_byte_stride: (size_of_tc * row_stride) as isize,
             col_byte_stride: (size_of_tc * col_stride) as isize,
             item_size: ker_item_size(TC::datum_type()),

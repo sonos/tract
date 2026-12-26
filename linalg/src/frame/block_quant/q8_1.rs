@@ -428,7 +428,7 @@ mod tests {
                     &packed_q81,
                     &packer,
                     panel,
-                    panel_q81.as_bytes_mut().as_mut_ptr(),
+                    panel_q81.as_bytes_mut()?.as_mut_ptr(),
                 )?;
                 assert_eq!(panel_q81.try_as_plain_ram()?.as_slice::<f32>()?, panel_f32);
             }

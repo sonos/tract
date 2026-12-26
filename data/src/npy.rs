@@ -206,11 +206,11 @@ pub fn read_npy(mut reader: impl Read, max_len: u64) -> TractResult<Tensor> {
     // SAFETY: storage_dt is a plain number type, valid for any bit pattern, and every byte is
     // overwritten by read_exact before the tensor is used.
     let mut tensor = unsafe { Tensor::uninitialized_dt(storage_dt, &shape)? };
-    reader.read_exact(tensor.as_bytes_mut()).with_context(|| {
+    reader.read_exact(tensor.as_bytes_mut()?).with_context(|| {
         format!("npy data truncated: shape {:?} of {dt:?} needs {size} bytes", header.shape)
     })?;
     if header.byte_order != NATIVE_ORDER && dt.size_of() > 1 {
-        tensor.as_bytes_mut().chunks_exact_mut(dt.size_of()).for_each(|item| item.reverse());
+        tensor.as_bytes_mut()?.chunks_exact_mut(dt.size_of()).for_each(|item| item.reverse());
     }
     if dt == DatumType::Bool {
         tensor = tensor.cast_to::<bool>()?.into_owned();

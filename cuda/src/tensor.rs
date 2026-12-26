@@ -320,7 +320,9 @@ impl OwnedDeviceTensor for CudaTensor {
                     .into_tensor_with_shape(self.datum_type, &self.shape)
             } else {
                 let mut tensor = unsafe { Tensor::uninitialized_dt(self.datum_type, &self.shape)? };
-                stream.memcpy_dtoh(&self.buffer.inner, tensor.as_bytes_mut())?;
+                // SAFETY: the device buffer holds valid values of the tensor's datum type.
+                stream
+                    .memcpy_dtoh(&self.buffer.inner, unsafe { tensor.as_bytes_mut_unchecked() })?;
                 tensor
             };
 

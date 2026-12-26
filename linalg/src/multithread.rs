@@ -358,7 +358,7 @@ pub fn par_bin(
                 let per_block = period.div_ceil(chunk);
                 if n_blocks * per_block > 1 {
                     a.try_as_plain_ram_mut()?;
-                    let a_bytes = a.as_bytes_mut();
+                    let a_bytes = a.as_bytes_mut()?;
                     let run = |a_bytes: &mut [u8]| {
                         a_bytes.par_chunks_mut(period * a_item).enumerate().try_for_each(
                             |(block, block_bytes)| {
@@ -506,7 +506,7 @@ pub fn par_bin_chain(steps: &[BinChainStep], a: &mut Tensor) -> TractResult<()> 
     }
     let dt = a.datum_type();
     a.try_as_plain_ram_mut()?;
-    let a_bytes = a.as_bytes_mut();
+    let a_bytes = a.as_bytes_mut()?;
     let chunk_bytes = chunk * a_item;
     static STRIDES: [isize; 1] = [1];
     let a_shape = [chunk];

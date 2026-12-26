@@ -259,12 +259,12 @@ pub mod test {
             let orig_panel = &packed_orig.packed[packed_orig.panel_bytes * panel..]
                 [..k * from.r * from.dt.size_of()];
             let mut reference_panel = Tensor::zero_dt(from.dt, &[k, from.r])?;
-            reference_panel.as_bytes_mut().copy_from_slice(orig_panel);
+            reference_panel.as_bytes_mut()?.copy_from_slice(orig_panel);
             reference_panel = reference_panel.cast_to_dt(to.dt)?.into_owned();
 
             let mut tested_panel = Tensor::zero_dt(to.dt, &[k, from.r])?;
             unsafe {
-                extractor.extract(packed_orig, panel, tested_panel.as_bytes_mut().as_mut_ptr())?;
+                extractor.extract(packed_orig, panel, tested_panel.as_bytes_mut()?.as_mut_ptr())?;
             }
             compare_panels(&tested_panel, &reference_panel, from.r, k);
         }
@@ -315,13 +315,13 @@ pub mod test {
                     &packed_block_quant,
                     to,
                     panel,
-                    reference_panel.as_bytes_mut().as_mut_ptr(),
+                    reference_panel.as_bytes_mut()?.as_mut_ptr(),
                 )?;
 
                 extractor.extract(
                     &packed_block_quant,
                     panel,
-                    tested_panel.as_bytes_mut().as_mut_ptr(),
+                    tested_panel.as_bytes_mut()?.as_mut_ptr(),
                 )?;
             }
             compare_panels(&tested_panel, &reference_panel, from.r, k);

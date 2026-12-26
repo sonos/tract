@@ -263,8 +263,23 @@ impl<'a> PlainViewMut<'a> {
 
     // -- Mutable access --
 
+    /// The bytes of the view, to write raw values into.
+    ///
+    /// Refused for datum types where some byte patterns are not a valid value (bool, and every
+    /// non-copy type): use typed access for those.
     #[inline]
-    pub fn as_bytes_mut(&mut self) -> &mut [u8] {
+    pub fn as_bytes_mut(&mut self) -> TractResult<&mut [u8]> {
+        ensure!(self.dt.is_any_bit_pattern(), "Raw byte access to a {:?} tensor", self.dt);
+        Ok(unsafe { self.as_bytes_mut_unchecked() })
+    }
+
+    /// The bytes of the view, to write raw values into, whatever its datum type.
+    ///
+    /// # Safety
+    /// Every item must hold a valid value of the view's datum type when the borrow ends, as
+    /// bytes copied from values of that type, or zeroes for a copy type.
+    #[inline]
+    pub unsafe fn as_bytes_mut_unchecked(&mut self) -> &mut [u8] {
         self.storage.as_bytes_mut()
     }
 

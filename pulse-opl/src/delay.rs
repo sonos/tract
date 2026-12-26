@@ -156,7 +156,8 @@ impl OpState for DelayState {
         );
         let stride = buffer.as_bytes().len() / self.lanes;
         for lane in lanes {
-            buffer.as_bytes_mut()[lane.0 * stride..][..stride].fill(0);
+            // SAFETY: zeroes are a valid value of every copy type, the only ones `eval` buffers.
+            (unsafe { buffer.as_bytes_mut_unchecked() })[lane.0 * stride..][..stride].fill(0);
             self.heads[lane.0] = 0;
         }
         Ok(())

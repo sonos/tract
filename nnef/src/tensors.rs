@@ -204,7 +204,7 @@ impl WeightSource for DatPayloadSource {
     fn load(&self, name: &str, dt: DatumType, shape: &[usize]) -> TractResult<Tensor> {
         let mut tensor = Tensor::zero_dt(dt, shape)?;
         self.open()?
-            .read_exact(tensor.as_bytes_mut())
+            .read_exact(tensor.as_bytes_mut()?)
             .with_context(|| format!("Reading {name:?} from {:?}", self.path))?;
         Ok(tensor)
     }
@@ -261,7 +261,7 @@ pub fn read_tensor(mut reader: impl Read) -> TractResult<Tensor> {
                 *value = byte != 0;
             }
         } else {
-            reader.read_exact(plain.as_bytes_mut())?;
+            reader.read_exact(plain.as_bytes_mut()?)?;
         }
         Ok(tensor)
     } else if dt == DatumType::String {

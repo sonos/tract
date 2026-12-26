@@ -77,7 +77,8 @@ fn fill_from_own_frame(
 ) {
     let dt_size = data.datum_type().size_of();
     let shape: TVec<usize> = data.shape().into();
-    let data = data.as_bytes_mut();
+    // SAFETY: copies whole items of the frame within the tensor.
+    let data = unsafe { data.as_bytes_mut_unchecked() };
     let source = || lane_runs(&shape, dt_size, axis, seat, frame..frame + 1);
     for i in range {
         for (to, from) in lane_runs(&shape, dt_size, axis, seat, i..i + 1).zip(source()) {
@@ -182,7 +183,8 @@ impl OpState for PulsePadOpState {
             self.current_pos[lane.0] = 0;
             if let Some(frames) = self.last_valid_frame.as_mut() {
                 let stride = frames.as_bytes().len() / self.lanes;
-                frames.as_bytes_mut()[lane.0 * stride..][..stride].fill(0);
+                // SAFETY: zeroes are a valid value of every copy type, the only ones `pad` takes.
+                (unsafe { frames.as_bytes_mut_unchecked() })[lane.0 * stride..][..stride].fill(0);
             }
         }
         Ok(())
