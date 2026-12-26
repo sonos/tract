@@ -2,7 +2,7 @@
 {% macro scalar(label, op, from, to, type="f32", flipped=false) %}
 {{L}}{{label}}:
     {% if type == "f16" %}
-        pinsrw          xmm12, word ptr [rdi + 8], 0
+        vpinsrw         xmm12, xmm12, word ptr [rdi + 8], 0
         vcvtph2ps       ymm12, xmm12
         vbroadcastss    ymm12, xmm12
     {% else %}
@@ -70,7 +70,7 @@
 
 {% for right in range(0, cols_min_1 + 1) %}
     {% if type == "f16" %}
-        pinsrw          xmm{{tmp}}, word ptr [ rax ], 0
+        vpinsrw         xmm{{tmp}}, xmm{{tmp}}, word ptr [ rax ], 0
         add             rax, 2
         vcvtph2ps      ymm{{tmp}}, xmm{{tmp}}
         vbroadcastss    ymm{{tmp}}, xmm{{tmp}}

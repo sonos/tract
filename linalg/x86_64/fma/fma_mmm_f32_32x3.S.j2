@@ -259,11 +259,11 @@ Windows ABI:
 {{L}}unicast_generic:
     mov     eax,    0
 {% for i in range(0, 4) %}
-    pinsrd  xmm14, eax, {{i}}
+    vpinsrd xmm14, xmm14, eax, {{i}}
     add     eax,    esi
 {% endfor %}
 {% for i in range(0, 4) %}
-    pinsrd  xmm15, eax, {{i}}
+    vpinsrd xmm15, xmm15, eax, {{i}}
     add     eax,    esi
 {% endfor %}
 
@@ -363,7 +363,7 @@ Windows ABI:
     {% for col in range(0, 3) %}
         {% for vec in range(0, 4) %}
             {% for row in range(0, 8) %}
-                pextrw  word ptr [r{{ col + 8 }}], xmm{{ col * 4 + vec }}, {{row}}
+                vpextrw word ptr [r{{ col + 8 }}], xmm{{ col * 4 + vec }}, {{row}}
                 add         r{{ col + 8 }}, rsi
             {% endfor %}
         {% endfor %}
