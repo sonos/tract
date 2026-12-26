@@ -16,8 +16,8 @@ from CPUID + (for selection among ties) the einsum kernel scorer.
 | `avx512vnni_mmm_i32_8x8` | AVX-512-VNNI | 8×8 (ymm) | `vpdpbusd` | `PackedI8K4(8)` | `PackedI8K4(8)` | always |
 | `avx512vnni_mmm_i32_16x16` | AVX-512-VNNI | 16×16 (zmm) | `vpdpbusd` ×16 rows | `PackedI8K4(16)` | `PackedI8K4(16)` | always* |
 | `avxvnni_mmm_i32_8x8` | AVX-VNNI (VEX) | 8×8 (ymm) | `{vex} vpdpbusd` | `PackedI8K4(8)` | `PackedI8K4(8)` | `tract_avxvnni` |
-| `avx512amx_mmm_i32_8x8` | AMX-INT8 | 8×8 | `tdpbssd` | `PackedAmxA(8)` | `PackedI8K4(8)` | `tract_amx_int8` |
-| `avx512amx_mmm_i32_16x16` | AMX-INT8 | 16×16 | `tdpbssd` (16384 MACs) | `PackedAmxA(16)` | `PackedI8K4(16)` | `tract_amx_int8` |
+| `avx512amx_mmm_i32_8x8` | AMX-INT8 | 8×8 | `tdpbssd` | `PackedAmxA(8)` | `PackedI8K4(8)/K64` | `tract_amx_int8` |
+| `avx512amx_mmm_i32_16x16` | AMX-INT8 | 16×16 | `tdpbssd` (16384 MACs) | `PackedAmxA(16)` | `PackedI8K4(16)/K64` | `tract_amx_int8` |
 | `avx512amx_mmm_f32_16x16` (f32) | AMX-BF16 | 16×16 | `tdpbf16ps` | `PackedAmxBf16A(16)` | `PackedBf16K2(16)` | `tract_amx_bf16` |
 
 The two AVX-512-VNNI kernels and the AVX2 one are always compiled (their
@@ -53,11 +53,13 @@ i32 accumulators are bit-identical to the AVX2 / VNNI reference.
 - **`PackedI8K4(r)`** — K=4-inner. Per K=4 block, `r` elements × 4 K-bytes (= `4r`
   bytes); element `e` sits at byte offset `e*4` holding `[e, 4kb..4kb+3]`. K is
   zero-padded to a multiple of 4, so kernels read `ceil(k/4)` full blocks safely.
+  `/K64` pads it to a multiple of 64, what an AMX tile load reads.
 - **`PackedAmxA(r)`** — AMX A layout: per panel of `r` M-rows, row-major within
   the panel, K-bytes contiguous, K padded to a multiple of 64 (one `tdpbssd` step
   consumes 64 K-bytes).
 - **`PackedAmxBf16A` / `PackedBf16K2`** — f32 inputs truncated to bf16 at pack
-  time (round-to-nearest-even, matching `VCVTNEPS2BF16`) for the AMX-BF16 f32 path.
+  time (round-to-nearest-even, matching `VCVTNEPS2BF16`) for the AMX-BF16 f32 path,
+  K padded to a multiple of 32.
 
 ## Build-time cfg gating (`linalg/build.rs`)
 

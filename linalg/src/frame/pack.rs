@@ -1277,13 +1277,20 @@ where
 pub struct PackedI8K4 {
     pub r: usize,
     pub align: usize,
+    /// Panels hold K rounded up to a multiple of it, itself a multiple of 4, padded with zeros.
+    pub k_alignment: usize,
 }
 impl PackedI8K4 {
     pub fn new(r: usize) -> Self {
-        PackedI8K4 { r, align: 16 }
+        PackedI8K4 { r, align: 16, k_alignment: 4 }
+    }
+    /// For the kernels that read `k_alignment` K at once, whatever K is.
+    pub fn with_k_alignment(self, k_alignment: usize) -> Self {
+        assert!(k_alignment > 0 && k_alignment.is_multiple_of(4));
+        PackedI8K4 { k_alignment, ..self }
     }
     fn panel(&self, k: usize) -> usize {
-        (k.div_ceil(4) * 4) * self.r
+        k.next_multiple_of(self.k_alignment) * self.r
     }
     pub fn single_panel_len(&self, k: usize) -> usize {
         self.panel(k)
@@ -1316,14 +1323,13 @@ impl PackedI8K4 {
         ensure!(k_axis != mn_axis, "k_axis and mn_axis must differ (both are {k_axis})");
         let k = t.shape()[k_axis];
         let mn = t.shape()[mn_axis];
-        let kp = k.div_ceil(4) * 4;
-        let pl = kp * self.r;
+        let pl = self.panel(k);
         let panels = mn.div_ceil(self.r);
         let st = t.strides();
         let mut blob = unsafe { Blob::new_for_size_and_align(panels * pl, self.align) };
         blob.as_bytes_mut().fill(0);
         let (ks, ms) = (st[k_axis], st[mn_axis]);
-        let kblocks = kp / 4;
+        let kblocks = k.div_ceil(4);
         unsafe {
             let src = t.as_ptr_unchecked::<i8>();
             let dst = blob.as_mut_ptr() as *mut i8;
@@ -1356,7 +1362,8 @@ impl PackedI8K4 {
 }
 impl std::fmt::Display for PackedI8K4 {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "I8K4[{}]", self.r)
+        write!(f, "I8K4[{}]", self.r)?;
+        if self.k_alignment != 4 { write!(f, "/K{}", self.k_alignment) } else { Ok(()) }
     }
 }
 impl MMMInputFormat for PackedI8K4 {
@@ -1379,13 +1386,15 @@ impl MMMInputFormat for PackedI8K4 {
         self.r
     }
     fn k_alignment(&self) -> usize {
-        4
+        self.k_alignment
     }
     fn merge_with<'o, 'a: 'o, 'b: 'o>(
         &'a self,
         o: &'b dyn MMMInputFormat,
     ) -> Option<&'o dyn MMMInputFormat> {
-        o.downcast_ref::<PackedI8K4>().filter(|x| x.r == self.r).map(|_| self as _)
+        o.downcast_ref::<PackedI8K4>()
+            .filter(|x| x.r == self.r && x.k_alignment == self.k_alignment)
+            .map(|_| self as _)
     }
     fn mem_size(&self, k: TDim, mn: TDim) -> TDim {
         mn.divceil(self.r) * self.panel(k.to_usize().unwrap_or(0))
@@ -1709,6 +1718,26 @@ mod test {
     use tract_data::internal::tract_ndarray::Zip;
     use tract_data::internal::*;
     use tract_ndarray::prelude::*;
+
+    #[test]
+    fn i8k4_pads_panels_to_its_k_alignment() -> TractResult<()> {
+        use crate::frame::mmm::{EagerPackedInput, MMMInputFormat};
+        let (k, mn, r) = (5, 11, 8);
+        let values = Array2::from_shape_fn((k, mn), |(kk, n)| (kk * mn + n + 1) as i8);
+        let values = values.into_tensor();
+        let bytes = |format: super::PackedI8K4| -> TractResult<Vec<u8>> {
+            let packed = format.prepare_one(&values, 0, 1)?;
+            Ok(packed.downcast_ref::<EagerPackedInput>().unwrap().packed.as_bytes().to_vec())
+        };
+        let tight = bytes(super::PackedI8K4::new(r))?;
+        let padded = bytes(super::PackedI8K4::new(r).with_k_alignment(64))?;
+        assert_eq!(padded.len(), 2 * 64 * r);
+        for (tight, padded) in tight.chunks(8 * r).zip(padded.chunks(64 * r)) {
+            assert_eq!(padded[..8 * r], *tight);
+            assert!(padded[8 * r..].iter().all(|byte| *byte == 0));
+        }
+        Ok(())
+    }
 
     #[test]
     fn half_pairs_layout_and_extract() -> TractResult<()> {

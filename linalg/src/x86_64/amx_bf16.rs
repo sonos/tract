@@ -212,7 +212,8 @@ impl MMMInputFormat for PackedAmxBf16A {
 /// For r=16: 64 bytes per K=2 block, 16 blocks per K=32 AMX tile -> 1024 B.
 ///
 /// One AMX `tileloadd` with stride = 4r bytes reads 16 K-pair-rows of
-/// r * 4 bytes each = one inner-K iter's worth of B.
+/// r * 4 bytes each = one inner-K iter's worth of B: panels are padded with
+/// zeros up to a multiple of 32 K.
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct PackedBf16K2 {
     pub r: usize,
@@ -224,7 +225,7 @@ impl PackedBf16K2 {
         PackedBf16K2 { r, align: 64 }
     }
     fn k_padded(&self, k: usize) -> usize {
-        k.div_ceil(2) * 2
+        k.next_multiple_of(32)
     }
     fn panel(&self, k: usize) -> usize {
         self.k_padded(k) * self.r * 2
@@ -306,7 +307,7 @@ impl MMMInputFormat for PackedBf16K2 {
         self.pack_view(t, k_axis, mn_axis)
     }
     fn k_alignment(&self) -> usize {
-        2
+        32
     }
     fn r(&self) -> usize {
         self.r
@@ -349,5 +350,11 @@ mod test {
     fn packed_bf16_k2_view() -> TractResult<()> {
         view_matches_tensor(&PackedBf16K2::new(16), 64, 48)?;
         view_matches_tensor(&PackedBf16K2::new(16), 5, 7)
+    }
+
+    #[test]
+    fn bf16_k2_panels_hold_whole_tiles() {
+        assert_eq!(PackedBf16K2::new(16).single_panel_len(5), 16 * 64);
+        assert_eq!(PackedBf16K2::new(16).single_panel_len(33), 2 * 16 * 64);
     }
 }
