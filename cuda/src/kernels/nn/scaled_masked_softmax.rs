@@ -3,12 +3,19 @@ use std::iter::repeat_n;
 use crate::context::{TractCudaStream, cuda_context};
 use crate::kernels::launch_args::TractLaunchArgs;
 use crate::kernels::utils::compute_broadcast_strides;
-use crate::kernels::{LibraryName, MAX_THREADS, get_cuda_view, launch_args};
+use crate::kernels::{LibraryName, MAX_THREADS, WARP_SIZE, get_cuda_view, launch_args};
 use cudarc::driver::{CudaStream, LaunchConfig, PushKernelArg};
 use num_traits::AsPrimitive;
 use tract_core::internal::*;
 use tract_core::tract_data::itertools::Itertools;
 use tract_gpu::tensor::DeviceTensor;
+
+/// Rows a block takes, one for each of its warps, when it takes several.
+const BLOCK_ROWS: usize = 4;
+/// The least rows, and their longest length, for which each takes a warp and not a block. Fewer
+/// rows would leave the device idle, and a block holds the scores of its rows in shared memory.
+const BY_ROWS_MIN_ROWS: usize = 1024;
+const BY_ROWS_MAX_LEN: usize = 2048;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ScaledMaskedSoftmax;
@@ -26,7 +33,7 @@ impl ScaledMaskedSoftmax {
         &self,
         input_dt: DatumType,
         mask_is_bool: bool,
-        block_size: usize,
+        variant: &str,
     ) -> TractResult<String> {
         ensure!(
             Self::is_supported_dt(input_dt),
@@ -36,7 +43,7 @@ impl ScaledMaskedSoftmax {
         let tname = DeviceTensor::tname(input_dt)?;
         let stem =
             if mask_is_bool { "scaled_bool_masked_softmax" } else { "scaled_masked_softmax" };
-        Ok(format!("{stem}_{block_size}_{tname}"))
+        Ok(format!("{stem}_{variant}_{tname}"))
     }
 
     pub fn eval(
@@ -81,6 +88,8 @@ impl ScaledMaskedSoftmax {
         let o_view = get_cuda_view(output);
 
         let inner_len = shape[4] as usize;
+        let rows = shape[..4].iter().map(|dim| *dim as usize).product::<usize>();
+        let by_rows = rows >= BY_ROWS_MIN_ROWS && inner_len <= BY_ROWS_MAX_LEN;
         let mut nth = 32;
         while nth < inner_len && nth < MAX_THREADS {
             nth *= 2;
@@ -89,9 +98,10 @@ impl ScaledMaskedSoftmax {
         let block_size =
             if inner_len.is_power_of_two() && inner_len > 32 { inner_len.min(1024) } else { 0 };
 
+        let variant = if by_rows { "by_rows".to_string() } else { block_size.to_string() };
         let func = cuda_context().load_pipeline(
             LibraryName::NN,
-            self.kernel_name(input.datum_type(), mask_is_bool, block_size)?,
+            self.kernel_name(input.datum_type(), mask_is_bool, &variant)?,
         )?;
 
         let mut launch_args = TractLaunchArgs::new(stream, &func);
@@ -99,7 +109,7 @@ impl ScaledMaskedSoftmax {
         launch_args.push_view(&mask_view);
         launch_args.push::<f32>(scale.cast_to_scalar::<f32>()?);
         launch_args.push_view(&o_view);
-        if mask_is_bool {
+        if mask_is_bool || by_rows {
             launch_args.push::<i32>(post_softmax_mask as i32);
         }
         launch_args.push_slice_i32(&shape);
@@ -109,10 +119,18 @@ impl ScaledMaskedSoftmax {
 
         // input is [b, kh, gh, row, col]
         // grid_dim= (row, gh, b*kh)
-        let cfg = LaunchConfig {
-            grid_dim: (shape[3] as _, shape[2] as _, (shape[0] * shape[1]) as _),
-            block_dim: (nth as _, 1, 1),
-            shared_mem_bytes: ((inner_len.next_power_of_two() + 32) * size_of::<f32>()) as u32,
+        let cfg = if by_rows {
+            LaunchConfig {
+                grid_dim: (u32::try_from(rows.div_ceil(BLOCK_ROWS))?, 1, 1),
+                block_dim: (WARP_SIZE as _, BLOCK_ROWS as _, 1),
+                shared_mem_bytes: (BLOCK_ROWS * inner_len * size_of::<f32>()) as u32,
+            }
+        } else {
+            LaunchConfig {
+                grid_dim: (shape[3] as _, shape[2] as _, (shape[0] * shape[1]) as _),
+                block_dim: (nth as _, 1, 1),
+                shared_mem_bytes: ((inner_len.next_power_of_two() + 32) * size_of::<f32>()) as u32,
+            }
         };
 
         launch_args.launch(cfg)
@@ -238,6 +256,63 @@ mod tests {
                         &cuda_output.to_host()?.into_tensor(),
                         Approximation::Approximate,
                     )?;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// The path of many rows, some of them fully masked, with masks broadcast to them.
+    #[test]
+    fn rows_that_share_a_block_match_the_cpu() -> TractResult<()> {
+        crate::with_cuda_stream(|stream| {
+            for (n, dt) in [1usize, 5, 33, 64, 100, BY_ROWS_MAX_LEN]
+                .into_iter()
+                .cartesian_product([f32::datum_type(), f16::datum_type()])
+            {
+                let shape = [2, 3, 173, n];
+                assert!(shape[..3].iter().product::<usize>() >= BY_ROWS_MIN_ROWS);
+                let a = tract_ndarray::Array4::from_shape_fn(shape, |(b, h, row, i)| {
+                    ((b * 31 + h * 17 + row * 7 + i * 13) % 101) as f32 / 8. - 6.
+                });
+                let a = a.into_tensor().cast_to_dt(dt)?.into_owned();
+                let scale: Arc<_> = tensor0(0.5f32).cast_to_dt(dt)?.into_owned().into();
+                for mask_shape in [[1, 1, 1, n], [2, 1, 1, n], [1, 1, 173, n], shape] {
+                    let kept =
+                        tract_ndarray::Array4::from_shape_fn(mask_shape, |(b, _, row, i)| {
+                            row % 5 != 4 && (i + b + row) % 3 != 1
+                        });
+                    let scores = kept.map(|kept| if *kept { 0f32 } else { f32::NEG_INFINITY });
+                    let scores = scores.into_tensor().cast_to_dt(dt)?.into_owned();
+                    for (mask, post_softmax_mask) in [
+                        (scores, false),
+                        (kept.clone().into_tensor(), false),
+                        (kept.into_tensor(), true),
+                    ] {
+                        let cpu = scaled_masked_softmax::ScaledMaskedSoftmax {
+                            scale: scale.clone(),
+                            post_softmax_mask,
+                        };
+                        let expected = cpu.eval(
+                            &EvalContext::out_of_plan(),
+                            tvec![a.clone().into_tvalue(), mask.clone().into_tvalue()],
+                        )?;
+                        let found = ScaledMaskedSoftmax.eval(
+                            stream,
+                            &a.clone().into_device()?,
+                            &scale,
+                            &mask.into_device()?,
+                            post_softmax_mask,
+                        )?;
+                        expected[0]
+                            .close_enough(
+                                &found.to_host()?.into_tensor(),
+                                Approximation::Approximate,
+                            )
+                            .with_context(|| {
+                                format!("{n} {dt:?} {mask_shape:?} {post_softmax_mask}")
+                            })?;
+                    }
                 }
             }
             Ok(())

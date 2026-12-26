@@ -875,6 +875,91 @@ __device__ void scaled_bool_masked_softmax(
             out_stride_2, out_stride_3, out_stride_4);                         \
     }
 
+template <typename M>
+static __device__ __forceinline__ float masked_score(const float x,
+                                                     const M mask) {
+    return x + (float)mask;
+}
+
+template <>
+__device__ __forceinline__ float masked_score<bool>(const float x,
+                                                          const bool mask) {
+    return mask ? x : -CUDART_INF_F;
+}
+
+// The softmax of scaled_masked_softmax and scaled_bool_masked_softmax, a warp
+// for each row.
+// shared_mem: blockDim.y * shape_4 * sizeof(float)
+template <typename T, typename M>
+__device__ void scaled_masked_softmax_by_rows(
+    const T *x, const M *mask, const float scale, T *dst,
+    const int32_t post_mask, const int32_t shape_0, const int32_t shape_1,
+    const int32_t shape_2, const int32_t shape_3, const int32_t shape_4,
+    const int32_t stride_0, const int32_t stride_1, const int32_t stride_2,
+    const int32_t stride_3, const int32_t stride_4,
+    const int32_t mask_stride_0, const int32_t mask_stride_1,
+    const int32_t mask_stride_2, const int32_t mask_stride_3,
+    const int32_t mask_stride_4, const int32_t out_stride_0,
+    const int32_t out_stride_1, const int32_t out_stride_2,
+    const int32_t out_stride_3, const int32_t out_stride_4) {
+    const int64_t nth = (int64_t)blockIdx.x * blockDim.y + threadIdx.y;
+    const int64_t row = nth % shape_3;
+    const int64_t y = nth / shape_3 % shape_2;
+    const int64_t z1 = nth / shape_3 / shape_2 % shape_1;
+    const int64_t z0 = nth / shape_3 / shape_2 / shape_1;
+    if (z0 >= shape_0)
+        return;
+    x += z0 * stride_0 + z1 * stride_1 + y * stride_2 + row * stride_3;
+    mask += z0 * mask_stride_0 + z1 * mask_stride_1 + y * mask_stride_2 +
+            row * mask_stride_3;
+    dst += z0 * out_stride_0 + z1 * out_stride_1 + y * out_stride_2 +
+           row * out_stride_3;
+
+    extern __shared__ float data_soft_max_f32[];
+    float *scores = data_soft_max_f32 + threadIdx.y * shape_4;
+    float max_val = -CUDART_INF_F;
+    float sum = 0.0f;
+    for (int32_t i = threadIdx.x; i < shape_4; i += WARP_SIZE) {
+        const float score =
+            masked_score<M>((float)x[(int64_t)i * stride_4] * scale,
+                            mask[(int64_t)i * mask_stride_4]);
+        scores[i] = score;
+        if (score > max_val) {
+            sum = softmax_rescaled(sum, max_val, score);
+            max_val = score;
+        }
+        if (score != -CUDART_INF_F)
+            sum += __expf(score - max_val);
+    }
+    warp_reduce_max_sum(max_val, sum);
+    const bool zero_row = post_mask && !(sum > 0.0f);
+    const float inv_sum = 1.0f / sum;
+    for (int32_t i = threadIdx.x; i < shape_4; i += WARP_SIZE)
+        dst[(int64_t)i * out_stride_4] =
+            zero_row ? 0.0f : __expf(scores[i] - max_val) * inv_sum;
+}
+
+#define INSTANTIATE_SCALED_MASKED_SOFTMAX_BY_ROWS(name, T, stem, M)            \
+    extern "C" __global__ void stem##_by_rows_##name(                          \
+        const T *x, const M *mask, const float scale, T *dst,                  \
+        const int32_t post_mask, const int32_t shape_0, const int32_t shape_1, \
+        const int32_t shape_2, const int32_t shape_3, const int32_t shape_4,   \
+        const int32_t stride_0, const int32_t stride_1,                        \
+        const int32_t stride_2, const int32_t stride_3,                        \
+        const int32_t stride_4, const int32_t mask_stride_0,                   \
+        const int32_t mask_stride_1, const int32_t mask_stride_2,              \
+        const int32_t mask_stride_3, const int32_t mask_stride_4,              \
+        const int32_t out_stride_0, const int32_t out_stride_1,                \
+        const int32_t out_stride_2, const int32_t out_stride_3,                \
+        const int32_t out_stride_4) {                                          \
+        scaled_masked_softmax_by_rows<T, M>(                                   \
+            x, mask, scale, dst, post_mask, shape_0, shape_1, shape_2,         \
+            shape_3, shape_4, stride_0, stride_1, stride_2, stride_3,          \
+            stride_4, mask_stride_0, mask_stride_1, mask_stride_2,             \
+            mask_stride_3, mask_stride_4, out_stride_0, out_stride_1,          \
+            out_stride_2, out_stride_3, out_stride_4);                         \
+    }
+
 // `HAS_RESIDUAL`/`HAS_SCALE` are compile-time: the dead branch (e.g. reading
 // `residual`/`scale`, writing `sum_out`) is eliminated by `if constexpr`, so
 // the plain variant never touches those pointers and callers may pass any
@@ -1294,6 +1379,16 @@ INSTANTIATE_SCALED_MASKED_SOFTMAX_FOR_T(bf16, __nv_bfloat16)
 INSTANTIATE_SCALED_BOOL_MASKED_SOFTMAX_FOR_T(f32, float)
 INSTANTIATE_SCALED_BOOL_MASKED_SOFTMAX_FOR_T(f16, __half)
 INSTANTIATE_SCALED_BOOL_MASKED_SOFTMAX_FOR_T(bf16, __nv_bfloat16)
+
+#define INSTANTIATE_SCALED_MASKED_SOFTMAXES_BY_ROWS(name, T)                   \
+    INSTANTIATE_SCALED_MASKED_SOFTMAX_BY_ROWS(name, T, scaled_masked_softmax,  \
+                                              T)                               \
+    INSTANTIATE_SCALED_MASKED_SOFTMAX_BY_ROWS(                                 \
+        name, T, scaled_bool_masked_softmax, bool)
+
+INSTANTIATE_SCALED_MASKED_SOFTMAXES_BY_ROWS(f32, float)
+INSTANTIATE_SCALED_MASKED_SOFTMAXES_BY_ROWS(f16, __half)
+INSTANTIATE_SCALED_MASKED_SOFTMAXES_BY_ROWS(bf16, __nv_bfloat16)
 
 INSTANTIATE_REDUCE(f32, float, small_, 32)
 INSTANTIATE_REDUCE(f32, float, , 1024)
