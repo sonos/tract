@@ -3,6 +3,7 @@ use tract_linalg::MmmDispatch;
 use tract_linalg::mmm::{AsInputValue, FusedSpec, MMMInputValue, MatMatMul, Query};
 use tract_linalg::pack::PackedFormat;
 use tract_linalg::routines::Func;
+use tract_ndarray::linalg::general_mat_mul;
 use tract_ndarray::prelude::*;
 
 /// The recurrent weight `R`, packed once and reused for every timestep of every
@@ -181,7 +182,9 @@ impl GruSeq {
         } else {
             // One GEMM for the whole sequence, the W-side bias folded in once here.
             let w = inputs[1].to_plain_array_view::<f32>()?.into_dimensionality::<Ix2>()?;
-            let mut xw = x_by_step.dot(&w.t());
+            // `dot` would return a column-major product for a single input feature.
+            let mut xw = Array2::zeros((t_len * batch, 3 * h));
+            general_mat_mul(1.0, &x_by_step, &w.t(), 0.0, &mut xw);
             if let Some(wb) = &wb {
                 xw += &wb.view().insert_axis(Axis(0));
             }
@@ -443,8 +446,8 @@ mod tests {
         (y, ht)
     }
 
-    fn run_case(batch: usize, t_len: usize, backward: bool, bias: bool) {
-        let (input, hidden) = (12usize, 16usize);
+    fn run_case(input: usize, batch: usize, t_len: usize, backward: bool, bias: bool) {
+        let hidden = 16usize;
         let f = |n: usize, k: f32| Array1::from_iter((0..n).map(|i| ((i as f32) * k).sin() * 0.3));
         let x = f(batch * t_len * input, 0.7).into_shape_with_order((batch, t_len, input)).unwrap();
         let w = f(3 * hidden * input, 0.31).into_shape_with_order((3 * hidden, input)).unwrap();
@@ -491,23 +494,27 @@ mod tests {
         // holds against the `Scan` this replaces, which shares the MMM path, and is
         // checked e2e.
         got_y.close_enough(&want_y.into_tensor(), Approximation::Approximate).unwrap_or_else(|e| {
-            panic!("Y mismatch b={batch} t={t_len} backward={backward} bias={bias}: {e}")
+            panic!(
+                "Y mismatch input={input} b={batch} t={t_len} backward={backward} bias={bias}: {e}"
+            )
         });
         got_h
             .into_tensor()
             .close_enough(&want_h.into_tensor(), Approximation::Approximate)
             .unwrap_or_else(|e| {
-                panic!("Y_h mismatch b={batch} t={t_len} backward={backward} bias={bias}: {e}")
+                panic!("Y_h mismatch input={input} b={batch} t={t_len} backward={backward} bias={bias}: {e}")
             });
     }
 
     #[test]
     fn matches_the_step_by_step_recurrence() {
-        for &batch in &[1usize, 2, 3] {
-            for &t in &[1usize, 2, 5, 33] {
-                for &backward in &[false, true] {
-                    for &bias in &[false, true] {
-                        run_case(batch, t, backward, bias);
+        for &input in &[1usize, 12] {
+            for &batch in &[1usize, 2, 3] {
+                for &t in &[1usize, 2, 5, 33] {
+                    for &backward in &[false, true] {
+                        for &bias in &[false, true] {
+                            run_case(input, batch, t, backward, bias);
+                        }
                     }
                 }
             }
