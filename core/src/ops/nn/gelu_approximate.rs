@@ -22,7 +22,8 @@ element_wise!(gelu_approximate, GeluApproximate { fast_impl: bool },
             });
             Ok(())
         } else {
-            Func::Gelu.ew_f16()?.run(xs)
+            Func::Gelu.ew_f16()?.run(xs);
+            Ok(())
         }
     },
     [f32] => |op, xs| {
@@ -34,7 +35,8 @@ element_wise!(gelu_approximate, GeluApproximate { fast_impl: bool },
             Ok(())
         } else {
             // pow=3 canonical path: linalg NEON kernel composes with tanh.
-            Func::Gelu.ew_f32()?.run(xs)
+            Func::Gelu.ew_f32()?.run(xs);
+            Ok(())
         }
     };
     cost: |dt| {tvec!((Cost::FMA(dt), 15))}

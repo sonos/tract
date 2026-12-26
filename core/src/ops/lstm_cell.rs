@@ -115,13 +115,13 @@ where
         let pb = r * 4 * h;
         let cb = r * h;
         let row = &mut pre[pb..pb + 4 * h];
-        sigmoid.run(&mut row[0..3 * h])?;
-        tanh.run(&mut row[3 * h..4 * h])?;
+        sigmoid.run(&mut row[0..3 * h]);
+        tanh.run(&mut row[3 * h..4 * h]);
         for j in 0..h {
             c_out[cb + j] = row[2 * h + j] * c_prev[cb + j] + row[j] * row[3 * h + j];
         }
         h_out[cb..cb + h].copy_from_slice(&c_out[cb..cb + h]);
-        tanh.run(&mut h_out[cb..cb + h])?;
+        tanh.run(&mut h_out[cb..cb + h]);
         for j in 0..h {
             h_out[cb + j] = h_out[cb + j] * row[h + j];
         }

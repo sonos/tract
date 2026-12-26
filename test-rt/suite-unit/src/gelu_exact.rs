@@ -50,7 +50,7 @@ where
     fn reference(&self) -> TractResult<ArrayD<F>> {
         let x = self.input.mapv(|v| v.to_f32().unwrap());
         let mut e: Vec<f32> = x.iter().map(|v| v * std::f32::consts::FRAC_1_SQRT_2).collect();
-        Func::Erf.ew_f32()?.run(&mut e)?;
+        Func::Erf.ew_f32()?.run(&mut e);
         let out: Vec<F> =
             x.iter().zip(e).map(|(x, e)| F::from(0.5 * x * (1.0 + e)).unwrap()).collect();
         Ok(ArrayD::from_shape_vec(x.shape(), out)?)

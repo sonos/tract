@@ -1,18 +1,16 @@
 use crate::LADatum;
 use std::alloc::*;
-use tract_data::TractResult;
 
 pub(crate) fn map_slice_with_alignment<T>(
     vec: &mut [T],
     f: impl Fn(&mut [T]),
     nr: usize,
     alignment_bytes: usize,
-) -> TractResult<()>
-where
+) where
     T: LADatum,
 {
     if vec.is_empty() {
-        return Ok(());
+        return;
     }
     unsafe {
         TMP.with(|buffer| {
@@ -37,7 +35,6 @@ where
             }
         })
     }
-    Ok(())
 }
 
 pub(crate) fn reduce_slice_with_alignment<T>(
@@ -47,12 +44,12 @@ pub(crate) fn reduce_slice_with_alignment<T>(
     alignment_bytes: usize,
     neutral: T,
     reduce: impl Fn(T, T) -> T,
-) -> TractResult<T>
+) -> T
 where
     T: LADatum,
 {
     if vec.is_empty() {
-        return Ok(neutral);
+        return neutral;
     }
     let mut red = neutral;
     unsafe {
@@ -79,7 +76,7 @@ where
             }
         })
     }
-    Ok(red)
+    red
 }
 
 pub(crate) fn map_reduce_slice_with_alignment<T>(
@@ -90,12 +87,12 @@ pub(crate) fn map_reduce_slice_with_alignment<T>(
     map_neutral: T,
     neutral: T,
     reduce: impl Fn(T, T) -> T,
-) -> TractResult<T>
+) -> T
 where
     T: LADatum,
 {
     if vec.is_empty() {
-        return Ok(neutral);
+        return neutral;
     }
     let mut red = neutral;
     unsafe {
@@ -123,7 +120,7 @@ where
             }
         })
     }
-    Ok(red)
+    red
 }
 
 std::thread_local! {

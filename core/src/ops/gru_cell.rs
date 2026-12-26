@@ -91,11 +91,11 @@ where
         for j in 0..2 * h {
             g[j] = g[j] + r[j];
         }
-        sigmoid.run(&mut g[0..2 * h])?;
+        sigmoid.run(&mut g[0..2 * h]);
         for j in 0..h {
             g[2 * h + j] = g[2 * h + j] + g[h + j] * r[2 * h + j];
         }
-        tanh.run(&mut g[2 * h..3 * h])?;
+        tanh.run(&mut g[2 * h..3 * h]);
         for j in 0..h {
             let cand = g[2 * h + j];
             h_out[hb + j] = cand + g[j] * (h_prev[hb + j] - cand);

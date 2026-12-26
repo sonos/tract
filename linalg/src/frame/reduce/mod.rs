@@ -6,8 +6,6 @@ pub mod sum;
 use std::fmt::Debug;
 use std::marker::PhantomData;
 
-use tract_data::TractResult;
-
 use crate::LADatum;
 
 use super::element_wise_helper::{map_reduce_slice_with_alignment, reduce_slice_with_alignment};
@@ -150,10 +148,10 @@ where
     T: Copy + Debug + PartialEq + Send + Sync,
 {
     fn name(&self) -> &'static str;
-    fn run(&self, vec: &[T]) -> TractResult<T> {
+    fn run(&self, vec: &[T]) -> T {
         self.run_with_params(vec, Params::default())
     }
-    fn run_with_params(&self, vec: &[T], params: Params) -> TractResult<T>;
+    fn run_with_params(&self, vec: &[T], params: Params) -> T;
 }
 
 dyn_clone::clone_trait_object!(<T, Params> Reduce<T, Params> where T: Copy, Params: Copy);
@@ -193,7 +191,7 @@ where
         K::name()
     }
 
-    fn run_with_params(&self, vec: &[T], params: Params) -> TractResult<T> {
+    fn run_with_params(&self, vec: &[T], params: Params) -> T {
         // SAFETY: `new` is unsafe, its caller vouched for the instruction set, and the helper
         // hands the kernel nr-sized aligned slices.
         reduce_slice_with_alignment(
@@ -353,10 +351,10 @@ where
     T: Copy + Debug + PartialEq + Send + Sync,
 {
     fn name(&self) -> &'static str;
-    fn run(&self, vec: &mut [T]) -> TractResult<T> {
+    fn run(&self, vec: &mut [T]) -> T {
         self.run_with_params(vec, Params::default())
     }
-    fn run_with_params(&self, vec: &mut [T], params: Params) -> TractResult<T>;
+    fn run_with_params(&self, vec: &mut [T], params: Params) -> T;
 }
 
 dyn_clone::clone_trait_object!(<T, Params> MapReduce<T, Params> where T: Copy, Params: Copy);
@@ -395,7 +393,7 @@ where
     fn name(&self) -> &'static str {
         K::name()
     }
-    fn run_with_params(&self, vec: &mut [T], params: Params) -> TractResult<T> {
+    fn run_with_params(&self, vec: &mut [T], params: Params) -> T {
         // SAFETY: `new` is unsafe, its caller vouched for the instruction set, and the helper
         // hands the kernel nr-sized aligned slices.
         map_reduce_slice_with_alignment(
@@ -465,7 +463,7 @@ pub mod test {
         let op = unsafe { K::red() };
         let expected = values.iter().fold(neutral, |acc, i| reference_reducer(acc, *i));
         let found = values;
-        let red = op.run_with_params(found, params).unwrap();
+        let red = op.run_with_params(found, params);
         tensor0(red)
             .close_enough(&tensor0(expected), true)
             .map_err(|e| TestCaseError::fail(e.root_cause().to_string()))?;
@@ -507,7 +505,7 @@ pub mod test {
         let expected_values = values.iter().copied().map(reference_map).collect_vec();
         let expected_reduced =
             expected_values.iter().fold(map_neutral, |acc, i| reference_reducer(acc, *i));
-        let red = op.run_with_params(&mut found, params).unwrap();
+        let red = op.run_with_params(&mut found, params);
         tensor1(&found)
             .close_enough(&tensor1(&expected_values), Approximation::SuperApproximate)
             .map_err(|e| TestCaseError::fail(e.root_cause().to_string()))?;

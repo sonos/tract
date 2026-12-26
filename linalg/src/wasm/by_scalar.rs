@@ -63,12 +63,12 @@ mod tests {
                 let buf: Vec<f32> = (0..len).map(|i| values[i % values.len()]).collect();
                 let mut got = buf.clone();
                 // SAFETY: a simd128 kernel in a simd128 build.
-                unsafe { wasm_max_by_scalar_f32_16n::ew() }.run_with_params(&mut got, s).unwrap();
+                unsafe { wasm_max_by_scalar_f32_16n::ew() }.run_with_params(&mut got, s);
                 let want: Vec<u32> = buf.iter().map(|x| x.max(s).to_bits()).collect();
                 assert_eq!(got.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), want, "max s={s}");
                 let mut got = buf.clone();
                 // SAFETY: a simd128 kernel in a simd128 build.
-                unsafe { wasm_min_by_scalar_f32_16n::ew() }.run_with_params(&mut got, s).unwrap();
+                unsafe { wasm_min_by_scalar_f32_16n::ew() }.run_with_params(&mut got, s);
                 let want: Vec<u32> = buf.iter().map(|x| x.min(s).to_bits()).collect();
                 assert_eq!(got.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), want, "min s={s}");
             }

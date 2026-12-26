@@ -593,7 +593,7 @@ operating_datum_type: |dt| if dt == TDim::datum_type() { i64::datum_type() } els
 );
 
 element_wise!(exp, Exp,
-[f32] => |_, xs| { Func::Exp.ew_f32()?.run(xs) },
+[f32] => |_, xs| { Func::Exp.ew_f32()?.run(xs); Ok(()) },
 [f16, f64] => |_, xs| {
     xs.iter_mut().for_each(|x| *x = x.exp());
     Ok(())
@@ -603,7 +603,7 @@ validation: Validation::Rounding
 );
 
 element_wise!(ln, Ln,
-[f32] => |_, xs| { Func::Ln.ew_f32()?.run(xs) },
+[f32] => |_, xs| { Func::Ln.ew_f32()?.run(xs); Ok(()) },
 [f16, f64] => |_, xs| {
     xs.iter_mut().for_each(|x| *x = x.ln());
     Ok(())
@@ -784,8 +784,8 @@ element_wise!(sinh, Sinh, [f16, f32, f64] => |_, xs| {
 q: [i8, u8, i32] => f32::sinh);
 
 element_wise!(tanh, Tanh,
- [f16] => |_, xs| { Func::Tanh.ew_f16()?.run(xs) },
- [f32] => |_, xs| { Func::Tanh.ew_f32()?.run(xs) },
+ [f16] => |_, xs| { Func::Tanh.ew_f16()?.run(xs); Ok(()) },
+ [f32] => |_, xs| { Func::Tanh.ew_f32()?.run(xs); Ok(()) },
  [f64] => |_, xs| { xs.iter_mut().for_each(|x| *x = x.tanh()); Ok(()) };
  q: [i8, u8, i32] => f32::tanh;
  cost: |dt| {tvec!((Cost::FMA(dt), 11), (Cost::Div(dt), 1))};
@@ -804,8 +804,7 @@ fn erf_f16_lut() -> &'static [u16; 1 << 16] {
         Func::Erf
             .ew_f32()
             .expect("no erf kernel to build the f16 lookup table with")
-            .run(&mut values)
-            .expect("erf kernel failed on the lookup table domain");
+            .run(&mut values);
         let mut lut = Box::new([0u16; 1 << 16]);
         lut.iter_mut().zip(values).for_each(|(slot, v)| *slot = f16::from_f32(v).to_bits());
         lut
@@ -813,7 +812,7 @@ fn erf_f16_lut() -> &'static [u16; 1 << 16] {
 }
 
 element_wise!(erf, Erf,
- [f32] => |_, xs| { Func::Erf.ew_f32()?.run(xs) },
+ [f32] => |_, xs| { Func::Erf.ew_f32()?.run(xs); Ok(()) },
  [f16] => |_, xs| {
      let lut = erf_f16_lut();
      xs.iter_mut().for_each(|x| *x = f16::from_bits(lut[x.to_bits() as usize]));
@@ -1013,7 +1012,7 @@ mod tests {
         let all: Vec<f16> = (0..=u16::MAX).map(f16::from_bits).collect();
 
         let mut reference: Vec<f32> = all.iter().map(|x| x.to_f32()).collect();
-        Func::Erf.ew_f32().unwrap().run(&mut reference).unwrap();
+        Func::Erf.ew_f32().unwrap().run(&mut reference);
         let reference: Vec<f16> = reference.into_iter().map(f16::from_f32).collect();
 
         let mut lut = Tensor::from_shape(&[all.len()], &all).unwrap();

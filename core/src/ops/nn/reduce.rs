@@ -299,12 +299,12 @@ impl Reducer {
                             if reduced_dim >= 4 && T::datum_type() == f16::datum_type() {
                                 for (x, c) in o.iter_mut().zip(rows) {
                                     let c: &[f16] = unsafe { std::mem::transmute(c) };
-                                    *x = sum_f16.run_with_params(c, ())?.as_();
+                                    *x = sum_f16.run_with_params(c, ()).as_();
                                 }
                             } else if reduced_dim >= 4 && T::datum_type() == f32::datum_type() {
                                 for (x, c) in o.iter_mut().zip(rows) {
                                     let c: &[f32] = unsafe { std::mem::transmute(c) };
-                                    *x = sum_f32.run_with_params(c, ())?.as_();
+                                    *x = sum_f32.run_with_params(c, ()).as_();
                                 }
                             } else {
                                 // reduced_dim < 4 (kernel dispatch not worth it) or a
@@ -446,7 +446,7 @@ where
         && !slice.is_empty()
     {
         let slice = unsafe { transmute::<&[T], &[f32]>(slice) };
-        let max = Func::ReduceMax.reduce_f32().unwrap().run(slice).unwrap();
+        let max = Func::ReduceMax.reduce_f32().unwrap().run(slice);
         // SAFETY: T is f32 in this branch (checked above).
         return unsafe { std::mem::transmute_copy::<f32, T>(&max) };
     }
@@ -462,7 +462,7 @@ where
         && !slice.is_empty()
     {
         let slice = unsafe { transmute::<&[T], &[f32]>(slice) };
-        let min = Func::ReduceMin.reduce_f32().unwrap().run(slice).unwrap();
+        let min = Func::ReduceMin.reduce_f32().unwrap().run(slice);
         // SAFETY: T is f32 in this branch (checked above).
         return unsafe { std::mem::transmute_copy::<f32, T>(&min) };
     }

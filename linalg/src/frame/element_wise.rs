@@ -1,8 +1,6 @@
 use std::fmt::Debug;
 use std::marker::PhantomData;
 
-use tract_data::TractResult;
-
 use crate::LADatum;
 
 use super::element_wise_helper::map_slice_with_alignment;
@@ -330,10 +328,10 @@ where
     T: Copy + Debug + PartialEq + Send + Sync,
 {
     fn name(&self) -> &'static str;
-    fn run(&self, vec: &mut [T]) -> TractResult<()> {
+    fn run(&self, vec: &mut [T]) {
         self.run_with_params(vec, Params::default())
     }
-    fn run_with_params(&self, vec: &mut [T], params: Params) -> TractResult<()>;
+    fn run_with_params(&self, vec: &mut [T], params: Params);
 }
 
 dyn_clone::clone_trait_object!(<T, Params> ElementWise<T, Params> where T: Copy, Params: Copy);
@@ -372,7 +370,7 @@ where
     fn name(&self) -> &'static str {
         K::name()
     }
-    fn run_with_params(&self, vec: &mut [T], params: Params) -> TractResult<()> {
+    fn run_with_params(&self, vec: &mut [T], params: Params) {
         // SAFETY: `new` is unsafe, its caller vouched for the instruction set, and the helper
         // hands the kernel nr-sized aligned slices.
         map_slice_with_alignment(
@@ -469,7 +467,7 @@ pub mod test {
         let values = invariant_sweep::<T>();
         let mut found = values.clone();
         // SAFETY: these tests run only where the host offers the kernel's instruction set.
-        unsafe { K::ew() }.run(&mut found).unwrap();
+        unsafe { K::ew() }.run(&mut found);
         for (x, y) in values.iter().zip(found.iter()) {
             proptest::prop_assert!(
                 invariant(*x, *y),
@@ -509,7 +507,7 @@ pub mod test {
         }
         let expected = values.iter().copied().map(reference).collect::<Vec<_>>();
         let mut found = values;
-        op.run_with_params(&mut found, params).unwrap();
+        op.run_with_params(&mut found, params);
         tensor1(&found)
             .close_enough(&tensor1(&expected), true)
             .map_err(|e| TestCaseError::fail(e.root_cause().to_string()))?;

@@ -77,7 +77,7 @@ pub mod test {
                         .map(|x| <f32 as num_traits::AsPrimitive<$t>>::as_(*x))
                         .collect();
                     // SAFETY: these tests run only where the host offers the kernel's instruction set.
-                    unsafe { <$ker>::ew() }.run(&mut input).unwrap();
+                    unsafe { <$ker>::ew() }.run(&mut input);
                     // The input clamp stops short of saturation, so the tails land a few
                     // ulps inside [0, 1] instead of on it. `Close` still fits f16, whose
                     // own clamp costs it about 1e-3; f32's needs the atol widened, and a
@@ -137,7 +137,7 @@ pub mod test {
                 outputs.clear();
                 outputs.extend_from_slice(&inputs);
                 // SAFETY: these tests run only where the host offers the kernel's instruction set.
-                unsafe { K::ew() }.run(&mut outputs).unwrap();
+                unsafe { K::ew() }.run(&mut outputs);
                 for (x, y) in inputs.iter().zip(outputs.iter()) {
                     proptest::prop_assert!(
                         *y >= T::zero() && *y <= T::one(),

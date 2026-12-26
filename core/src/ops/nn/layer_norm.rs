@@ -95,7 +95,7 @@ fn normalize_rows(
     let total = data.len();
     tract_linalg::multithread::par_chunks_mut(data, dim, total, |_, chunk| {
         for row in chunk.chunks_mut(dim) {
-            let mean = sum.run_with_params(row, ())? / dim as f32;
+            let mean = sum.run_with_params(row, ()) / dim as f32;
             row.iter_mut().for_each(|v| *v -= mean);
             rms_norm(row, eps);
             if let Some((s, b)) = affine {

@@ -94,7 +94,7 @@ pub mod sum {
         for block in x.chunks(BLOCK) {
             let wide = &mut wide[..block.len()];
             crate::frame::half_slice::f16_to_f32(block, wide);
-            total += SUM.run(wide).expect("an f32 sum returns Ok");
+            total += SUM.run(wide);
         }
         total
     }
@@ -293,7 +293,7 @@ mod f16_accumulators {
         for len in [1024usize, 4096, 8192] {
             let row: Vec<f16> = vec![f16::from_f32(1.0); len];
             // SAFETY: a generic kernel, which every host runs.
-            let got = unsafe { sum::HSum8::red() }.run(&row).unwrap().to_f32();
+            let got = unsafe { sum::HSum8::red() }.run(&row).to_f32();
             let err = (got - len as f32).abs() / len as f32;
             assert!(err < 0.01, "len {len}: summed to {got}, rel {err}");
         }

@@ -158,9 +158,9 @@ mod tests {
         let exp_sum = Func::Softmax2.map_reduce_f32().unwrap();
         let scale = Func::MulByScalar.ew_f32_param().unwrap();
         for row in buf.chunks_mut(row_len) {
-            let m = max.run(row).unwrap();
-            let s = exp_sum.run_with_params(row, m).unwrap();
-            scale.run_with_params(row, s.recip()).unwrap();
+            let m = max.run(row);
+            let s = exp_sum.run_with_params(row, m);
+            scale.run_with_params(row, s.recip());
         }
     }
 

@@ -19,7 +19,7 @@ crate::element_wise!(gelu_exact, GeluExact,
         for chunk in xs.chunks_mut(CHUNK) {
             let scaled = &mut scratch[..chunk.len()];
             scaled.iter_mut().zip(chunk.iter()).for_each(|(s, x)| *s = (*x * c).to_f32());
-            erf.run(scaled)?;
+            erf.run(scaled);
             chunk.iter_mut().zip(scaled.iter()).for_each(|(x, e)| {
                 *x = (*x * half) * (f16::from_f32(*e) + one);
             });
@@ -33,7 +33,7 @@ crate::element_wise!(gelu_exact, GeluExact,
         for chunk in xs.chunks_mut(CHUNK) {
             let scaled = &mut scratch[..chunk.len()];
             scaled.iter_mut().zip(chunk.iter()).for_each(|(s, x)| *s = *x * c);
-            erf.run(scaled)?;
+            erf.run(scaled);
             chunk.iter_mut().zip(scaled.iter()).for_each(|(x, e)| *x = (*x * 0.5) * (*e + 1.0));
         }
         Ok(())
