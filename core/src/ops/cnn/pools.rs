@@ -58,6 +58,11 @@ impl PoolSpec {
     pub fn output_shape<D: DimLike>(&self, input: &[D]) -> TractResult<BaseDataShape<D, TVec<D>>> {
         let ishape: BaseDataShape<D, TVec<D>> = self.data_format.shape(input.into())?;
         ensure!(ishape.c().to_dim() == self.input_channels.to_dim());
+        ensure!(
+            self.strides().iter().all(|s| *s > 0),
+            "Strides must be positive: {:?}",
+            self.strides()
+        );
         let computed = self.computed_padding(ishape.hw_dims());
         let spatial_dims = computed.into_iter().map(|d| d.convoluted).collect::<TVec<D>>();
         let oshape = self.data_format.from_n_c_hw(

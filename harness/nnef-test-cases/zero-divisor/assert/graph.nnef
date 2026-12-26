@@ -1,0 +1,10 @@
+version 1.0;
+
+extension tract_symbol S;
+extension tract_assert S >= 1/0;
+
+graph g(x) -> (y)
+{
+    x = external<scalar>(shape = [S]);
+    y = copy(x);
+}

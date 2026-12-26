@@ -1,0 +1,7 @@
+version 1.0;
+
+graph g(x) -> (y)
+{
+    x = external<scalar>(shape = [8]);
+    y = slice(x, axes = [0], begin = [0], end = [8], stride = [0]);
+}
