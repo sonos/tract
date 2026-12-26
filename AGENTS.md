@@ -69,6 +69,14 @@ them on any conflict.
   real model round-trips.
 
 ## Idioms / avoid
+- tract aims at being panic-free. The line is the one `SECURITY.md` draws: a
+  panic reachable through the facade (`api/rs`), the C or Python bindings, or a
+  model file — whatever the model, input or argument — is a bug that needs
+  fixing: return an error (`ensure!`, `bail!`, `?`, checked arithmetic)
+  instead. An implementation-crate item may rely on preconditions the facade
+  establishes; state them in its doc comment. A test must not rely on a panic
+  tract happens to have; to exercise panic handling, raise the panic in the
+  test.
 - No new `unsafe` outside linalg kernels without explicit permission.
   `shunt_outside_unchecked` is a last resort, for surgical patches whose safety
   is locally obvious; reach for safe alternatives first.
