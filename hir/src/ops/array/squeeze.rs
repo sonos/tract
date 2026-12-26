@@ -1,5 +1,6 @@
 use crate::infer::*;
 use crate::internal::*;
+use tract_itertools::Itertools;
 
 use super::RmDims;
 
@@ -13,10 +14,11 @@ impl Squeeze {
         if let Some(ref axes) = self.axes {
             let axes = axes
                 .iter()
-                .map(|&a| if a < 0 { a + input.len() as isize } else { a } as usize)
-                .collect::<Vec<_>>();
+                .map(|&a| resolve_axis(a as i64, input.len()))
+                .collect::<TractResult<Vec<_>>>()?;
+            ensure!(axes.iter().all_unique(), "Squeeze axes {axes:?} repeat an axis");
             let mut shape: TVec<D> = input.iter().cloned().collect();
-            for &axis in axes.iter().rev() {
+            for &axis in axes.iter().sorted().rev() {
                 if shape.remove(axis) != D::one() {
                     bail!(
                         "Attempt to squeeze an axis which dimension is not one {:?}, {:?}",

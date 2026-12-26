@@ -34,7 +34,7 @@ impl Expansion for GatherV2 {
                 let axis = axis.cast_to_scalar::<i64>()?;
                 let op = tract_hir::ops::array::Gather::new(axis);
                 let output_shape = op
-                    .to_type_op(input_shape.len())
+                    .to_type_op(input_shape.len())?
                     .compute_output_shape(&input_shape, &indices_shape)?;
                 s.equals(&outputs[0].shape, output_shape)
             },
@@ -50,7 +50,7 @@ impl Expansion for GatherV2 {
         if let Some(axis) = target.outlet_fact(inputs[2])?.konst.as_ref() {
             let axis = axis.cast_to_scalar::<i64>()?;
             let input_fact = target.outlet_fact(inputs[0])?;
-            let op = tract_hir::ops::array::Gather::new(axis).to_type_op(input_fact.rank());
+            let op = tract_hir::ops::array::Gather::new(axis).to_type_op(input_fact.rank())?;
             target.wire_node(prefix, op, &inputs[0..2])
         } else {
             bail!("Need to know axis to type GatherV2")

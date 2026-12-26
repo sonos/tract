@@ -36,7 +36,7 @@ impl Expansion for LayerHardmax {
         let input_fact = target.outlet_fact(input)?.clone();
         let input_dt = input_fact.datum_type;
         let rank = input_fact.rank();
-        let axis = if self.axis < 0 { rank as isize + self.axis } else { self.axis } as usize;
+        let axis = resolve_axis(self.axis as i64, rank)?;
         let suffix_dim: TDim = input_fact.shape[axis..].iter().product();
         let dim = if self.coerce_to_2d {
             suffix_dim.to_usize()
@@ -106,7 +106,7 @@ impl Expansion for LayerLogSoftmax {
         let dt = target.outlet_fact(inputs[0])?.datum_type;
         if dt.is_float() {
             let rank = target.outlet_fact(inputs[0])?.rank();
-            let axis = if self.axis < 0 { rank as isize + self.axis } else { self.axis } as usize;
+            let axis = resolve_axis(self.axis as i64, rank)?;
             let axes =
                 if self.coerce_to_2d { (axis..rank).collect::<TVec<usize>>() } else { tvec!(axis) };
             return target.wire_node(
@@ -150,7 +150,7 @@ impl Expansion for LayerSoftmax {
         let input = inputs[0];
         let rank = target.outlet_fact(input)?.rank();
         let dt = target.outlet_fact(input)?.datum_type;
-        let axis = if self.axis < 0 { rank as isize + self.axis } else { self.axis } as usize;
+        let axis = resolve_axis(self.axis as i64, rank)?;
         let axes =
             if self.coerce_to_2d { (axis..rank).collect::<TVec<usize>>() } else { tvec!(axis) };
         let quant_output_dt = if dt.is_float() { None } else { Some(dt) };

@@ -41,7 +41,7 @@ impl Expansion for Topk {
         solver.equals(&inputs[1].shape[0], 1.to_dim())?;
 
         solver.given(&inputs[0].rank, move |s, rank| {
-            let axis = if self.axis >= 0 { self.axis } else { self.axis + rank } as usize;
+            let axis = resolve_axis(self.axis, rank as usize)?;
             for ix in 0..rank as usize {
                 if ix != axis {
                     s.equals(&inputs[0].shape[ix], &outputs[0].shape[ix])?;
@@ -71,7 +71,7 @@ impl Expansion for Topk {
     ) -> TractResult<TVec<OutletId>> {
         let input = model.outlet_fact(inputs[0])?;
         let rank = input.rank();
-        let axis = if self.axis >= 0 { self.axis } else { self.axis + rank as i64 } as usize;
+        let axis = resolve_axis(self.axis, rank)?;
         let fallback_k = model.symbols.new_with_prefix("k").into();
         model.wire_node(
             prefix,

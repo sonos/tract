@@ -115,7 +115,7 @@ pub mod prelude {
 /// This prelude is meant for code extending tract (like implementing new ops).
 pub mod internal {
     pub extern crate inventory;
-    pub use crate::axes::{AxesMapping, Axis};
+    pub use crate::axes::{AxesMapping, Axis, resolve_axis};
     pub use crate::lanes::{LaneTable, LanedRunnable, LanedStateHandle};
     pub use crate::late_bind::*;
     pub use crate::ops::change_axes::*;

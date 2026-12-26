@@ -33,11 +33,7 @@ impl Expansion for Softmax {
         target: &mut TypedModel,
         inputs: &[OutletId],
     ) -> TractResult<TVec<OutletId>> {
-        let axis = if self.axis < 0 {
-            (target.outlet_fact(inputs[0])?.rank() as isize + self.axis) as usize
-        } else {
-            self.axis as usize
-        };
+        let axis = resolve_axis(self.axis as i64, target.outlet_fact(inputs[0])?.rank())?;
 
         let input = target.outlet_fact(inputs[0])?.clone();
         let input_dt = input.datum_type;

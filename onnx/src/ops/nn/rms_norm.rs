@@ -49,11 +49,7 @@ impl Expansion for RmsNormalization {
             s.equals(&outputs[1].datum_type, DatumType::F32)?;
             s.equals(&inputs[0].rank, &outputs[1].rank)?;
             s.given(&inputs[0].rank, move |s, rank| {
-                let axis = if self.axis < 0 {
-                    (self.axis + rank as isize) as usize
-                } else {
-                    self.axis as usize
-                };
+                let axis = resolve_axis(self.axis as i64, rank as usize)?;
                 for ax in 0..axis {
                     s.equals(&inputs[0].shape[ax], &outputs[1].shape[ax])?;
                 }
@@ -74,8 +70,7 @@ impl Expansion for RmsNormalization {
     ) -> TractResult<TVec<OutletId>> {
         let x_fact = model.outlet_fact(inputs[0])?.clone();
         let rank = x_fact.rank();
-        let axis =
-            if self.axis < 0 { (self.axis + rank as isize) as usize } else { self.axis as usize };
+        let axis = resolve_axis(self.axis as i64, rank)?;
         let dt = x_fact.datum_type;
         let stash_dt = DatumType::F32;
 

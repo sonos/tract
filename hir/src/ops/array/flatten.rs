@@ -11,7 +11,11 @@ impl Flatten {
         if shape.iter().filter(|d| d.to_usize().is_err()).count() > 1 {
             bail!("Can not compute a shape with square of symbols")
         }
-        let axis = if self.axis >= 0 { self.axis } else { self.axis + shape.len() as i64 } as usize;
+        let axis = if self.axis == shape.len() as i64 {
+            shape.len()
+        } else {
+            resolve_axis(self.axis, shape.len())?
+        };
         Ok([shape[..axis].iter().cloned().product::<D>(), shape[axis..].iter().cloned().product()])
     }
 }

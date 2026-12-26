@@ -31,7 +31,7 @@ impl Expansion for OneHot {
         let values = model.outlet_fact(inputs[2])?;
         if let (Some(dim), Some(values)) = (&dim.konst, &values.konst) {
             let rank = model.outlet_fact(inputs[0])?.rank();
-            let axis = if self.axis < 0 { self.axis + rank as i64 + 1 } else { self.axis } as usize;
+            let axis = resolve_axis(self.axis, rank + 1)?;
             let dim = dim.cast_to::<i64>()?;
             let dim = dim.try_as_plain_ram()?.as_slice::<i64>()?[0];
             if dim < 0 {
@@ -64,7 +64,7 @@ impl Expansion for OneHot {
         s.equals(&inputs[2].rank, 1)?;
         s.equals(&inputs[2].shape[0], 2.to_dim())?;
         s.given(&inputs[0].rank, move |s, irank| {
-            let axis = if self.axis < 0 { self.axis + irank + 1 } else { self.axis } as usize;
+            let axis = resolve_axis(self.axis, irank as usize + 1)?;
             for ix in 0..axis {
                 s.equals(&inputs[0].shape[ix], &outputs[0].shape[ix])?;
             }

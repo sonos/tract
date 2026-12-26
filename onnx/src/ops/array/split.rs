@@ -40,7 +40,7 @@ impl Expansion for Split13 {
             s.equals(&inputs[0].datum_type, &o.datum_type)?;
         }
         s.given(&inputs[0].rank, move |s, rank| {
-            let axis = (self.axis + if self.axis < 0 { rank as isize } else { 0 }) as usize;
+            let axis = resolve_axis(self.axis as i64, rank as usize)?;
             for a in 0..rank as usize {
                 if a != axis {
                     for o in outputs {
@@ -53,9 +53,9 @@ impl Expansion for Split13 {
         s.given_2(&inputs[0].shape, &inputs[1].value, move |s, shape, splits| {
             let splits = splits.cast_to::<TDim>()?;
             let splits = splits.try_as_plain_ram()?.as_slice::<TDim>()?;
-            let axis = self.axis + if self.axis < 0 { shape.len() as isize } else { 0 };
+            let axis = resolve_axis(self.axis as i64, shape.len())?;
             for (o, dim) in outputs.iter().zip(splits.iter()) {
-                s.equals(&o.shape[axis as usize], dim)?;
+                s.equals(&o.shape[axis], dim)?;
             }
             Ok(())
         })
@@ -68,8 +68,8 @@ impl Expansion for Split13 {
         inputs: &[OutletId],
     ) -> TractResult<TVec<OutletId>> {
         if let Some(splits) = model.outlet_fact(inputs[1])?.konst.as_ref() {
-            let axis = self.axis
-                + if self.axis < 0 { model.outlet_fact(inputs[0])?.rank() as isize } else { 0 };
+            let axis =
+                resolve_axis(self.axis as i64, model.outlet_fact(inputs[0])?.rank())? as isize;
             let splits = splits.cast_to::<i64>()?;
             let splits = splits
                 .try_as_plain_ram()?

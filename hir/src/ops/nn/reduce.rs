@@ -122,49 +122,25 @@ pub struct Reduce {
 }
 
 impl Reduce {
-    pub fn must_reduce(&self, ax: usize, rank: usize) -> bool {
-        let resolved_axes: Option<Vec<usize>> = match &self.axes {
-            None => None,
-            Some(original_axes) => {
-                let mut ans: Vec<usize> = vec![];
-                for or_ax in original_axes.iter() {
-                    ans.push(Self::resolve_axis(*or_ax, rank).unwrap());
-                }
-                Some(ans)
-            }
-        };
-
-        resolved_axes.as_ref().map(|axes| axes.contains(&ax)).unwrap_or(true)
-    }
-
-    pub fn output_shape(&self, shape: &[TDim]) -> TVec<TDim> {
-        shape
+    pub fn output_shape(&self, shape: &[TDim]) -> TractResult<TVec<TDim>> {
+        let axes = self.resolve_axes(shape.len())?;
+        Ok(shape
             .iter()
             .enumerate()
             .filter_map(|(ix, d)| {
-                if self.must_reduce(ix, shape.len()) {
+                if axes.contains(&ix) {
                     if self.keep_dims { Some(1.to_dim()) } else { None }
                 } else {
                     Some(d.clone())
                 }
             })
-            .collect()
-    }
-
-    fn resolve_axis(axis: i64, rank: usize) -> TractResult<usize> {
-        if 0 <= axis && axis < rank as i64 {
-            Ok(axis as usize)
-        } else if -(rank as i64) <= axis && axis < 0 {
-            Ok((axis + rank as i64) as usize)
-        } else {
-            bail!("Illegal combination of values for rank and axis: {} and {}", rank, axis)
-        }
+            .collect())
     }
 
     fn resolve_axes(&self, input_rank: usize) -> TractResult<TVec<usize>> {
         let mut axes: TVec<usize> = match self.axes.as_ref() {
             None => Ok((0..input_rank).collect()),
-            Some(axis) => axis.iter().map(|&a| Self::resolve_axis(a, input_rank)).collect(),
+            Some(axis) => axis.iter().map(|&a| resolve_axis(a, input_rank)).collect(),
         }?;
         axes.sort();
         Ok(axes)
@@ -200,7 +176,7 @@ impl Expansion for Reduce {
             s.equals(&outputs[0].rank, 0)?;
         }
         s.given(&inputs[0].shape, move |s, shape| {
-            let out_shape = self.output_shape(&shape);
+            let out_shape = self.output_shape(&shape)?;
             s.equals(&outputs[0].shape, out_shape)
         })
     }

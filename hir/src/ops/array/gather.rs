@@ -9,9 +9,8 @@ pub struct Gather {
 }
 
 impl Gather {
-    pub fn to_type_op(&self, input_rank: usize) -> tract_core::ops::array::Gather {
-        let axis = if self.axis < 0 { self.axis + input_rank as i64 } else { self.axis } as usize;
-        tract_core::ops::array::Gather::new(axis)
+    pub fn to_type_op(&self, input_rank: usize) -> TractResult<tract_core::ops::array::Gather> {
+        Ok(tract_core::ops::array::Gather::new(resolve_axis(self.axis, input_rank)?))
     }
 }
 
@@ -33,7 +32,7 @@ impl Expansion for Gather {
             cast(i64::datum_type()),
             &[inputs[1]],
         )?[0];
-        model.wire_node(prefix, self.to_type_op(input_rank), &inputs)
+        model.wire_node(prefix, self.to_type_op(input_rank)?, &inputs)
     }
 
     fn rules<'r, 'p: 'r, 's: 'r>(
@@ -49,7 +48,7 @@ impl Expansion for Gather {
         s.given_2(&inputs[0].shape, &inputs[1].shape, move |s, input_shape, indices_shape| {
             let rank = input_shape.len();
             let output_shape =
-                self.to_type_op(rank).compute_output_shape(&input_shape, &indices_shape)?;
+                self.to_type_op(rank)?.compute_output_shape(&input_shape, &indices_shape)?;
             s.equals(&outputs[0].shape, output_shape)?;
             Ok(())
         })?;

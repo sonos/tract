@@ -32,7 +32,7 @@ impl Expansion for GatherElements {
         inputs: &[OutletId],
     ) -> TractResult<TVec<OutletId>> {
         let input_rank = model.outlet_fact(inputs[0])?.rank();
-        let axis = if self.axis < 0 { self.axis + input_rank as i64 } else { self.axis } as usize;
+        let axis = resolve_axis(self.axis, input_rank)?;
         model.wire_node(prefix, tract_core::ops::array::GatherElements { axis }, inputs)
     }
 }

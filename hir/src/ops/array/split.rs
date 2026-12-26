@@ -40,8 +40,7 @@ impl Expansion for Split {
             s.equals(&inputs[0].rank, &outputs[i].rank)
         })?;
         s.given(&inputs[0].shape, move |s, shape| {
-            let axis =
-                if self.axis < 0 { self.axis + shape.len() as isize } else { self.axis } as usize;
+            let axis = resolve_axis(self.axis as i64, shape.len())?;
             let dims = self.split_dims(&shape[axis])?;
             for i in 0..self.outputs {
                 let mut shape = shape.clone();
@@ -66,8 +65,7 @@ impl Expansion for Split {
         let input = target.outlet_fact(inputs[0])?.clone();
         let mut outputs = tvec!();
         let mut current = 0.to_dim();
-        let axis =
-            if self.axis < 0 { self.axis + input.rank() as isize } else { self.axis } as usize;
+        let axis = resolve_axis(self.axis as i64, input.rank())?;
         for (ix, len) in self.split_dims(&input.shape[axis])?.into_iter().enumerate() {
             let end = current.clone() + len;
             outputs.push(

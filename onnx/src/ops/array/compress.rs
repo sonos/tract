@@ -63,7 +63,7 @@ impl EvalOp for Compress {
         let conds = conds.try_as_plain_ram()?.as_slice()?;
         let compressed_dim = conds.iter().filter(|c| **c).count();
         let (shape, axis) = if let Some(axis) = self.axis {
-            let axis = if axis < 0 { axis + input.rank() as isize } else { axis } as usize;
+            let axis = resolve_axis(axis as i64, input.rank())?;
             let mut shape: TVec<usize> = input.shape().into();
             shape[axis] = compressed_dim;
             (shape, Some(axis))
@@ -99,7 +99,7 @@ impl InferenceRulesOp for Compress {
             s.equals(&inputs[0].rank, &outputs[0].rank)?;
             s.given(&inputs[0].rank, move |s, rank| {
                 let rank = rank as usize;
-                let op_axis = if op_axis < 0 { op_axis + rank as isize } else { op_axis } as usize;
+                let op_axis = resolve_axis(op_axis as i64, rank)?;
                 for axis in 0..rank {
                     if axis != op_axis {
                         s.equals(&inputs[0].shape[axis], &outputs[0].shape[axis])?;

@@ -36,8 +36,7 @@ impl Expansion for CumSum {
         let axis =
             model.outlet_fact(inputs[1])?.konst.as_ref().context("Axis expected to be a const")?;
         let axis = axis.cast_to_scalar::<i64>()?;
-        let rank = model.outlet_fact(inputs[0])?.rank() as i64;
-        let axis = if axis < 0 { axis + rank } else { axis } as usize;
+        let axis = resolve_axis(axis, model.outlet_fact(inputs[0])?.rank())?;
         model.wire_node(
             prefix,
             tract_core::ops::array::CumSum {

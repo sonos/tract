@@ -133,13 +133,7 @@ impl Resize {
     /// left out keep their input length.
     pub fn resized_axes(&self, rank: usize) -> TractResult<TVec<usize>> {
         let Some(axes) = &self.axes else { return Ok((0..rank).collect()) };
-        axes.iter()
-            .map(|a| {
-                let a = if *a < 0 { a + rank as i64 } else { *a };
-                ensure!((0..rank as i64).contains(&a), "Resize axes {axes:?} out of rank {rank}");
-                Ok(a as usize)
-            })
-            .collect()
+        axes.iter().map(|&a| resolve_axis(a, rank)).collect()
     }
 
     pub fn compute_output_shape<D: DimLike>(

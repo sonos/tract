@@ -93,6 +93,7 @@ impl Expansion for Pad18 {
             s.given(&inputs[1].value, move |s, pads| {
                 let pads = pads.cast_to::<TDim>()?;
                 let pads = pads.try_as_plain_ram()?.as_slice::<TDim>()?;
+                ensure!(pads.len() == 2 * axes.len(), "Pad expects two pads per padded axis");
                 let rank = pads.len() / 2;
                 for (ix, axis) in axes.iter().enumerate() {
                     let left = pads[ix].clone();
@@ -116,8 +117,8 @@ impl Expansion for Pad18 {
                     .try_as_plain_ram()?
                     .as_slice::<i64>()?
                     .iter()
-                    .map(|x| (if *x < 0 { *x + rank } else { *x }) as usize)
-                    .collect_vec();
+                    .map(|x| resolve_axis(*x, rank as usize))
+                    .collect::<TractResult<Vec<_>>>()?;
                 do_output_shape(s, inputs, outputs, axes)
             })
         } else {
@@ -155,8 +156,8 @@ impl Expansion for Pad18 {
                 .try_as_plain_ram()?
                 .as_slice::<i64>()?
                 .iter()
-                .map(|x| (if *x < 0 { *x + rank as i64 } else { *x }) as usize)
-                .collect_vec()
+                .map(|x| resolve_axis(*x, rank))
+                .collect::<TractResult<Vec<_>>>()?
         } else {
             (0..rank).collect_vec()
         };
@@ -167,6 +168,12 @@ impl Expansion for Pad18 {
             .context("Expect padding to be constant")?
             .cast_to::<TDim>()?;
         let pads = pads.try_as_plain_ram()?.as_slice::<TDim>()?.to_vec();
+        ensure!(
+            pads.len() == 2 * axes.len(),
+            "Pad expects {} pads for axes {axes:?}, got {}",
+            2 * axes.len(),
+            pads.len()
+        );
 
         let mut fixed_pads = vec![(0, 0); rank];
         let mut symbolic_pads = vec![];

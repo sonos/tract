@@ -10,18 +10,6 @@ pub struct Concat {
     axis: i64,
 }
 
-impl Concat {
-    fn resolve_axis(&self, rank: i64) -> TractResult<usize> {
-        if 0 <= self.axis && self.axis < rank {
-            Ok(self.axis as usize)
-        } else if -rank <= self.axis && self.axis < 0 {
-            Ok((self.axis + rank) as usize)
-        } else {
-            bail!("Illegal combination of values for rank and axis: {} and {}", rank, self.axis)
-        }
-    }
-}
-
 impl Expansion for Concat {
     fn name(&self) -> StaticName {
         "InferenceConcat".into()
@@ -46,7 +34,7 @@ impl Expansion for Concat {
             s.equals(&outputs[0].datum_type, super_type)
         })?;
         s.given(&inputs[0].rank, move |s, rank| {
-            let axis = self.resolve_axis(rank)?;
+            let axis = resolve_axis(self.axis, rank as usize)?;
             s.equals(
                 rules::expr::SumExp::new((0..n).map(|i| (&inputs[i].shape[axis]).bex()).collect()),
                 &outputs[0].shape[axis],
@@ -83,7 +71,7 @@ impl Expansion for Concat {
             bail!("Can not type op");
         };
 
-        let axis = self.resolve_axis(facts[0].shape.rank() as i64)?;
+        let axis = resolve_axis(self.axis, facts[0].shape.rank())?;
 
         let inputs = wire_cast(prefix, target, inputs, super_type)?;
         let op = TypedConcat::new(axis);

@@ -17,6 +17,10 @@ fn slice1(
     let axes = node.get_attr_opt_vec("axes")?;
     let begin = node.get_attr_vec("starts")?;
     let end = node.get_attr_vec("ends")?;
+    ensure!(begin.len() == end.len(), "Slice starts and ends must have the same length");
+    if let Some(axes) = &axes {
+        ensure!(axes.len() == begin.len(), "Slice axes and starts must have the same length");
+    }
     Ok((expand(Slice1::new(axes, begin, end)), vec![]))
 }
 
@@ -47,6 +51,9 @@ impl Expansion for Slice1 {
         s.equals(&inputs[0].rank, &outputs[0].rank)?;
         s.equals(&inputs[0].datum_type, &outputs[0].datum_type)?;
         s.given(&inputs[0].shape, move |s, shape| {
+            if self.axes.is_none() {
+                ensure!(shape.len() == self.starts.len(), "Slice needs one start per axis");
+            }
             (0..shape.len()).try_for_each(move |axis| {
                 let d = &shape[axis];
                 let spec = if let Some(axes) = self.axes.as_ref() {
@@ -84,6 +91,11 @@ impl Expansion for Slice1 {
         let mut wire = inputs[0];
         for (ix, (&b, &e)) in self.starts.iter().zip(self.ends.iter()).enumerate() {
             let axis = self.axes.as_ref().map(|axes| axes[ix]).unwrap_or(ix);
+            ensure!(
+                axis < input.rank(),
+                "Slice axis {axis} is out of range for rank {}",
+                input.rank()
+            );
             let dim = &input.shape[axis];
             if let Ok(dim) = dim.to_i64() {
                 let b = (if b >= 0 { b.min(dim) } else { dim + b }) as usize;

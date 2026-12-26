@@ -37,10 +37,9 @@ fn quantization_axis(node: &NodeProto) -> TractResult<i64> {
 /// Reshapes a per-axis scale or zero point so that it broadcasts along `axis` of a rank `rank`
 /// tensor, as f32.
 fn per_axis_param(param: &Tensor, axis: i64, rank: usize) -> TractResult<Tensor> {
-    let axis = if axis < 0 { axis + rank as i64 } else { axis };
-    ensure!((0..rank as i64).contains(&axis), "quantization axis {axis} out of range");
+    let axis = resolve_axis(axis, rank)?;
     let mut shape = tvec![1; rank];
-    shape[axis as usize] = param.len();
+    shape[axis] = param.len();
     param.cast_to::<f32>()?.into_owned().into_shape(&shape)
 }
 

@@ -106,7 +106,7 @@ impl Expansion for Dft17 {
                     s,
                     inputs,
                     outputs,
-                    (self.axis + rank) as usize,
+                    resolve_axis(self.axis, rank as usize)?,
                     self.inverse,
                     self.onesided,
                     length_input,
@@ -122,7 +122,7 @@ impl Expansion for Dft17 {
         inputs: &[OutletId],
     ) -> TractResult<TVec<OutletId>> {
         let fact = model.outlet_fact(inputs[0])?.clone();
-        let axis = if self.axis >= 0 { self.axis } else { self.axis + fact.rank() as i64 } as usize;
+        let axis = resolve_axis(self.axis, fact.rank())?;
         let mut wire = tvec!(inputs[0]);
         if fact.shape.last() == Some(&1.to_dim()) {
             let mut pads = vec![(0, 0); fact.rank() - 1];
@@ -205,31 +205,9 @@ impl Expansion for Dft {
             s.equals(&inputs[len_input].rank, 0)?;
         }
         if let Some(axis_input) = self.axis_input {
-            s.given(&inputs[axis_input].value, move |s, axis| {
-                let axis = axis.cast_to_scalar::<i64>()?;
-                if axis >= 0 {
-                    dft_rules(
-                        s,
-                        inputs,
-                        outputs,
-                        axis as usize,
-                        self.inverse,
-                        self.onesided,
-                        self.length_input,
-                    )
-                } else {
-                    s.given(&inputs[0].rank, move |s, rank| {
-                        dft_rules(
-                            s,
-                            inputs,
-                            outputs,
-                            (axis + rank) as usize,
-                            self.inverse,
-                            self.onesided,
-                            self.length_input,
-                        )
-                    })
-                }
+            s.given_2(&inputs[axis_input].value, &inputs[0].rank, move |s, axis, rank| {
+                let axis = resolve_axis(axis.cast_to_scalar::<i64>()?, rank as usize)?;
+                dft_rules(s, inputs, outputs, axis, self.inverse, self.onesided, self.length_input)
             })
         } else {
             dft_rules(s, inputs, outputs, 1, self.inverse, self.onesided, self.length_input)

@@ -41,7 +41,7 @@ impl Expansion for ScatterElements {
         inputs: &[OutletId],
     ) -> TractResult<TVec<OutletId>> {
         let input_rank = model.outlet_fact(inputs[0])?.rank();
-        let axis = if self.axis < 0 { self.axis + input_rank as i64 } else { self.axis } as usize;
+        let axis = resolve_axis(self.axis, input_rank)?;
         let super_type = if let Some(super_type) = DatumType::super_type_for([
             model.outlet_fact(inputs[0])?.datum_type,
             model.outlet_fact(inputs[2])?.datum_type,

@@ -6,6 +6,15 @@ mod model;
 pub use mapping::AxesMapping;
 pub use model::{for_model, full_axis_tracking};
 
+/// Turns a possibly negative axis, counted from the end as in ONNX, into an
+/// index in `0..rank`. Errors when `axis` lies outside `-rank..rank`. Use it
+/// where an axis read from a model file enters tract.
+pub fn resolve_axis(axis: i64, rank: usize) -> TractResult<usize> {
+    let rank_i64 = rank as i64;
+    ensure!((-rank_i64..rank_i64).contains(&axis), "Axis {axis} is out of range for rank {rank}");
+    Ok(if axis < 0 { axis + rank_i64 } else { axis } as usize)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Hash)]
 pub struct Axis {
     pub inputs: TVec<TVec<usize>>,
@@ -72,5 +81,27 @@ impl Axis {
             InOut::In(ix) => &self.inputs[ix],
             InOut::Out(ix) => &self.outputs[ix],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_axis_counts_negatives_from_the_end() {
+        assert_eq!(resolve_axis(0, 3).unwrap(), 0);
+        assert_eq!(resolve_axis(2, 3).unwrap(), 2);
+        assert_eq!(resolve_axis(-1, 3).unwrap(), 2);
+        assert_eq!(resolve_axis(-3, 3).unwrap(), 0);
+    }
+
+    #[test]
+    fn resolve_axis_refuses_out_of_range() {
+        assert!(resolve_axis(3, 3).is_err());
+        assert!(resolve_axis(-4, 3).is_err());
+        assert!(resolve_axis(0, 0).is_err());
+        assert!(resolve_axis(i64::MIN, 3).is_err());
+        assert!(resolve_axis(i64::MAX, 3).is_err());
     }
 }
