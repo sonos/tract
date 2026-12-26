@@ -17,11 +17,13 @@ pub fn kernel_names() -> Vec<String> {
 
 pub fn metal_layer_norm_dispatch(
     input: &DeviceTensor,
+    residual: Option<&DeviceTensor>,
     affine: Option<(&DeviceTensor, &DeviceTensor)>,
     axis: usize,
     eps: f32,
     output: &DeviceTensor,
 ) -> TractResult<()> {
+    ensure!(residual.is_none(), "Layer norm of a sum has no Metal kernel");
     ensure!(is_supported_dt(input.datum_type()));
     ensure!(output.shape() == input.shape() && output.datum_type() == input.datum_type());
     if let Some((scale, bias)) = affine {
@@ -67,6 +69,7 @@ crate::register_metal_op!(tract_core::ops::nn::LayerNorm, |source, node, op| {
     Ok(Some(Box::new(tract_gpu::ops::layer_norm::GpuLayerNorm {
         axis: op.axis,
         eps: op.eps.clone(),
+        has_residual: false,
         backend_name: "Metal",
         dispatch: metal_layer_norm_dispatch,
     })))
