@@ -145,7 +145,7 @@ impl<F> SdpaProblem<F>
 where
     F: Datum + Float + Copy + 'static,
 {
-    fn tract(&self) -> TractResult<TypedModel> {
+    fn tract(&self, compute_dt: Option<DatumType>) -> TractResult<TypedModel> {
         let mut model = TypedModel::default();
 
         let q = self.q.clone().into_tensor();
@@ -172,7 +172,7 @@ where
         let dt = q.datum_type();
         let output = model.wire_node(
             "SDPA",
-            Sdpa { scale, out_dt: dt, compute_dt: Some(DatumType::F32), is_causal: self.is_causal },
+            Sdpa { scale, out_dt: dt, compute_dt, is_causal: self.is_causal },
             &inputs,
         )?;
         model.select_output_outlets(&output)?;
@@ -302,20 +302,16 @@ where
             _ => unreachable!(),
         }
     }
-}
 
-impl<F> Test for SdpaProblem<F>
-where
-    F: Datum + Float + Copy + 'static,
-{
-    fn run_with_approx(
+    fn run_computing_in(
         &self,
+        compute_dt: Option<DatumType>,
         id: &str,
         runtime: &dyn tract_core::runtime::Runtime,
         approx: Approximation,
     ) -> infra::TestResult {
         let reference = self.reference().context("Running reference")?.into_tensor();
-        let mut model = self.tract().context("Wiring tract test model")?;
+        let mut model = self.tract(compute_dt).context("Wiring tract test model")?;
 
         model.properties.insert("tract-rt-test.id".to_string(), rctensor0(id.to_string()));
 
@@ -330,6 +326,35 @@ where
         let mut output = runtime.prepare(model)?.run(inputs)?;
         let output = output.remove(0).into_tensor();
         output.close_enough(&reference, approx)
+    }
+}
+
+impl<F> Test for SdpaProblem<F>
+where
+    F: Datum + Float + Copy + 'static,
+{
+    fn run_with_approx(
+        &self,
+        id: &str,
+        runtime: &dyn tract_core::runtime::Runtime,
+        approx: Approximation,
+    ) -> infra::TestResult {
+        self.run_computing_in(Some(DatumType::F32), id, runtime, approx)
+    }
+}
+
+/// An attention that leaves its compute type to the default policy.
+#[derive(Debug, Clone)]
+struct DefaultComputeSdpa(SdpaProblem<f16>);
+
+impl Test for DefaultComputeSdpa {
+    fn run_with_approx(
+        &self,
+        id: &str,
+        runtime: &dyn tract_core::runtime::Runtime,
+        approx: Approximation,
+    ) -> infra::TestResult {
+        self.0.run_computing_in(None, id, runtime, approx)
     }
 }
 
@@ -541,5 +566,27 @@ pub fn suite() -> TractResult<TestSuite> {
     };
     suite.add("f32_mask_with_batch_cuda", mask_with_batch_cuda.clone());
     suite.add("f16_mask_with_batch_cuda", mask_with_batch_cuda.to_f16());
+
+    // Products of 80,000 before the scale, over the largest f16. The fused kernels of CUDA do not
+    // take heads of 16, those of 64 they do.
+    for d in [16, 64] {
+        let rows = |values: &[f32]| {
+            ArrayD::from_shape_fn(IxDyn(&[1, 1, values.len(), d]), |ix| values[ix[2]])
+        };
+        let large_scores = SdpaProblem::<f32> {
+            q: rows(&[100., -100., 0.5]),
+            k: rows(&[800. / d as f32, 800. / d as f32, -800. / d as f32]),
+            v: rows(&[1., 2., 4.]),
+            mask: Some(
+                arr4(&[[[[0.0f32, -1.0, 0.0], [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]]]]).into_dyn(),
+            ),
+            scale: Some(0.01),
+            is_causal: false,
+        };
+        suite.add(
+            format!("f16_large_scores_with_mask_{d}"),
+            DefaultComputeSdpa(large_scores.to_f16()),
+        );
+    }
     Ok(suite)
 }
