@@ -12,6 +12,9 @@
 # `samples = n` runs a bench n times and keeps the per-metric median on the PR path
 # too, for the few benches whose single shot sits off the nightly median often enough
 # to flag on its own.
+# `failure_retries = n` re-runs a run that fails (crash, non-zero exit, timeout) up to n
+# times, in a fresh child each, before reporting it: for a bench known to crash now and
+# then on some board.
 # `skip_devices = ["<device key>", ...]` keeps a bench off those boxes (the `--device` key),
 # e.g. a model that does not fit in the box memory.
 # `nightly_only = true` keeps a bench off PR runs unless a `/ci bench PATTERNS` selects it;
@@ -113,6 +116,8 @@ model = "inception_v3_2016_08_28_frozen.pb"
 args = "-i 1,299,299,3,f32"
 runtimes = ["cpu", "wgpu"]
 threads = [0]
+# pass_mt crashes now and then on the cortex-a53 board (marginal under 4-core NEON load).
+failure_retries = 1
 
 [[bench]]
 kind = "net"

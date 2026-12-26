@@ -67,6 +67,12 @@ struct Bench {
     /// of the second pass, whose keep-best would undo the median.
     #[serde(default)]
     samples: Option<usize>,
+    /// Re-runs, each in a fresh child, of a run that fails (crash, non-zero exit,
+    /// timeout, no metrics) before it counts as failed: for a bench known to crash
+    /// now and then on some board. A run that fails every attempt is reported with
+    /// the last error.
+    #[serde(default)]
+    failure_retries: usize,
     /// Device keys (`--device`) this bench never runs on, e.g. a model too large for the box.
     #[serde(default)]
     skip_devices: Vec<String>,
@@ -507,16 +513,18 @@ pub fn handle(matches: &clap::ArgMatches) -> TractResult<()> {
         for (runtime, variant, threads) in runs {
             eprintln!("  {} {}", bench.name, variant);
             let run = || {
-                run_one(
-                    &child,
-                    &staged.arg,
-                    staged.format,
-                    bench,
-                    runtime,
-                    &variant,
-                    threads,
-                    smoke,
-                )
+                retry_failed(bench.failure_retries, || {
+                    run_one(
+                        &child,
+                        &staged.arg,
+                        staged.format,
+                        bench,
+                        runtime,
+                        &variant,
+                        threads,
+                        smoke,
+                    )
+                })
             };
             let bench_samples = bench.samples.unwrap_or(1).max(samples);
             let outcome = if smoke {
@@ -919,6 +927,20 @@ fn run_id(bench: &Bench, variant: &str) -> String {
     format!("{}.{}.{}", bench.kind.label(), bench.name, variant).replace('-', "_")
 }
 
+/// Call `run` until it succeeds, at most `1 + retries` times; the last error otherwise.
+fn retry_failed(
+    retries: usize,
+    run: impl Fn() -> TractResult<Vec<(String, f64)>>,
+) -> TractResult<Vec<(String, f64)>> {
+    let mut outcome = run();
+    for attempt in 1..=retries {
+        let Err(e) = &outcome else { break };
+        eprintln!("    failed, re-run {attempt}/{retries}: {e:#}");
+        outcome = run();
+    }
+    outcome
+}
+
 /// Run a single bench, then with expectations re-run it (a fresh child each time)
 /// while it stays out of threshold — same bar as the report's reds — keeping the
 /// per-metric best, up to `retry_max` re-runs. Without expectations: single shot.
@@ -1006,8 +1028,11 @@ fn second_pass(
                 continue;
             }
         };
-        let run =
-            || run_one(child, &staged.arg, staged.format, bench, runtime, &variant, threads, false);
+        let run = || {
+            retry_failed(bench.failure_retries, || {
+                run_one(child, &staged.arg, staged.format, bench, runtime, &variant, threads, false)
+            })
+        };
         let outcome = if reference {
             bench_median(run, bench.samples.unwrap_or(1).max(samples))
         } else {
