@@ -176,7 +176,13 @@ impl TypedBinOp {
             .map(|d| d.reduce())
     }
 
-    fn combine_uniform_tdim_with_konst(&self, a: &TDim, konst: &Tensor) -> Option<TDim> {
+    /// The expression of `a` combined with a constant scalar, its left operand if `konst_first`.
+    fn combine_uniform_tdim_with_konst(
+        &self,
+        a: &TDim,
+        konst: &Tensor,
+        konst_first: bool,
+    ) -> Option<TDim> {
         if konst.len() != 1 {
             return None;
         }
@@ -192,7 +198,12 @@ impl TypedBinOp {
                 None
             };
         if let Some(b) = b_int {
-            return self.combine_uniform_tdim(a, &TDim::Val(b));
+            let b = TDim::Val(b);
+            return if konst_first {
+                self.combine_uniform_tdim(&b, a)
+            } else {
+                self.combine_uniform_tdim(a, &b)
+            };
         }
         // Mul by reciprocal of integer (e.g. ×0.5 → Div(a, 2))
         if self.0.neutral_element() == Some(1)
@@ -230,13 +241,13 @@ impl TypedOp for TypedBinOp {
         }
         // Fallback: one side has uniform_tdim, the other is a scalar constant
         if fact.uniform_tdim.is_none() {
-            for (expr, konst_fact) in [
-                (inputs[0].uniform_tdim.as_ref(), inputs[1]),
-                (inputs[1].uniform_tdim.as_ref(), inputs[0]),
+            for (expr, konst_fact, konst_first) in [
+                (inputs[0].uniform_tdim.as_ref(), inputs[1], false),
+                (inputs[1].uniform_tdim.as_ref(), inputs[0], true),
             ] {
                 let Some(a) = expr else { continue };
                 let Some(konst) = konst_fact.konst.as_ref() else { continue };
-                fact.uniform_tdim = self.combine_uniform_tdim_with_konst(a, konst);
+                fact.uniform_tdim = self.combine_uniform_tdim_with_konst(a, konst, konst_first);
                 if fact.uniform_tdim.is_some() {
                     break;
                 }
@@ -1749,6 +1760,34 @@ mod tests {
         assert!(decluttered.nodes().iter().all(|n| n.op_as::<TypedBinOp>().is_none()));
         let after = decluttered.into_runnable()?.run(input)?;
         assert_eq!(&*before[0], &*after[0]);
+        Ok(())
+    }
+
+    /// `0 - i >= 1` holds at no position `i`, `i - 0 >= 1` at every one but the first.
+    #[test]
+    fn a_constant_keeps_its_side_in_expressions() -> TractResult<()> {
+        let mut model = TypedModel::default();
+        let len = model.symbols.sym("S").to_dim();
+        let data = model.add_source("data", f32::fact(std::slice::from_ref(&len)))?;
+        let mut bounds = tvec!();
+        for (name, bound) in [("start", 0.to_dim()), ("end", len.clone()), ("step", 1.to_dim())] {
+            bounds.push(model.add_const(name, tensor0(bound))?);
+        }
+        let i = model.wire_node("i", crate::ops::array::Range::new(len), &bounds)?;
+        let i = model.wire_node("i.f32", crate::ops::cast::cast(f32::datum_type()), &i)?[0];
+        let zero = model.add_const("zero", tensor1(&[0f32]))?;
+        let one = model.add_const("one", tensor1(&[1f32]))?;
+        let minus_i = model.wire_node("minus_i", crate::ops::math::sub(), &[zero, i])?[0];
+        let cond = model.wire_node(
+            "cond",
+            TypedBinOp(crate::ops::logic::comp_gte(), None),
+            &[minus_i, one],
+        )?[0];
+        let output = model.wire_node("output", crate::ops::logic::Iff, &[cond, data, zero])?;
+        model.select_output_outlets(&output)?;
+        let input = tensor1(&[1f32, 2.0, 3.0]);
+        let output = model.into_decluttered()?.into_runnable()?.run(tvec!(input.into()))?;
+        assert_eq!(&*output[0], &tensor1(&[0f32; 3]));
         Ok(())
     }
 }
