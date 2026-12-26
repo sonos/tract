@@ -69,6 +69,7 @@ macro_rules! outer_product_kernel {
                     out("zmm1") _,
                     options(nostack),
                 );
+                std::arch::x86_64::_mm256_zeroupper();
             }
         }
     };
@@ -142,6 +143,7 @@ macro_rules! mx_kernel {
                     out("zmm3") _,
                     options(nostack),
                 );
+                std::arch::x86_64::_mm256_zeroupper();
             }
         }
     };

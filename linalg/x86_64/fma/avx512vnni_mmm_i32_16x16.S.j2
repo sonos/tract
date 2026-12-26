@@ -832,6 +832,7 @@ avx512vnni_mmm_i32_16x16_{{suffix}} proc
     jmp     {{L}}non_linear_loop
 
 {{L}}return:
+    vzeroupper
     ldmxcsr     [rsp + 4]
     add         rsp, 8
 

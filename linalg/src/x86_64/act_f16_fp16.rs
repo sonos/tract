@@ -104,6 +104,7 @@ unsafe fn hardswish_f16_run(buf: &mut [f16]) {
             out("zmm4") _, out("zmm5") _, out("zmm6") _, out("zmm7") _,
             out("zmm8") _, out("zmm9") _, out("zmm10") _, out("zmm11") _,
         );
+        std::arch::x86_64::_mm256_zeroupper();
     }
 }
 
@@ -189,5 +190,6 @@ unsafe fn leaky_relu_f16_run(buf: &mut [f16], alpha: f16) {
             out("zmm4") _, out("zmm5") _, out("zmm6") _, out("zmm7") _,
             out("zmm8") _, out("zmm9") _, out("zmm10") _, out("zmm11") _,
         );
+        std::arch::x86_64::_mm256_zeroupper();
     }
 }

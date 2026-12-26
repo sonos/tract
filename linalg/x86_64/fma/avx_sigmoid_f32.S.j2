@@ -291,6 +291,7 @@ avx_sigmoid_f32_{{suffix}} proc
 
 // ----------------------------------------------------------------------
 
+    vzeroupper
     ldmxcsr     [rsp + 4]
 
     add         rsp, 8

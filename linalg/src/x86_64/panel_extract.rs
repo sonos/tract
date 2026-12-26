@@ -433,6 +433,7 @@ unsafe fn kernel_packed_32_q40_to_f32(input: *const u8, output: *mut u8, k: usiz
         out("ymm8") _, out("ymm9") _, out("ymm10") _, out("ymm11") _,
         out("ymm12") _, out("ymm13") _, out("ymm14") _, out("ymm15") _
         );
+        std::arch::x86_64::_mm256_zeroupper();
     }
 }
 
@@ -474,6 +475,7 @@ unsafe fn kernel_packed_32_f16_to_f32(input: *const u8, output: *mut u8, k: usiz
         o = inout(reg) output => _,
         out("ymm4") _, out("ymm5") _, out("ymm6") _, out("ymm7") _,
         );
+        std::arch::x86_64::_mm256_zeroupper();
     }
 }
 
@@ -520,6 +522,7 @@ unsafe fn kernel_packed_32_bf16_to_f32(input: *const u8, output: *mut u8, k: usi
         o = inout(reg) output => _,
         out("ymm4") _, out("ymm5") _, out("ymm6") _, out("ymm7") _,
         );
+        std::arch::x86_64::_mm256_zeroupper();
     }
 }
 

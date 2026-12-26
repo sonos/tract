@@ -55,6 +55,7 @@ unsafe fn x86_64_fma_max_f32_32n_run(buf: &[f32]) -> f32 {
         out("ymm1") _, out("ymm2") _, out("ymm3") _,
         out("ymm4") _, out("ymm5") _, out("ymm6") _, out("ymm7") _
         );
+        std::arch::x86_64::_mm256_zeroupper();
         acc
     }
 }
@@ -114,6 +115,7 @@ unsafe fn x86_64_avx512_max_f32_64n_run(buf: &[f32]) -> f32 {
         inout("zmm0") acc,
         out("zmm1") _, out("zmm2") _, out("zmm3") _,
         );
+        std::arch::x86_64::_mm256_zeroupper();
         acc
     }
 }

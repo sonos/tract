@@ -639,6 +639,7 @@ i128_shuffle dd              0, 4
     jmp     {{L}}non_linear_loop
 
 {{L}}return:
+    vzeroupper
     ldmxcsr     [rsp + 4]
     add         rsp, 8
 

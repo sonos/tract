@@ -45,5 +45,6 @@ unsafe fn x86_64_avx_f32_mul_by_scalar_32n_run(buf: &mut [f32], scalar: f32) {
         in("xmm0") scalar,
         out("ymm4") _, out("ymm5") _, out("ymm6") _, out("ymm7") _
         );
+        std::arch::x86_64::_mm256_zeroupper();
     }
 }

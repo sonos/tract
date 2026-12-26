@@ -196,6 +196,7 @@ unsafe fn x86_64_avx512_erf_f32_64n_run(buf: &mut [f32]) {
             out("zmm17") _, out("zmm18") _, out("zmm19") _, out("zmm20") _,
             out("zmm21") _, out("zmm22") _, out("zmm23") _, out("zmm24") _,
         );
+        std::arch::x86_64::_mm256_zeroupper();
     }
 }
 
