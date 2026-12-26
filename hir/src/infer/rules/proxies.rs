@@ -131,9 +131,10 @@ impl_comparable_proxy!(ShapeProxy, ShapeFactoid);
 impl Index<usize> for ShapeProxy {
     type Output = DimProxy;
 
-    /// Returns the DimProxy corresponding to the given index.
+    /// Returns the DimProxy corresponding to the given index. An index beyond `isize::MAX` maps
+    /// to a path no fact has, so the solver reports it as an error.
     fn index(&self, index: usize) -> &DimProxy {
-        let path = [&self.path[..], &[index.to_isize().unwrap()]].concat();
+        let path = [&self.path[..], &[isize::try_from(index).unwrap_or(isize::MIN)]].concat();
         self.dims.get(index, || DimProxy::new(path.into()))
     }
 }

@@ -762,4 +762,20 @@ mod tests {
 
         assert_eq!(facts, expected);
     }
+
+    #[test]
+    fn solver_refuses_an_index_beyond_isize() {
+        let (mut solver, inputs, _) = bootstrap();
+        solver.equals(&inputs[0].shape[usize::MAX], 1.to_dim()).unwrap();
+        let fact = InferenceFact::dt_shape(f32::datum_type(), [2]);
+        assert!(solver.infer_facts((tvec![&fact], tvec![])).is_err());
+    }
+
+    #[test]
+    fn solver_refuses_a_value_index_out_of_bounds() {
+        let (mut solver, inputs, _) = bootstrap();
+        solver.given(&inputs[0].value[3], |_, _| Ok(())).unwrap();
+        let fact = InferenceFact::from(tensor1(&[1i64]));
+        assert!(solver.infer_facts((tvec![&fact], tvec![])).is_err());
+    }
 }

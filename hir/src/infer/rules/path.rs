@@ -83,7 +83,7 @@ fn get_tensorfacts_path(facts: &TVec<InferenceFact>, path: &[isize]) -> TractRes
         [-1] => Ok(facts.len().wrap()),
 
         slice if slice[0] >= 0 => {
-            let k = slice[0].to_usize().unwrap(); // checked
+            let k = slice[0].to_usize().expect("matched slice[0] >= 0");
 
             if k < facts.len() {
                 get_tensorfact_path(&facts[k], &slice[1..])
@@ -114,9 +114,10 @@ fn set_tensorfacts_path(
     match path {
         // Set the number of facts in the set.
         [-1] => {
-            // Conversion is checked.
-            let value =
-                IntFactoid::from_wrapped(value)?.concretize().map(|v| v.to_usize().unwrap());
+            let value = IntFactoid::from_wrapped(value)?
+                .concretize()
+                .map(|v| usize::try_from(v).with_context(|| format!("Invalid fact count {v}")))
+                .transpose()?;
 
             if value.is_some() && value.unwrap() != facts.len() {
                 bail!(
@@ -131,8 +132,7 @@ fn set_tensorfacts_path(
         }
 
         slice if slice[0] >= 0 => {
-            // Conversion is checked.
-            let k = slice[0].to_usize().unwrap();
+            let k = slice[0].to_usize().expect("matched slice[0] >= 0");
 
             if k < facts.len() {
                 set_tensorfact_path(&mut facts[k], &path[1..], value)
@@ -202,7 +202,7 @@ fn set_tensorfact_path(
         [1] => {
             if let Some(k) = IntFactoid::from_wrapped(value)?.concretize() {
                 if k >= 0 {
-                    let k = k.to_usize().unwrap();
+                    let k = k.to_usize().expect("checked k >= 0");
                     fact.shape = fact.shape.unify(&ShapeFactoid::closed(tvec![dimfact!(_); k]))?;
                 } else {
                     bail!("Infered a negative rank ({})", k)
@@ -222,7 +222,7 @@ fn set_tensorfact_path(
 
         // Set a precise dimension of the InferenceFact.
         [2, k] => {
-            let k = k.to_usize().unwrap();
+            let k = usize::try_from(*k).with_context(|| format!("Invalid dimension index {k}"))?;
             let dim = DimFact::from_wrapped(value)?;
 
             let mut dims = tvec![dimfact!(_); k];
@@ -277,7 +277,7 @@ fn get_shape_path(shape: &ShapeFactoid, path: &[isize]) -> TractResult<Wrapped> 
 
         // Get a precise dimension.
         [k] => {
-            let k = k.to_usize().unwrap();
+            let k = usize::try_from(*k).with_context(|| format!("Invalid dimension index {k}"))?;
             if let Some(d) = shape.dims().nth(k) {
                 Ok(d.clone().wrap())
             } else if shape.is_open() {
@@ -306,11 +306,19 @@ fn get_value_path(value: &ValueFact, path: &[isize]) -> TractResult<Wrapped> {
     let returns = match value.concretize() {
         None => Ok(IntFactoid::default().wrap()),
         Some(tensor) => {
-            let path = path.iter().map(|i| *i as usize).collect::<TVec<usize>>();
+            let path = path
+                .iter()
+                .map(|&i| usize::try_from(i).with_context(|| format!("Invalid value index {i}")))
+                .collect::<TractResult<TVec<usize>>>()?;
             if tensor.rank() == 0 && path == tvec!(0) {
                 Ok(tensor.cast_to_scalar::<i64>()?.wrap())
             } else {
-                Ok(tensor.cast_to::<i64>()?.to_plain_array_view::<i64>()?[&*path].wrap())
+                let tensor = tensor.cast_to::<i64>()?;
+                let value = *tensor
+                    .to_plain_array_view::<i64>()?
+                    .get(&*path)
+                    .with_context(|| format!("No value at {path:?} in {tensor:?}"))?;
+                Ok(value.wrap())
             }
         }
     };
