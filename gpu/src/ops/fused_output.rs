@@ -174,6 +174,19 @@ fn keeps_runs(rank: usize, chain: &[GpuAxisOp]) -> bool {
     axis + 1 == rank
 }
 
+/// The axes a Reshape splits have to stay next to each other, or the strides of the axes it was
+/// given cannot be told: a chain that moves one away from the others writes no layout of the op's.
+fn keeps_split_axes(chain: &[GpuAxisOp]) -> bool {
+    chain.iter().enumerate().all(|(ix, op)| {
+        let AxisOp::Reshape(skip, _, to) = &op.inner else { return true };
+        let next = &chain[ix + 1..];
+        let place = |axis| next.iter().try_fold(axis, |axis, op| op.inner.transform_axis(axis));
+        let places = (*skip..skip + to.len()).map(place).collect::<Option<TVec<usize>>>();
+        !next.iter().any(|op| matches!(op.inner, AxisOp::Move(..)))
+            || places.is_some_and(|places| places.windows(2).all(|w| w[1] == w[0] + 1))
+    })
+}
+
 /// Move the axis ops between a copy-based producer and its consumer into the
 /// producer, which then writes its output in the consumer's layout.
 pub fn fuse_output_axis_op(
@@ -206,6 +219,7 @@ pub fn fuse_output_axis_op(
     // whose copy this saves: the input-side pass folds a bare Add, Rm or Reshape
     // into its consumer as a view, for nothing.
     rule_ensure!(chain.iter().any(|op| matches!(op.inner, AxisOp::Move(..))));
+    rule_ensure!(keeps_split_axes(&chain));
 
     let rank = model.node_output_facts(producer.id)?[0]
         .as_device_fact()
@@ -218,4 +232,31 @@ pub fn fuse_output_axis_op(
     let out = patch.wire_node(producer.name.clone(), fused.with_out_axis_ops(chain), &inputs)?;
     patch.shunt_outside(model, cursor.id.into(), out[0])?;
     Ok(Some(patch))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The strides of the op's own axes exist exactly for the chains the rule takes.
+    #[test]
+    fn split_axes_moved_apart_have_no_strides() -> TractResult<()> {
+        let split = AxisOp::Reshape(1, tvec!(6.to_dim()), tvec!(2.to_dim(), 3.to_dim()));
+        for (from, to) in [(1, 3), (2, 3), (3, 1), (3, 2), (1, 2)] {
+            for both in [false, true] {
+                let mut chain = tvec!(GpuAxisOp::new(split.clone()));
+                chain.push(GpuAxisOp::new(AxisOp::Move(from, to)));
+                if both {
+                    // The other axis of the pair follows, or the move is undone.
+                    let again = if (from, to) == (1, 3) { (1, 3) } else { (to, from) };
+                    chain.push(GpuAxisOp::new(AxisOp::Move(again.0, again.1)));
+                }
+                let symbols = SymbolValues::default();
+                let shape = chain_shape(&[2, 6, 4], &chain, &symbols)?;
+                let strides = unchain_strides(&shape, &natural_strides(&shape), &chain, &symbols);
+                assert_eq!(strides.is_ok(), keeps_split_axes(&chain), "{chain:?}");
+            }
+        }
+        Ok(())
+    }
 }
