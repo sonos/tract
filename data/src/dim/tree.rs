@@ -647,21 +647,29 @@ impl TDim {
             Add(mut terms) => {
                 #[allow(clippy::mutable_key_type)]
                 let mut simplified_terms: HashMap<TDim, i64> = HashMap::new();
+                // Terms whose coefficient would overflow the one already collected stay unmerged.
+                let mut unmerged: Vec<TDim> = vec![];
                 // factorize common sub-expr
                 while let Some(term) = terms.pop() {
                     let simplified = term.simplify_rec(scope, scenario, extra);
-                    match simplified {
-                        Val(0) => {} // ignore
+                    let (key, coef) = match simplified {
+                        Val(0) => continue,
                         Add(members) => {
                             terms.extend(members);
                             continue;
                         }
-                        Val(value) => *simplified_terms.entry(Val(1)).or_insert(0) += value,
-                        MulInt(value, factor) => {
-                            *simplified_terms.entry((*factor).clone()).or_insert(0) += value;
-                        }
-                        n => *simplified_terms.entry(n).or_insert(0) += 1,
+                        Val(value) => (Val(1), value),
+                        MulInt(value, factor) => (*factor, value),
+                        n => (n, 1),
                     };
+                    let collected = simplified_terms.entry(key.clone()).or_insert(0);
+                    if let Some(sum) = collected.checked_add(coef) {
+                        *collected = sum;
+                    } else if key == Val(1) {
+                        unmerged.push(Val(coef));
+                    } else {
+                        unmerged.push(MulInt(coef, Box::new(key)));
+                    }
                 }
 
                 pub fn evaluate_count(term: TDim, count: i64) -> Option<TDim> {
@@ -687,8 +695,8 @@ impl TDim {
                 // non-constant key, otherwise the Add reduces to a single
                 // `Val` and wrapping it in `MulInt(g, Val(c/g))` is a
                 // strict regression in canonical form.
-                let has_non_const =
-                    simplified_terms.iter().any(|(k, &c)| c != 0 && !matches!(k, Val(_)));
+                let has_non_const = unmerged.is_empty()
+                    && simplified_terms.iter().any(|(k, &c)| c != 0 && !matches!(k, Val(_)));
                 let coef_gcd = if has_non_const {
                     simplified_terms
                         .values()
@@ -713,6 +721,7 @@ impl TDim {
                     .filter_map(|(term, count)| evaluate_count(term, count))
                     .collect();
                 members.sort_by(tdim_lexi_order);
+                members.extend(unmerged);
 
                 let inner = match members.len() {
                     0 => TDim::Val(0),
@@ -1509,7 +1518,10 @@ impl<'a> From<&'a Symbol> for TDim {
 impl ops::Neg for TDim {
     type Output = Self;
     fn neg(self) -> Self {
-        if let Val(v) = self { Val(-v) } else { TDim::MulInt(-1, Box::new(self)).reduce() }
+        match self {
+            Val(v) => v.checked_neg().map(Val).unwrap_or_else(|| MulInt(-1, Box::new(Val(v)))),
+            _ => TDim::MulInt(-1, Box::new(self)).reduce(),
+        }
     }
 }
 
@@ -1518,8 +1530,10 @@ impl<'a> ops::AddAssign<&'a TDim> for TDim {
         if rhs.is_zero() {
         } else if self.is_zero() {
             *self = rhs.clone();
-        } else if let (Val(s), Val(o)) = (&mut *self, &rhs) {
-            *s += o;
+        } else if let (Val(s), Val(o)) = (&*self, &rhs)
+            && let Some(folded) = s.checked_add(*o)
+        {
+            *self = Val(folded);
         } else {
             *self = TDim::Add(vec![std::mem::take(self), rhs.clone()]).reduce()
         }
@@ -1535,8 +1549,10 @@ where
         if rhs.is_zero() {
         } else if self.is_zero() {
             *self = rhs;
-        } else if let (Val(s), Val(o)) = (&mut *self, &rhs) {
-            *s += o;
+        } else if let (Val(s), Val(o)) = (&*self, &rhs)
+            && let Some(folded) = s.checked_add(*o)
+        {
+            *self = Val(folded);
         } else {
             *self = TDim::Add(vec![std::mem::take(self), rhs]).reduce()
         }
@@ -1568,8 +1584,10 @@ impl<'a> ops::SubAssign<&'a TDim> for TDim {
         if rhs.is_zero() {
         } else if self.is_zero() {
             *self = rhs.clone().neg();
-        } else if let (Val(s), Val(o)) = (&mut *self, &rhs) {
-            *s -= o;
+        } else if let (Val(s), Val(o)) = (&*self, &rhs)
+            && let Some(folded) = s.checked_sub(*o)
+        {
+            *self = Val(folded);
         } else {
             *self = TDim::Add(vec![std::mem::take(self), rhs.clone().neg()]).reduce()
         }
@@ -1585,8 +1603,10 @@ where
         if rhs.is_zero() {
         } else if self.is_zero() {
             *self = rhs.neg();
-        } else if let (Val(s), Val(o)) = (&mut *self, &rhs) {
-            *s -= o;
+        } else if let (Val(s), Val(o)) = (&*self, &rhs)
+            && let Some(folded) = s.checked_sub(*o)
+        {
+            *self = Val(folded);
         } else {
             *self = TDim::Add(vec![std::mem::take(self), rhs.neg()]).reduce()
         }
@@ -2395,5 +2415,31 @@ mod tests {
         let sv4 = SymbolValues::default().with(&A, 4);
         assert_eq!(e.eval_to_i64(&sv2).unwrap(), 3);
         assert_eq!(e.eval_to_i64(&sv4).unwrap(), 4);
+    }
+
+    #[test]
+    fn overflowing_constant_sums_stay_unfolded() {
+        use super::super::sym::SymbolValues;
+        let sv = SymbolValues::default();
+        let sum = Val(i64::MAX) + 1;
+        assert!(sum.to_i64().is_err());
+        assert!(sum.eval_to_i64(&sv).is_err());
+        let diff = Val(i64::MIN) - 1;
+        assert!(diff.to_i64().is_err());
+        assert!(diff.eval_to_i64(&sv).is_err());
+        assert!((-Val(i64::MIN)).eval_to_i64(&sv).is_err());
+        let back = (Val(i64::MAX) + 1 - 1).eval_to_i64(&sv);
+        assert!(matches!(back, Ok(i64::MAX) | Err(_)));
+    }
+
+    #[test]
+    fn overflowing_symbol_values_are_an_error() {
+        use super::super::sym::SymbolValues;
+        let s = SymbolScope::default();
+        let n = s.sym("n");
+        let twice = Sym(n.clone()) + Sym(n.clone()) + 1;
+        let sv = SymbolValues::default().with(&n, i64::MAX / 2 + 1);
+        assert!(twice.eval_to_i64(&sv).is_err());
+        assert!(twice.eval(&sv).to_i64().is_err());
     }
 }
