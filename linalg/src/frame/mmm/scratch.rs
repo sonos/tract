@@ -1,4 +1,7 @@
-use super::{EagerPackedInput, FusedKerSpec, FusedSpec, MatMatMulKer, OutputStore, OutputStoreKer};
+use super::{
+    EagerPackedInput, FusedKerSpec, FusedSpec, MMMInputValue, MatMatMulKer, OutputStore,
+    OutputStoreKer,
+};
 use crate::{BinOp, LADatum};
 use downcast_rs::{Downcast, impl_downcast};
 use std::cell::RefCell;
@@ -78,6 +81,8 @@ pub struct ScratchSpaceImpl<TI: LADatum> {
     remnant_right: usize,
     /// `k` of the first `AddMatMul`, 0 if there is none.
     pub(super) matmul_k: usize,
+    /// The panels of the first `AddMatMul`, empty if there is none.
+    pub(super) panel_bytes: PanelBytes,
     /// Whether the last `AddMatMul` whose operands differ in eagerness has an eager `a`.
     pub(super) prefer_col_outer: bool,
     /// Whether an `AddMatMul` takes `a` through a [`super::PanelExtractInput`]. The
@@ -88,6 +93,34 @@ pub struct ScratchSpaceImpl<TI: LADatum> {
     /// One eager product plus one store: their per-tile specs are written directly.
     simple: Option<SimpleTile>,
     border_direct: bool,
+}
+
+/// Bytes a kernel reads for a panel of each operand of a product.
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct PanelBytes {
+    pub(super) a: usize,
+    pub(super) b: usize,
+}
+
+impl PanelBytes {
+    /// The panels of `a` and `b` over `k`. The elements of an input that is not packed ahead count
+    /// as accumulators.
+    pub(super) fn new<K: MatMatMulKer>(
+        ker: &K,
+        a: &dyn MMMInputValue,
+        b: &dyn MMMInputValue,
+        k: usize,
+    ) -> PanelBytes {
+        if k == 0 {
+            return PanelBytes::default();
+        }
+        let panel = |input: &dyn MMMInputValue, r: usize| {
+            input
+                .downcast_ref::<EagerPackedInput>()
+                .map_or(r * k * K::Acc::datum_type().size_of(), |packed| packed.panel_bytes)
+        };
+        PanelBytes { a: panel(a, ker.mr()), b: panel(b, ker.nr()) }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -194,6 +227,7 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
         self.valid_right_tiles = n / ker.nr();
         self.remnant_right = n % ker.nr();
         self.matmul_k = 0;
+        self.panel_bytes = PanelBytes::default();
         self.prefer_col_outer = false;
         self.extracts_a = false;
         self.simple = None;
@@ -295,6 +329,7 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
                     let k = a.k();
                     if !seen_matmul {
                         self.matmul_k = k;
+                        self.panel_bytes = PanelBytes::new(ker, &**a, &**b, k);
                         seen_matmul = true;
                     }
                     if let Some(col) = spec.prefer_col_outer() {
