@@ -478,16 +478,12 @@ avx512vnni_mmm_i32_16x16_{{suffix}} proc
 {% endfor %}
     jmp     {{L}}non_linear_loop
 
-{{L}}q_scale_rounding_minus_inf:      // nudge by -1 where input was negative
+{{L}}q_scale_rounding_minus_inf:      // nudge by -1 where input was non-negative
 {% for i in range(0, 16) %}
     vpabsd      zmm20, zmm{{i}}
-    vpxorq      zmm22, zmm22, zmm22
-    vpcmpgtd    k1,    zmm{{i}}, zmm22              // k1: 1 where input > 0 (we want the inverse, see below)
-    knotw       k1,    k1                           // 1 where input <= 0  -- we want "input was negative => subtract 1"
-    // For "<0": use compare against 0 with vpcmpltd
-    vpxorq      zmm22, zmm22, zmm22
-    vpcmpltd    k1,    zmm{{i}}, zmm22              // 1 where input < 0
-    vmovdqa32   zmm23{k1}{z}, [rip + {{L}}all_ones_i32] // (1 << 0) per neg lane, 0 elsewhere
+    vpsllq      zmm22, zmm{{i}}, 32
+    vpsraq      zmm22, zmm22, 63                    // even lanes: -1 where input < 0
+    vpsraq      zmm23, zmm{{i}}, 63                 // odd lanes
 
     vpsrldq     zmm21, zmm20, 4
     vpmuldq     zmm20, zmm20, zmm16
@@ -496,12 +492,11 @@ avx512vnni_mmm_i32_16x16_{{suffix}} proc
     vpaddq      zmm20, zmm20, zmm19
     vpaddq      zmm21, zmm21, zmm19
 
-    // Subtract 1 from i64-evens / i64-odds where the original i32 input was < 0.
-    vpsrldq     zmm24, zmm23, 4
-    vpmovsxdq   zmm25, ymm23
-    vpmovsxdq   zmm26, ymm24
-    vpsubq      zmm20, zmm20, zmm25
-    vpsubq      zmm21, zmm21, zmm26
+    vpsubq      zmm20, zmm20, zmm17
+    vpsubq      zmm21, zmm21, zmm17
+
+    vpsubq      zmm20, zmm20, zmm22
+    vpsubq      zmm21, zmm21, zmm23
 
     vpsrlq      zmm20, zmm20, xmm18
     vpsrlq      zmm21, zmm21, xmm18
@@ -516,12 +511,12 @@ avx512vnni_mmm_i32_16x16_{{suffix}} proc
 {% endfor %}
     jmp     {{L}}non_linear_loop
 
-{{L}}q_scale_rounding_plus_inf:       // nudge by +1 where input was non-negative
+{{L}}q_scale_rounding_plus_inf:       // nudge by -1 where input was negative
 {% for i in range(0, 16) %}
     vpabsd      zmm20, zmm{{i}}
-    vpxorq      zmm22, zmm22, zmm22
-    vpcmpled    k1,    zmm22, zmm{{i}}              // 1 where input >= 0
-    vmovdqa32   zmm23{k1}{z}, [rip + {{L}}all_ones_i32]
+    vpsllq      zmm22, zmm{{i}}, 32
+    vpsraq      zmm22, zmm22, 63                    // even lanes: -1 where input < 0
+    vpsraq      zmm23, zmm{{i}}, 63                 // odd lanes
 
     vpsrldq     zmm21, zmm20, 4
     vpmuldq     zmm20, zmm20, zmm16
@@ -530,11 +525,8 @@ avx512vnni_mmm_i32_16x16_{{suffix}} proc
     vpaddq      zmm20, zmm20, zmm19
     vpaddq      zmm21, zmm21, zmm19
 
-    vpsrldq     zmm24, zmm23, 4
-    vpmovsxdq   zmm25, ymm23
-    vpmovsxdq   zmm26, ymm24
-    vpsubq      zmm20, zmm20, zmm25
-    vpsubq      zmm21, zmm21, zmm26
+    vpaddq      zmm20, zmm20, zmm22
+    vpaddq      zmm21, zmm21, zmm23
 
     vpsrlq      zmm20, zmm20, xmm18
     vpsrlq      zmm21, zmm21, xmm18
@@ -871,10 +863,6 @@ avx512vnni_mmm_i32_16x16_{{suffix}} proc
 .p2align 6
 {{L}}lane_indices:
     .int  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
-
-.p2align 6
-{{L}}all_ones_i32:
-    .int  1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1
 
 {% if msvc %}
 avx512vnni_mmm_i32_16x16_{{suffix}} endp
