@@ -718,6 +718,7 @@ i128_shuffle dd              0, 4
     tilerelease
     add         rsp, 64
 
+    vzeroupper
     ldmxcsr     [rsp + 4]
     add         rsp, 8
 

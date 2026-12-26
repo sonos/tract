@@ -871,6 +871,7 @@ avx512amx_mmm_i32_16x16_{{suffix}} proc
     tilerelease
     add         rsp, 64
 
+    vzeroupper
     ldmxcsr     [rsp + 4]
     add         rsp, 8
 

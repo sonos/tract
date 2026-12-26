@@ -62,6 +62,7 @@ unsafe fn rms_norm_f32_inner(buf: &mut [f32], eps: f32) {
                 out("zmm1") _, out("zmm2") _, out("zmm3") _,
                 out("zmm4") _, out("zmm5") _, out("zmm6") _, out("zmm7") _,
             );
+            std::arch::x86_64::_mm256_zeroupper();
         }
     }
     // scalar tail
@@ -104,6 +105,7 @@ unsafe fn rms_norm_f32_inner(buf: &mut [f32], eps: f32) {
                 inout("xmm0") inv => _,
                 out("zmm1") _, out("zmm2") _, out("zmm3") _, out("zmm4") _,
             );
+            std::arch::x86_64::_mm256_zeroupper();
         }
     }
     for i in tail_start..n {
