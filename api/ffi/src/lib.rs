@@ -1815,3 +1815,23 @@ unsafe fn state_run(
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn last_error() -> String {
+        unsafe { CStr::from_ptr(tract_get_last_error()) }.to_string_lossy().into_owned()
+    }
+
+    /// A panic inside a C API call comes back as an error with its message, and the next call on
+    /// the thread works.
+    #[test]
+    fn wrap_reports_a_panic_as_an_error() {
+        assert_eq!(wrap(|| panic!("tract test panic")), TRACT_RESULT::TRACT_RESULT_KO);
+        assert!(last_error().contains("tract panicked: tract test panic"), "{}", last_error());
+        assert_eq!(wrap(|| Ok(())), TRACT_RESULT::TRACT_RESULT_OK);
+        assert_eq!(wrap(|| anyhow::bail!("plain error")), TRACT_RESULT::TRACT_RESULT_KO);
+        assert!(last_error().contains("plain error"), "{}", last_error());
+    }
+}
