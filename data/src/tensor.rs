@@ -695,8 +695,8 @@ impl Tensor {
                 assert!(dt.is_copy());
                 if dt == DatumType::F32 {
                     tensor.fill_t(f32::NAN).unwrap();
-                } else if dt.is_any_bit_pattern() {
-                    tensor.as_bytes_mut()?.iter_mut().for_each(|x| *x = (-1i8) as u8);
+                } else if let Ok(bytes) = tensor.as_bytes_mut() {
+                    bytes.iter_mut().for_each(|x| *x = (-1i8) as u8);
                 }
             }
         }

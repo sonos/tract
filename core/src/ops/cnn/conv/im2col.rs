@@ -183,9 +183,10 @@ impl EvalOp for Im2Col {
                         buf_align,
                     )?;
                     if zero_init {
-                        data.as_bytes_mut()?.fill(0);
+                        data.as_bytes_mut().expect("im2col packs numbers").fill(0);
                     } else if n % r != 0 {
-                        data.as_bytes_mut()?[(n / r) * panel_bytes..].fill(0);
+                        data.as_bytes_mut().expect("im2col packs numbers")[(n / r) * panel_bytes..]
+                            .fill(0);
                     }
                     if n > 0 {
                         dispatch_copy_by_size!(Patcher::patch(dt)(
