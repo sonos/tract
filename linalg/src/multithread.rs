@@ -112,11 +112,9 @@ pub fn multithread_tract_scope<R, F: FnOnce() -> R>(pool: Executor, f: F) -> R {
 /// Default `64`. Tune higher for many-small-MMM workloads (mobile vision,
 /// streaming RNN) or lower for transformer-class workloads where every MMM
 /// is large. `0` disables the gate entirely (always thread).
-#[cfg(feature = "multithread-mm")]
 static THREADING_PANEL_THRESHOLD: AtomicUsize = AtomicUsize::new(64);
 
 /// Read the current MMM panel-count threshold for the rayon path.
-#[cfg(feature = "multithread-mm")]
 pub fn current_threading_panel_threshold() -> usize {
     THREADING_PANEL_THRESHOLD.load(Ordering::Relaxed)
 }
@@ -137,12 +135,10 @@ pub fn set_threading_panel_threshold(panels: usize) {
 ///
 /// Default `2^21` on native targets; `usize::MAX` (off) on wasm, where the
 /// per-dispatch cost is an order of magnitude higher.
-#[cfg(feature = "multithread-mm")]
 static THREADING_MAC_THRESHOLD: AtomicUsize =
     AtomicUsize::new(if cfg!(target_family = "wasm") { usize::MAX } else { 1 << 21 });
 
 /// Read the current MMM multiply-accumulate threshold for the rayon path.
-#[cfg(feature = "multithread-mm")]
 pub fn current_threading_mac_threshold() -> usize {
     THREADING_MAC_THRESHOLD.load(Ordering::Relaxed)
 }
@@ -172,6 +168,39 @@ pub fn current_threading_element_threshold() -> usize {
 #[cfg(feature = "multithread-mm")]
 pub fn set_threading_element_threshold(elements: usize) {
     THREADING_ELEMENT_THRESHOLD.store(elements, Ordering::Relaxed);
+}
+
+/// Split `0..n` into at most `groups` contiguous ranges of near-equal length and
+/// run `f` on each, across the executor installed by [`multithread_tract_scope`].
+/// Runs `f(0..n)` inline when the executor is single-threaded, or when there would
+/// be fewer than two ranges. Ranges are disjoint and cover `0..n`; their order of
+/// execution is unspecified. The first error returned is the one reported.
+pub fn par_ranges(
+    n: usize,
+    groups: usize,
+    f: impl Fn(std::ops::Range<usize>) -> TractResult<()> + Sync + Send,
+) -> TractResult<()> {
+    #[cfg(feature = "multithread-mm")]
+    {
+        use rayon::prelude::*;
+        let groups = groups.min(n);
+        if groups >= 2 {
+            let len = n.div_ceil(groups);
+            let groups = n.div_ceil(len);
+            let run =
+                || (0..groups).into_par_iter().try_for_each(|g| f(g * len..((g + 1) * len).min(n)));
+            match current_tract_executor() {
+                Executor::MultiThread(pool) if pool.current_num_threads() > 1 => {
+                    return pool.install(run);
+                }
+                Executor::RayonGlobal => return run(),
+                _ => (),
+            }
+        }
+    }
+    #[cfg(not(feature = "multithread-mm"))]
+    let _ = groups;
+    f(0..n)
 }
 
 /// Process `out` in parallel over its outer (row) axis, dispatching across the
