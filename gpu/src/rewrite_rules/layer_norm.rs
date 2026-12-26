@@ -4,6 +4,10 @@ use tract_core::ops::math::{Add, Mul};
 use tract_core::ops::nn::LayerNorm;
 
 use super::rms_norm::axis_vector_const;
+use crate::fact::DeviceTypedFactExt;
+use crate::ops::binary::GpuBinOp;
+use crate::ops::layer_norm::GpuLayerNorm;
+use crate::rule_ensure;
 
 /// Search pattern => LAYER_NORM(A) [* W] [+ B] (W, B per-axis const vectors, the learned
 /// `gamma` and `beta`, at least one of them). Rewrites to the affine `LayerNorm(A, W, B)` so
@@ -75,5 +79,36 @@ pub fn remove_layer_norm_cast(
     inputs.extend(patch.taps(model, &node.inputs[1..])?);
     let out = patch.wire_node(format!("{node_name}.without-cast"), op.clone(), &inputs)?;
     patch.shunt_outside(model, cast_out.id.into(), out[0])?;
+    Ok(Some(patch))
+}
+
+/// Search pattern => LAYER_NORM(A + B, ..), A and B of the same shape and type, their sum read
+/// by the norm only: the residual add of a post-norm transformer block. Rewrites to the
+/// `has_residual` form, which sums as it reads.
+pub fn fuse_layer_norm_residual(
+    _ctx: &(),
+    model: &TypedModel,
+    node: &TypedNode,
+    node_name: &str,
+    op: &GpuLayerNorm,
+) -> TractResult<Option<TypedModelPatch>> {
+    rule_ensure!(!op.has_residual);
+    rule_ensure!(op.backend_name == "Cuda");
+    let add = model.node(node.inputs[0].node);
+    rule_ensure!(add.op_as::<GpuBinOp>().is_some_and(|bin| bin.mini_op.is::<Add>()));
+    rule_ensure!(!model.outputs.contains(&add.id.into()));
+    rule_ensure!(model.single_succ(add.id)?.is_some());
+    rule_if_some!(sum = model.outlet_fact(node.inputs[0])?.as_device_fact());
+    for addend in model.node_input_facts(add.id)? {
+        rule_if_some!(addend = addend.as_device_fact());
+        rule_ensure!(addend.shape == sum.shape && addend.datum_type == sum.datum_type);
+    }
+
+    let mut patch = TypedModelPatch::default();
+    let mut inputs = patch.taps(model, &add.inputs)?;
+    inputs.extend(patch.taps(model, &node.inputs[1..])?);
+    let fused = GpuLayerNorm { has_residual: true, ..op.clone() };
+    let out = patch.wire_node(format!("{node_name}.residual"), fused, &inputs)?;
+    patch.shunt_outside(model, node.id.into(), out[0])?;
     Ok(Some(patch))
 }

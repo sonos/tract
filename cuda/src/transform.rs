@@ -41,7 +41,9 @@ use tract_gpu::ops::group_norm::{
 };
 use tract_gpu::ops::nan_replace::GpuNanReplace;
 use tract_gpu::rewrite_rules::float_gather_indices::float_gather_nd_indices;
-use tract_gpu::rewrite_rules::layer_norm::{fuse_layer_norm_affine, remove_layer_norm_cast};
+use tract_gpu::rewrite_rules::layer_norm::{
+    fuse_layer_norm_affine, fuse_layer_norm_residual, remove_layer_norm_cast,
+};
 use tract_gpu::rewrite_rules::rewire_syncs::rewire_syncs;
 use tract_gpu::rewrite_rules::rms_norm::{
     fuse_rms_norm_residual, fuse_rms_norm_scale, fuse_rms_norm_split_scale,
@@ -194,6 +196,7 @@ impl CudaTransform {
         // dispatches are worth absorbing into their norm consumer.
         Rewriter::default()
             .with_rule_for("fuse_rms_norm_residual", fuse_rms_norm_residual)
+            .with_rule_for("fuse_layer_norm_residual", fuse_layer_norm_residual)
             .rewrite(&(), model)?;
         Rewriter::default()
             .with_rule_for("fuse_move_axis", rewrite_rules::fuse_move_axis)
