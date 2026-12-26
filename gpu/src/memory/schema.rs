@@ -175,6 +175,9 @@ fn collect_exotic_facts(model: &TypedModel) -> TractResult<Vec<NodeExoticFacts>>
     Ok(res)
 }
 
+/// Alignment of the tensors in an arena, in bytes: the one GPU math libraries assume by default.
+const ARENA_ALIGNMENT: i64 = 256;
+
 /// A partition is a list of node that have disjoint memory requirement from a lifetime
 /// perspective.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -192,7 +195,7 @@ impl Partition {
             .into_iter()
             .max()
             .unwrap_or(0);
-        max_size = Integer::next_multiple_of(&max_size, &(vector_size() as i64));
+        max_size = Integer::next_multiple_of(&max_size, &ARENA_ALIGNMENT);
         Ok(max_size)
     }
 
@@ -502,6 +505,21 @@ mod tests {
         assert_eq!(req.lifetime.start, 0);
         assert_eq!(req.lifetime.end, 5);
         assert_eq!(req.mem_size.to_i64().unwrap(), 1000);
+    }
+
+    #[test]
+    fn test_partition_size_is_aligned() -> TractResult<()> {
+        for (mem_size, aligned) in [(0, 0), (1, 256), (256, 256), (1000, 1024)] {
+            let partition = Partition {
+                nodes: vec![NodeMemReq {
+                    outlet_id: OutletId { node: 1, slot: 0 },
+                    lifetime: Lifetime { start: 0, end: 5 },
+                    mem_size: mem_size.into(),
+                }],
+            };
+            assert_eq!(partition.eval_size_to_i64(&SymbolValues::default())?, aligned);
+        }
+        Ok(())
     }
 
     #[test]
