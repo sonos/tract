@@ -13,6 +13,7 @@ use crate::ops::cast::cast;
 use crate::ops::cnn::PaddingSpec::*;
 use crate::ops::cnn::Patch;
 use crate::ops::cnn::conv::block_quant::{BlockQuantIntoShape, SplitGroupBlockQuant};
+use crate::ops::cnn::conv::lazy_im2col::DynamicLazyIm2Col;
 use crate::ops::cnn::conv::lazy_im2col::LazyIm2Col;
 use crate::ops::cnn::conv::lazy_im2col::LazyIm2colParams;
 use crate::ops::cnn::wire_reshape_bias_for_bin;
@@ -378,27 +379,38 @@ impl Conv {
         let w_fact = model.outlet_fact(w)?.clone();
         let c_dt = crate::ops::matmul::output_type(x_fact.datum_type);
 
-        let (_, m, k, n) = self.compute_geo(&x_fact)?;
+        let (geo, m, k, n) = self.compute_geo(&x_fact)?;
         let (mmm, packing) = self.choose_impl(&x_fact, &w_fact, m, k, &n)?;
         let geo_output_shape = self.pool_spec.output_shape(&x_fact.shape)?;
         let (mmm_output_shape, c_axis, h_axis) = self.mmm_output_shape(&geo_output_shape)?;
 
-        let padding =
-            model.add_const(format!("{name}.b0"), Tensor::zero_scalar_dt(x_fact.datum_type)?)?;
-
+        let eager = Im2Col::new(
+            self.pool_spec.clone(),
+            self.group,
+            k,
+            &x_fact.shape,
+            mmm.clone(),
+            packing,
+        )?;
         let mut wire: TVec<_> = wire.into();
-        wire[0] = model.wire_node(
-            format!("{name}.im2col"),
-            Im2Col::new(
-                self.pool_spec.clone(),
-                self.group,
-                k,
-                &x_fact.shape,
-                mmm.clone(),
-                packing,
-            )?,
-            &[wire[0], padding],
-        )?[0];
+        wire[0] = if let Some(packer) =
+            self.dynamic_lazy_im2col_packer(&x_fact, &w_fact, &*mmm, packing)
+        {
+            model.wire_node(
+                format!("{name}.dynamicLazyIm2col"),
+                DynamicLazyIm2Col::new(
+                    eager,
+                    geo,
+                    packer,
+                    TRACT_LAZY_IM2COL_ALIAS_MIN_CHANNELS.get(),
+                ),
+                &[wire[0]],
+            )?[0]
+        } else {
+            let padding = model
+                .add_const(format!("{name}.b0"), Tensor::zero_scalar_dt(x_fact.datum_type)?)?;
+            model.wire_node(format!("{name}.im2col"), eager, &[wire[0], padding])?[0]
+        };
 
         let g_o_ihw = self.wire_kernel_as_g_o_ihw(model, name, wire[1])?;
 
@@ -422,6 +434,40 @@ impl Conv {
         let wire = self.wire_remove_group(model, name, &wire, &mmm_output_shape, c_axis)?;
         let wire = self.wire_rm_n_if_needed(model, name, &wire)?;
         Self::wire_geo_reshape(model, name, &wire, &geo_output_shape)
+    }
+
+    fn dynamic_lazy_im2col_packer(
+        &self,
+        input: &TypedFact,
+        weights: &TypedFact,
+        mmm: &dyn MatMatMul,
+        packing: usize,
+    ) -> Option<PackedFormat> {
+        if input.shape.is_concrete()
+            || !TRACT_ENABLE_DYNAMIC_LAZY_IM2COL.get()
+            || self.group != 1
+            || self.pool_spec.rank() != 2
+            || self.pool_spec.input_channels == 0
+            || self.pool_spec.output_channels == 0
+            || !matches!(input.datum_type, DatumType::F16 | DatumType::F32)
+            || input.is_exotic()
+            || weights.konst.is_none()
+            || weights.is_exotic()
+        {
+            return None;
+        }
+        let taps: usize = self.pool_spec.kernel_shape.iter().product();
+        if taps < lazy_im2col_min_kernel().max(2) || taps > 64 {
+            return None;
+        }
+        let shape = self.pool_spec.data_format.shape(&*input.shape).ok()?;
+        if shape.n().is_some_and(|n| n.as_usize() != Some(1))
+            || shape.c().as_usize() != Some(self.pool_spec.input_channels)
+        {
+            return None;
+        }
+        let packer = mmm.packings()[packing].1.downcast_ref::<PackedFormat>()?;
+        (packer.dt == input.datum_type && (1..=64).contains(&packer.r)).then(|| packer.clone())
     }
 
     // always have N and G. G is right before C, c_axis point to C, c_axis-1 points to G
@@ -1610,7 +1656,7 @@ impl TypedOp for Conv {
 
 /// Per spatial axis and output coordinate along it, the kernel taps whose input coordinate on
 /// that axis lands inside the unpadded input, tap `t` as bit `t`. At most 64 taps.
-fn axis_tap_masks(patch: &Patch) -> Vec<Vec<u64>> {
+pub(super) fn axis_tap_masks(patch: &Patch) -> Vec<Vec<u64>> {
     let input = &patch.spec.input_shape;
     let strides = &patch.spec.strides;
     (0..patch.output_shape.len())
@@ -1630,7 +1676,7 @@ fn axis_tap_masks(patch: &Patch) -> Vec<Vec<u64>> {
 /// Whether at most a quarter of the `r`-wide panels over the output points of `axis_tap_masks`
 /// have a point with a tap outside the input. Border panels take a checked gather, so a small
 /// feature map, all border, gathers faster from a padded copy, which is cheap at that size.
-fn mostly_interior(axis_tap_masks: &[Vec<u64>], taps: usize, r: usize) -> bool {
+pub(super) fn mostly_interior(axis_tap_masks: &[Vec<u64>], taps: usize, r: usize) -> bool {
     use crate::ops::cnn::conv::lazy_im2col::point_tap_masks;
     let points: usize = axis_tap_masks.iter().map(|axis| axis.len()).product();
     let mut masks = vec![0u64; r];
@@ -1657,12 +1703,25 @@ fn unpadded_planes_alias(
     plane_bytes: usize,
     channels: usize,
 ) -> bool {
+    unpadded_planes_alias_with_min(
+        cache,
+        plane_bytes,
+        channels,
+        TRACT_LAZY_IM2COL_ALIAS_MIN_CHANNELS.get(),
+    )
+}
+
+pub(super) fn unpadded_planes_alias_with_min(
+    cache: &tract_linalg::cache::CacheInfo,
+    plane_bytes: usize,
+    channels: usize,
+    min_channels: usize,
+) -> bool {
     if plane_bytes == 0 || !plane_bytes.is_multiple_of(4096) {
         return false;
     }
     if cache.l1_data == 0 || cache.l1_data_ways == 0 || cache.l2 == 0 {
-        let min = TRACT_LAZY_IM2COL_ALIAS_MIN_CHANNELS.get();
-        return min > 0 && channels >= min;
+        return min_channels > 0 && channels >= min_channels;
     }
     let way_span = cache.l1_data / cache.l1_data_ways;
     let shared_alignment = (plane_bytes & plane_bytes.wrapping_neg()).min(way_span).max(4096);
@@ -1730,6 +1789,12 @@ crate::declare_knob!(
     bool,
     false,
     "Force-disable the direct blocked convolution on wasm targets (off by default on native)."
+);
+crate::declare_knob!(
+    prepare TRACT_ENABLE_DYNAMIC_LAZY_IM2COL,
+    bool,
+    false,
+    "Enable runtime-resolved lazy im2col for symbolic single-batch float convolutions."
 );
 crate::declare_knob!(
     prepare TRACT_LAZY_IM2COL_MIN_KERNEL,
