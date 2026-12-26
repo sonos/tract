@@ -76,26 +76,36 @@ fn create_tensor(dt: DatumType, shape: &[usize], data: &[u8]) -> TractResult<Ten
                 .into_plain_array::<u8>()?
                 .mapv(|x| x != 0)
                 .into()),
-            _ => unimplemented!("FIXME, raw tensor loading"),
+            _ => bail!("Loading a {dt:?} constant from a TFLite buffer is not supported"),
         }
     }
 }
 
-pub fn flat_tensor_uses_per_axis_q<'m>(graph: &'m SubGraph<'m>, id: i32) -> bool {
-    let flat = graph.tensors().unwrap().get(id as _);
+/// The tensor `id` of `graph`, or an error if the graph has no such tensor.
+pub fn flat_tensor<'m>(graph: &SubGraph<'m>, id: i32) -> TractResult<crate::tflite::Tensor<'m>> {
+    let tensors = graph.tensors().context("TFLite subgraph has no tensors")?;
+    let ix = usize::try_from(id)
+        .ok()
+        .filter(|&ix| ix < tensors.len())
+        .with_context(|| format!("TFLite subgraph has no tensor {id}"))?;
+    Ok(tensors.get(ix))
+}
+
+pub fn flat_tensor_uses_per_axis_q<'m>(graph: &'m SubGraph<'m>, id: i32) -> TractResult<bool> {
+    let flat = flat_tensor(graph, id)?;
     if let Some(qp) = flat.quantization() {
         if let (Some(scale), Some(zp)) = (qp.scale(), qp.zero_point()) {
-            return !scale.iter().all_equal() || !zp.iter().all_equal();
+            return Ok(!scale.iter().all_equal() || !zp.iter().all_equal());
         }
     }
-    false
+    Ok(false)
 }
 
 pub fn per_axis_q_params<'m>(
     graph: &'m SubGraph<'m>,
     id: i32,
 ) -> TractResult<(Vec<i32>, Vec<f32>)> {
-    let flat = graph.tensors().unwrap().get(id as _);
+    let flat = flat_tensor(graph, id)?;
     let Some(qp) = flat.quantization() else { bail!("Unquantized value") };
     let (Some(scale), Some(zp)) = (qp.scale(), qp.zero_point()) else { bail!("No ZP/scale found") };
     Ok((zp.iter().map(|i| i as i32).collect_vec(), scale.iter().collect_vec()))
@@ -106,11 +116,14 @@ pub fn flat_tensor_to_tract_fact<'m>(
     graph: &'m SubGraph<'m>,
     id: i32,
 ) -> TractResult<(TypedFact, &'m str)> {
-    let flat = graph.tensors().unwrap().get(id as _);
+    let flat = flat_tensor(graph, id)?;
     let mut dt: DatumType = flat.type_().try_into()?;
     if let Some(qp) = flat.quantization() {
         if let (Some(scale), Some(zp)) = (qp.scale(), qp.zero_point()) {
-            dt = dt.quantize(QParams::ZpScale { zero_point: zp.get(0) as _, scale: scale.get(0) })
+            if !scale.is_empty() && !zp.is_empty() {
+                dt = dt
+                    .quantize(QParams::ZpScale { zero_point: zp.get(0) as _, scale: scale.get(0) })
+            }
         }
     }
     let shape = flat
@@ -128,11 +141,13 @@ pub fn flat_tensor_to_tract_fact<'m>(
     let mut fact = dt.fact(shape);
     let buffer_ix = flat.buffer() as usize;
     if buffer_ix != 0 {
-        let buffer = model.buffers().unwrap().get(flat.buffer() as usize);
+        let buffers = model.buffers().context("TFLite model has no buffers")?;
+        ensure!(buffer_ix < buffers.len(), "TFLite model has no buffer {buffer_ix}");
+        let buffer = buffers.get(buffer_ix);
         if let Some(data) = buffer.data() {
             let mut data = create_tensor(
                 fact.datum_type.unquantized(),
-                fact.shape.as_concrete().unwrap(),
+                fact.shape.as_concrete().expect("shape built from usizes above"),
                 data.bytes(),
             )?;
             unsafe {
@@ -141,7 +156,7 @@ pub fn flat_tensor_to_tract_fact<'m>(
             fact = TypedFact::try_from(data)?;
         }
     }
-    Ok((fact, flat.name().unwrap()))
+    Ok((fact, flat.name().with_context(|| format!("TFLite tensor {id} has no name"))?))
 }
 
 #[derive(Clone, Debug)]
@@ -161,62 +176,72 @@ mod test {
     use flatbuffers::FlatBufferBuilder;
     use tract_core::internal::*;
 
-    fn flat_tensor<'f>(
-        fb: &mut FlatBufferBuilder<'f>,
-        name: &str,
-        shape: Option<&[i32]>,
-        buffer: u32,
-    ) -> flatbuffers::WIPOffset<crate::tflite::Tensor<'f>> {
-        let name = Some(fb.create_string(name));
-        let shape = shape.map(|s| fb.create_vector(s));
-        crate::tflite::Tensor::create(
-            fb,
-            &TensorArgs {
-                name,
-                shape,
-                type_: TensorType::FLOAT32,
-                buffer,
-                ..TensorArgs::default()
-            },
-        )
+    struct FlatTensor<'a> {
+        name: &'a str,
+        shape: Option<&'a [i32]>,
+        type_: TensorType,
+        data: Option<Vec<u8>>,
     }
 
-    /// TFLite reads a tensor without a shape as a scalar: flatbuffers drops
-    /// empty vectors, so converters may omit the shape of scalar constants.
-    #[test]
-    fn tensor_without_shape_is_a_scalar() -> TractResult<()> {
+    fn float<'a>(name: &'a str, shape: Option<&'a [i32]>) -> FlatTensor<'a> {
+        FlatTensor { name, shape, type_: TensorType::FLOAT32, data: None }
+    }
+
+    struct FlatOp<'a> {
+        code: BuiltinOperator,
+        opcode_index: u32,
+        inputs: &'a [i32],
+        outputs: &'a [i32],
+    }
+
+    /// A one-operator TFLite model. ADD gets its options; other operators get none.
+    fn model_bytes(tensors: &[FlatTensor], op: FlatOp, inputs: &[i32], outputs: &[i32]) -> Vec<u8> {
         let mut fb = FlatBufferBuilder::new();
-        let empty = Buffer::create(&mut fb, &BufferArgs::default());
-        let one = fb.create_vector(&1f32.to_le_bytes());
-        let one = Buffer::create(&mut fb, &BufferArgs { data: Some(one) });
-        let buffers = fb.create_vector(&[empty, one]);
-        let tensors = [
-            flat_tensor(&mut fb, "x", Some(&[2]), 0),
-            flat_tensor(&mut fb, "one", None, 1),
-            flat_tensor(&mut fb, "y", Some(&[2]), 0),
-        ];
-        let tensors = fb.create_vector(&tensors);
-        let add = AddOptions::create(
-            &mut fb,
-            &AddOptionsArgs {
-                fused_activation_function: ActivationFunctionType::NONE,
-                pot_scale_int16: false,
-            },
-        );
-        let (inputs, outputs) = (fb.create_vector(&[0, 1]), fb.create_vector(&[2]));
+        let mut buffers = vec![Buffer::create(&mut fb, &BufferArgs::default())];
+        let mut flat_tensors = vec![];
+        for t in tensors {
+            let buffer = if let Some(data) = &t.data {
+                let data = fb.create_vector(data);
+                buffers.push(Buffer::create(&mut fb, &BufferArgs { data: Some(data) }));
+                buffers.len() as u32 - 1
+            } else {
+                0
+            };
+            let name = Some(fb.create_string(t.name));
+            let shape = t.shape.map(|s| fb.create_vector(s));
+            flat_tensors.push(crate::tflite::Tensor::create(
+                &mut fb,
+                &TensorArgs { name, shape, type_: t.type_, buffer, ..TensorArgs::default() },
+            ));
+        }
+        let buffers = fb.create_vector(&buffers);
+        let tensors = fb.create_vector(&flat_tensors);
+        let (builtin_options_type, builtin_options) = if op.code == BuiltinOperator::ADD {
+            let add = AddOptions::create(
+                &mut fb,
+                &AddOptionsArgs {
+                    fused_activation_function: ActivationFunctionType::NONE,
+                    pot_scale_int16: false,
+                },
+            );
+            (BuiltinOptions::AddOptions, Some(add.as_union_value()))
+        } else {
+            (BuiltinOptions::NONE, None)
+        };
+        let (op_inputs, op_outputs) = (fb.create_vector(op.inputs), fb.create_vector(op.outputs));
         let operator = Operator::create(
             &mut fb,
             &OperatorArgs {
-                opcode_index: 0,
-                inputs: Some(inputs),
-                outputs: Some(outputs),
-                builtin_options_type: BuiltinOptions::AddOptions,
-                builtin_options: Some(add.as_union_value()),
+                opcode_index: op.opcode_index,
+                inputs: Some(op_inputs),
+                outputs: Some(op_outputs),
+                builtin_options_type,
+                builtin_options,
                 ..OperatorArgs::default()
             },
         );
         let operators = fb.create_vector(&[operator]);
-        let (inputs, outputs) = (fb.create_vector(&[0]), fb.create_vector(&[2]));
+        let (inputs, outputs) = (fb.create_vector(inputs), fb.create_vector(outputs));
         let subgraph = SubGraph::create(
             &mut fb,
             &SubGraphArgs {
@@ -230,11 +255,7 @@ mod test {
         let subgraphs = fb.create_vector(&[subgraph]);
         let code = OperatorCode::create(
             &mut fb,
-            &OperatorCodeArgs {
-                builtin_code: BuiltinOperator::ADD,
-                version: 1,
-                ..OperatorCodeArgs::default()
-            },
+            &OperatorCodeArgs { builtin_code: op.code, version: 1, ..OperatorCodeArgs::default() },
         );
         let operator_codes = fb.create_vector(&[code]);
         let model = Model::create(
@@ -248,10 +269,69 @@ mod test {
             },
         );
         fb.finish(model, Some("TFL3"));
-        let model = crate::tflite()
-            .model_for_read(&mut std::io::Cursor::new(fb.finished_data()))?
-            .into_runnable()?;
+        fb.finished_data().to_vec()
+    }
+
+    fn load(bytes: &[u8]) -> TractResult<TypedModel> {
+        crate::tflite().model_for_read(&mut std::io::Cursor::new(bytes))
+    }
+
+    fn add_tensors() -> Vec<FlatTensor<'static>> {
+        vec![
+            float("x", Some(&[2])),
+            FlatTensor {
+                name: "one",
+                shape: None,
+                type_: TensorType::FLOAT32,
+                data: Some(1f32.to_le_bytes().to_vec()),
+            },
+            float("y", Some(&[2])),
+        ]
+    }
+
+    fn add(inputs: &'static [i32], outputs: &'static [i32], opcode_index: u32) -> FlatOp<'static> {
+        FlatOp { code: BuiltinOperator::ADD, opcode_index, inputs, outputs }
+    }
+
+    /// TFLite reads a tensor without a shape as a scalar: flatbuffers drops
+    /// empty vectors, so converters may omit the shape of scalar constants.
+    #[test]
+    fn tensor_without_shape_is_a_scalar() -> TractResult<()> {
+        let bytes = model_bytes(&add_tensors(), add(&[0, 1], &[2], 0), &[0], &[2]);
+        let model = load(&bytes)?.into_runnable()?;
         let output = model.run(tvec!(tensor1(&[1f32, 2.]).into()))?;
         output[0].close_enough(&tensor1(&[2f32, 3.]), Approximation::Exact)
+    }
+
+    #[test]
+    fn malformed_indices_are_errors() {
+        let tensors = add_tensors();
+        assert!(load(&model_bytes(&tensors, add(&[0, 9], &[2], 0), &[0], &[2])).is_err());
+        assert!(load(&model_bytes(&tensors, add(&[0, -1], &[2], 0), &[0], &[2])).is_err());
+        assert!(load(&model_bytes(&tensors, add(&[0, 1], &[9], 0), &[0], &[2])).is_err());
+        assert!(load(&model_bytes(&tensors, add(&[0, 1], &[2], 7), &[0], &[2])).is_err());
+        assert!(load(&model_bytes(&tensors, add(&[0, 1], &[2], 0), &[0], &[9])).is_err());
+    }
+
+    #[test]
+    fn transpose_refuses_a_non_permutation() {
+        let perm: Vec<u8> = [0i32, 0].iter().flat_map(|x| x.to_le_bytes()).collect();
+        let tensors = [
+            float("x", Some(&[2, 3])),
+            FlatTensor {
+                name: "perm",
+                shape: Some(&[2]),
+                type_: TensorType::INT32,
+                data: Some(perm),
+            },
+            float("y", Some(&[3, 2])),
+        ];
+        let op = FlatOp {
+            code: BuiltinOperator::TRANSPOSE,
+            opcode_index: 0,
+            inputs: &[0, 1],
+            outputs: &[2],
+        };
+        assert!(load(&model_bytes(&tensors, op, &[0], &[2])).is_err());
     }
 }

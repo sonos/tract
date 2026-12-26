@@ -72,6 +72,7 @@ fn de_batch_matmul(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
     ensure!(a.datum_type.is_float());
     ensure!(!options.asymmetric_quantize_inputs());
     ensure!(a.rank() == b.rank());
+    ensure!(a.rank() >= 2, "BATCH_MATMUL expects inputs of rank 2 or more");
     let rank = a.rank();
     let mut axes = tvec!(
         Axis::new('M', 2, 1).input(0, rank - 2 + options.adj_x() as usize).output(0, rank - 2),
@@ -139,11 +140,13 @@ fn de_reduce(op: &mut DeserOp, reducer: Reducer) -> TractResult<TVec<OutletId>> 
     let axes: TVec<usize> = axes
         .konst
         .as_ref()
-        .unwrap()
+        .context("Dynamic reduction axes are not supported")?
         .try_as_plain_ram()?
         .as_slice::<i32>()?
         .iter()
-        .map(|d| if *d < 0 { *d + input.rank() as i32 } else { *d } as usize)
+        .map(|d| resolve_axis(*d as i64, input.rank()))
+        .collect::<TractResult<TVec<usize>>>()?
+        .into_iter()
         .sorted()
         .collect();
     let p = &op.prefix;
@@ -179,7 +182,7 @@ fn de_arg_reduce(
     let (input, axis) = args_2!(op.facts()?);
     let axis = axis.konst.as_ref().context("ArgMax/ArgMin axis must be a constant")?;
     let axis = axis.cast_to_scalar::<i64>()?;
-    let axis = if axis < 0 { axis + input.rank() as i64 } else { axis } as usize;
+    let axis = resolve_axis(axis, input.rank())?;
     let p = &op.prefix;
     let mut wire = op.ctx.target.wire_node(
         format!("{p}.reduce"),
@@ -198,11 +201,13 @@ fn de_reduce_mean(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
     let axes: TVec<usize> = axes
         .konst
         .as_ref()
-        .unwrap()
+        .context("Dynamic reduction axes are not supported")?
         .try_as_plain_ram()?
         .as_slice::<i32>()?
         .iter()
-        .map(|d| if *d < 0 { *d + input.rank() as i32 } else { *d } as usize)
+        .map(|d| resolve_axis(*d as i64, input.rank()))
+        .collect::<TractResult<TVec<usize>>>()?
+        .into_iter()
         .sorted()
         .collect();
     if input.datum_type.is_float() {
@@ -225,7 +230,8 @@ fn de_softmax(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
     let input = args_1!(op.facts()?);
     let options = builtin!(op, builtin_options_as_softmax_options);
     ensure!(options.beta() == 1.0);
-    let quant_output_dt = Some(op.output_facts[0].datum_type).filter(|dt| !dt.is_float());
+    ensure!(input.rank() > 0, "SOFTMAX expects a non-scalar input");
+    let quant_output_dt = Some(op.output_fact(0)?.datum_type).filter(|dt| !dt.is_float());
     let softmax = Softmax { axes: tvec!(input.rank() - 1), quant_output_dt, ..Softmax::default() };
     op.ctx.target.wire_node(op.prefix, softmax, op.inputs)
 }
@@ -233,6 +239,7 @@ fn de_softmax(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
 fn de_log_softmax(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
     let input = args_1!(op.facts()?);
     ensure!(input.datum_type.is_float());
+    ensure!(input.rank() > 0, "LOG_SOFTMAX expects a non-scalar input");
     let softmax = Softmax {
         axes: tvec!(input.rank() - 1),
         kind: SoftmaxKind::LogSoftmax,
@@ -401,6 +408,7 @@ fn de_resize(
 }
 
 pub fn de_relu(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
+    op.ensure_inputs(1)?;
     if op.ctx.target.outlet_fact(op.inputs[0])?.datum_type.is_quantized() {
         return super::element_wise::deser_with_output_type(op, core::nn::leaky_relu(0.0));
     }
@@ -421,6 +429,7 @@ pub fn de_relu(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
 }
 
 pub fn de_relu6(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
+    op.ensure_inputs(1)?;
     if op.ctx.target.outlet_fact(op.inputs[0])?.datum_type.is_quantized() {
         return super::element_wise::deser_with_output_type(op, super::element_wise::relu6_f32());
     }
@@ -442,6 +451,7 @@ pub fn de_relu6(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
 
 /// `x` where `x >= 0`, `x * alpha` elsewhere. `alpha` is broadcast against `x` the way TFLite does.
 fn de_prelu(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
+    op.ensure_inputs(2)?;
     let (x, alpha) = (op.inputs[0], op.inputs[1]);
     let dt = op.ctx.target.outlet_fact(x)?.datum_type;
     ensure!(dt.is_float(), "PRELU is only supported on float inputs, got {dt:?}");
@@ -464,6 +474,7 @@ fn de_prelu(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
 
 /// Only the FLOAT16 to FLOAT32 form, which is an exact widening. Quantized inputs are refused.
 fn de_dequantize(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
+    op.ensure_inputs(1)?;
     let dt = op.facts()?[0].datum_type;
     ensure!(dt == f16::datum_type(), "DEQUANTIZE is only supported from F16, got {dt:?}");
     wire_cast(op.prefix, op.ctx.target, op.inputs, f32::datum_type())

@@ -36,6 +36,7 @@ pub fn register_all(reg: &mut Registry) {
 }
 
 fn deser(op: &mut DeserOp, ew: ElementWiseOp) -> TractResult<TVec<OutletId>> {
+    op.ensure_inputs(1)?;
     op.ctx.target.wire_node(op.prefix, ew, op.inputs)
 }
 
@@ -49,8 +50,9 @@ pub(super) fn deser_with_output_type(
 ) -> TractResult<TVec<OutletId>> {
     use tract_core::ops::cast::wire_cast;
     use tract_core::ops::quant::{quantize_linear_i8, quantize_linear_u8, DequantizeLinearF32};
+    op.ensure_inputs(1)?;
     let input_dt = op.ctx.target.outlet_fact(op.inputs[0])?.datum_type;
-    let output_dt = op.output_facts[0].datum_type;
+    let output_dt = op.output_fact(0)?.datum_type;
     if !input_dt.is_quantized() {
         return deser(op, ew);
     }
@@ -74,12 +76,14 @@ pub(super) fn deser_with_output_type(
 }
 
 fn de_cast(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
-    let to = op.output_facts[0].datum_type;
+    op.ensure_inputs(1)?;
+    let to = op.output_fact(0)?.datum_type;
     op.ctx.target.wire_node(op.prefix, Cast { to }, op.inputs)
 }
 
 fn de_leaky_relu(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
     let options = builtin!(op, builtin_options_as_leaky_relu_options);
+    op.ensure_inputs(1)?;
     op.ctx.target.wire_node(op.prefix, leaky_relu(options.alpha()), op.inputs)
 }
 

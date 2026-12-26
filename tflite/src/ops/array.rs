@@ -80,7 +80,7 @@ fn de_topk_v2(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
     };
     let topk = Topk { axis: input.rank() - 1, largest: true, fallback_k };
     let mut wires = op.ctx.target.wire_node(format!("{p}.topk"), topk, &op.inputs[0..2])?;
-    let index_dt = op.output_facts[1].datum_type;
+    let index_dt = op.output_fact(1)?.datum_type;
     if index_dt != i64::datum_type() {
         wires[1] =
             op.ctx.target.wire_node(format!("{p}.cast"), Cast { to: index_dt }, &[wires[1]])?[0];
@@ -90,10 +90,11 @@ fn de_topk_v2(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
 
 fn de_concat(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
     let options = builtin!(op, builtin_options_as_concatenation_options);
+    op.ensure_inputs(1)?;
     let rank = op.facts()?[0].rank();
-    let axis =
-        if options.axis() < 0 { rank as i32 + options.axis() } else { options.axis() } as usize;
-    let dt = DatumType::super_type_for(op.facts()?.iter().map(|f| f.datum_type)).unwrap();
+    let axis = resolve_axis(options.axis() as i64, rank)?;
+    let dt = DatumType::super_type_for(op.facts()?.iter().map(|f| f.datum_type))
+        .context("CONCATENATION inputs have no common type")?;
     let inputs = wire_cast(op.prefix, op.ctx.target, op.inputs, dt)?;
     let wires = op.ctx.target.wire_node(op.prefix, TypedConcat::new(axis), &inputs)?;
     wire_fused_activation(op, &wires, &options.fused_activation_function())
@@ -106,9 +107,8 @@ fn de_expand_dims(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
     let prefix = op.prefix;
     for (ix, &axis) in axes.try_as_plain_ram()?.as_slice::<i32>()?.iter().sorted().rev().enumerate()
     {
-        let axis = if axis < 0 { axis + input.rank() as i32 } else { axis };
-        wire =
-            op.ctx.target.wire_node(format!("{prefix}.{ix}"), AxisOp::Add(axis as usize), &wire)?;
+        let axis = resolve_axis(axis as i64, input.rank() + 1)?;
+        wire = op.ctx.target.wire_node(format!("{prefix}.{ix}"), AxisOp::Add(axis), &wire)?;
     }
     Ok(wire)
 }
@@ -118,11 +118,22 @@ fn de_pad(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
     let pads = pads.konst.as_ref().context("Dynamic PAD is not supported")?;
     let prefix = op.prefix;
     let pads: ArrayView2<i32> = pads.to_plain_array_view::<i32>()?.into_dimensionality()?;
-    let pads: Vec<(usize, usize)> =
-        pads.rows().into_iter().map(|row| (row[0] as usize, row[1] as usize)).collect();
+    let pads = pads_from_rows(pads)?;
     let mode =
         tract_core::ops::array::PadMode::Constant(Tensor::zero_scalar_dt(input.datum_type)?.into());
     op.ctx.target.wire_node(prefix, tract_core::ops::array::Pad { pads, mode }, &op.inputs[0..1])
+}
+
+fn pads_from_rows(pads: ArrayView2<i32>) -> TractResult<Vec<(usize, usize)>> {
+    ensure!(pads.ncols() == 2, "PAD expects (before, after) pairs, got {} columns", pads.ncols());
+    pads.rows()
+        .into_iter()
+        .map(|row| {
+            let before = usize::try_from(row[0]).context("Negative padding")?;
+            let after = usize::try_from(row[1]).context("Negative padding")?;
+            Ok((before, after))
+        })
+        .collect()
 }
 
 fn de_padv2(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
@@ -130,19 +141,25 @@ fn de_padv2(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
     let pads = pads.konst.as_ref().context("Dynamic PADV2 is not supported")?;
     let prefix = op.prefix;
     let pads: ArrayView2<i32> = pads.to_plain_array_view::<i32>()?.into_dimensionality()?;
-    let pads: Vec<(usize, usize)> =
-        pads.rows().into_iter().map(|row| (row[0] as usize, row[1] as usize)).collect();
+    let pads = pads_from_rows(pads)?;
     let mode = tract_core::ops::array::PadMode::Constant(value.konst.context("Constant expected")?);
     op.ctx.target.wire_node(prefix, tract_core::ops::array::Pad { pads, mode }, &op.inputs[0..1])
 }
 
 fn de_reshape(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
+    op.ensure_inputs(1)?;
     let input_shape: TVec<TDim> = op.ctx.target.outlet_fact(op.inputs[0])?.shape.to_tvec();
     let shape = if let Some(outlet) = op.inputs.get(1) {
-        op.ctx.target.outlet_fact(*outlet)?.konst.clone().unwrap()
+        op.ctx
+            .target
+            .outlet_fact(*outlet)?
+            .konst
+            .clone()
+            .context("Dynamic RESHAPE is not supported")?
     } else {
         let options = builtin!(op, builtin_options_as_reshape_options);
-        rctensor1(&options.new_shape().as_ref().unwrap().iter().collect::<Vec<i32>>())
+        let new_shape = options.new_shape().context("RESHAPE without a shape")?;
+        rctensor1(&new_shape.iter().collect::<Vec<i32>>())
     };
     let shape = shape.cast_to::<TDim>()?;
     let shape = shape.try_as_plain_ram()?.as_slice::<TDim>()?;
@@ -164,9 +181,15 @@ fn de_slice(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
     let (input, begins, sizes) = args_3!(op.facts()?);
     let mut wire = tvec!(op.inputs[0]);
     if let (Some(begins), Some(sizes)) = (begins.konst, sizes.konst) {
+        let begins = begins.try_as_plain_ram()?.as_slice::<i32>()?;
+        let sizes = sizes.try_as_plain_ram()?.as_slice::<i32>()?;
+        ensure!(
+            begins.len() == input.rank() && sizes.len() == input.rank(),
+            "SLICE expects one begin and size per axis"
+        );
         for ix in 0..input.rank() {
-            let start = begins.try_as_plain_ram()?.as_slice::<i32>()?[ix] as usize;
-            let size = sizes.try_as_plain_ram()?.as_slice::<i32>()?[ix] as usize;
+            let start = usize::try_from(begins[ix]).context("Negative SLICE begin")?;
+            let size = usize::try_from(sizes[ix]).context("Negative SLICE size")?;
             if start > 0 || size.to_dim() != input.shape[ix] {
                 wire = op.ctx.target.wire_node(
                     format!("{}.{ix}", op.prefix),
@@ -181,11 +204,13 @@ fn de_slice(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
 
 fn de_squeeze(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
     let options = builtin!(op, builtin_options_as_squeeze_options);
+    op.ensure_inputs(1)?;
     let mut wire = tvec!(op.inputs[0]);
     let prefix = op.prefix;
     let rank = op.facts()?[0].rank();
-    for (ix, axis) in options.squeeze_dims().unwrap().iter().sorted().enumerate() {
-        let axis = if axis < 0 { rank as i32 + axis } else { axis } as usize;
+    let squeeze_dims = options.squeeze_dims().context("SQUEEZE without squeeze_dims")?;
+    for (ix, axis) in squeeze_dims.iter().sorted().enumerate() {
+        let axis = resolve_axis(axis as i64, rank)?;
         wire = op.ctx.target.wire_node(format!("{prefix}.{ix}"), AxisOp::Rm(axis), &wire)?;
     }
     Ok(wire)
@@ -194,6 +219,7 @@ fn de_squeeze(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
 fn de_strided_slice(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
     let options = builtin!(op, builtin_options_as_strided_slice_options);
     ensure!(options.new_axis_mask() == 0 && options.shrink_axis_mask() == 0);
+    op.ensure_inputs(4)?;
     let slice = tract_core::ops::array::StridedSlice {
         begin_mask: options.begin_mask() as _,
         end_mask: options.end_mask() as _,
@@ -205,6 +231,7 @@ fn de_strided_slice(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
 }
 
 fn de_transpose(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
+    op.ensure_inputs(2)?;
     let perm = op
         .ctx
         .target
@@ -212,8 +239,13 @@ fn de_transpose(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
         .konst
         .as_ref()
         .context("Dynamic TRANSPOSE in not supported by tract")?;
-    let perm =
-        perm.try_as_plain_ram()?.as_slice::<i32>()?.iter().map(|x| *x as usize).collect_vec();
+    let perm = perm.try_as_plain_ram()?.as_slice::<i32>()?;
+    let rank = op.ctx.target.outlet_fact(op.inputs[0])?.rank();
+    ensure!(
+        perm.len() == rank && perm.iter().sorted().copied().eq(0..rank as i32),
+        "TRANSPOSE perm {perm:?} is not a permutation of the {rank} input axes"
+    );
+    let perm = perm.iter().map(|x| *x as usize).collect_vec();
     let mut wire = tvec!(op.inputs[0]);
     let prefix = op.prefix;
     for (ix, axis_op) in perm_to_ops(&perm).into_iter().enumerate() {

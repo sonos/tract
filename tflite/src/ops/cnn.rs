@@ -81,13 +81,18 @@ fn ser_sum_pool(
     builder.write_op_with_options(&inputs, &[output], op, options.as_union_value())
 }
 
+fn positive(value: i32) -> TractResult<usize> {
+    ensure!(value > 0, "Expected a positive stride, dilation or filter size, got {value}");
+    Ok(value as usize)
+}
+
 fn de_pool_2d_options(options: &Pool2DOptions, shape: &ShapeFact) -> TractResult<PoolSpec> {
-    let strides = tvec!(options.stride_h() as usize, options.stride_w() as usize);
-    let kernel_shape = tvec!(options.filter_height() as usize, options.filter_width() as usize);
+    let strides = tvec!(positive(options.stride_h())?, positive(options.stride_w())?);
+    let kernel_shape = tvec!(positive(options.filter_height())?, positive(options.filter_width())?);
     let padding = match options.padding() {
         Padding::SAME => PaddingSpec::SameUpper,
         Padding::VALID => PaddingSpec::Valid,
-        _ => todo!(),
+        other => bail!("Unsupported padding {other:?}"),
     };
     let ci =
         DataFormat::NHWC.shape(&shape)?.c().to_usize().context("Except defined integer depth")?;
@@ -104,7 +109,8 @@ fn de_pool_2d_options(options: &Pool2DOptions, shape: &ShapeFact) -> TractResult
 
 fn de_average_pool_2d(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
     let options = builtin!(op, builtin_options_as_pool_2_doptions);
-    let pool_spec = de_pool_2d_options(&options, &op.output_facts[0].shape)?;
+    op.ensure_inputs(1)?;
+    let pool_spec = de_pool_2d_options(&options, &op.output_fact(0)?.shape)?;
     let pool = core::cnn::SumPool { pool_spec, normalize: true, count_include_pad: false };
     let wires = op.ctx.target.wire_node(op.prefix, pool, &op.inputs[0..1])?;
     wire_fused_activation(op, &wires, &options.fused_activation_function())
@@ -112,7 +118,8 @@ fn de_average_pool_2d(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
 
 fn de_max_pool_2d(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
     let options = builtin!(op, builtin_options_as_pool_2_doptions);
-    let pool_spec = de_pool_2d_options(&options, &op.output_facts[0].shape)?;
+    op.ensure_inputs(1)?;
+    let pool_spec = de_pool_2d_options(&options, &op.output_fact(0)?.shape)?;
     let pool = core::cnn::MaxPool { pool_spec, with_index_outputs: None };
     let wires = op.ctx.target.wire_node(op.prefix, pool, &op.inputs[0..1])?;
     wire_fused_activation(op, &wires, &options.fused_activation_function())
@@ -237,16 +244,17 @@ fn ser_conv(
 fn de_conv2d(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
     let (input, kernel, bias) = args_3!(op.facts()?);
     let kernel_full_shape = kernel.shape.as_concrete().context("Expect concrete kernel shape")?;
+    ensure!(kernel_full_shape.len() == 4, "CONV_2D expects an OHWI kernel");
     let kernel_spatial_shape = KernelFormat::OHWI.spatial_shape(kernel_full_shape);
     let options = builtin!(op, builtin_options_as_conv_2_doptions);
     let padding = match options.padding() {
         Padding::SAME => PaddingSpec::SameUpper,
         Padding::VALID => PaddingSpec::Valid,
-        _ => todo!(),
+        other => bail!("Unsupported padding {other:?}"),
     };
-    let strides = tvec!(options.stride_h() as usize, options.stride_w() as usize);
+    let strides = tvec!(positive(options.stride_h())?, positive(options.stride_w())?);
     let dilations =
-        tvec!(options.dilation_h_factor() as usize, options.dilation_w_factor() as usize);
+        tvec!(positive(options.dilation_h_factor())?, positive(options.dilation_w_factor())?);
     let input_channels = *KernelFormat::OHWI.i(kernel_full_shape);
     let output_channels = *KernelFormat::OHWI.o(kernel_full_shape);
     let pool_spec = core::cnn::PoolSpec {
@@ -279,17 +287,19 @@ fn de_conv2d(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
 
 fn de_dw_conv2d(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
     let (input, kernel, bias) = args_3!(op.facts()?);
-    let kernel_full_shape: TVec<usize> = kernel.shape.as_concrete().unwrap().into();
+    let kernel_full_shape: TVec<usize> =
+        kernel.shape.as_concrete().context("Expect concrete kernel shape")?.into();
+    ensure!(kernel_full_shape.len() == 4, "DEPTHWISE_CONV_2D expects an OHWI kernel");
     let kernel_shape: TVec<usize> = KernelFormat::OHWI.spatial_shape(&kernel_full_shape).into();
     let options = builtin!(op, builtin_options_as_depthwise_conv_2_doptions);
     let padding = match options.padding() {
         Padding::SAME => PaddingSpec::SameUpper,
         Padding::VALID => PaddingSpec::Valid,
-        _ => todo!(),
+        other => bail!("Unsupported padding {other:?}"),
     };
-    let strides = tvec!(options.stride_h() as usize, options.stride_w() as usize);
+    let strides = tvec!(positive(options.stride_h())?, positive(options.stride_w())?);
     let dilations =
-        tvec!(options.dilation_h_factor() as usize, options.dilation_w_factor() as usize);
+        tvec!(positive(options.dilation_h_factor())?, positive(options.dilation_w_factor())?);
     let output_channels = *KernelFormat::OHWI.i(&kernel_full_shape);
     let pool_spec = core::cnn::PoolSpec {
         data_format: tract_core::ops::nn::DataFormat::NHWC,

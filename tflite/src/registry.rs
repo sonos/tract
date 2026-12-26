@@ -35,6 +35,21 @@ pub struct DeserOp<'op> {
 }
 
 impl DeserOp<'_> {
+    /// Fails unless the operator has at least `count` inputs.
+    pub fn ensure_inputs(&self, count: usize) -> TractResult<()> {
+        ensure!(
+            self.inputs.len() >= count,
+            "Expected at least {count} inputs, got {}",
+            self.inputs.len()
+        );
+        Ok(())
+    }
+
+    /// The `ix`-th output fact the TFLite file declares.
+    pub fn output_fact(&self, ix: usize) -> TractResult<&TypedFact> {
+        self.output_facts.get(ix).with_context(|| format!("Operator has no output {ix}"))
+    }
+
     pub fn facts(&self) -> TractResult<TVec<TypedFact>> {
         self.inputs
             .iter()
@@ -66,12 +81,25 @@ impl Registry {
         target: &mut TypedModel,
         mapping: &mut HashMap<i32, OutletId>,
     ) -> TractResult<()> {
-        let inputs: TVec<OutletId> =
-            flat_op.inputs().unwrap().iter().map(|o| mapping[&o]).collect();
-        let tensors = subgraph.tensors().unwrap();
-        let prefix = tensors.get(flat_op.outputs().unwrap().get(0) as usize).name().unwrap();
-        let opcode_index = flat_op.opcode_index();
-        let operator_code = model.operator_codes().unwrap().get(opcode_index as _);
+        let inputs: TVec<OutletId> = flat_op
+            .inputs()
+            .context("TFLite operator has no inputs")?
+            .iter()
+            .map(|o| {
+                ensure!(o >= 0, "Omitted optional inputs are not supported");
+                mapping.get(&o).copied().with_context(|| format!("No value for tensor {o}"))
+            })
+            .collect::<TractResult<_>>()?;
+        let outputs = flat_op.outputs().context("TFLite operator has no outputs")?;
+        ensure!(!outputs.is_empty(), "TFLite operator has no outputs");
+        let prefix = crate::tensors::flat_tensor(subgraph, outputs.get(0))?
+            .name()
+            .context("TFLite operator output has no name")?;
+        let opcode_index = flat_op.opcode_index() as usize;
+        let operator_codes =
+            model.operator_codes().context("TFLite model has no operator codes")?;
+        ensure!(opcode_index < operator_codes.len(), "No operator code {opcode_index}");
+        let operator_code = operator_codes.get(opcode_index);
         let opcode = if operator_code.deprecated_builtin_code() as i32
             == BuiltinOperator::PLACEHOLDER_FOR_GREATER_OP_CODES.0
         {
@@ -81,9 +109,7 @@ impl Registry {
         };
         let ctx = DeserContext { model, subgraph, target };
         let results = if let Some(op) = self.to_tract.get(&opcode) {
-            let output_facts = flat_op
-                .outputs()
-                .unwrap()
+            let output_facts = outputs
                 .iter()
                 .map(|t| Ok(crate::tensors::flat_tensor_to_tract_fact(model, subgraph, t)?.0))
                 .collect::<TractResult<TVec<TypedFact>>>()?;
@@ -100,7 +126,7 @@ impl Registry {
                 inputs.iter().map(|o| target.outlet_fact(*o)).collect::<TractResult<TVec<_>>>()?;
             bail!("Unsupported: {operator_code:#?}, inputs: {facts:#?}")
         };
-        for (flat, wire) in flat_op.outputs().unwrap().iter().zip(results.iter()) {
+        for (flat, wire) in outputs.iter().zip(results.iter()) {
             mapping.insert(flat, *wire);
         }
         Ok(())

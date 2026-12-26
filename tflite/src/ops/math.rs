@@ -34,6 +34,7 @@ pub fn register_all(reg: &mut Registry) {
 }
 
 fn wire_cast_and_rank_broadcast(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
+    ensure!(op.inputs.len() == 2, "Expected 2 inputs, got {}", op.inputs.len());
     let wire = wire_cast(
         format!("{}.cast", op.prefix),
         op.ctx.target,
@@ -67,7 +68,8 @@ fn deser_arithmetic(
     mini: TypedBinOp,
     activation: ActivationFunctionType,
 ) -> TractResult<TVec<OutletId>> {
-    let output_dt = op.output_facts[0].datum_type;
+    ensure!(op.inputs.len() == 2, "Expected 2 inputs, got {}", op.inputs.len());
+    let output_dt = op.output_fact(0)?.datum_type;
     let same_type = op.facts()?.iter().all(|fact| fact.datum_type == output_dt);
     if !output_dt.is_quantized() || same_type {
         let wires = deser_bin(op, mini)?;
