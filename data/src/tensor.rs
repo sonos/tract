@@ -695,9 +695,8 @@ impl Tensor {
                 assert!(dt.is_copy());
                 if dt == DatumType::F32 {
                     tensor.fill_t(f32::NAN).unwrap();
-                } else {
-                    // safe, non copy types have been dealt with
-                    tensor.as_bytes_mut().iter_mut().for_each(|x| *x = (-1i8) as u8);
+                } else if dt.is_any_bit_pattern() {
+                    tensor.as_bytes_mut()?.iter_mut().for_each(|x| *x = (-1i8) as u8);
                 }
             }
         }
@@ -959,7 +958,8 @@ impl Tensor {
             expected
         );
         let mut tensor = unsafe { Tensor::uninitialized_aligned_dt(dt, shape, align) }?;
-        tensor.as_bytes_mut().copy_from_slice(content);
+        // SAFETY: the caller vouches that `content` holds valid `dt` values.
+        unsafe { tensor.as_bytes_mut_unchecked() }.copy_from_slice(content);
         Ok(tensor)
     }
 
@@ -1078,7 +1078,8 @@ impl Tensor {
         let mut output = Tensor::zero_dt(self.dt, &new_shape)?;
         move_axis_blocks(
             self.as_bytes(),
-            output.as_bytes_mut(),
+            // SAFETY: moves whole items of a copy type between tensors of that type.
+            unsafe { output.as_bytes_mut_unchecked() },
             outer,
             p,
             q,
@@ -1243,7 +1244,8 @@ impl Tensor {
             return Ok(output);
         }
         let source = self.as_bytes();
-        let dst = output.as_bytes_mut();
+        // SAFETY: copies whole items of a copy type between tensors of that type.
+        let dst = unsafe { output.as_bytes_mut_unchecked() };
         // When the innermost source axes broadcast, `run` collapses to a single element and
         // the block walk below copies `dt_size` bytes per output element -- measured at ~15
         // cycles each, which is 6.2 ms for a 6.5 MB `1x16x1x1` -> `1x16x320x320` bias
@@ -1335,7 +1337,7 @@ impl Tensor {
 
             let outer_len = shape[0..axis].iter().product::<usize>();
             let repeat_bytes_len = inner_len * self.as_bytes().len();
-            let bytes = output.as_bytes_mut();
+            let bytes = output.as_bytes_mut_unchecked();
             for ix in 1..outer_len {
                 bytes.copy_within(0..repeat_bytes_len, ix * repeat_bytes_len);
             }
@@ -1565,7 +1567,8 @@ impl Tensor {
         let runs: usize = self.shape[prefix.len()..axis].iter().product();
         let start = self.prefix_offset(prefix) + range.start * post;
         let value = &value.as_bytes()[..dt_size];
-        let data = self.as_bytes_mut();
+        // SAFETY: writes copies of `value`, an item of this copy type.
+        let data = unsafe { self.as_bytes_mut_unchecked() };
         for run in 0..runs {
             let run = &mut data[start + run * block..start + run * block + len];
             run[..dt_size].copy_from_slice(value);
@@ -1918,7 +1921,21 @@ impl Tensor {
         self.plain_ram_storage().as_bytes()
     }
 
-    pub fn as_bytes_mut(&mut self) -> &mut [u8] {
+    /// The bytes of the tensor, to write raw values into.
+    ///
+    /// Refused for datum types where some byte patterns are not a valid value (bool, and every
+    /// non-copy type): use typed access for those.
+    pub fn as_bytes_mut(&mut self) -> TractResult<&mut [u8]> {
+        ensure!(self.dt.is_any_bit_pattern(), "Raw byte access to a {:?} tensor", self.dt);
+        Ok(unsafe { self.as_bytes_mut_unchecked() })
+    }
+
+    /// The bytes of the tensor, to write raw values into, whatever its datum type.
+    ///
+    /// # Safety
+    /// Every item must hold a valid value of the tensor's datum type when the borrow ends, as
+    /// bytes copied from values of that type, or zeroes for a copy type.
+    pub unsafe fn as_bytes_mut_unchecked(&mut self) -> &mut [u8] {
         self.plain_ram_storage_mut().as_bytes_mut()
     }
 
@@ -2385,7 +2402,7 @@ impl Tensor {
             if self.len() > 0 {
                 if self.dt.is_copy() {
                     self.plain_ram_storage().as_ptr().copy_to_nonoverlapping(
-                        tensor.as_bytes_mut().as_mut_ptr(),
+                        tensor.as_bytes_mut_unchecked().as_mut_ptr(),
                         self.plain_ram_storage().layout().size(),
                     )
                 } else if self.dt == DatumType::String {
@@ -2566,7 +2583,7 @@ impl Tensor {
         if self.dt.is_copy() {
             unsafe {
                 let mut t = Self::uninitialized_dt(self.dt, &self.shape)?;
-                t.as_bytes_mut().copy_from_slice(self.as_bytes());
+                t.as_bytes_mut_unchecked().copy_from_slice(self.as_bytes());
                 Ok(t)
             }
         } else {
@@ -2793,6 +2810,17 @@ mod tests {
     use litteral::tensor0;
     use proptest::collection::vec;
     use proptest::prelude::*;
+
+    #[test]
+    fn raw_bytes_refused_where_some_bytes_are_invalid() -> TractResult<()> {
+        assert!(tensor1(&[true, false]).as_bytes_mut().is_err());
+        assert!(tensor1(&["a".to_string()]).as_bytes_mut().is_err());
+        assert!(tensor1(&[true]).try_as_plain_ram_mut()?.as_bytes_mut().is_err());
+        let mut t = tensor1(&[1f32, 2.]);
+        t.as_bytes_mut()?[..4].copy_from_slice(&3f32.to_ne_bytes());
+        assert_eq!(t, tensor1(&[3f32, 2.]));
+        Ok(())
+    }
 
     fn qu8(zero_point: i32, scale: f32) -> DatumType {
         DatumType::QU8(QParams::ZpScale { zero_point, scale })

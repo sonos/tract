@@ -220,7 +220,7 @@ impl ResourceLoader for SafeTensorsLoader {
                 gap -= chunk;
             }
             let mut tensor = Tensor::zero_dt(dt, &shape)?;
-            reader.read_exact(tensor.as_bytes_mut())?;
+            reader.read_exact(tensor.as_bytes_mut()?)?;
             position = begin + tensor.as_bytes().len();
             tensors.push((name, tensor.into_arc_tensor()));
         }

@@ -118,7 +118,7 @@ fn read_kernel(kernel: &Tensor) -> TractResult<Tensor> {
         }
     }
     let mut plain = Tensor::zero_dt(kernel.datum_type(), kernel.shape())?;
-    let mut fill = Fill(plain.as_bytes_mut(), 0);
+    let mut fill = Fill(plain.as_bytes_mut()?, 0);
     named.stream_bytes(&mut fill)?;
     ensure!(fill.1 == fill.0.len(), "Weight {:?} streamed short", named.name());
     Ok(plain)

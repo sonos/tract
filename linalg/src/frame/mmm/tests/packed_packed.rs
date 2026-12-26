@@ -382,7 +382,7 @@ impl<K: MatMatMulKer> PackedPackedProblem<K> {
             }
         } else {
             let c = OutputStoreKer {
-                ptr: v.as_bytes_mut().as_mut_ptr(),
+                ptr: v.as_bytes_mut()?.as_mut_ptr(),
                 row_byte_stride: (item_size * self.ker.nr()) as isize,
                 col_byte_stride: item_size as isize,
                 item_size: ker_item_size(self.output_dt),

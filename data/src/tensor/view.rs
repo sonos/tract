@@ -3,10 +3,6 @@ use crate::internal::*;
 
 /// Whether every bit pattern of `dt`'s storage is a valid value, so a view can be built
 /// over arbitrary bytes of that type.
-fn any_bit_pattern(dt: DatumType) -> bool {
-    dt.is_copy() && dt != DatumType::Bool
-}
-
 /// Views may keep a shape that runs past their bytes (a batch origin with the full
 /// tensor shape, walked along a couple of axes only): extent is checked on typed access.
 fn check_strides(shape: &[usize], strides: &[isize]) -> TractResult<()> {
@@ -128,7 +124,7 @@ impl<'a> TensorView<'a> {
         shape: &'a [usize],
         strides: &'a [isize],
     ) -> TractResult<TensorView<'a>> {
-        ensure!(any_bit_pattern(dt), "TensorView over raw bytes of {dt:?}");
+        ensure!(dt.is_any_bit_pattern(), "TensorView over raw bytes of {dt:?}");
         check_strides(shape, strides)?;
         Ok(TensorView { dt, bytes, shape, strides })
     }
@@ -262,7 +258,7 @@ impl<'a> TensorViewMut<'a> {
         shape: &'a [usize],
         strides: &'a [isize],
     ) -> TractResult<TensorViewMut<'a>> {
-        ensure!(any_bit_pattern(dt), "TensorViewMut over raw bytes of {dt:?}");
+        ensure!(dt.is_any_bit_pattern(), "TensorViewMut over raw bytes of {dt:?}");
         check_strides(shape, strides)?;
         Ok(TensorViewMut { dt, bytes, shape, strides })
     }

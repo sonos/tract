@@ -467,7 +467,7 @@ mod tests {
                     &packed_qt,
                     &packer,
                     panel,
-                    panel_qt.as_bytes_mut().as_mut_ptr(),
+                    panel_qt.as_bytes_mut()?.as_mut_ptr(),
                 )?;
                 assert_eq!(panel_qt.try_as_plain_ram()?.as_slice::<f32>()?, panel_f32);
             }
@@ -645,7 +645,7 @@ mod tests {
                             &packed,
                             &packer,
                             p,
-                            scratch.as_bytes_mut().as_mut_ptr(),
+                            scratch.as_bytes_mut()?.as_mut_ptr(),
                         )?;
                     }
                 }
@@ -658,7 +658,7 @@ mod tests {
                             &packed,
                             &packer,
                             p,
-                            scratch.as_bytes_mut().as_mut_ptr(),
+                            scratch.as_bytes_mut()?.as_mut_ptr(),
                         )?;
                     }
                 }

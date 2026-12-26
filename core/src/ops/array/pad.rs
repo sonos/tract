@@ -112,7 +112,8 @@ impl Pad {
             output.strides().iter().map(|&s| s as usize * size).collect();
         let base = self.pads.iter().zip(&out_strides).map(|(p, s)| p.0 * s).sum::<usize>();
         let src = input.as_bytes();
-        let dst = output.as_bytes_mut();
+        // SAFETY: copies whole items of a copy type between tensors of that type.
+        let dst = unsafe { output.as_bytes_mut_unchecked() };
         let mut coords: TVec<usize> = tvec!(0; last);
         for chunk in src.chunks_exact(run) {
             let at = base + coords.iter().zip(&out_strides).map(|(c, s)| c * s).sum::<usize>();

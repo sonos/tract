@@ -144,7 +144,7 @@ impl WeightSource for SafetensorsSource {
             entry.shape
         );
         let mut tensor = Tensor::zero_dt(dt, shape)?;
-        self.reader.read_exact_at(tensor.as_bytes_mut(), self.data_start + entry.begin as u64)?;
+        self.reader.read_exact_at(tensor.as_bytes_mut()?, self.data_start + entry.begin as u64)?;
         Ok(tensor)
     }
 

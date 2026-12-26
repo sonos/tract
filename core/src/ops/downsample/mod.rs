@@ -111,7 +111,8 @@ impl Downsample {
         let src = input.as_bytes();
         let elems = output.len();
         tract_linalg::multithread::par_chunks_mut(
-            output.as_bytes_mut(),
+            // SAFETY: copies whole rows of a copy type between tensors of that type.
+            unsafe { output.as_bytes_mut_unchecked() },
             row,
             elems,
             |first, chunk| {

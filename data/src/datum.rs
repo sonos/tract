@@ -273,6 +273,11 @@ impl DatumType {
         *self == DatumType::Bool || self.is_unsigned() || self.is_signed() || self.is_float()
     }
 
+    /// Whether every bit pattern of `size_of()` bytes is a valid value: the copy types but bool.
+    pub fn is_any_bit_pattern(&self) -> bool {
+        self.is_copy() && *self != DatumType::Bool
+    }
+
     pub fn is_quantized(&self) -> bool {
         self.qparams().is_some()
     }

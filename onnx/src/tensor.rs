@@ -176,7 +176,7 @@ impl WeightSource for ExternalSource {
     fn load(&self, _name: &str, dt: DatumType, shape: &[usize]) -> TractResult<Tensor> {
         let mut tensor = Tensor::zero_dt(dt, shape)?;
         let mut file = self.open(tensor.as_bytes().len())?;
-        std::io::Read::read_exact(&mut file, tensor.as_bytes_mut())
+        std::io::Read::read_exact(&mut file, tensor.as_bytes_mut()?)
             .with_context(|| format!("Reading {:?}", self.location))?;
         Ok(tensor)
     }

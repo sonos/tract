@@ -181,7 +181,7 @@ pub mod view_check {
             bail!("{format} does not pack a plain tensor")
         };
         let mut parent = Tensor::zero_dt(dt, &[2, k, mn])?;
-        parent.as_bytes_mut().iter_mut().enumerate().for_each(|(ix, b)| *b = (ix % 101) as u8 + 1);
+        parent.as_bytes_mut()?.iter_mut().enumerate().for_each(|(ix, b)| *b = (ix % 101) as u8 + 1);
         let batch = parent.slice(0, 1, 2)?.into_shape(&[k, mn])?;
         let from_tensor = format.prepare_one(&batch, 0, 1)?;
         let offset = parent.strides()[0] as usize * dt.size_of();
