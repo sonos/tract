@@ -38,6 +38,9 @@ pub fn cuda_context() -> &'static TractCudaContext {
     })
 }
 
+/// Stack of the threads that compile kernels: what a main thread usually has.
+const NVRTC_STACK_BYTES: usize = 8 << 20;
+
 thread_local! {
     static CUDA_STREAM: std::cell::OnceCell<TractCudaStream> = const { std::cell::OnceCell::new() };
 }
@@ -130,11 +133,27 @@ impl TractCudaContext {
         lib.cubin_path(&self.cubin_dir, &self.cubin_target)
     }
 
+    /// Compile the [`LibraryName::EAGER`] libraries missing from the cache, a thread each.
     pub fn compile_cubins(&self) -> TractResult<()> {
-        for lib in LibraryName::EAGER {
-            self.compile_cubin(lib)?;
-        }
-        Ok(())
+        std::thread::scope(|scope| {
+            let threads = LibraryName::EAGER
+                .into_iter()
+                .filter(|lib| !self.cubin_path(*lib).exists())
+                .map(|lib| {
+                    std::thread::Builder::new()
+                        .stack_size(NVRTC_STACK_BYTES)
+                        .spawn_scoped(scope, move || self.compile_cubin(lib))
+                })
+                .collect::<std::io::Result<Vec<_>>>()?;
+            let compiled: Vec<TractResult<()>> = threads
+                .into_iter()
+                .map(|thread| {
+                    let panicked = |_| bail!("A thread compiling CUDA kernels panicked");
+                    thread.join().unwrap_or_else(panicked)
+                })
+                .collect();
+            compiled.into_iter().collect()
+        })
     }
 
     fn compile_cubin(&self, lib: LibraryName) -> TractResult<()> {
