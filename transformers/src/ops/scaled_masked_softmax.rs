@@ -401,6 +401,10 @@ pub fn scaled_masked_softmax_rule(
 ///
 /// Also detects a downstream post-softmax Iff of the form:
 ///   `Iff(~mask, 0, softmax_out)` and folds it into `post_softmax_mask=true`.
+///
+/// The operator masks with -inf. A finite fill, as `finfo.min`, gives the same result except on a
+/// row with no valid position, as the padding of a batch has: its weights are even, not NaN. So
+/// it only matches when the post-softmax Iff zeroes that row anyway.
 fn try_match_bool_iff_softmax(
     model: &TypedModel,
     node: &TypedNode,
@@ -411,27 +415,7 @@ fn try_match_bool_iff_softmax(
     rule_if_some!(iff_node = model.previous_node(node));
     rule_if!(iff_node.op_is::<Iff>());
 
-    let cond_outlet = iff_node.inputs[0];
-    let branch_t = iff_node.inputs[1]; // true branch
-    let branch_f = iff_node.inputs[2]; // false branch
-
-    rule_if!(model.outlet_fact(cond_outlet)?.datum_type == bool::datum_type());
-
-    // Decide which branch is the fill (uniform value) and which is the scores.
-    let t_is_fill = outlet_is_uniform(model, branch_t);
-    let f_is_fill = outlet_is_uniform(model, branch_f);
-    // Require exactly one side to be fill.
-    rule_if!(t_is_fill ^ f_is_fill);
-
-    let (scores_outlet, bool_mask_outlet) = if f_is_fill {
-        // Iff(mask, scores, fill) — condition is the direct "attend" mask (True=valid).
-        (branch_t, cond_outlet)
-    } else {
-        // Iff(~mask, fill, scores) — condition is negated; unwrap the Not/BitNot.
-        let original_mask = unwrap_bool_not(model, cond_outlet);
-        rule_if_some!(original_mask = original_mask);
-        (branch_f, original_mask)
-    };
+    rule_if_some!((scores_outlet, bool_mask_outlet, fill) = match_masking_iff(model, iff_node)?);
 
     // Optionally unwrap Mul(x, scale); fall back to identity scale (1.0).
     let (scores_outlet, scale) = try_extract_scale(model, scores_outlet, dt).unwrap_or_else(|| {
@@ -440,7 +424,8 @@ fn try_match_bool_iff_softmax(
     });
 
     // Detect optional downstream post-softmax Iff: Iff(~mask, 0, softmax_out).
-    let post_mask_succ = try_detect_post_softmax_iff(model, node)?;
+    let post_mask_succ = try_detect_post_softmax_iff(model, node, bool_mask_outlet)?;
+    rule_if!(fill == f32::NEG_INFINITY || (fill <= NEGLIGIBLE_FILL && post_mask_succ.is_some()));
 
     let mut patch = TypedModelPatch::default();
     let scores = patch.tap_model(model, scores_outlet)?;
@@ -460,40 +445,49 @@ fn try_match_bool_iff_softmax(
     Ok(Some(patch))
 }
 
-/// Checks whether the single successor of `softmax_node` is a post-softmax masking Iff:
-///   `Iff(bool_cond, fill=0, softmax_out)` or `Iff(bool_cond, softmax_out, fill=0)`
+/// The highest finite fill taken for a mask. No score comes near it, so the softmax of a masked
+/// position is zero as long as the row has a valid one.
+const NEGLIGIBLE_FILL: f32 = -10_000.;
+
+/// Splits `Iff(mask, data, fill)`, or `Iff(~mask, fill, data)`, into the data, the mask, which is
+/// true where the data is kept, and the value of the fill.
+fn match_masking_iff(
+    model: &TypedModel,
+    iff: &TypedNode,
+) -> TractResult<Option<(OutletId, OutletId, f32)>> {
+    let [cond, branch_t, branch_f] = [iff.inputs[0], iff.inputs[1], iff.inputs[2]];
+    rule_if!(model.outlet_fact(cond)?.datum_type == bool::datum_type());
+    match (uniform_value(model, branch_t)?, uniform_value(model, branch_f)?) {
+        (None, Some(fill)) => Ok(Some((branch_t, cond, fill))),
+        (Some(fill), None) => {
+            rule_if_some!(mask = unwrap_bool_not(model, cond));
+            Ok(Some((branch_f, mask, fill)))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Checks whether the single successor of `softmax_node` zeroes the positions `mask` masks:
+///   `Iff(~mask, 0, softmax_out)` or `Iff(mask, softmax_out, 0)`
 ///
 /// Returns the outlet id of that Iff node if the pattern matches, `None` otherwise.
 fn try_detect_post_softmax_iff(
     model: &TypedModel,
     softmax_node: &TypedNode,
+    mask: OutletId,
 ) -> TractResult<Option<OutletId>> {
     rule_if_some!(succ = model.single_succ(softmax_node.id)?);
     rule_if!(succ.op_is::<Iff>());
-
-    let cond_outlet = succ.inputs[0];
-    let branch_t = succ.inputs[1];
-    let branch_f = succ.inputs[2];
-
-    rule_if!(model.outlet_fact(cond_outlet)?.datum_type == bool::datum_type());
-
-    // Exactly one branch must be uniform (the zero fill).
-    let t_is_fill = outlet_is_uniform(model, branch_t);
-    let f_is_fill = outlet_is_uniform(model, branch_f);
-    rule_if!(t_is_fill ^ f_is_fill);
-
-    // The non-fill branch must be the softmax output.
-    let softmax_outlet = OutletId::new(softmax_node.id, 0);
-    let data_branch = if f_is_fill { branch_t } else { branch_f };
-    rule_if!(data_branch == softmax_outlet);
-
+    rule_if_some!((data, post_mask, fill) = match_masking_iff(model, succ)?);
+    rule_if!(data == softmax_node.id.into() && post_mask == mask && fill == 0.);
     Ok(Some(OutletId::new(succ.id, 0)))
 }
 
-/// Returns true if the outlet carries a uniform (all-same-value) tensor —
-/// i.e. it is a constant or its `uniform` field is set.
-fn outlet_is_uniform(model: &TypedModel, outlet: OutletId) -> bool {
-    model.outlet_fact(outlet).map(|f| f.konst.is_some() || f.uniform.is_some()).unwrap_or(false)
+/// The value all the items of `outlet` are known to have, if any.
+fn uniform_value(model: &TypedModel, outlet: OutletId) -> TractResult<Option<f32>> {
+    let fact = model.outlet_fact(outlet)?;
+    let uniform = fact.uniform.clone().or_else(|| fact.konst.as_ref()?.as_uniform().map(Arc::new));
+    uniform.map(|value| value.cast_to_scalar::<f32>()).transpose()
 }
 
 /// Walk the graph upstream from `outlet`, passing through shape-only ops
@@ -708,6 +702,77 @@ mod tests {
             scores_roi,
             Some(TDim::Ge(Box::new(TDim::Val(2)), Box::new(TDim::Sym(k_scores))))
         );
+        Ok(())
+    }
+
+    /// `Softmax(Iff(~mask, fill, scores))`, and `Iff(~post_mask, post_fill, _)` if any, on three
+    /// rows: no valid position, some, all. Checks that the detection keeps the result, and returns
+    /// the operator it made.
+    fn detect(fill: f32, post: Option<(bool, f32)>) -> TractResult<Option<ScaledMaskedSoftmax>> {
+        use tract_nnef::tract_core::ops::logic::not;
+        let mut model = TypedModel::default();
+        let scores = model.add_source("scores", f32::fact([1usize, 3, 4]))?;
+        let mask = model.add_source("mask", bool::fact([1usize, 3, 4]))?;
+        let other = model.add_source("other", bool::fact([1usize, 3, 4]))?;
+        let uniform = |v: f32| Tensor::from_shape(&[1, 1, 1], &[v]);
+        let fill = model.add_const("fill", uniform(fill)?)?;
+        let masked = model.wire_node("masked", not(), &[mask])?[0];
+        let filled = model.wire_node("filled", Iff, &[masked, fill, scores])?;
+        let softmax = Softmax::new(tvec!(2), None, SoftmaxKind::Softmax);
+        let mut output = model.wire_node("softmax", softmax, &filled)?[0];
+        if let Some((same_mask, post_fill)) = post {
+            let zero = model.add_const("zero", uniform(post_fill)?)?;
+            let post_mask = if same_mask { mask } else { other };
+            let post_masked = model.wire_node("post_masked", not(), &[post_mask])?[0];
+            output = model.wire_node("post", Iff, &[post_masked, zero, output])?[0];
+        }
+        model.select_output_outlets(&[output])?;
+
+        let row = |r: usize, c: usize| r == 2 || (r == 1 && c >= 2);
+        let bools = |f: &dyn Fn(usize, usize) -> bool| -> TractResult<TValue> {
+            let items: Vec<bool> = (0..12).map(|i| f(i / 4, i % 4)).collect();
+            Ok(Tensor::from_shape(&[1, 3, 4], &items)?.into_tvalue())
+        };
+        let scores: Vec<f32> = (0..12).map(|i| (i * 5 % 7) as f32 - 3.).collect();
+        let inputs = tvec!(
+            Tensor::from_shape(&[1, 3, 4], &scores)?.into_tvalue(),
+            bools(&row)?,
+            bools(&|r, c| (r + c) % 2 == 0)?,
+        );
+        let mut detected = model.clone();
+        Rewriter::default()
+            .with_rule_for("detect-scaled-masked-softmax", scaled_masked_softmax_rule)
+            .rewrite(&(), &mut detected)?;
+        let op = detected.nodes.iter().find_map(|n| n.op_as::<ScaledMaskedSoftmax>().cloned());
+        let expected = model.into_runnable()?.run(inputs.clone())?;
+        let found = detected.into_runnable()?.run(inputs)?;
+        expected[0].close_enough(&found[0], Approximation::Close)?;
+        Ok(op)
+    }
+
+    #[test]
+    fn detect_a_mask_of_minus_infinity() -> TractResult<()> {
+        assert_eq!(detect(f32::NEG_INFINITY, None)?, Some(smsoftmax()));
+        Ok(())
+    }
+
+    #[test]
+    fn detect_a_finite_mask_only_when_zeroed_after() -> TractResult<()> {
+        let post_softmax_mask =
+            Some(ScaledMaskedSoftmax { post_softmax_mask: true, ..smsoftmax() });
+        for fill in [f32::MIN, -65504., -10_000.] {
+            assert_eq!(detect(fill, None)?, None);
+            assert_eq!(detect(fill, Some((true, 0.)))?, post_softmax_mask);
+            assert_eq!(detect(fill, Some((false, 0.)))?, None);
+            assert_eq!(detect(fill, Some((true, 1.)))?, None);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_fill_among_the_scores_is_no_mask() -> TractResult<()> {
+        assert_eq!(detect(0., None)?, None);
+        assert_eq!(detect(-1., Some((true, 0.)))?, None);
         Ok(())
     }
 }
