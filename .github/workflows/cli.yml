@@ -1178,8 +1178,10 @@ jobs:
           path: skipped
       - name: Name the legs skipped on request
         if: steps.head.outputs.superseded != 'true' && hashFiles('skipped/**/meta.json') != ''
+        continue-on-error: true
         run: |
-          legs=$(jq -rs 'map("\(.device) ([by @\(.by)](\(.url)))") | join(", ")' skipped/*/meta.json)
+          # A lone artifact is extracted into skipped/ itself, several into skipped/<name>/.
+          legs=$(find skipped -name meta.json -exec cat {} + | jq -rs 'sort_by(.device) | map("\(.device) ([by @\(.by)](\(.url)))") | join(", ")')
           note="Not benched, skipped on request (\`/ci skip-bench\`): $legs. \`/ci bench\` benches them anyway."
           if [ -f pr-comment.md ]; then
             printf '\n%s\n' "$note" >> pr-comment.md
