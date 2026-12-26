@@ -431,6 +431,17 @@ fn neon_qmmm_i32(isa: &IsaSet, _suitable: &[Suitable]) -> Option<&'static str> {
     Some(arm64simd_mmm_i32_8x8.name.as_str())
 }
 
+/// n=1 int8 uses the SDOT 64x1 kernel when FEAT_DotProd is present. The SMLAL
+/// 64x1 stays the fallback, including when `TRACT_DOTPROD_DISABLE` is set.
+fn neon_qmv_i32(isa: &IsaSet) -> &'static str {
+    let _ = isa;
+    #[cfg(tract_arm64_dotprod)]
+    if isa.has(Isa::Aarch64DotProd) {
+        return arm64simd_mmm_i32_64x1_dot.name.as_str();
+    }
+    arm64simd_mmm_i32_64x1.name.as_str()
+}
+
 /// n==1: below the fixed kernel's mr, a narrower/better-fitting kernel wins (the 64x1 pays full
 /// mr-padding), so consult the cost model; at or above mr the fixed 64x1 is already optimal and
 /// the model only second-guesses it into knife-edge mispicks, so keep it.
@@ -479,7 +490,7 @@ fn neon_preferred(
     match (dt, query.n) {
         (DatumType::F32, Some(1)) => neon_mmv_f32(suitable, query),
         (DatumType::F32, _) => neon_mmm_f32(suitable, query),
-        (DatumType::I32, Some(1)) => Some(arm64simd_mmm_i32_64x1.name.as_str()),
+        (DatumType::I32, Some(1)) => Some(neon_qmv_i32(isa)),
         (DatumType::I32, _) => neon_qmmm_i32(isa, suitable),
         _ => None,
     }
