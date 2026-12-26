@@ -960,8 +960,12 @@ mod tests {
         Tensor::from_shape(shape, &values)?.cast_to_dt(DatumType::BF16).map(|t| t.into_owned())
     }
 
+    /// cuDNN refuses bf16 on the cards without bf16 tensor cores, those before 8.0.
     #[test]
     fn bf16_conv_over_a_unit_spatial_axis_runs_in_two_dimensions() -> TractResult<()> {
+        if cuda_context().properties().major < 8 {
+            return Ok(());
+        }
         use tract_core::ops::cnn::{KernelFormat, PaddingSpec, PoolSpec};
         use tract_core::ops::nn::DataFormat;
         let mut model = TypedModel::default();

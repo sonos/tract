@@ -247,6 +247,9 @@ mod tests {
     ) -> TractResult<()> {
         ensure!(!(create_mask && is_causal));
         for dt in [DatumType::F16, DatumType::BF16] {
+            if !CudaFlashAttn::is_supported_dt(dt) {
+                continue;
+            }
             run_test_case_dt(
                 dt,
                 batch,
