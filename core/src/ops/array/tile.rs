@@ -143,7 +143,7 @@ impl TypedOp for DynTile {
             return TypedModelPatch::replace_single_op(
                 model,
                 node,
-                &node.inputs,
+                &node.inputs[..1],
                 Tile { multipliers },
             )
             .map(Some);
@@ -183,4 +183,24 @@ fn tile(data: &TValue, multipliers: &[usize]) -> TractResult<TValue> {
         current = Some(output);
     }
     Ok(current.map(|t| t.into_tvalue()).unwrap_or_else(|| data.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn known_repeats_are_no_input() -> TractResult<()> {
+        let mut model = TypedModel::default();
+        let data = model.add_source("data", f32::fact([2]))?;
+        let repeats = model.add_const("repeats", tensor1(&[3i64]))?;
+        let op = DynTile::new(&model.symbols, 1);
+        let tiled = model.wire_node("tiled", op, &[data, repeats])?;
+        model.select_output_outlets(&tiled)?;
+        let model = model.into_decluttered()?;
+        let tile = model.node(model.outputs[0].node);
+        assert!(tile.op_is::<Tile>());
+        assert_eq!(tile.inputs.len(), 1);
+        Ok(())
+    }
 }
