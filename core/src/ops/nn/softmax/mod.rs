@@ -185,7 +185,7 @@ impl Softmax {
                     let kernels = F32Kernels::new()?;
                     tract_linalg::multithread::par_chunks_mut(data, row_len, total, |_, chunk| {
                         for row in chunk.chunks_mut(row_len) {
-                            softmax_inner_slice_f32(row, kind, &kernels)?;
+                            softmax_inner_slice_f32(row, kind, &kernels);
                         }
                         Ok(())
                     })?;
@@ -203,7 +203,7 @@ impl Softmax {
                             f16_to_f32(row, &mut wide);
                             match rows_kernel {
                                 Some(rows_kernel) => rows_kernel(&mut wide, row_len),
-                                None => softmax_inner_slice_f32(&mut wide, kind, &kernels)?,
+                                None => softmax_inner_slice_f32(&mut wide, kind, &kernels),
                             }
                             f32_to_f16(&wide, row);
                         }
@@ -212,9 +212,10 @@ impl Softmax {
                 } else {
                     let data = output_plain.as_slice_mut::<f16>()?;
                     let total = data.len();
+                    let kernels = F16Kernels::new()?;
                     tract_linalg::multithread::par_chunks_mut(data, row_len, total, |_, chunk| {
                         for row in chunk.chunks_mut(row_len) {
-                            self.softmax_inner_slice_f16(row, kind)?;
+                            softmax_inner_slice_f16(row, kind, &kernels);
                         }
                         Ok(())
                     })?;
@@ -235,8 +236,10 @@ impl Softmax {
 
         let mut output_plain = output.try_as_plain_ram_mut()?;
         let mut view = output_plain.to_array_view_mut::<T>()?;
-        let kernels =
+        let f32_kernels =
             if T::datum_type() == f32::datum_type() { Some(F32Kernels::new()?) } else { None };
+        let f16_kernels =
+            if T::datum_type() == f16::datum_type() { Some(F16Kernels::new()?) } else { None };
 
         for it_coords in tract_ndarray::indices(&*iterating_shape) {
             let mut view = view.view_mut();
@@ -245,20 +248,16 @@ impl Softmax {
                     view.collapse_axis(Axis(ix), it_coords[ix]);
                 }
             }
-            if let Some(slice) =
-                view.as_slice_mut().filter(|_| T::datum_type() == f32::datum_type())
+            if let Some(slice) = view.as_slice_mut()
+                && let Some(kernels) = &f32_kernels
             {
                 let slice: &mut [f32] = unsafe { std::mem::transmute(slice) };
-                softmax_inner_slice_f32(
-                    slice,
-                    self.kind,
-                    kernels.as_ref().context("f32 kernels")?,
-                )?;
-            } else if let Some(slice) =
-                view.as_slice_mut().filter(|_| T::datum_type() == f16::datum_type())
+                softmax_inner_slice_f32(slice, self.kind, kernels);
+            } else if let Some(slice) = view.as_slice_mut()
+                && let Some(kernels) = &f16_kernels
             {
                 let slice: &mut [f16] = unsafe { std::mem::transmute(slice) };
-                self.softmax_inner_slice_f16(slice, self.kind)?;
+                softmax_inner_slice_f16(slice, self.kind, kernels);
             } else {
                 softmax_inner(view, self.kind);
             }
@@ -302,34 +301,6 @@ impl Softmax {
         unsafe { output_tensor.set_datum_type(output_dt) };
         Ok(tvec!(output_tensor.into_tvalue()))
     }
-
-    fn softmax_inner_slice_f16(&self, slice: &mut [f16], kind: SoftmaxKind) -> TractResult<()> {
-        let max = Func::ReduceMax.reduce_f16()?.run(slice);
-        match kind {
-            SoftmaxKind::Softmax => {
-                // The sum accumulates in f32: a row long enough for the running
-                // sum to outgrow its own terms stalls in f16, costing double
-                // digits of relative error by a few thousand elements.
-                let mut sum = 0f32;
-                slice.iter_mut().for_each(|x| {
-                    *x = (*x - max).exp();
-                    sum += x.to_f32();
-                });
-                let rsum = f16::from_f32(sum.recip());
-                Func::MulByScalar.ew_f16_param()?.run_with_params(slice, rsum);
-            }
-            SoftmaxKind::LogSoftmax => {
-                let mut exp_sum = 0f32;
-                slice.iter_mut().for_each(|x| {
-                    *x -= max;
-                    exp_sum += x.exp().to_f32();
-                });
-                let log_sum = f16::from_f32(exp_sum.ln());
-                slice.iter_mut().for_each(|x| *x -= log_sum);
-            }
-        }
-        Ok(())
-    }
 }
 
 /// The f32 row kernels, built once per evaluation: a softmax over many short rows would
@@ -350,11 +321,49 @@ impl F32Kernels {
     }
 }
 
-fn softmax_inner_slice_f32(
-    slice: &mut [f32],
-    kind: SoftmaxKind,
-    kernels: &F32Kernels,
-) -> TractResult<()> {
+/// The f16 row kernels, built once per evaluation like [`F32Kernels`].
+struct F16Kernels {
+    max: Box<dyn tract_linalg::reduce::Reduce<f16>>,
+    scale: Box<dyn tract_linalg::element_wise::ElementWise<f16, f16>>,
+}
+
+impl F16Kernels {
+    fn new() -> TractResult<F16Kernels> {
+        Ok(F16Kernels {
+            max: Func::ReduceMax.reduce_f16()?,
+            scale: Func::MulByScalar.ew_f16_param()?,
+        })
+    }
+}
+
+fn softmax_inner_slice_f16(slice: &mut [f16], kind: SoftmaxKind, kernels: &F16Kernels) {
+    let max = kernels.max.run(slice);
+    match kind {
+        SoftmaxKind::Softmax => {
+            // The sum accumulates in f32: a row long enough for the running
+            // sum to outgrow its own terms stalls in f16, costing double
+            // digits of relative error by a few thousand elements.
+            let mut sum = 0f32;
+            slice.iter_mut().for_each(|x| {
+                *x = (*x - max).exp();
+                sum += x.to_f32();
+            });
+            let rsum = f16::from_f32(sum.recip());
+            kernels.scale.run_with_params(slice, rsum);
+        }
+        SoftmaxKind::LogSoftmax => {
+            let mut exp_sum = 0f32;
+            slice.iter_mut().for_each(|x| {
+                *x -= max;
+                exp_sum += x.exp().to_f32();
+            });
+            let log_sum = f16::from_f32(exp_sum.ln());
+            slice.iter_mut().for_each(|x| *x -= log_sum);
+        }
+    }
+}
+
+fn softmax_inner_slice_f32(slice: &mut [f32], kind: SoftmaxKind, kernels: &F32Kernels) {
     let max = kernels.max.run(slice);
     match kind {
         SoftmaxKind::Softmax => {
@@ -371,7 +380,6 @@ fn softmax_inner_slice_f32(
             slice.iter_mut().for_each(|x| *x -= log_sum);
         }
     }
-    Ok(())
 }
 
 fn softmax_inner<T: Float + Datum + std::iter::Sum, D: Dimension>(
@@ -845,8 +853,7 @@ mod f16_accumulator {
             let logits: Vec<f32> = (0..len).map(|i| ((i as f32) * 0.7).sin() * 0.5).collect();
 
             let mut half: Vec<f16> = logits.iter().map(|v| f16::from_f32(*v)).collect();
-            Softmax::new(tvec![0], None, SoftmaxKind::Softmax)
-                .softmax_inner_slice_f16(&mut half, SoftmaxKind::Softmax)?;
+            softmax_inner_slice_f16(&mut half, SoftmaxKind::Softmax, &F16Kernels::new()?);
 
             let max = logits.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
             let exps: Vec<f32> = logits.iter().map(|v| (v - max).exp()).collect();
