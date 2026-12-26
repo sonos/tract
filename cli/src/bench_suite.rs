@@ -860,11 +860,18 @@ fn failure_reason(tail: &[String]) -> Option<String> {
     let error = plain.iter().rposition(|l| l.contains(" ERROR ")).map(|i| {
         let line = &plain[i];
         let message = line.find("] ").map_or(line.as_str(), |j| &line[j + 2..]);
-        let cause = plain[i + 1..]
+        let causes = plain[i + 1..]
             .iter()
+            .skip_while(|l| *l != "Caused by:")
+            .skip(1)
+            .take_while(|l| *l != "Stack backtrace:");
+        let numbered = causes
+            .clone()
             .filter_map(|l| l.split_once(": ").filter(|(n, _)| n.parse::<usize>().is_ok()))
             .map(|(_, c)| c)
-            .next_back();
+            .last();
+        // anyhow does not number a cause that is alone.
+        let cause = numbered.or_else(|| causes.map(String::as_str).next());
         match cause {
             Some(cause) => format!("{message}: {cause}"),
             None => message.to_string(),
@@ -1538,6 +1545,13 @@ mod tests {
         assert_eq!(
             failure_reason(&chain).unwrap(),
             "Error at stage \"analyse\": Impossible to unify Val(7) with Val(3)."
+        );
+        let single_cause = lines(
+            "[2026-10-27T09:36:21Z ERROR tract] Evaluating #4 \"conv\" OptMatMul\n\nCaused by:\n    Kernel generic_f32_4x4 returned error 1\n\nStack backtrace:\n   0: anyhow::error::msg\n  24: _start",
+        );
+        assert_eq!(
+            failure_reason(&single_cause).unwrap(),
+            "Evaluating #4 \"conv\" OptMatMul: Kernel generic_f32_4x4 returned error 1"
         );
         assert_eq!(
             failure_reason(&lines("loading\nkilled by watchdog\n")).unwrap(),
