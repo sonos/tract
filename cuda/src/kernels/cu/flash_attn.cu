@@ -14,12 +14,13 @@ template <int STRIDE> static __device__ __forceinline__ uint32_t swizzle(uint32_
     return index ^ (bits_to_xor << 4);
 }
 
-static __device__ inline void cp_async_cg_16B(uint32_t dst, const void *src) {
-    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"(dst), "l"(src));
-}
+// Asynchronous copies, the m16n8k16 product and bf16 products came with sm_80. Before it a load is
+// done when `load_16B` returns, and a product takes two m16n8k8.
+#define HAS_SM80 (__CUDA_ARCH__ >= 800)
 
-static __device__ inline void cp_async_cg_16B_pred(uint32_t dst, const void *src, bool pred) {
-#if __CUDA_ARCH__ >= 800
+// Load 16 bytes, or zeros, to shared memory. The block sees them after a wait and a barrier.
+static __device__ inline void load_16B(uint32_t dst, const void *src, bool pred) {
+#if HAS_SM80
     asm volatile("{\n\t"
                  ".reg .pred p;\n\t"
                  ".reg .b32 z;\n\t"
@@ -32,13 +33,28 @@ static __device__ inline void cp_async_cg_16B_pred(uint32_t dst, const void *src
                  "}\n" ::"r"(dst),
                  "l"(src), "r"((int)pred));
 #else
-    // Fallback path if you ever build for pre-SM80
-    if (pred) {
-        asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"(dst), "l"(src));
-    } else {
-        int z = 0;
-        asm volatile("st.shared.v4.b32 [%0], {%1,%1,%1,%1};" ::"r"(dst), "r"(z));
-    }
+    const uint4 v = pred ? *reinterpret_cast<const uint4 *>(src) : make_uint4(0, 0, 0, 0);
+    asm volatile("st.shared.v4.b32 [%0], {%1, %2, %3, %4};" ::"r"(dst), "r"(v.x), "r"(v.y),
+                 "r"(v.z), "r"(v.w));
+#endif
+}
+
+// End a group with the loads issued so far.
+static __device__ __forceinline__ void end_load_group() {
+#if HAS_SM80
+    asm volatile("cp.async.commit_group;");
+#endif
+}
+
+static __device__ __forceinline__ void wait_loads_but_last_group() {
+#if HAS_SM80
+    asm volatile("cp.async.wait_group 1;");
+#endif
+}
+
+static __device__ __forceinline__ void wait_loads() {
+#if HAS_SM80
+    asm volatile("cp.async.wait_all;");
 #endif
 }
 
@@ -81,7 +97,7 @@ global_to_shared_swizzle_pad(uint32_t dst, const T *__restrict__ src, int64_t ro
         // apparently, "forming" an invalid pointer in c++ UB, even not dereferrencing it.
         const T *__restrict__ src_addr = pred ? (src + (row * row_stride + col)) : src;
 
-        cp_async_cg_16B_pred(dst_addr, src_addr, pred);
+        load_16B(dst_addr, src_addr, pred);
     }
 }
 
@@ -110,6 +126,7 @@ static __device__ __forceinline__ void ldmatrix_x2_trans(uint32_t regs[2], uint3
 }
 template <typename T>
 static __device__ __forceinline__ void mma_m16n8k16(uint32_t A[4], uint32_t B[2], float D[4]) {
+#if HAS_SM80
     if constexpr (cuda::std::is_same_v<T, half>) {
         asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
                      "{%0, %1, %2, %3}, "
@@ -120,8 +137,6 @@ static __device__ __forceinline__ void mma_m16n8k16(uint32_t A[4], uint32_t B[2]
                      : "r"(A[0]), "r"(A[1]), "r"(A[2]), "r"(A[3]), "r"(B[0]), "r"(B[1]),
                        "f"(D[0]), "f"(D[1]), "f"(D[2]), "f"(D[3]));
     } else {
-        // bf16 MMA needs sm_80; the host only selects the bf16 kernels there.
-#if __CUDA_ARCH__ >= 800
         asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
                      "{%0, %1, %2, %3}, "
                      "{%4, %5, %6, %7}, "
@@ -130,10 +145,20 @@ static __device__ __forceinline__ void mma_m16n8k16(uint32_t A[4], uint32_t B[2]
                      : "=f"(D[0]), "=f"(D[1]), "=f"(D[2]), "=f"(D[3])
                      : "r"(A[0]), "r"(A[1]), "r"(A[2]), "r"(A[3]), "r"(B[0]), "r"(B[1]),
                        "f"(D[0]), "f"(D[1]), "f"(D[2]), "f"(D[3]));
-#else
-        __trap();
-#endif
     }
+#else
+    static_assert(cuda::std::is_same_v<T, half>, "bf16 products need sm_80");
+    _Pragma("unroll") for (int k = 0; k < 2; k++) {
+        asm volatile("mma.sync.aligned.m16n8k8.row.col.f32.f16.f16.f32 "
+                     "{%0, %1, %2, %3}, "
+                     "{%4, %5}, "
+                     "{%6}, "
+                     "{%7, %8, %9, %10};"
+                     : "=f"(D[0]), "=f"(D[1]), "=f"(D[2]), "=f"(D[3])
+                     : "r"(A[2 * k]), "r"(A[2 * k + 1]), "r"(B[k]), "f"(D[0]), "f"(D[1]),
+                       "f"(D[2]), "f"(D[3]));
+    }
+#endif
 }
 
 // ============================================================================
@@ -449,8 +474,8 @@ static __device__ void attention_kernel(const T *__restrict__ Q, // [bs, qh, len
     // -----------------
     global_to_shared_swizzle_pad<BLOCK_Q, DIM, PADDED_DIM, TB_SIZE>(
         Q_smem, Qptr, strides.q[2], tid, (Q_TILE_MODE == fullq ? BLOCK_Q : q_valid));
-    asm volatile("cp.async.commit_group;");
-    asm volatile("cp.async.wait_all;");
+    end_load_group();
+    wait_loads();
     __syncthreads();
 
     // Q: shared -> regs
@@ -474,7 +499,7 @@ static __device__ void attention_kernel(const T *__restrict__ Q, // [bs, qh, len
         global_to_shared_swizzle_pad<BLOCK_KV, DIM, PADDED_DIM, TB_SIZE>(K_smem + 0, Kcur, strides.k[2], tid,
                                                                          BLOCK_KV);
         Kcur += BLOCK_KV * strides.k[2];
-        asm volatile("cp.async.commit_group;");
+        end_load_group();
     }
 
     // ----------------------------- FULL KV LOOP
@@ -487,10 +512,10 @@ static __device__ void attention_kernel(const T *__restrict__ Q, // [bs, qh, len
         global_to_shared_swizzle_pad<BLOCK_KV, DIM, PADDED_DIM, TB_SIZE>(V_smem, Vcur, strides.v[2], tid,
                                                                          BLOCK_KV);
         Vcur += BLOCK_KV * strides.v[2];
-        asm volatile("cp.async.commit_group;");
+        end_load_group();
 
         // Wait K, load K into regs
-        asm volatile("cp.async.wait_group 1;");
+        wait_loads_but_last_group();
         __syncthreads();
         _Pragma("unroll") for (int kvt = 0; kvt < BLOCK_KV / MMA_N; ++kvt)
             _Pragma("unroll") for (int dk = 0; dk < PADDED_DIM / MMA_K; dk++) {
@@ -515,7 +540,7 @@ static __device__ void attention_kernel(const T *__restrict__ Q, // [bs, qh, len
                 global_to_shared_swizzle_pad<BLOCK_KV, DIM, PADDED_DIM, TB_SIZE>(Kdst, Kcur, strides.k[2], tid,
                                                                                  BLOCK_KV);
                 Kcur += BLOCK_KV * strides.k[2];
-                asm volatile("cp.async.commit_group;");
+                end_load_group();
             }
 
             kv_iter_body<BLOCK_Q, BLOCK_KV, DIM, PADDED_DIM, NUM_WARPS, MASK_MODE, Q_TILE_MODE,
@@ -526,9 +551,9 @@ static __device__ void attention_kernel(const T *__restrict__ Q, // [bs, qh, len
 
         // Wait V, load V and do O += P@V
         if (kv_id + 1 < kv_full_iters) {
-            asm volatile("cp.async.wait_group 1;");
+            wait_loads_but_last_group();
         } else {
-            asm volatile("cp.async.wait_all;");
+            wait_loads();
         }
         __syncthreads();
 
@@ -556,16 +581,16 @@ static __device__ void attention_kernel(const T *__restrict__ Q, // [bs, qh, len
         const uint32_t Kdst = K_smem + (kv_full_iters % 2) * (BLOCK_KV * PADDED_DIM * sizeof(T));
         global_to_shared_swizzle_pad<BLOCK_KV, DIM, PADDED_DIM, TB_SIZE>(Kdst, Kcur, strides.k[2], tid, kv_rem);
         Kcur += BLOCK_KV * strides.k[2];
-        asm volatile("cp.async.commit_group;");
+        end_load_group();
 
         __syncthreads();
         // Prefetch tail V (predicated)
         global_to_shared_swizzle_pad<BLOCK_KV, DIM, PADDED_DIM, TB_SIZE>(V_smem, Vcur, strides.v[2], tid, kv_rem);
         Vcur += BLOCK_KV * strides.v[2];
-        asm volatile("cp.async.commit_group;");
+        end_load_group();
 
         // Wait K, load K regs
-        asm volatile("cp.async.wait_group 1;");
+        wait_loads_but_last_group();
         __syncthreads();
         _Pragma("unroll") for (int kvt = 0; kvt < BLOCK_KV / MMA_N; ++kvt)
             _Pragma("unroll") for (int dk = 0; dk < PADDED_DIM / MMA_K; dk++) {
@@ -590,7 +615,7 @@ static __device__ void attention_kernel(const T *__restrict__ Q, // [bs, qh, len
                                rowsumexp);
         }
         // Wait V and finish O += P@V (tail)
-        asm volatile("cp.async.wait_all;");
+        wait_loads();
         __syncthreads();
         _Pragma("unroll") for (int kvt = 0; kvt < BLOCK_KV / MMA_K; ++kvt)
             _Pragma("unroll") for (int d = 0; d < PADDED_DIM / MMA_N; d++) {
@@ -676,4 +701,6 @@ static __device__ void attention_kernel(const T *__restrict__ Q, // [bs, qh, len
     INSTANTIATE_FLASH_ATTN_FOR_MASK_STRATEGY(T, tname, 64, 32, 160, 256, nomask)
 
 INSTANTIATE_FLASH_ATTN_FOR_T(half, f16)
+#if HAS_SM80
 INSTANTIATE_FLASH_ATTN_FOR_T(__nv_bfloat16, bf16)
+#endif

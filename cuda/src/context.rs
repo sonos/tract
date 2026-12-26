@@ -701,3 +701,20 @@ fn log_library_versions_once() {
         );
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Creating a context compiles this library, so it must compile for these cards too.
+    #[test]
+    fn flash_attention_compiles_for_turing() -> TractResult<()> {
+        let mut context = cuda_context().clone();
+        (context.device_properties.major, context.device_properties.minor) = (7, 5);
+        context.cubin_dir =
+            std::env::temp_dir().join(format!("tract-cuda-sm75-{}", std::process::id()));
+        let compiled = context.compile_cubin(LibraryName::FlashAttn);
+        let _ = std::fs::remove_dir_all(&context.cubin_dir);
+        compiled
+    }
+}
