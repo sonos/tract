@@ -128,6 +128,7 @@ pub mod panel_extract;
 pub mod quantize;
 pub mod rms_norm;
 pub mod softmax;
+mod softmax_rows;
 pub mod state_space;
 pub mod unicast;
 
