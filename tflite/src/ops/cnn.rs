@@ -242,7 +242,9 @@ fn ser_conv(
 }
 
 fn de_conv2d(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
-    let (input, kernel, bias) = args_3!(op.facts()?);
+    op.ensure_inputs(2)?;
+    let facts = op.facts()?;
+    let (input, kernel) = (&facts[0], &facts[1]);
     let kernel_full_shape = kernel.shape.as_concrete().context("Expect concrete kernel shape")?;
     ensure!(kernel_full_shape.len() == 4, "CONV_2D expects an OHWI kernel");
     let kernel_spatial_shape = KernelFormat::OHWI.spatial_shape(kernel_full_shape);
@@ -266,12 +268,14 @@ fn de_conv2d(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
         input_channels,
         output_channels,
     };
-    let mut inputs = tvec!(op.inputs[0], op.inputs[1], op.inputs[2]);
-    let q_params = super::linearops_quantization_suport(op, &input, &mut inputs)?;
-    let bias_dt = bias.datum_type.unquantized();
-    inputs[2] =
-        op.ctx.target.wire_node(format!("{}.cast_bias", op.prefix), cast(bias_dt), &[inputs[2]])?
-            [0];
+    let mut inputs = super::linearops_inputs(op, output_channels)?;
+    let bias_dt = op.ctx.target.outlet_fact(inputs[2])?.datum_type;
+    let q_params = super::linearops_quantization_suport(op, input, &mut inputs)?;
+    inputs[2] = op.ctx.target.wire_node(
+        format!("{}.cast_bias", op.prefix),
+        cast(bias_dt.unquantized()),
+        &[inputs[2]],
+    )?[0];
     let conv = match q_params {
         Some(dt) => core::cnn::Conv::newq(pool_spec, KernelFormat::OHWI, 1, dt),
         None => core::cnn::Conv::with_default_compute(
@@ -286,7 +290,9 @@ fn de_conv2d(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
 }
 
 fn de_dw_conv2d(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
-    let (input, kernel, bias) = args_3!(op.facts()?);
+    op.ensure_inputs(2)?;
+    let facts = op.facts()?;
+    let (input, kernel) = (&facts[0], &facts[1]);
     let kernel_full_shape: TVec<usize> =
         kernel.shape.as_concrete().context("Expect concrete kernel shape")?.into();
     ensure!(kernel_full_shape.len() == 4, "DEPTHWISE_CONV_2D expects an OHWI kernel");
@@ -310,15 +316,16 @@ fn de_dw_conv2d(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
         input_channels: output_channels,
         output_channels,
     };
-    let mut inputs = tvec!(op.inputs[0], op.inputs[1], op.inputs[2]);
-    if bias.datum_type.is_quantized() {
+    let mut inputs = super::linearops_inputs(op, output_channels)?;
+    let bias_dt = op.ctx.target.outlet_fact(inputs[2])?.datum_type;
+    if bias_dt.is_quantized() {
         inputs[2] = op.ctx.target.wire_node(
             op.ctx.target.unique_name(format!("{}.bias", op.prefix)),
-            cast(bias.datum_type.unquantized()),
+            cast(bias_dt.unquantized()),
             &[inputs[2]],
         )?[0];
     }
-    let q_params = super::linearops_quantization_suport(op, &input, &mut inputs)?;
+    let q_params = super::linearops_quantization_suport(op, input, &mut inputs)?;
     let conv = match q_params {
         Some(dt) => core::cnn::Conv::newq(pool_spec, KernelFormat::OHWI, output_channels, dt),
         None => core::cnn::Conv::with_default_compute(

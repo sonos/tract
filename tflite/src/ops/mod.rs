@@ -59,6 +59,22 @@ fn wire_fused_activation(
     }
 }
 
+/// The input, kernel and bias of a linear operator, whose bias is optional.
+///
+/// An omitted bias is replaced by `output_channels` zeros.
+fn linearops_inputs(op: &mut DeserOp, output_channels: usize) -> TractResult<TVec<OutletId>> {
+    let mut inputs: TVec<OutletId> = op.inputs.into();
+    if inputs.len() == 2 {
+        let input_dt = op.ctx.target.outlet_fact(inputs[0])?.datum_type;
+        let bias_dt = if input_dt.is_quantized() { i32::datum_type() } else { input_dt };
+        let name = op.ctx.target.unique_name(format!("{}.zero_bias", op.prefix));
+        let bias = Tensor::zero_dt(bias_dt, &[output_channels])?;
+        inputs.push(op.ctx.target.add_const(name, bias)?);
+    }
+    ensure!(inputs.len() == 3, "Expected 2 or 3 inputs, got {}", inputs.len());
+    Ok(inputs)
+}
+
 fn linearops_quantization_suport(
     op: &mut DeserOp,
     input: &TypedFact,

@@ -81,12 +81,20 @@ impl Registry {
         target: &mut TypedModel,
         mapping: &mut HashMap<i32, OutletId>,
     ) -> TractResult<()> {
-        let inputs: TVec<OutletId> = flat_op
-            .inputs()
-            .context("TFLite operator has no inputs")?
+        let flat_inputs = flat_op.inputs().context("TFLite operator has no inputs")?;
+        // Omitted trailing inputs are the same as a shorter input list.
+        let present = flat_inputs
             .iter()
+            .rposition(|o| o != crate::tensors::OMITTED_TENSOR)
+            .map_or(0, |ix| ix + 1);
+        let inputs: TVec<OutletId> = flat_inputs
+            .iter()
+            .take(present)
             .map(|o| {
-                ensure!(o >= 0, "Omitted optional inputs are not supported");
+                ensure!(
+                    o != crate::tensors::OMITTED_TENSOR,
+                    "Omitted optional inputs are only supported at the end of the input list"
+                );
                 mapping.get(&o).copied().with_context(|| format!("No value for tensor {o}"))
             })
             .collect::<TractResult<_>>()?;

@@ -81,6 +81,9 @@ fn create_tensor(dt: DatumType, shape: &[usize], data: &[u8]) -> TractResult<Ten
     }
 }
 
+/// Index that marks an optional operator input as omitted.
+pub const OMITTED_TENSOR: i32 = -1;
+
 /// The tensor `id` of `graph`, or an error if the graph has no such tensor.
 pub fn flat_tensor<'m>(graph: &SubGraph<'m>, id: i32) -> TractResult<crate::tflite::Tensor<'m>> {
     let tensors = graph.tensors().context("TFLite subgraph has no tensors")?;

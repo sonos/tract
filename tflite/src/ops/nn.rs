@@ -90,19 +90,23 @@ fn de_batch_matmul(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
 }
 
 fn de_fully_connected(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
-    let (input, weights, bias) = args_3!(op.facts()?);
+    op.ensure_inputs(2)?;
+    let facts = op.facts()?;
+    let (input, weights) = (&facts[0], &facts[1]);
     let options = builtin!(op, builtin_options_as_fully_connected_options);
     ensure!(options.weights_format() == FullyConnectedOptionsWeightsFormat::DEFAULT);
     ensure!(!options.asymmetric_quantize_inputs());
     ensure!(input.rank() == 2);
     ensure!(weights.rank() == 2);
+    let output_channels = weights.shape[0].to_usize()?;
+    let mut inputs = super::linearops_inputs(op, output_channels)?;
+    let bias = op.ctx.target.outlet_fact(inputs[2])?.clone();
     ensure!(bias.rank() == 1);
-    let mut inputs: TVec<OutletId> = op.inputs.into();
     let wires = if input.datum_type.is_float() {
         let axes = "BI,OI->BO".parse()?;
         let einsum = EinSum::with_default_compute(axes, input.datum_type);
         let mut wires = op.ctx.target.wire_node(op.prefix, einsum, &inputs[0..2])?;
-        if inputs.len() == 3 {
+        if op.inputs.len() == 3 {
             let bias = op.ctx.target.wire_node(
                 format!("{}.bias_rank", op.prefix),
                 AxisOp::Add(0),
@@ -123,7 +127,7 @@ fn de_fully_connected(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
                 &[inputs[2]],
             )?[0];
         }
-        let qp = super::linearops_quantization_suport(op, &input, &mut inputs)?;
+        let qp = super::linearops_quantization_suport(op, input, &mut inputs)?;
         let axes = "BI,OI,O,,,,,,->BO".parse()?;
         let einsum = match qp {
             Some(out_dt) => EinSum::newq(axes, i32::datum_type(), out_dt),
@@ -798,5 +802,164 @@ mod tests {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod omitted_bias {
+    use crate::tflite::{
+        ActivationFunctionType, Buffer, BufferArgs, BuiltinOperator, BuiltinOptions, Conv2DOptions,
+        Conv2DOptionsArgs, DepthwiseConv2DOptions, DepthwiseConv2DOptionsArgs,
+        FullyConnectedOptions, FullyConnectedOptionsArgs, Model, ModelArgs, Operator, OperatorArgs,
+        OperatorCode, OperatorCodeArgs, Padding, QuantizationParameters,
+        QuantizationParametersArgs, SubGraph, SubGraphArgs, Tensor as FlatTensor, TensorArgs,
+        TensorType,
+    };
+    use flatbuffers::FlatBufferBuilder;
+    use tract_core::internal::*;
+
+    /// `y = op(x, kernel)`, reading `x` and the constant `kernel` as tensors 0 and 1.
+    fn model(
+        code: BuiltinOperator,
+        inputs: &[i32],
+        kernel: &Tensor,
+        shapes: [&[i32]; 3],
+    ) -> TractResult<TypedModel> {
+        let quantized = kernel.datum_type() == i8::datum_type();
+        let type_ = if quantized { TensorType::INT8 } else { TensorType::FLOAT32 };
+        let mut fb = FlatBufferBuilder::new();
+        let empty = Buffer::create(&mut fb, &BufferArgs::default());
+        let data = fb.create_vector(kernel.try_as_plain_ram()?.as_bytes());
+        let data = Buffer::create(&mut fb, &BufferArgs { data: Some(data) });
+        let buffers = fb.create_vector(&[empty, data]);
+        let mut tensors = vec![];
+        for (ix, (name, shape)) in ["x", "kernel", "y"].into_iter().zip(shapes).enumerate() {
+            let name = Some(fb.create_string(name));
+            let shape = Some(fb.create_vector(shape));
+            let quantization = quantized.then(|| {
+                let zero_point = Some(fb.create_vector(&[0i64]));
+                let scale = Some(fb.create_vector(&[1f32]));
+                let args = QuantizationParametersArgs { zero_point, scale, ..Default::default() };
+                QuantizationParameters::create(&mut fb, &args)
+            });
+            let buffer = (ix == 1) as u32;
+            let args =
+                TensorArgs { name, shape, type_, buffer, quantization, ..Default::default() };
+            tensors.push(FlatTensor::create(&mut fb, &args));
+        }
+        let tensors = fb.create_vector(&tensors);
+        let (padding, stride_h, stride_w) = (Padding::VALID, 1, 1);
+        let fused_activation_function = ActivationFunctionType::NONE;
+        let (builtin_options_type, options) = match code {
+            BuiltinOperator::CONV_2D => {
+                let args = Conv2DOptionsArgs { padding, stride_h, stride_w, ..Default::default() };
+                let options = Conv2DOptions::create(&mut fb, &args).as_union_value();
+                (BuiltinOptions::Conv2DOptions, options)
+            }
+            BuiltinOperator::DEPTHWISE_CONV_2D => {
+                let args = DepthwiseConv2DOptionsArgs {
+                    padding,
+                    stride_h,
+                    stride_w,
+                    depth_multiplier: 1,
+                    ..Default::default()
+                };
+                let options = DepthwiseConv2DOptions::create(&mut fb, &args).as_union_value();
+                (BuiltinOptions::DepthwiseConv2DOptions, options)
+            }
+            _ => {
+                let args =
+                    FullyConnectedOptionsArgs { fused_activation_function, ..Default::default() };
+                let options = FullyConnectedOptions::create(&mut fb, &args).as_union_value();
+                (BuiltinOptions::FullyConnectedOptions, options)
+            }
+        };
+        let (inputs, outputs) = (fb.create_vector(inputs), fb.create_vector(&[2]));
+        let args = OperatorArgs {
+            inputs: Some(inputs),
+            outputs: Some(outputs),
+            builtin_options_type,
+            builtin_options: Some(options),
+            ..Default::default()
+        };
+        let operator = Operator::create(&mut fb, &args);
+        let operators = fb.create_vector(&[operator]);
+        let (inputs, outputs) = (fb.create_vector(&[0]), fb.create_vector(&[2]));
+        let args = SubGraphArgs {
+            tensors: Some(tensors),
+            inputs: Some(inputs),
+            outputs: Some(outputs),
+            operators: Some(operators),
+            name: None,
+        };
+        let subgraph = SubGraph::create(&mut fb, &args);
+        let subgraphs = fb.create_vector(&[subgraph]);
+        let args = OperatorCodeArgs {
+            deprecated_builtin_code: code.0 as i8,
+            builtin_code: code,
+            version: 1,
+            ..Default::default()
+        };
+        let code = OperatorCode::create(&mut fb, &args);
+        let operator_codes = fb.create_vector(&[code]);
+        let args = ModelArgs {
+            version: 3,
+            operator_codes: Some(operator_codes),
+            subgraphs: Some(subgraphs),
+            buffers: Some(buffers),
+            ..Default::default()
+        };
+        let model = Model::create(&mut fb, &args);
+        fb.finish(model, Some("TFL3"));
+        crate::tflite().model_for_read(&mut std::io::Cursor::new(fb.finished_data()))
+    }
+
+    /// Two channels in, two out, for one row or pixel: `x` is `[2, 3]`.
+    fn check(code: BuiltinOperator, kernel: &[i8], expected: [i8; 2]) -> TractResult<()> {
+        let fc = code == BuiltinOperator::FULLY_CONNECTED;
+        let x_shape: &[i32] = if fc { &[1, 2] } else { &[1, 1, 1, 2] };
+        let out = kernel.len() as i32 / 2;
+        let k_shape: &[i32] = if fc { &[2, 2] } else { &[out, 1, 1, 2] };
+        for dt in [f32::datum_type(), i8::datum_type()] {
+            let kernel = tensor1(kernel).cast_to_dt(dt)?.into_owned();
+            for inputs in [&[0, 1, -1][..], &[0, 1]] {
+                let model = model(code, inputs, &kernel, [x_shape, k_shape, x_shape])?;
+                let fact = model.input_fact(0)?.clone();
+                let x = tensor1(&[2i8, 3]).cast_to_dt(fact.datum_type)?.into_owned();
+                let x = x.into_shape(fact.shape.as_concrete().unwrap())?;
+                for model in [model.clone(), model.into_optimized()?] {
+                    let y = model.into_runnable()?.run(tvec!(x.clone().into_tvalue()))?;
+                    let y = y[0].cast_to::<f32>()?.into_owned().into_shape(&[2])?;
+                    y.close_enough(&tensor1(&expected.map(f32::from)), Approximation::Exact)
+                        .with_context(|| format!("{code:?} {dt:?} {inputs:?}"))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn fully_connected() -> TractResult<()> {
+        check(BuiltinOperator::FULLY_CONNECTED, &[1, 2, 3, 4], [8, 18])
+    }
+
+    #[test]
+    fn conv_2d() -> TractResult<()> {
+        check(BuiltinOperator::CONV_2D, &[1, 2, 3, 4], [8, 18])
+    }
+
+    #[test]
+    fn depthwise_conv_2d() -> TractResult<()> {
+        check(BuiltinOperator::DEPTHWISE_CONV_2D, &[5, 7], [10, 21])
+    }
+
+    #[test]
+    fn only_trailing_inputs_can_be_omitted() {
+        let kernel = tensor1(&[1f32, 2., 3., 4.]);
+        for inputs in [&[0, -1, 1][..], &[0, -1], &[-1, 1], &[-1, -1, -1], &[0, 1, -2]] {
+            let shapes: [&[i32]; 3] = [&[1, 2], &[2, 2], &[1, 2]];
+            let model = model(BuiltinOperator::FULLY_CONNECTED, inputs, &kernel, shapes);
+            assert!(model.is_err(), "{inputs:?}");
+        }
     }
 }
