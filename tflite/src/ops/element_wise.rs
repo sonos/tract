@@ -227,6 +227,8 @@ mod tests {
             (include_bytes!("../../testdata/relu6.tflite").as_slice(), [-8, -8, 0, 16]),
             (include_bytes!("../../testdata/tanh.tflite").as_slice(), [-123, 0, 123, 127]),
             (include_bytes!("../../testdata/logistic.tflite").as_slice(), [-97, 0, 97, 127]),
+            (include_bytes!("../../testdata/gelu.tflite").as_slice(), [-101, -100, 127, 127]),
+            (include_bytes!("../../testdata/gelu_tanh.tflite").as_slice(), [-100, -100, 127, 127]),
         ] {
             let model = crate::tflite().model_for_read(&mut &*bytes)?;
             let x = tensor1(&[-4i8, 0, 4, 16])
