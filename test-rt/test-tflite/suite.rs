@@ -89,6 +89,7 @@ fn ignore_onnx(t: &[String]) -> bool {
         test_split
         test_tile_precomputed
         test_edge_pad
+        test_gathernd
 
         test_where
         test_less
@@ -147,6 +148,7 @@ fn ignore_onnx(t: &[String]) -> bool {
             test_Conv2d_groups_thnn
             test_reshape_allowzero_reordered
             test_split_zero_size
+            test_gathernd_example_int32_batch_dim1  # tflite has no batch_dims
             test_mul_uint8
             test_div_uint8
             test_reduce_log_sum_exp.*           # tflite does not support f64 reducers 🤷

@@ -1,5 +1,5 @@
 use tract_core::internal::*;
-use tract_core::ops::array::{MultiBroadcastTo, Slice, Tile, Topk, TypedConcat};
+use tract_core::ops::array::{GatherNd, MultiBroadcastTo, Slice, Tile, Topk, TypedConcat};
 use tract_core::ops::cast::wire_cast;
 use tract_core::ops::cast::Cast;
 use tract_core::ops::Downsample;
@@ -11,9 +11,10 @@ use crate::ser::{BuiltinOp, SubgraphBuilder};
 use crate::tflite::{
     ActivationFunctionType, BuiltinOperator, BuiltinOptions, CastOptions, CastOptionsArgs,
     ConcatenationOptions, ConcatenationOptionsArgs, ExpandDimsOptions, ExpandDimsOptionsArgs,
-    ReshapeOptions, ReshapeOptionsArgs, SliceOptions, SliceOptionsArgs, SqueezeOptions,
-    SqueezeOptionsArgs, StridedSliceOptions, StridedSliceOptionsArgs, TensorType, TopKV2Options,
-    TopKV2OptionsArgs, TransposeOptions, TransposeOptionsArgs,
+    GatherNdOptions, GatherNdOptionsArgs, ReshapeOptions, ReshapeOptionsArgs, SliceOptions,
+    SliceOptionsArgs, SqueezeOptions, SqueezeOptionsArgs, StridedSliceOptions,
+    StridedSliceOptionsArgs, TensorType, TopKV2Options, TopKV2OptionsArgs, TransposeOptions,
+    TransposeOptionsArgs,
 };
 
 use super::wire_fused_activation;
@@ -23,6 +24,7 @@ pub fn register_all(reg: &mut Registry) {
     reg.reg_to_tflite(ser_broadcast_to);
     reg.reg_to_tflite(ser_concat);
     reg.reg_to_tflite(ser_downsample);
+    reg.reg_to_tflite(ser_gather_nd);
     reg.reg_to_tflite(ser_slice);
     reg.reg_to_tflite(ser_tile);
     reg.reg_to_tflite(ser_topk);
@@ -30,6 +32,7 @@ pub fn register_all(reg: &mut Registry) {
     reg.reg_to_tract(BuiltinOperator::BROADCAST_TO, de_broadcast_to);
     reg.reg_to_tract(BuiltinOperator::CONCATENATION, de_concat);
     reg.reg_to_tract(BuiltinOperator::EXPAND_DIMS, de_expand_dims);
+    reg.reg_to_tract(BuiltinOperator::GATHER_ND, de_gather_nd);
     reg.reg_to_tract(BuiltinOperator::PAD, de_pad);
     reg.reg_to_tract(BuiltinOperator::PADV2, de_padv2);
     reg.reg_to_tract(BuiltinOperator::RESHAPE, de_reshape);
@@ -111,6 +114,23 @@ fn de_expand_dims(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
         wire = op.ctx.target.wire_node(format!("{prefix}.{ix}"), AxisOp::Add(axis), &wire)?;
     }
     Ok(wire)
+}
+
+fn de_gather_nd(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
+    let (input, indices) = args_2!(op.facts()?);
+    ensure!(
+        indices.datum_type.is_integer(),
+        "GATHER_ND expects integer indices, got {:?}",
+        indices.datum_type
+    );
+    let depth = indices.shape.last().context("GATHER_ND expects indices of rank 1 or more")?;
+    let depth = depth.to_usize()?;
+    ensure!(
+        depth <= input.rank(),
+        "GATHER_ND indexes {depth} axes of an input of rank {}",
+        input.rank()
+    );
+    op.ctx.target.wire_node(op.prefix, GatherNd::new(0), op.inputs)
 }
 
 fn de_pad(op: &mut DeserOp) -> TractResult<TVec<OutletId>> {
@@ -499,6 +519,38 @@ fn ser_downsample(
     )
 }
 
+/// GATHER_ND has no batch axes, does not count negative indices from the end, and its kernel
+/// has no f64 or unsigned 16 to 64 bits variant.
+fn ser_gather_nd(
+    builder: &mut SubgraphBuilder,
+    model: &TypedModel,
+    node: &TypedNode,
+    op: &GatherNd,
+) -> TractResult<()> {
+    ensure!(op.batch_dims == 0, "tflite GATHER_ND has no batch axes");
+    let dt = model.outlet_fact(node.inputs[0])?.datum_type.unquantized();
+    ensure!(
+        ![DatumType::F64, DatumType::U16, DatumType::U32, DatumType::U64].contains(&dt),
+        "tflite GATHER_ND has no {dt:?} kernel"
+    );
+    if let Some(indices) = &model.outlet_fact(node.inputs[1])?.konst {
+        let indices = indices.cast_to::<i64>()?;
+        ensure!(
+            indices.try_as_plain_ram()?.as_slice::<i64>()?.iter().all(|ix| *ix >= 0),
+            "tflite GATHER_ND does not accept negative indices"
+        );
+    }
+    let inputs = builder.map_outlets(model, &node.inputs)?;
+    let output = builder.map_outlet(model, node.id.into())?;
+    let options = GatherNdOptions::create(builder.fb(), &GatherNdOptionsArgs {});
+    builder.write_op_with_options(
+        &inputs,
+        &[output],
+        BuiltinOp::new(107, 1, BuiltinOperator::GATHER_ND, BuiltinOptions::GatherNdOptions),
+        options.as_union_value(),
+    )
+}
+
 fn ser_slice(
     builder: &mut SubgraphBuilder,
     model: &TypedModel,
@@ -531,4 +583,63 @@ fn ser_slice(
         BuiltinOp::new(65, 1, BuiltinOperator::SLICE, BuiltinOptions::SliceOptions),
         options.as_union_value(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gather_nd(
+        batch_dims: usize,
+        input: &Tensor,
+        indices: &Tensor,
+        const_indices: bool,
+    ) -> TractResult<Vec<u8>> {
+        let mut model = TypedModel::default();
+        let x = model.add_source("x", input.datum_type().fact(input.shape()))?;
+        let ix = if const_indices {
+            model.add_const("ix", indices.clone())?
+        } else {
+            model.add_source("ix", indices.datum_type().fact(indices.shape()))?
+        };
+        let output = model.wire_node("gather", GatherNd::new(batch_dims), &[x, ix])?;
+        model.select_output_outlets(&output)?;
+        let mut buf = vec![];
+        crate::tflite().write(&model, &mut buf)?;
+        Ok(buf)
+    }
+
+    #[test]
+    fn gather_nd_survives_a_tflite_round_trip() -> TractResult<()> {
+        let x = tensor3(&[[[0f32, 1., 2.], [3., 4., 5.]], [[6., 7., 8.], [9., 10., 11.]]]);
+        for (indices, expected) in [
+            (tensor2(&[[1i32, 0, 2], [0, 1, 1]]), tensor1(&[8f32, 4.])),
+            (tensor2(&[[1i64, 1], [0, 0]]), tensor2(&[[9f32, 10., 11.], [0., 1., 2.]])),
+            (tensor3(&[[[0i32, 1]], [[1, 0]]]), tensor3(&[[[3f32, 4., 5.]], [[6., 7., 8.]]])),
+            (tensor1(&[1i32]), tensor2(&[[6f32, 7., 8.], [9., 10., 11.]])),
+        ] {
+            for const_indices in [false, true] {
+                let buf = gather_nd(0, &x, &indices, const_indices)?;
+                let model = crate::tflite().model_for_read(&mut &*buf)?;
+                for model in [model.clone(), model.into_optimized()?] {
+                    let mut inputs = tvec!(x.clone().into_tvalue());
+                    if !const_indices {
+                        inputs.push(indices.clone().into_tvalue());
+                    }
+                    let output = model.into_runnable()?.run(inputs)?;
+                    assert_eq!(*output[0], expected);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn gather_nd_refuses_what_tflite_can_not_express() {
+        let x = tensor2(&[[0f32, 1.], [2., 3.]]);
+        assert!(gather_nd(1, &x, &tensor2(&[[1i32], [0]]), true).is_err());
+        assert!(gather_nd(0, &x, &tensor2(&[[-1i32, 0]]), true).is_err());
+        let x = tensor2(&[[0f64, 1.], [2., 3.]]);
+        assert!(gather_nd(0, &x, &tensor2(&[[1i32, 0]]), true).is_err());
+    }
 }
