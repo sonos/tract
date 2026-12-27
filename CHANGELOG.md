@@ -22,6 +22,10 @@ For normal usage we recommend adopting the **`tract` facade crate** (the public 
 - `TDim` sums of constants that would overflow `i64` stay unfolded, and evaluating them returns an error; they panicked in debug builds and wrapped to a wrong dimension in release.
 - `tract-linalg`: `ElementWise::run`, `Reduce::run` and `MapReduce::run` return their result directly instead of a `TractResult` that could not fail. Max and Min reductions and f16 softmax resolve their kernels once per evaluation instead of once per output cell or row. <!-- #4051 and #4052, open -->
 
+### CUDA
+
+- **CUDA runs on Turing cards (compute capability 7.5: T4, RTX 20xx).** Creating a CUDA context failed there, as the flash attention kernels did not compile for sm_75; they now do, with plain loads and stores in place of `cp.async` and two m16n8k8 MMAs in place of each m16n8k16. bf16 kernels stay 8.0 and up. Nothing changes on 8.0 and later. (Contributed by HikmaAI.)
+
 # 0.23.12 - 2026-12-18
 
 **0.21.x reaches its end of life on 2027-03-31.** Until then it gets security fixes only, like 0.22.x; after that date it gets no more releases. Users of 0.21 should move to 0.23. See [SECURITY.md](SECURITY.md) for the supported lines.
