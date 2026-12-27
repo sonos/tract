@@ -664,11 +664,13 @@ impl Tensor {
         let bytes = shape
             .iter()
             .try_fold(dt.size_of(), |acc, &d| acc.checked_mul(d))
-            .filter(|&b| b <= isize::MAX as usize)
             .ok_or_else(|| format_err!("tensor shape {shape:?} of {dt:?} is too large"))?;
-        let storage = StorageKind::Plain(PlainStorage::from(unsafe {
-            Blob::new_for_size_and_align(bytes, alignment)
-        }));
+        let layout = std::alloc::Layout::from_size_align(bytes, alignment).map_err(|_| {
+            format_err!(
+                "tensor shape {shape:?} of {dt:?} aligned to {alignment} is not a valid layout"
+            )
+        })?;
+        let storage = StorageKind::Plain(PlainStorage::from(unsafe { Blob::for_layout(layout) }));
         let mut tensor = Tensor { strides: tvec!(), dt, shape: shape.into(), storage, len: 0 };
         if tensor.shape.len() == 0 {
             tensor.len = 1;
