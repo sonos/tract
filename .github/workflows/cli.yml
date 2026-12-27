@@ -510,10 +510,25 @@ jobs:
           ref: ${{ needs.prepare.outputs.ref }}
           persist-credentials: false
       - run: ROOT=. ./ci/ci-system-setup.sh && cargo build -p tract-cli --release --features bench-suite
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      # Same MacStudio DNS bursts as the bench upload: a lost upload here skips every leg that
+      # needs build-macos, Linux ones included. Retry once after a pause.
+      - name: Upload macOS binary
+        id: upload-macos-bin
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tract-cli-aarch64-apple-darwin
           path: target/release/tract
+      - name: Wait before retrying the upload
+        if: ${{ !cancelled() && steps.upload-macos-bin.outcome == 'failure' }}
+        run: sleep 60
+      - name: Upload macOS binary (retry)
+        if: ${{ !cancelled() && steps.upload-macos-bin.outcome == 'failure' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: tract-cli-aarch64-apple-darwin
+          path: target/release/tract
+          overwrite: true
 
   test:
     name: ${{ matrix.script }} / ${{ matrix.runner }}
