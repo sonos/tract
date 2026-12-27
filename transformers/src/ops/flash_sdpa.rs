@@ -140,15 +140,7 @@ impl EvalOp for FlashSdpaOp {
         let k4 = k.to_shape((batch_size, num_kv_heads, kv_len, head_dim))?;
         let v4 = v.to_shape((batch_size, num_kv_heads, kv_len, head_dim))?;
 
-        let m = if let Some(m) = inputs.get(3) {
-            Some(
-                m.cast_to::<f32>()?.into_owned().into_plain_array::<f32>()?.into_shape_with_order(
-                    (m.shape()[0], if m.rank() == 3 { 1 } else { m.shape()[1] }, query_len, kv_len),
-                )?,
-            )
-        } else {
-            None
-        };
+        let m = inputs.get(3).map(|m| mask_as_4d(m, query_len, kv_len)).transpose()?;
 
         let mut out = self
             .flash_attention_gqa(q4.view(), k4.view(), v4.view(), m.as_ref().map(|m| m.view()))
@@ -159,6 +151,23 @@ impl EvalOp for FlashSdpaOp {
 
         Ok(tvec!(out.into_tensor().cast_to_dt(input_dt)?.into_owned().into_tvalue()))
     }
+}
+
+/// Read an attention mask as the `[B, H, S_q, S_kv]` array
+/// [`flash_attention_gqa`](FlashSdpaOp::flash_attention_gqa) takes, giving a rank-3 mask the single
+/// head it broadcasts over, and repeating a mask of one query or one key.
+pub(crate) fn mask_as_4d(mask: &TValue, q_len: usize, kv_len: usize) -> TractResult<Array4<f32>> {
+    let mask = mask.cast_to::<f32>()?;
+    let mut mask = mask.to_plain_array_view::<f32>()?;
+    if mask.ndim() == 3 {
+        mask.insert_axis_inplace(tract_ndarray::Axis(1));
+    }
+    let mask = mask.into_dimensionality::<Ix4>()?;
+    let (batch, heads, _, _) = mask.dim();
+    let repeated = mask.broadcast((batch, heads, q_len, kv_len)).with_context(|| {
+        format!("A mask of shape {:?} for {q_len} queries and {kv_len} keys", mask.shape())
+    })?;
+    Ok(repeated.to_owned())
 }
 
 impl FlashSdpaOp {
@@ -399,6 +408,39 @@ mod tests {
         let max_abs = gv.iter().zip(want.iter()).map(|(&g, &w)| (g - w).abs()).fold(0f32, f32::max);
         println!("flash_sdpa PV-gemm max_abs={max_abs:.6}");
         ensure!(max_abs < 1e-5, "flash_sdpa PV mismatch: {max_abs}");
+        Ok(())
+    }
+
+    #[test]
+    fn flash_sdpa_repeats_a_mask_along_queries_and_keys() -> TractResult<()> {
+        let (b, h, sq, sk, d) = (2, 2, 5, 3, 8);
+        let op = FlashSdpaOp { causal: false, scale: None };
+        for rank in [3, 4] {
+            let heads = if rank == 4 { h } else { 1 };
+            let with_heads = |shape: [usize; 4]| {
+                shape.into_iter().enumerate().filter(|(ax, _)| rank == 4 || *ax != 1).map(|it| it.1)
+            };
+            let tensor = |shape: [usize; 4], seed| {
+                let len = shape.iter().product();
+                Tensor::from_shape(&with_heads(shape).collect_vec(), &rng(len, seed))
+            };
+            let qkv = [
+                tensor([b, heads, sq, d], 7)?,
+                tensor([b, heads, sk, d], 8)?,
+                tensor([b, heads, sk, d], 9)?,
+            ];
+            let attend = |mask: Tensor| {
+                let inputs = qkv.iter().cloned().chain([mask]).map(IntoTValue::into_tvalue);
+                op.eval(&EvalContext::out_of_plan(), inputs.collect())
+            };
+            for shape in [[b, 1, 1, sk], [b, 1, sq, 1], [1, 1, 1, 1]] {
+                let mask = tensor(shape, 10)?;
+                let full = with_heads([b, 1, sq, sk]).collect_vec();
+                let expected = attend(mask.broadcast_to_shape(&full)?)?.remove(0);
+                let found = attend(mask)?.remove(0);
+                found.close_enough(&expected, Approximation::Exact)?;
+            }
+        }
         Ok(())
     }
 

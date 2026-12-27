@@ -15,10 +15,11 @@
 //! kernel (reading buffer + length) would use.
 
 use tract_nnef::internal::*;
-use tract_nnef::tract_ndarray::{Array4, Ix4};
+use tract_nnef::tract_ndarray::Ix4;
 
 use crate::ops::dyn_kv_cache::{DynKeyValueCache, DynKeyValueCacheState};
 use crate::ops::flash_sdpa::FlashSdpaOp;
+use crate::ops::flash_sdpa::mask_as_4d;
 use crate::ops::sdpa::Sdpa;
 
 /// Geometric-growth in-place cache along `axis`.
@@ -280,18 +281,6 @@ impl OpState for InPlaceKvSdpaState {
     fn reset_lanes(&mut self, _lanes: &[LaneId]) -> TractResult<()> {
         bail!("InPlaceKvSdpa is not lane-aware: the cache has no lane axis")
     }
-}
-
-/// Read an attention mask as the `[B, H, S_q, S_kv]` array `flash_attention_gqa` takes,
-/// giving a rank-3 mask the single head it broadcasts over.
-fn mask_as_4d(mask: &TValue, q_len: usize, kv_len: usize) -> TractResult<Array4<f32>> {
-    let heads = if mask.rank() == 3 { 1 } else { mask.shape()[1] };
-    Ok(mask.cast_to::<f32>()?.into_owned().into_plain_array::<f32>()?.into_shape_with_order((
-        mask.shape()[0],
-        heads,
-        q_len,
-        kv_len,
-    ))?)
 }
 
 /// Fuse `{DynKeyValueCache(K), DynKeyValueCache(V), Sdpa(Q,K,V[,mask])}` into a single
