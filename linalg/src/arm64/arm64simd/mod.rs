@@ -299,6 +299,8 @@ mod sdot_n1_tests {
         Ok(())
     }
 
+    /// The NEON tier picks the SDOT 64x1 when FEAT_DotProd is present. SVE2 names its own 64x1
+    /// at a higher precedence, and that host keeps it.
     #[test]
     fn n1_int8_prefers_sdot_64x1() {
         let isa = crate::isa::native();
@@ -308,6 +310,15 @@ mod sdot_n1_tests {
         let picked = crate::MmmDispatch::native()
             .preferred_kernel(DatumType::I32, Some(64), Some(64), Some(1))
             .expect("n=1 int8 kernel");
-        assert_eq!(picked.name(), arm64simd_mmm_i32_64x1_dot.name.as_str());
+        assert_eq!(picked.name(), n1_i32_kernel(&isa));
+    }
+
+    fn n1_i32_kernel(isa: &crate::isa::IsaSet) -> &'static str {
+        #[cfg(tract_sve)]
+        if isa.has(Isa::Aarch64Sve2) {
+            return super::super::sve::sve_mmm_i32_64x1.name.as_str();
+        }
+        let _ = isa;
+        arm64simd_mmm_i32_64x1_dot.name.as_str()
     }
 }
