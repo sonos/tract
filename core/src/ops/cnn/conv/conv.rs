@@ -2027,15 +2027,28 @@ mod test {
 
     #[test]
     fn small_kernel_lazy_im2col_follows_row_panels() {
-        assert!(!small_kernel_lazy(512, 512, 260));
-        assert!(small_kernel_lazy(512, 1, 260));
-        let never =
-            tract_data::knobs::KnobScope::new([("TRACT_LAZY_IM2COL_MAX_ROW_PANELS", "0")]).unwrap();
-        assert!(!never.enter(|| small_kernel_lazy(512, 1, 260)));
-        let many =
-            tract_data::knobs::KnobScope::new([("TRACT_LAZY_IM2COL_MAX_ROW_PANELS", "1000")])
-                .unwrap();
-        assert!(many.enter(|| small_kernel_lazy(512, 512, 260)));
+        // Keep the kernel-volume and eager-scratch rules out of the way: the eager ceiling is
+        // target-dependent (1 MiB on wasm, below this case's 1.5 MiB scratch).
+        let rule = tract_data::knobs::KnobScope::new([
+            ("TRACT_LAZY_IM2COL_MIN_KERNEL", "6"),
+            ("TRACT_LAZY_IM2COL_MAX_EAGER_BYTES", "1073741824"),
+        ])
+        .unwrap();
+        rule.enter(|| {
+            let default =
+                tract_data::knobs::KnobScope::new([("TRACT_LAZY_IM2COL_MAX_ROW_PANELS", "1")])
+                    .unwrap();
+            assert!(!default.enter(|| small_kernel_lazy(512, 512, 260)));
+            assert!(default.enter(|| small_kernel_lazy(512, 1, 260)));
+            let never =
+                tract_data::knobs::KnobScope::new([("TRACT_LAZY_IM2COL_MAX_ROW_PANELS", "0")])
+                    .unwrap();
+            assert!(!never.enter(|| small_kernel_lazy(512, 1, 260)));
+            let many =
+                tract_data::knobs::KnobScope::new([("TRACT_LAZY_IM2COL_MAX_ROW_PANELS", "1000")])
+                    .unwrap();
+            assert!(many.enter(|| small_kernel_lazy(512, 512, 260)));
+        });
     }
 
     #[test]
