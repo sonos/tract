@@ -515,6 +515,9 @@ impl OptMatMul {
         unsafe {
             let c_shape = self.c_fact.shape.eval_to_usize(ctx.symbols)?;
             let mut c = Tensor::uninitialized_dt(self.c_fact.datum_type, &c_shape)?;
+            if c.len() == 0 {
+                return Ok(tvec!(c.into_tvalue()));
+            }
             let m = self.c_m_axis.map(|c_m| c.shape()[c_m]).unwrap_or(1);
             let n = self.c_n_axis.map(|c_n| c.shape()[c_n]).unwrap_or(1);
             let mode = self.mode_picker.pick(n)?;
@@ -1063,5 +1066,27 @@ impl OptMatMul {
             );
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ops::einsum::EinSum;
+
+    #[test]
+    fn a_batch_of_products_without_rows_is_empty() -> TractResult<()> {
+        let mut model = TypedModel::default();
+        let s = model.symbols.sym("S");
+        let a = model.add_source("a", f32::fact(dims!(2, s, 3)))?;
+        let b = model.add_source("b", f32::fact([2, 3, 4]))?;
+        let op = EinSum::new("bmk,bkn->bmn".parse()?, f32::datum_type());
+        let c = model.wire_node("product", op, &[a, b])?;
+        model.select_output_outlets(&c)?;
+        let model = model.into_optimized()?.into_runnable()?;
+        let a = Tensor::zero::<f32>(&[2, 0, 3])?.into_tvalue();
+        let b = Tensor::zero::<f32>(&[2, 3, 4])?.into_tvalue();
+        assert_eq!(model.run(tvec!(a, b))?[0].shape(), [2, 0, 4]);
+        Ok(())
     }
 }
