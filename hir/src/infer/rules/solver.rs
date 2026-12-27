@@ -656,11 +656,10 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
     fn solver_wrong_size_1() {
         let (mut solver, inputs, _) = bootstrap();
         solver.equals(&inputs[0].rank, 2).unwrap();
-        solver.infer_facts((tvec![], tvec![])).unwrap();
+        assert!(solver.infer_facts((tvec![], tvec![])).is_err());
     }
 
     #[test]
@@ -719,11 +718,10 @@ mod tests {
     }
 
     #[test]
-    #[should_panic]
     fn solver_wrong_constant() {
         let (mut solver, _, _) = bootstrap();
         solver.equals(1, 2).unwrap();
-        solver.infer_facts((tvec![], tvec![])).unwrap();
+        assert!(solver.infer_facts((tvec![], tvec![])).is_err());
     }
 
     #[test]

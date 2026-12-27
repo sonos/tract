@@ -280,14 +280,17 @@ mod tests {
     use crate::prelude::*;
 
     #[test]
-    #[should_panic(expected = "invalid blob layout")]
     fn zero_alignment_is_refused() {
-        let _ = Tensor::zero_aligned::<u8>(&[4], 0);
+        assert!(Tensor::zero_aligned::<u8>(&[4], 0).is_err());
     }
 
     #[test]
-    #[should_panic(expected = "invalid blob layout")]
     fn non_power_of_two_alignment_is_refused() {
-        let _ = Tensor::zero_aligned::<u8>(&[4], 3);
+        assert!(Tensor::zero_aligned::<u8>(&[4], 3).is_err());
+    }
+
+    #[test]
+    fn size_overflowing_its_alignment_is_refused() {
+        assert!(Tensor::zero_aligned::<u8>(&[isize::MAX as usize], 64).is_err());
     }
 }
