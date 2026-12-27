@@ -22,14 +22,16 @@
 // correctly says so, where a nameplate table would wrongly pick 16x16.
 //
 // Method (see `probe_fma_units`): time a tight, dependency-free VPDPBUSD loop at
-// both widths and compare MAC/s. The only subtlety is the AVX-512 frequency
-// license: after heavy 512-bit work the core stays downclocked for ~2 ms, so we
-// measure **ymm first** (core still at its high frequency), then warm up and
-// measure zmm at its own settled frequency. `mac_ratio = 2 * t_ymm / t_zmm`
-// lands near 2.0 on a dual-FMA core and at/below 1.0 on a single-FMA one; we
-// split at 1.5. Best-of-N (minimum elapsed = peak throughput) rejects scheduling
-// noise, since interference only ever slows a sample. The whole probe is ~1-2 ms
-// and runs at most once per process (memoised).
+// both widths and compare MAC/s. `mac_ratio = 2 * t_ymm / t_zmm` lands near 2.0 on
+// a dual-FMA core and at/below 1.0 on a single-FMA one; we split at 1.4.
+//
+// The verdict is memoised for the life of the process, and one core must get the
+// same at every start, however busy it is. The two mistakes do not cost the same
+// either: a dual-FMA core on the 8x8 runs its int8 matmuls at close to half its
+// speed, a single-FMA one on the 16x16 loses the few percent above. So the probe
+// alternates short windows of the two loops, for what slows one to slow the other,
+// and believes in a single unit only when all its rounds agree. It takes ~0.2 ms on
+// a dual-FMA core and ~7 ms on a single-FMA one.
 //
 // `TRACT_AVX512_FMA_UNITS` (`1` or `2`) skips the probe entirely -- an escape
 // hatch for locked-down hosts, reproducible benchmarking, or forcing a verdict.
@@ -150,50 +152,33 @@ unsafe fn vnni_ymm_burst(iters: u64) {
     }
 }
 
+/// Compares the fastest window of each loop, as what else runs on the core only ever slows one.
+/// Windows of ~5 us alternate, so that a slowdown longer than one meets both loops. A core starts
+/// 512-bit work at a reduced rate, for over 1 ms when it is busy, and looks like a single-FMA one
+/// until then: the rounds outlast it.
 #[target_feature(enable = "avx512f,avx512vl,avx512vnni")]
 unsafe fn probe_fma_units() -> u8 {
-    const TRIALS: u32 = 5;
-    const WINDOW_NS: u128 = 150_000; // ~150 us per timed window
-    const MAX_ITERS: u64 = 1 << 22;
+    const ITERS: u64 = 1 << 11;
+    const WINDOWS: usize = 16;
+    const ROUNDS: usize = 32;
 
-    // Calibrate iteration count on the (cheaper) ymm path so each timed window
-    // is long enough to dwarf Instant resolution but stays sub-millisecond.
-    let mut iters: u64 = 1 << 10;
-    loop {
-        let t = Instant::now();
-        unsafe { vnni_ymm_burst(iters) };
-        if t.elapsed().as_nanos() >= WINDOW_NS || iters >= MAX_ITERS {
-            break;
-        }
-        iters <<= 1;
-    }
-
-    let best = |zmm: bool| -> u128 {
-        let mut best = u128::MAX;
-        for _ in 0..TRIALS {
-            let t = Instant::now();
-            if zmm {
-                unsafe { vnni_zmm_burst(iters) };
-            } else {
-                unsafe { vnni_ymm_burst(iters) };
-            }
-            best = best.min(t.elapsed().as_nanos().max(1));
-        }
-        best
+    let time = |burst: unsafe fn(u64)| {
+        let start = Instant::now();
+        unsafe { burst(ITERS) };
+        start.elapsed().as_nanos().max(1) as f64
     };
-
-    // Measure ymm first, while the core is still at its high (light-license)
-    // frequency; then warm up and measure zmm at its settled AVX-512 frequency.
-    let t_ymm = best(false);
-    unsafe { vnni_zmm_burst(iters) }; // freq-settle warmup, untimed
-    let t_zmm = best(true);
-
-    // Equal iteration counts, so zmm does 2x the MACs of ymm per op:
-    //   mac_ratio = (16*64*iters / t_zmm) / (16*32*iters / t_ymm) = 2 * t_ymm / t_zmm
-    // ~2.0 on a dual-512-FMA core, <=~1.0 on a single-FMA one. Split at 1.5.
-    let mac_ratio = 2.0 * (t_ymm as f64) / (t_zmm as f64);
-    log::debug!(
-        "avx512_fma_units probe: iters={iters} t_ymm={t_ymm}ns t_zmm={t_zmm}ns mac_ratio={mac_ratio:.2}"
-    );
-    if mac_ratio >= 1.5 { 2 } else { 1 }
+    for round in 0..ROUNDS {
+        let (mut ymm, mut zmm) = (f64::MAX, f64::MAX);
+        for _ in 0..WINDOWS {
+            ymm = ymm.min(time(vnni_ymm_burst));
+            zmm = zmm.min(time(vnni_zmm_burst));
+        }
+        // A zmm instruction does the MACs of two ymm ones: 2 with two units, 1 with one.
+        let mac_ratio = 2.0 * ymm / zmm;
+        log::debug!("avx512_fma_units probe, round {round}: mac_ratio={mac_ratio:.2}");
+        if mac_ratio >= 1.4 {
+            return 2;
+        }
+    }
+    1
 }
