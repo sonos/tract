@@ -45,8 +45,11 @@ mod tests {
         turn: &TurnState,
     ) -> TractResult<tract_gpu::tensor::DeviceView> {
         let schema = handler.mem_schema.resolve(&turn.resolved_symbols)?;
-        let node =
-            schema.offsets_by_node.iter().position(Option::is_some).context("no arena region")?;
+        let node = schema
+            .partitions_by_node
+            .iter()
+            .position(Option::is_some)
+            .context("no arena region")?;
         let pool = turn.shared.get::<DeviceMemoryPool>().context("no arena")?;
         let DeviceTensor::View(view) = pool.tensor_for_node(node, DatumType::U8, &[1])? else {
             bail!("expected arena view");
@@ -226,7 +229,8 @@ mod tests {
         with_borrowed_metal_stream(|_| {
             let input = iota(&[4, 6])?;
             let pool = DeviceMemoryPool::from_schema(DeviceResolvedMemSchema {
-                offsets_by_node: vec![Some(tvec!(tvec!(256)))],
+                partitions_by_node: Arc::new(vec![Some(tvec!(tvec!(0)))]),
+                offsets: vec![256],
                 memory_size: 4096,
             })?;
             let view = pool.tensor_for_node(0, f32::datum_type(), &[4, 6])?;
