@@ -899,6 +899,20 @@ unsafe fn pack_k_major<T: Copy>(
             let panel_width = r.min(mn_len - panel_mn);
             let src = b.offset(panel_mn as isize * mn_stride);
             let dst = packed.add(panel * panel_len);
+            #[cfg(target_arch = "x86_64")]
+            if std::mem::size_of::<T>() == 4
+                && std::mem::align_of::<T>() == 4
+                && crate::x86_64::pack::transpose_panel_32(
+                    src as _,
+                    mn_stride,
+                    dst as _,
+                    r,
+                    k_len,
+                    panel_width,
+                )
+            {
+                continue;
+            }
             let tiled_mn = if tile { panel_width / 4 * 4 } else { 0 };
             let tiled_k = k_len / 4 * 4;
             for k in (0..tiled_k).step_by(4) {
