@@ -112,14 +112,15 @@ real matmuls (measured: int8 LLM/TDNN prefill −4…−11% on an i9-11900KB). S
 true. Single-FMA cores keep `main`'s always-8×8 behaviour.
 
 `has_dual_avx512_fma()` **measures** rather than guessing from a CPU model table:
-at first use it times a tight, dependency-free `vpdpbusd` loop at both widths and
-compares MAC/s (`mac_ratio = 2·t_ymm/t_zmm`, ≈2 on dual-FMA, ≲1 on single-FMA,
-split at 1.5; best-of-N rejects noise). This measures exactly what we optimise —
-achieved throughput on *this* core, including the AVX-512 frequency downclock and
-any hypervisor 512-bit throttling — so it also catches the 1-FMA Bronze/Silver
-server SKUs and unknown future parts that a model table can't. The one subtlety
-is the AVX-512 frequency license: heavy zmm leaves the core downclocked for ~2 ms,
-so ymm is measured first (high frequency) then zmm after a settle warmup. ~1–2 ms,
+at first use it times a tight, dependency-free `vpdpbusd` loop at both widths, in
+short alternating windows, and compares the MAC/s of the fastest window of each
+(`mac_ratio = 2·t_ymm/t_zmm`, ≈2 on dual-FMA, ≲1 on single-FMA, split at 1.4). This
+measures exactly what we optimise — achieved throughput on *this* core, including
+the AVX-512 frequency downclock and any hypervisor 512-bit throttling — so it also
+catches the 1-FMA Bronze/Silver server SKUs and unknown future parts that a model
+table can't. A single port is believed only when 32 rounds of 16 pairs of windows
+agree: a core starts 512-bit work at a reduced rate, for over 1 ms when it is busy,
+and must get the verdict it gets when idle. ~0.2 ms with two ports, ~7 ms with one,
 memoised once. `TRACT_AVX512_FMA_UNITS=1|2` skips the probe (locked-down hosts,
 reproducible benchmarking). The AMX 16×16 kernels need no such gate: AMX implies a
 2-FMA server core.
