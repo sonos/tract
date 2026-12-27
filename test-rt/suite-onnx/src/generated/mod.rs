@@ -36,7 +36,7 @@ fn proto(name: &str, tensor: &Tensor) -> TensorProto {
             DatumType::I64 => 7,
             _ => panic!("Unsupported test type"),
         },
-        raw_data: tensor.as_bytes().to_vec(),
+        raw_data: tensor.as_bytes().to_vec().into(),
         ..Default::default()
     }
 }

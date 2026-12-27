@@ -398,7 +398,7 @@ impl Framework<pb::ModelProto, InferenceModel> for Onnx {
         let map = unsafe {
             memmap2::Mmap::map(&fs::File::open(p).with_context(|| format!("Opening {p:?}"))?)?
         };
-        Ok(crate::pb::ModelProto::decode(&*map)?)
+        Ok(crate::pb::ModelProto::decode(bytes::Bytes::from_owner(map))?)
     }
 
     fn proto_model_for_read(&self, r: &mut dyn std::io::Read) -> TractResult<pb::ModelProto> {
