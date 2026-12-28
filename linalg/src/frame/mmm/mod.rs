@@ -443,6 +443,28 @@ fn inner_block_edge(
     block_edge_for(l2_block_budget_bytes() / share, panel, BLK_MAX)
 }
 
+/// Panels of the swept operand in an L1 block.
+const BLK_L1: usize = 4;
+
+/// Edge of the L1 blocks the inner loop cuts its operand into, or `usize::MAX` to sweep it whole.
+///
+/// The inner loop sweeps one operand for each panel the outer loop holds of the other; both are
+/// given as `(panels, panel_bytes)`. A swept operand that does not fit L1 along with the held panel
+/// is read from L2 every time, where an L1 block is read from there once. In exchange the held
+/// operand is read again for each block: it must stay in L2 along with the swept one. Unknown
+/// cache sizes (`0`) never block.
+fn l1_block_edge(
+    held: (usize, usize),
+    swept: (usize, usize),
+    l1_bytes: usize,
+    l2_bytes: usize,
+) -> usize {
+    let spills_l1 = held.1 + swept.0.saturating_mul(swept.1) > l1_bytes;
+    let block_fits_l1 = held.1 + BLK_L1 * swept.1 <= l1_bytes / 3 * 2;
+    let held_stays_in_l2 = held.0.saturating_mul(held.1) <= l2_bytes / 2;
+    if spills_l1 && block_fits_l1 && held_stays_in_l2 { BLK_L1 } else { usize::MAX }
+}
+
 /// Whether an L3 outer super-block can capture reuse the inner (L2) tier cannot.
 /// It only can when the packed working set (all the panels of A and B)
 /// actually spills the last-level cache: if both operands already fit, they stay
@@ -483,7 +505,8 @@ fn outer_block_edge(
 
 /// Visit every `(ia, ib)` tile of the `m × n` panel rectangle exactly once,
 /// blocked two levels deep: an outer `blk_outer` super-block (L3-resident) holds
-/// inner `blk` blocks (L2-resident). `col_outer` selects the within-block inner
+/// inner `blk` blocks (L2-resident). Within one, the operand of the inner loop is
+/// cut every `blk_l1` panels (L1-resident). `col_outer` selects the within-block inner
 /// order (B-reuse vs A-reuse). When `blk_outer` spans the whole rectangle the
 /// outer loop runs once and this is exactly the single-level inner walk. Pure
 /// tile reordering ⇒ no result changes; extracted so the nesting can be
@@ -494,10 +517,12 @@ fn for_each_blocked_tile(
     n: Range<usize>,
     blk: usize,
     blk_outer: usize,
+    blk_l1: usize,
     col_outer: bool,
     mut f: impl FnMut(usize, usize) -> TractResult<()>,
 ) -> TractResult<()> {
     let blk = blk.max(1);
+    let blk_l1 = blk_l1.max(1);
     let blk_outer = blk_outer.max(blk);
     let mut jb3 = n.start;
     while jb3 < n.end {
@@ -512,15 +537,19 @@ fn for_each_blocked_tile(
                 while ja < ja3_end {
                     let ja_end = ja.saturating_add(blk).min(ja3_end);
                     if col_outer {
-                        for ib in jb..jb_end {
-                            for ia in ja..ja_end {
-                                f(ia, ib)?;
+                        for ja1 in (ja..ja_end).step_by(blk_l1) {
+                            for ib in jb..jb_end {
+                                for ia in ja1..ja1.saturating_add(blk_l1).min(ja_end) {
+                                    f(ia, ib)?;
+                                }
                             }
                         }
                     } else {
-                        for ia in ja..ja_end {
-                            for ib in jb..jb_end {
-                                f(ia, ib)?;
+                        for jb1 in (jb..jb_end).step_by(blk_l1) {
+                            for ia in ja..ja_end {
+                                for ib in jb1..jb1.saturating_add(blk_l1).min(jb_end) {
+                                    f(ia, ib)?;
+                                }
                             }
                         }
                     }
@@ -558,16 +587,25 @@ unsafe fn run_blocked<K: MatMatMulKer>(
     unsafe {
         let panel = scratch.panel_bytes;
         let (m_panels, n_panels) = (m.len(), n.len());
-        let (blk, blk_outer, col_outer) = if scratch.extracts_a {
-            (usize::MAX, usize::MAX, false)
+        let (blk, blk_outer, blk_l1, col_outer) = if scratch.extracts_a {
+            (usize::MAX, usize::MAX, usize::MAX, false)
         } else {
             let l2_share = llc_share.min(crate::cache::cache_info().l2_sharers_or_one());
             let blk = inner_block_edge(panel, m_panels, n_panels, col_outer, l2_share);
             let blk_outer = outer_block_edge(panel, blk, m_panels, n_panels, llc_share);
-            (blk, blk_outer, col_outer)
+            let blk_l1 = if scratch.packs_on_demand {
+                usize::MAX
+            } else {
+                let cache = crate::cache::cache_info();
+                let (l1, l2) = (cache.l1_data, cache.l2 / l2_share);
+                let (a, b) = ((m_panels, panel.a), (n_panels, panel.b));
+                let (held, swept) = if col_outer { (b, a) } else { (a, b) };
+                l1_block_edge((held.0.min(blk), held.1), (swept.0.min(blk), swept.1), l1, l2)
+            };
+            (blk, blk_outer, blk_l1, col_outer)
         };
         scratch.run_in_tls_scope(|scratch, tls| {
-            for_each_blocked_tile(m, n, blk, blk_outer, col_outer, |ia, ib| {
+            for_each_blocked_tile(m, n, blk, blk_outer, blk_l1, col_outer, |ia, ib| {
                 scratch.run_one_tile(ker, non_linear, tls, ia, ib)
             })
         })
@@ -919,10 +957,11 @@ mod blocked_walk_tests {
         n: Range<usize>,
         blk: usize,
         blk_outer: usize,
+        blk_l1: usize,
         col_outer: bool,
     ) -> Vec<(usize, usize)> {
         let mut v = Vec::new();
-        for_each_blocked_tile(m, n, blk, blk_outer, col_outer, |ia, ib| {
+        for_each_blocked_tile(m, n, blk, blk_outer, blk_l1, col_outer, |ia, ib| {
             v.push((ia, ib));
             Ok(())
         })
@@ -943,21 +982,30 @@ mod blocked_walk_tests {
                 for &blk in &[1, 3, 16, usize::MAX] {
                     for &blk_outer in &[blk, blk.saturating_add(1), 64, usize::MAX] {
                         for &col_outer in &[false, true] {
-                            let tiles = collect(m0..m0 + m, n0..n0 + n, blk, blk_outer, col_outer);
-                            assert_eq!(
-                                tiles.len(),
-                                m * n,
-                                "m={m} n={n} blk={blk} outer={blk_outer}"
-                            );
-                            let set: HashSet<_> = tiles.iter().copied().collect();
-                            assert_eq!(
-                                set.len(),
-                                m * n,
-                                "duplicate tiles m={m} n={n} blk={blk} outer={blk_outer}"
-                            );
-                            for ia in m0..m0 + m {
-                                for ib in n0..n0 + n {
-                                    assert!(set.contains(&(ia, ib)), "missing ({ia},{ib})");
+                            for &blk_l1 in &[1, 4, usize::MAX] {
+                                let tiles = collect(
+                                    m0..m0 + m,
+                                    n0..n0 + n,
+                                    blk,
+                                    blk_outer,
+                                    blk_l1,
+                                    col_outer,
+                                );
+                                assert_eq!(
+                                    tiles.len(),
+                                    m * n,
+                                    "m={m} n={n} blk={blk} outer={blk_outer}"
+                                );
+                                let set: HashSet<_> = tiles.iter().copied().collect();
+                                assert_eq!(
+                                    set.len(),
+                                    m * n,
+                                    "duplicate tiles m={m} n={n} blk={blk} outer={blk_outer}"
+                                );
+                                for ia in m0..m0 + m {
+                                    for ib in n0..n0 + n {
+                                        assert!(set.contains(&(ia, ib)), "missing ({ia},{ib})");
+                                    }
                                 }
                             }
                         }
@@ -975,7 +1023,7 @@ mod blocked_walk_tests {
         for &(m, n) in &[(40, 7), (80, 80), (13, 29)] {
             for &blk in &[1, 4, 16] {
                 for &col_outer in &[false, true] {
-                    let two_tier = collect(0..m, 0..n, blk, usize::MAX, col_outer);
+                    let two_tier = collect(0..m, 0..n, blk, usize::MAX, usize::MAX, col_outer);
                     let mut single = Vec::new();
                     let mut jb = 0;
                     while jb < n {
@@ -1041,6 +1089,26 @@ mod blocked_walk_tests {
         assert!(!inner_tier_pays(4096, 16 * 4096 * 4, 0));
         // k = 0 (empty reduction) has no working set.
         assert!(!inner_tier_pays(4096, 0, l2));
+    }
+
+    /// L1 blocks engage only when the held panel and the swept operand spill L1, panels small enough to leave room
+    /// for the block, and a held operand that stays in L2.
+    #[test]
+    fn l1_tier_gated_on_both_operands() {
+        let (l1, l2) = (48 * 1024, 1280 * 1024);
+        let panel = 8 * 384;
+        assert_eq!(l1_block_edge((48, panel), (32, panel), l1, l2), BLK_L1);
+        // The swept operand fits L1, but not along with the held panel.
+        assert_eq!(l1_block_edge((48, panel), (16, panel), l1, l2), BLK_L1);
+        // Both fit.
+        assert_eq!(l1_block_edge((48, panel), (4, panel), l1, l2), usize::MAX);
+        // Four panels and the held one do not.
+        assert_eq!(l1_block_edge((48, 4 * panel), (32, 4 * panel), l1, l2), usize::MAX);
+        // The held operand spills L2.
+        assert_eq!(l1_block_edge((480, panel), (32, panel), l1, l2), usize::MAX);
+        // Unknown caches.
+        assert_eq!(l1_block_edge((48, panel), (32, panel), 0, l2), usize::MAX);
+        assert_eq!(l1_block_edge((48, panel), (32, panel), l1, 0), usize::MAX);
     }
 
     /// Grids, kernel aspect ratios and thread counts worth checking the chunk
