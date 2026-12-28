@@ -97,6 +97,15 @@ pub struct ScratchSpaceImpl<TI: LADatum> {
     native_x86_64: bool,
 }
 
+/// Depth up to which a tile walk follows the contiguous axis of C. The store costs the same whatever
+/// the depth, while the panels of A, which this walk reads again for each one of B, grow with it: on
+/// an AVX-512 Xeon a 1024x1024 product gains 26% at k = 256, a 384x256 one loses 7% at k = 384.
+const MAX_K_ALONG_C: usize = 256;
+
+/// The same for an A packed on demand: only its last panel is kept, so this walk packs one for
+/// every tile. A 3136x64x256 product still gains a third, a 784x128x512 one loses 13%.
+const MAX_K_ALONG_C_REPACKING_A: usize = 64;
+
 /// Bytes a kernel reads for a panel of each operand of a product.
 #[derive(Debug, Default, Clone, Copy)]
 pub(super) struct PanelBytes {
@@ -312,6 +321,15 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
                     // and the kernel's aligned bulk-store path applies.
                     let row_major = ker.stores_row_major_tile()
                         && store.col_byte_stride == store.item_size as isize;
+                    // Walk C along its contiguous axis: across it, every tile lands on other pages.
+                    let repacks_a = specs.iter().any(|spec| {
+                        matches!(spec, FS::AddMatMul { a, .. }
+                            if a.scratch_panel_buffer_layout().is_some())
+                    });
+                    let max_k = if repacks_a { MAX_K_ALONG_C_REPACKING_A } else { MAX_K_ALONG_C };
+                    if store.row_byte_stride == store.item_size as isize && self.matmul_k <= max_k {
+                        self.prefer_col_outer = true;
+                    }
                     let tile_bytes = if row_major {
                         // 128-align the row-major store tile, with rows padded to
                         // 128 bytes, so the kernel can hit its aligned bulk-store
@@ -866,5 +884,51 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
             }
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::mmm::{self, AsInputValue};
+    use crate::lazy_pack::LazyPackedInput;
+    use crate::pack::PackedFormat;
+
+    /// Whether the walk goes along a C contiguous along m, for an A packed ahead or on demand.
+    fn walks_along_m(k: usize, on_demand: bool) -> TractResult<bool> {
+        let ker = &*crate::generic::mmm::generic_f32_4x4;
+        let (m, n) = (8, 8);
+        let (pack_a, pack_b) = &ker.packings()[0];
+        let a = Tensor::zero::<f32>(&[k, m])?;
+        let b = pack_b.prepare_one(&Tensor::zero::<f32>(&[k, n])?, 0, 1)?;
+        let a: Box<dyn MMMInputValue> = if on_demand {
+            let format = pack_a.downcast_ref::<PackedFormat>().unwrap();
+            Box::new(LazyPackedInput::new(format, std::sync::Arc::new(a), 0, 0, 1)?.unwrap())
+        } else {
+            pack_a.prepare_one(&a, 0, 1)?
+        };
+        let mut c = Tensor::zero::<f32>(&[n, m])?;
+        let store =
+            unsafe { mmm::MatMatMul::c_view(ker, Some(1), Some(0)).wrap(&mut c.view_mut()) };
+        let ops = [
+            FusedSpec::AddMatMul {
+                a: AsInputValue::Borrowed(&*a),
+                b: AsInputValue::Borrowed(&*b),
+                packing: 0,
+            },
+            FusedSpec::Store(store),
+        ];
+        let mut scratch = ScratchSpaceImpl::<f32>::default();
+        unsafe { scratch.prepare(ker, m, n, &ops)? };
+        Ok(scratch.prefer_col_outer)
+    }
+
+    #[test]
+    fn only_a_shallow_product_walks_along_c() -> TractResult<()> {
+        for (max_k, on_demand) in [(MAX_K_ALONG_C, false), (MAX_K_ALONG_C_REPACKING_A, true)] {
+            assert!(walks_along_m(max_k, on_demand)?);
+            assert!(!walks_along_m(max_k + 1, on_demand)?);
+        }
+        Ok(())
     }
 }

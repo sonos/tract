@@ -333,6 +333,24 @@ mod sme_strided_store {
         let name = mm.mmm[0].name();
         assert!(name.starts_with("apple_amx"), "long-K strided-n GEMM selected {name}");
     }
+
+    /// m>n keeps the operands in place, unless the kernels would rather store along m and the
+    /// product is shallow enough for the store to matter.
+    #[test]
+    fn only_a_shallow_product_is_swapped_for_its_store() {
+        use tract_linalg::mmm::{StoreAxis, StorePreference};
+        let prefer = tract_linalg::MmmDispatch::native().store_preference(f32::datum_type());
+        let Some(StorePreference { axis: StoreAxis::M, max_k }) = prefer else {
+            return;
+        };
+        for (k, m_axis) in [(max_k, 1), (max_k.saturating_add(1), 0)] {
+            if k < usize::MAX {
+                let model = optimize_mn(512, k, 64);
+                let mm = model.nodes.iter().find_map(|n| n.op_as::<OptMatMul>()).unwrap();
+                assert_eq!(mm.c_m_axis, Some(m_axis), "k = {k}");
+            }
+        }
+    }
 }
 
 #[cfg(test)]

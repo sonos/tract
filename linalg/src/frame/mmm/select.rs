@@ -22,6 +22,24 @@ use crate::WeightType;
 /// extractor to reach that packing when the weights are not already in it.
 pub type Suitable = (Box<dyn MatMatMul>, usize, Option<PanelExtractor>);
 
+/// One of the two axes of C, see [`StorePreference`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoreAxis {
+    M,
+    N,
+}
+
+/// How kernels want C laid out, see [`crate::MmmDispatch::store_preference`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StorePreference {
+    /// The axis along which they store whole vectors, if C is contiguous along it.
+    pub axis: StoreAxis,
+    /// The depth of a product up to which this outweighs what swapping its operands may cost: a
+    /// kernel or tiles that fit the swapped shape less well. The store is a fixed cost, which the
+    /// arithmetic of a deep product dwarfs.
+    pub max_k: usize,
+}
+
 /// A matmul as kernel selection sees it: the operand types a kernel must handle, and the
 /// shape where the caller knows it. A `None` dim is one the caller cannot pin — a streaming
 /// axis, or an `n` still symbolic at optimisation time.
@@ -237,6 +255,21 @@ impl MmmDispatch {
                 }
             })
             .collect()
+    }
+
+    /// The layout of C the matrix kernels for this accumulator store whole vectors to, where they
+    /// store one item at a time to any other. `None` where there is no such difference.
+    pub fn store_preference(&self, accumulator: DatumType) -> Option<StorePreference> {
+        use crate::isa::Isa;
+        match accumulator {
+            DatumType::F32 if self.isa.has(Isa::X86_64Fma) => {
+                Some(StorePreference { axis: StoreAxis::M, max_k: 256 })
+            }
+            DatumType::I32 if self.isa.has(Isa::X86_64AmxInt8) => {
+                Some(StorePreference { axis: StoreAxis::N, max_k: 512 })
+            }
+            _ => None,
+        }
     }
 
     /// This platform’s tiers, highest precedence first: the ladder [`Self::preferred`] walks.

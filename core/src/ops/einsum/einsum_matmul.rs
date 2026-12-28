@@ -3,6 +3,7 @@ use std::ops::Deref;
 
 use tract_itertools::{izip, multiunzip};
 use tract_linalg::block_quant::PackedBlockQuantFormat;
+use tract_linalg::mmm::StoreAxis;
 
 use super::*;
 use crate::ops::cast::cast;
@@ -412,6 +413,9 @@ pub struct EinSumMatMul {
     pub n: TDim,
 }
 
+/// Below this many items along an axis, tile padding costs more than a scattered store.
+const MIN_STORE_VECTOR: i64 = 16;
+
 impl EinSumMatMul {
     pub fn m_axis(&self) -> &Axis {
         self.op.axes.axis(self.m_axis).unwrap()
@@ -439,6 +443,30 @@ impl EinSumMatMul {
     }
     pub fn c_n(&self) -> Option<usize> {
         self.n_axis().outputs[0].first().cloned()
+    }
+
+    /// Whether to swap the operands so that C is contiguous along the axis the kernels store
+    /// vectors to, `None` where they have no preference or C is contiguous along neither axis.
+    fn store_orientation(
+        &self,
+        model: &TypedModel,
+        node: &TypedNode,
+        compute_dt: DatumType,
+    ) -> Option<bool> {
+        let prefer = tract_linalg::MmmDispatch::native().store_preference(compute_dt)?;
+        if self.m.as_i64()? < MIN_STORE_VECTOR || self.n.as_i64()? < MIN_STORE_VECTOR {
+            return None;
+        }
+        if self.k.as_i64()? as usize > prefer.max_k {
+            return None;
+        }
+        let (wanted, other) = match prefer.axis {
+            StoreAxis::M => (self.c_m(), self.c_n()),
+            StoreAxis::N => (self.c_n(), self.c_m()),
+        };
+        let shape = &model.outlet_fact(node.id.into()).ok()?.shape;
+        let inner = Some((0..shape.rank()).rev().find(|&ax| !shape[ax].is_one())?);
+        (inner == wanted || inner == other).then(|| inner == other)
     }
 
     fn new(
@@ -542,6 +570,8 @@ impl TypedOp for EinSumMatMul {
             false
         } else if b.datum_type == DatumType::BF16 && !both_bf16 {
             true
+        } else if let Some(transpose) = self.store_orientation(model, node, compute_dt) {
+            transpose
         } else if self.m == self.n {
             // Either side fits the kernel equally, so keep the constant on A: it
             // is packed once at load, while a dynamic A is packed every call.
