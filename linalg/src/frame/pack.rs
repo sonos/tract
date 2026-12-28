@@ -1407,6 +1407,102 @@ impl MMMInputFormat for PackedI8K4 {
     }
 }
 
+/// i8 packed by rows of 8 K, the layout of SMMLA operands: `out[(k/8)*r*8 + m*8 + k%8] = src[m,k]`,
+/// K padded with zeros.
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub struct PackedI8K8 {
+    pub r: usize,
+    pub align: usize,
+}
+
+impl PackedI8K8 {
+    pub fn new(r: usize) -> Self {
+        PackedI8K8 { r, align: 16 }
+    }
+
+    pub fn single_panel_len(&self, k: usize) -> usize {
+        k.next_multiple_of(8) * self.r
+    }
+
+    pub fn pack_view(
+        &self,
+        t: &TensorView,
+        k_axis: usize,
+        mn_axis: usize,
+    ) -> TractResult<Box<dyn MMMInputValue>> {
+        ensure!(k_axis != mn_axis, "k_axis and mn_axis must differ (both are {k_axis})");
+        let k = t.shape()[k_axis];
+        let mn = t.shape()[mn_axis];
+        let panel_bytes = self.single_panel_len(k);
+        let (ks, ms) = (t.strides()[k_axis], t.strides()[mn_axis]);
+        let mut blob =
+            unsafe { Blob::new_for_size_and_align(mn.div_ceil(self.r) * panel_bytes, self.align) };
+        blob.as_bytes_mut().fill(0);
+        unsafe {
+            let src = t.as_ptr_unchecked::<i8>();
+            let dst = blob.as_mut_ptr() as *mut i8;
+            for m in 0..mn {
+                let row = src.offset(m as isize * ms);
+                let out = dst.add(m / self.r * panel_bytes + m % self.r * 8);
+                for kk in 0..k {
+                    *out.add(kk / 8 * self.r * 8 + kk % 8) = *row.offset(kk as isize * ks);
+                }
+            }
+        }
+        Ok(Box::new(EagerPackedInput {
+            fact: PackedExoticFact { format: Box::new(self.clone()), mn: mn.to_dim(), k },
+            packed: blob.into(),
+            panel_bytes,
+            mn,
+        }))
+    }
+}
+
+impl std::fmt::Display for PackedI8K8 {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "I8K8[{}]", self.r)
+    }
+}
+
+impl MMMInputFormat for PackedI8K8 {
+    fn prepare_tensor(&self, t: &Tensor, k_axis: usize, mn_axis: usize) -> TractResult<Tensor> {
+        Ok(PackedMatrixStorage::new(self.prepare_one(t, k_axis, mn_axis)?)
+            .into_tensor(t.datum_type()))
+    }
+    fn prepare_one_view(
+        &self,
+        t: &TensorView,
+        k_axis: usize,
+        mn_axis: usize,
+    ) -> TractResult<Box<dyn MMMInputValue>> {
+        self.pack_view(t, k_axis, mn_axis)
+    }
+    fn precursor(&self) -> WeightType {
+        WeightType::Plain(i8::datum_type())
+    }
+    fn r(&self) -> usize {
+        self.r
+    }
+    fn k_alignment(&self) -> usize {
+        8
+    }
+    fn merge_with<'o, 'a: 'o, 'b: 'o>(
+        &'a self,
+        o: &'b dyn MMMInputFormat,
+    ) -> Option<&'o dyn MMMInputFormat> {
+        o.downcast_ref::<PackedI8K8>().filter(|x| x.r == self.r).map(|_| self as _)
+    }
+    fn mem_size(&self, k: TDim, mn: TDim) -> TDim {
+        mn.divceil(self.r) * self.single_panel_len(k.to_usize().unwrap_or(0))
+    }
+    fn extract_at_mn_f16(&self, _: &EagerPackedInput, _: usize, _: &mut [f16]) -> TractResult<()> {
+        bail!("no f16 extract")
+    }
+    fn extract_at_mn_f32(&self, _: &EagerPackedInput, _: usize, _: &mut [f32]) -> TractResult<()> {
+        bail!("no f32 extract")
+    }
+}
+
 /// bf16 or f16 packed by K pairs, the operand layout of pair dot products and widening outer
 /// products (VDPBF16PS, BFDOT, BFMOPA, f16 FMOPA): `out[(k/2)*r*2 + m*2 + k%2] = src[m,k]`, an
 /// odd K padded with a zero. Lossless: the precursor is `dt` and the bits are copied.

@@ -77,12 +77,84 @@
 .{{pfx}}_done:
 {% endmacro %}
 
+// With i8mm, SMMLA takes 8 K where SDOT takes 4: v[16 + 4 * j + i] accumulates the products of
+// rows 2i, 2i+1 and columns 2j, 2j+1, as [r0c0, r0c1, r1c0, r1c1]. A comes packed by rows of 8 K,
+// B by columns of 4 K, which the loop zips by pairs.
+{% macro mmla_columns(j) %}
+    zip1        v6.4s, v4.4s, v5.4s
+    zip2        v7.4s, v4.4s, v5.4s
+    {% for col in range(0, 2) %}
+    {% for row in range(0, 4) %}
+    smmla       v{{16 + 4 * (j + col) + row}}.4s, v{{row}}.16b, v{{6 + col}}.16b
+    {% endfor %}
+    {% endfor %}
+{% endmacro %}
+
+{% macro mmla_loop(pfx) %}
+    add x3, x3, #3
+    lsr x3, x3, #2
+    lsr x4, x3, #1
+    and x3, x3, #1
+    cbz x4, .{{pfx}}_single
+
+.p2align 4
+.{{pfx}}_loop:
+    ldp q0, q1, [ x1 ], #32
+    ldp q2, q3, [ x1 ], #32
+    ldr q4, [ x2 ]
+    ldr q5, [ x2, #32 ]
+    {{ mmla_columns(0) }}
+    ldr q4, [ x2, #16 ]
+    ldr q5, [ x2, #48 ]
+    add x2, x2, #64
+    {{ mmla_columns(2) }}
+    subs x4, x4, #1
+    bne .{{pfx}}_loop
+    cbz x3, .{{pfx}}_done
+
+.{{pfx}}_single:
+    ldp q0, q1, [ x1 ], #32
+    ldp q2, q3, [ x1 ], #32
+    ldr q4, [ x2 ]
+    movi v5.16b, #0
+    {{ mmla_columns(0) }}
+    ldr q4, [ x2, #16 ]
+    {{ mmla_columns(2) }}
+
+.{{pfx}}_done:
+{% endmacro %}
+
+// The tile, two columns of two registers at a time, to the pairs of SMMLA and back.
+{% macro tile_to_pairs() %}
+    {% for r in range(16, 32, 4) %}
+    zip1        v0.4s, v{{r}}.4s, v{{r + 2}}.4s
+    zip2        v1.4s, v{{r}}.4s, v{{r + 2}}.4s
+    zip1        v{{r + 2}}.4s, v{{r + 1}}.4s, v{{r + 3}}.4s
+    zip2        v{{r + 3}}.4s, v{{r + 1}}.4s, v{{r + 3}}.4s
+    mov         v{{r}}.16b, v0.16b
+    mov         v{{r + 1}}.16b, v1.16b
+    {% endfor %}
+{% endmacro %}
+
+{% macro pairs_to_tile() %}
+    {% for r in range(16, 32, 4) %}
+    uzp1        v0.4s, v{{r}}.4s, v{{r + 1}}.4s
+    uzp2        v1.4s, v{{r}}.4s, v{{r + 1}}.4s
+    uzp1        v{{r + 1}}.4s, v{{r + 2}}.4s, v{{r + 3}}.4s
+    uzp2        v{{r + 3}}.4s, v{{r + 2}}.4s, v{{r + 3}}.4s
+    mov         v{{r}}.16b, v0.16b
+    mov         v{{r + 2}}.16b, v1.16b
+    {% endfor %}
+{% endmacro %}
+
+{% set name = "mmla" if i8mm else "dot" %}
+
 .text
 .align 4
 
-.arch armv8.2-a+dotprod
-.global {{G}}arm64simd_mmm_i32_8x8_dot_{{suffix}}
-{{G}}arm64simd_mmm_i32_8x8_dot_{{suffix}}:
+.arch armv8.2-a+{{ "i8mm" if i8mm else "dotprod" }}
+.global {{G}}arm64simd_mmm_i32_8x8_{{name}}_{{suffix}}
+{{G}}arm64simd_mmm_i32_8x8_{{name}}_{{suffix}}:
 
 /*
     prfm        pldl1keep, [x1]
@@ -115,7 +187,12 @@
     eor         v{{r}}.16b, v{{r}}.16b, v{{r}}.16b
     {% endfor %}
     ldp         x1, x2, [x0, #56]
+    {% if i8mm %}
+    {{ mmla_loop("fasti8") }}
+    {{ pairs_to_tile() }}
+    {% else %}
     {{ dot_loop("fasti8") }}
+    {% endif %}
     add         x0, x0, #80
     ldp         x5, x6, [x0, #8]
     ldr         x7, [x0, #24]
@@ -188,7 +265,13 @@
     // B is n0-3 (v4) / n4-7 (v5), each lane a 4xi8 group. SDOT by-element dots
     // a B column's 4 K against all 4 m rows of an A half. Same v16..v31 tile
     // layout as the SMLAL kernel: v[16 + n*2 + m_half] = C[m_half*4..][n].
+    {% if i8mm %}
+    {{ tile_to_pairs() }}
+    {{ mmla_loop("geni8") }}
+    {{ pairs_to_tile() }}
+    {% else %}
     {{ dot_loop("geni8") }}
+    {% endif %}
 
     b .non_linear_loop
 
