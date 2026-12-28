@@ -1327,8 +1327,11 @@ pub struct PackedI8K4 {
     pub k_alignment: usize,
 }
 impl PackedI8K4 {
+    /// Panels are aligned to the vector that holds the 4 K of their lanes, up to a cache line: a
+    /// load of it never spans two.
     pub fn new(r: usize) -> Self {
-        PackedI8K4 { r, align: 16, k_alignment: 4 }
+        let align = (4 * r).next_power_of_two().clamp(16, 64);
+        PackedI8K4 { r, align, k_alignment: 4 }
     }
     /// For the kernels that read `k_alignment` K at once, whatever K is.
     pub fn with_k_alignment(self, k_alignment: usize) -> Self {
