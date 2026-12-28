@@ -263,6 +263,16 @@ MMMExternKernel! { x86_64; avx512vnni_mmm_i32_16x16<i32>(16,16)@(64,4) isa(X86_6
     store(i8)
 }
 
+// AVX-512 VNNI int8 GEMM, zmm-wide 32x12: each K=4 block of B is broadcast once for the two
+// vectors of rows, so it reads memory 15 times for 25 VPDPBUSD where the 16x16 does 17 for 17.
+#[cfg(tract_avx512vnni)]
+MMMExternKernel! { x86_64; avx512vnni_mmm_i32_32x12<i32>(32,12)@(64,4) isa(X86_64Avx512f, X86_64Avx512Vnni)
+    packing[1] = i8i8 => |k| k.with_packing(PackedI8K4::new(32), PackedI8K4::new(12));
+
+    boost(|| crate::isa::NEVER_PREFERRED)
+    store(i8)
+}
+
 // AVX-VNNI ymm int8 GEMM: byte-for-byte the same body as avx512vnni_mmm_i32_8x8
 // (8x8 ymm accumulators, PackedI8K4 inner-K, +128 bias trick), but the
 // VPDPBUSD instructions are forced to the VEX (AVX-VNNI) encoding via the

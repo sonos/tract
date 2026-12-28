@@ -1,0 +1,555 @@
+// vim: set syntax=asm :
+//
+// AVX-512 VNNI int8 GEMM kernel, 32 M-rows x 12 N-cols i32 accumulator output.
+//
+// Next to avx512vnni_mmm_i32_16x16 it reads memory less: a K=4 block of B is broadcast once for
+// two VPDPBUSD, so that a K=4 step has 15 loads for 25 of them. A core which reads less than two
+// operands a cycle, as Ice Lake does, runs it at the speed of its multipliers.
+//
+// VPDPBUSD is u8 x s8: the bytes of A are offset by +128 to become u8, and the resulting
+// 128 * sum_k(B[n]) bias is removed after the loop.
+//
+// A uses PackedI8K4(32) and B PackedI8K4(12): per K=4 block, r elements x 4 K-bytes, element e at
+// byte offset e*4 holding [e, 4kb..4kb+3]; K is zero-padded to a multiple of 4 by the packer.
+//
+// REGISTER LAYOUT
+//   zmm0..zmm23  = accumulators, COLUMN-MAJOR: zmm{2 * n + h} holds the rows 16 * h to
+//                  16 * h + 15 of column n.
+//   zmm24..zmm31 = temporaries.
+
+{% if msvc %}
+
+_text segment
+avx512vnni_mmm_i32_32x12_{{suffix}} proc
+
+{% else %}
+
+.intel_syntax noprefix
+.text
+.p2align 5
+.globl {{G}}avx512vnni_mmm_i32_32x12_{{suffix}}
+{{G}}avx512vnni_mmm_i32_32x12_{{suffix}}:
+.cfi_startproc
+
+{% endif %}
+
+    push        rbp
+    mov         rbp, rsp
+
+{% if family == "windows" %}
+    and rsp,-16
+    lea rsp,[rsp-160]
+    vmovaps [rsp], xmm6
+    vmovaps [rsp+16*1],xmm7
+    vmovaps [rsp+16*2],xmm8
+    vmovaps [rsp+16*3],xmm9
+    vmovaps [rsp+16*4],xmm10
+    vmovaps [rsp+16*5],xmm11
+    vmovaps [rsp+16*6],xmm12
+    vmovaps [rsp+16*7],xmm13
+    vmovaps [rsp+16*8],xmm14
+    vmovaps [rsp+16*9],xmm15
+
+    push        rdi
+    push        rsi
+
+    mov         rdi, rcx
+
+{% endif %}
+
+    push        rbx
+    push        r12
+    push        r13
+    push        r14
+    push        r15
+
+    sub         rsp, 8
+
+{% if family == "unix" %}
+.cfi_def_cfa_offset 64
+{% endif %}
+
+{% include "mxcsr_enter.j2" %}
+
+{% include "dispatcher.j2" %}
+
+{{L}}clear:
+    {% for acc in range(0, 24) %}
+    vpxorq          zmm{{acc}}, zmm{{acc}}, zmm{{acc}}
+    {% endfor %}
+    jmp             {{L}}non_linear_loop
+
+{{L}}add_mat_mul:
+    mov             r12,    [rdi + 32]             // packing
+    mov             rbx,    [rdi + 24]             // B
+    mov             rax,    [rdi + 16]             // A
+
+    mov             rcx,    [rdi + 8]              // k
+    test            rcx,    rcx
+    jz              {{L}}non_linear_loop
+
+    cmp             r12,    1
+    je              {{L}}main_loop_packed_packed_i8i8
+
+{{L}}main_loop_packed_packed:
+    vmovdqu32       zmm24,  [rax]
+    vmovdqu32       zmm25,  [rax + 64]
+    {% for n in range(0, 12) %}
+    vpbroadcastd    zmm26,  dword ptr [rbx + {{n * 4}}]
+    {% for h in range(0, 2) %}
+    vpmulld         zmm27,  zmm{{24 + h}}, zmm26
+    vpaddd          zmm{{2 * n + h}}, zmm{{2 * n + h}}, zmm27
+    {% endfor %}
+    {% endfor %}
+    add             rax,    128
+    add             rbx,    48
+    dec             rcx
+    jnz             {{L}}main_loop_packed_packed
+
+    jmp             {{L}}non_linear_loop
+
+{{L}}main_loop_packed_packed_i8i8:
+    // VPDPBUSD acc, A block(u8), B[n](s8, its 4 K-bytes broadcast):
+    //   lane m += sum_t (A[m,t] + 128) * B[n,t] = C[m, n] + 128 * sum_t B[n,t].
+
+    add             rcx,    3
+    shr             rcx,    2                      // rcx <- ceil(k/4) K=4 blocks
+
+    mov             r8d,    0x01010101
+    vpbroadcastd    zmm27,  r8d                    // zmm27 <- u8 ones
+    vpslld          zmm30,  zmm27,  7              // zmm30 <- bytes 0x80
+    vpxorq          zmm28,  zmm28,  zmm28          // zmm28 <- sum_k B[n], in the lane n
+    mov             r8d,    4095
+    kmovw           k1,     r8d                    // the 12 columns of B
+
+.p2align 5
+{{L}}loop_4k_i8i8_32x12:
+    vpxord          zmm24,  zmm30,  [rax]
+    vpxord          zmm25,  zmm30,  [rax + 64]
+    vmovdqu32       zmm29{k1}{z}, [rbx]
+    vpdpbusd        zmm28,  zmm27,  zmm29
+    {% for n in range(0, 12) %}
+    vpbroadcastd    zmm26,  dword ptr [rbx + {{n * 4}}]
+    vpdpbusd        zmm{{2 * n}}, zmm24, zmm26
+    vpdpbusd        zmm{{2 * n + 1}}, zmm25, zmm26
+    {% endfor %}
+    add             rax,    128
+    add             rbx,    48
+    dec             rcx
+    jnz             {{L}}loop_4k_i8i8_32x12
+
+    vpslld          zmm28,  zmm28,  7              // 128 * sum_k B[n]
+    sub             rsp,    64
+    vmovdqu32       [rsp],  zmm28
+    {% for n in range(0, 12) %}
+    vpbroadcastd    zmm24,  dword ptr [rsp + {{n * 4}}]
+    vpsubd          zmm{{2 * n}}, zmm{{2 * n}}, zmm24
+    vpsubd          zmm{{2 * n + 1}}, zmm{{2 * n + 1}}, zmm24
+    {% endfor %}
+    add             rsp,    64
+    jmp             {{L}}non_linear_loop
+
+// ---- Scalar / per-row / per-col elementwise epilogues -------------------
+
+// The operand comes first, but for the flipped subtractions.
+{% for label, ins in [["min", "vpminsd"], ["max", "vpmaxsd"], ["add", "vpaddd"], ["mul", "vpmulld"], ["sub", "vpsubd"], ["sub_flipped", "vpsubd"]] %}
+{{L}}scalar_{{label}}:
+    vpbroadcastd    zmm24,  dword ptr [rdi + 8]
+    {% for acc in range(0, 24) %}
+    {% if label == "sub_flipped" %}
+    {{ins}}          zmm{{acc}}, zmm{{acc}}, zmm24
+    {% else %}
+    {{ins}}          zmm{{acc}}, zmm24, zmm{{acc}}
+    {% endif %}
+    {% endfor %}
+    jmp             {{L}}non_linear_loop
+
+{{L}}per_row_{{label}}:
+    mov             rax,    [rdi + 8]
+    vmovdqu32       zmm24,  [rax]
+    vmovdqu32       zmm25,  [rax + 64]
+    {% for acc in range(0, 24) %}
+    {% if label == "sub_flipped" %}
+    {{ins}}          zmm{{acc}}, zmm{{acc}}, zmm{{24 + acc % 2}}
+    {% else %}
+    {{ins}}          zmm{{acc}}, zmm{{24 + acc % 2}}, zmm{{acc}}
+    {% endif %}
+    {% endfor %}
+    jmp             {{L}}non_linear_loop
+
+{{L}}per_col_{{label}}:
+    mov             rax,    [rdi + 8]
+    {% for acc in range(0, 24) %}
+    {% if acc % 2 == 0 %}
+    vpbroadcastd    zmm24,  dword ptr [rax + {{acc * 2}}]
+    {% endif %}
+    {% if label == "sub_flipped" %}
+    {{ins}}          zmm{{acc}}, zmm{{acc}}, zmm24
+    {% else %}
+    {{ins}}          zmm{{acc}}, zmm24, zmm{{acc}}
+    {% endif %}
+    {% endfor %}
+    jmp             {{L}}non_linear_loop
+{% endfor %}
+
+{{L}}leaky_relu:
+    vpbroadcastd    zmm24,  dword ptr [rdi + 8]
+    vpxorq          zmm25,  zmm25,  zmm25
+    {% for acc in range(0, 24) %}
+    vpcmpgtd        k1,     zmm25,  zmm{{acc}}
+    vpmulld         zmm{{acc}}{k1}, zmm{{acc}}, zmm24
+    {% endfor %}
+    jmp             {{L}}non_linear_loop
+
+{{L}}load_tile:
+    mov             r8,     [rdi + 8]
+    {% for acc in range(0, 24) %}
+    vmovdqu32       zmm{{acc}}, [r8 + {{acc * 64}}]
+    {% endfor %}
+    jmp             {{L}}non_linear_loop
+
+{{L}}add_unicast:
+    mov             r10,    [rdi + 8]              // c ptr
+    mov             rsi,    [rdi + 16]             // row stride
+    mov             rbx,    [rdi + 24]             // col stride
+    mov             r8,     [rdi + 32]             // item size
+
+    cmp             r8,     4
+    je              {{L}}add_unicast_i32
+
+    sub             rsp,    16
+    {% for n in range(0, 12) %}
+    mov             r8,     r10
+    {% for h in range(0, 2) %}
+    {% for m in range(0, 16) %}
+    mov             al,     [r8]
+    mov             byte ptr [rsp + {{m}}], al
+    add             r8,     rsi
+    {% endfor %}
+    vpmovsxbd       zmm24,  [rsp]
+    vpaddd          zmm{{2 * n + h}}, zmm{{2 * n + h}}, zmm24
+    {% endfor %}
+    add             r10,    rbx
+    {% endfor %}
+    add             rsp,    16
+    jmp             {{L}}non_linear_loop
+
+{{L}}add_unicast_i32:
+    cmp             rsi,    4
+    je              {{L}}add_unicast_i32_col_contig
+
+    vmovd           xmm24,  esi
+    vpbroadcastd    zmm24,  xmm24
+    vpmulld         zmm24,  zmm24,  [rip + {{L}}lane_indices]  // offsets of 16 rows
+    mov             r9,     rsi
+    shl             r9,     4
+    add             r9,     r10                    // the rows 16 to 31
+    {% for n in range(0, 12) %}
+    kxnorw          k1,     k1,     k1
+    kxnorw          k2,     k2,     k2
+    vpgatherdd      zmm25{k1}, [r10 + zmm24]
+    vpgatherdd      zmm26{k2}, [r9 + zmm24]
+    vpaddd          zmm{{2 * n}}, zmm{{2 * n}}, zmm25
+    vpaddd          zmm{{2 * n + 1}}, zmm{{2 * n + 1}}, zmm26
+    add             r10,    rbx
+    add             r9,     rbx
+    {% endfor %}
+    jmp             {{L}}non_linear_loop
+
+{{L}}add_unicast_i32_col_contig:
+    {% for n in range(0, 12) %}
+    vpaddd          zmm{{2 * n}}, zmm{{2 * n}}, [r10]
+    vpaddd          zmm{{2 * n + 1}}, zmm{{2 * n + 1}}, [r10 + 64]
+    add             r10,    rbx
+    {% endfor %}
+    jmp             {{L}}non_linear_loop
+
+{{L}}add_row_col_products:
+    mov             rax,    [rdi + 8]              // rows
+    mov             rbx,    [rdi + 16]             // columns
+    vmovdqu32       zmm24,  [rax]
+    vmovdqu32       zmm25,  [rax + 64]
+    {% for n in range(0, 12) %}
+    vpbroadcastd    zmm26,  dword ptr [rbx + {{n * 4}}]
+    {% for h in range(0, 2) %}
+    vpmulld         zmm27,  zmm{{24 + h}}, zmm26
+    vpaddd          zmm{{2 * n + h}}, zmm{{2 * n + h}}, zmm27
+    {% endfor %}
+    {% endfor %}
+    jmp             {{L}}non_linear_loop
+
+// ---- Q-scale (mult-shift with rounding) ---------------------------------
+
+{{L}}q_scale:
+    // signum * ((abs * multiplier + half + nudge) >> shift), in i64: the even i32 lanes, then the
+    // odd ones.
+    mov             r8,     [rdi + 16]             // policy
+    vpbroadcastd    zmm24,  dword ptr [rdi + 24]   // multiplier
+
+    mov             eax,    1
+    vmovq           xmm25,  rax
+    vpbroadcastq    zmm25,  xmm25                  // zmm25 <- 1
+
+    mov             rax,    [rdi + 8]
+    add             rax,    31
+    vmovq           xmm26,  rax                    // xmm26 <- shift
+    dec             rax
+    vmovq           xmm27,  rax
+    vpsllq          zmm27,  zmm25,  xmm27          // zmm27 <- half
+
+    mov             eax,    21845
+    kmovw           k7,     eax                    // the even lanes
+
+    {% for policy in range(1, 7) %}
+    cmp             r8,     {{policy}}
+    je              {{L}}q_scale_{{policy}}
+    {% endfor %}
+    jmp             {{L}}unsupported
+
+{% for policy in ["zero", "away", "minus_inf", "plus_inf", "even", "odd"] %}
+{{L}}q_scale_{{loop.index}}:                       // {{policy}}
+    {% if policy == "zero" or policy == "minus_inf" or policy == "even" %}
+    vpsubq          zmm27,  zmm27,  zmm25          // zmm27 <- half - 1
+    {% endif %}
+    {% for acc in range(0, 24) %}
+    vpabsd          zmm28,  zmm{{acc}}
+    vpsrlq          zmm29,  zmm28,  32
+    vpmuldq         zmm28,  zmm28,  zmm24
+    vpmuldq         zmm29,  zmm29,  zmm24
+    {% if policy == "minus_inf" or policy == "plus_inf" %}
+    vpsllq          zmm30,  zmm{{acc}}, 32
+    vpsraq          zmm30,  zmm30,  63             // -1 for a negative value, 0 for others
+    vpsraq          zmm31,  zmm{{acc}}, 63
+    {% elif policy == "even" or policy == "odd" %}
+    vpsrlq          zmm30,  zmm28,  xmm26
+    vpsrlq          zmm31,  zmm29,  xmm26
+    vpandq          zmm30,  zmm30,  zmm25
+    vpandq          zmm31,  zmm31,  zmm25
+    {% endif %}
+    vpaddq          zmm28,  zmm28,  zmm27
+    vpaddq          zmm29,  zmm29,  zmm27
+    {% if policy == "plus_inf" or policy == "even" %}
+    vpaddq          zmm28,  zmm28,  zmm30
+    vpaddq          zmm29,  zmm29,  zmm31
+    {% elif policy == "minus_inf" or policy == "odd" %}
+    vpsubq          zmm28,  zmm28,  zmm30
+    vpsubq          zmm29,  zmm29,  zmm31
+    {% endif %}
+    vpsrlq          zmm28,  zmm28,  xmm26
+    vpsrlq          zmm29,  zmm29,  xmm26
+    vpsllq          zmm29,  zmm29,  32
+    vpblendmd       zmm28{k7}, zmm29, zmm28
+    vpxorq          zmm31,  zmm31,  zmm31
+    vpcmpgtd        k1,     zmm31,  zmm{{acc}}
+    vmovdqa32       zmm{{acc}}, zmm28
+    vpsubd          zmm{{acc}}{k1}, zmm31, zmm28
+    {% endfor %}
+    jmp             {{L}}non_linear_loop
+{% endfor %}
+
+{{L}}q_shl:
+    mov             eax,    [rdi + 8]
+    vmovd           xmm24,  eax
+    {% for acc in range(0, 24) %}
+    vpslld          zmm{{acc}}, zmm{{acc}}, xmm24
+    {% endfor %}
+    jmp             {{L}}non_linear_loop
+
+{{L}}q_shr:
+    // signum * ((abs + half + nudge) >> shift)
+    mov             r8,     [rdi + 16]             // policy
+    mov             ecx,    [rdi + 8]
+    vmovd           xmm24,  ecx                    // xmm24 <- shift
+    dec             ecx
+    vmovd           xmm25,  ecx
+    mov             eax,    1
+    vmovd           xmm26,  eax
+    vpbroadcastd    zmm26,  xmm26                  // zmm26 <- 1
+    vpslld          zmm25,  zmm26,  xmm25          // zmm25 <- half
+    vpxorq          zmm27,  zmm27,  zmm27
+
+    {% for policy in range(1, 7) %}
+    cmp             r8,     {{policy}}
+    je              {{L}}q_shr_{{policy}}
+    {% endfor %}
+    jmp             {{L}}unsupported
+
+{% for policy in ["zero", "away", "minus_inf", "plus_inf", "even", "odd"] %}
+{{L}}q_shr_{{loop.index}}:                         // {{policy}}
+    {% if policy == "zero" or policy == "minus_inf" or policy == "even" %}
+    vpsubd          zmm25,  zmm25,  zmm26          // zmm25 <- half - 1
+    {% endif %}
+    {% for acc in range(0, 24) %}
+    {% if policy == "minus_inf" or policy == "plus_inf" %}
+    vpaddd          zmm{{acc}}, zmm{{acc}}, zmm25
+    vpsrad          zmm{{acc}}, zmm{{acc}}, xmm24
+    {% else %}
+    vpabsd          zmm28,  zmm{{acc}}
+    {% if policy == "even" or policy == "odd" %}
+    vpsrad          zmm29,  zmm28,  xmm24
+    vpandq          zmm29,  zmm29,  zmm26
+    {% endif %}
+    vpaddd          zmm28,  zmm28,  zmm25
+    {% if policy == "even" %}
+    vpaddd          zmm28,  zmm28,  zmm29
+    {% elif policy == "odd" %}
+    vpsubd          zmm28,  zmm28,  zmm29
+    {% endif %}
+    vpsrad          zmm28,  zmm28,  xmm24
+    vpcmpgtd        k1,     zmm27,  zmm{{acc}}
+    vmovdqa32       zmm{{acc}}, zmm28
+    vpsubd          zmm{{acc}}{k1}, zmm27, zmm28
+    {% endif %}
+    {% endfor %}
+    jmp             {{L}}non_linear_loop
+{% endfor %}
+
+// ---- Store ---------------------------------------------------------------
+
+{{L}}store:
+    mov             r8,     [rdi + 8]              // c ptr
+    mov             rsi,    [rdi + 16]             // row stride
+    mov             rdx,    [rdi + 24]             // col stride
+    mov             rcx,    [rdi + 32]             // item size
+
+    cmp             rcx,    4
+    je              {{L}}store_i32
+    cmp             rsi,    1
+    je              {{L}}store_i8_col_contig
+
+    sub             rsp,    16
+    {% for n in range(0, 12) %}
+    mov             r10,    r8
+    {% for h in range(0, 2) %}
+    vpmovdb         [rsp],  zmm{{2 * n + h}}
+    {% for m in range(0, 16) %}
+    mov             al,     [rsp + {{m}}]
+    mov             byte ptr [r10], al
+    add             r10,    rsi
+    {% endfor %}
+    {% endfor %}
+    add             r8,     rdx
+    {% endfor %}
+    add             rsp,    16
+    jmp             {{L}}non_linear_loop
+
+{{L}}store_i8_col_contig:
+    {% for n in range(0, 12) %}
+    vpmovdb         [r8],   zmm{{2 * n}}
+    vpmovdb         [r8 + 16], zmm{{2 * n + 1}}
+    add             r8,     rdx
+    {% endfor %}
+    jmp             {{L}}non_linear_loop
+
+{{L}}store_i32:
+    cmp             rsi,    4
+    je              {{L}}store_i32_col_contig
+    cmp             rdx,    4
+    je              {{L}}store_i32_row_contig
+
+    vmovd           xmm24,  esi
+    vpbroadcastd    zmm24,  xmm24
+    vpmulld         zmm24,  zmm24,  [rip + {{L}}lane_indices]  // offsets of 16 rows
+    mov             r9,     rsi
+    shl             r9,     4
+    add             r9,     r8                     // the rows 16 to 31
+    {% for n in range(0, 12) %}
+    kxnorw          k1,     k1,     k1
+    kxnorw          k2,     k2,     k2
+    vpscatterdd     [r8 + zmm24]{k1}, zmm{{2 * n}}
+    vpscatterdd     [r9 + zmm24]{k2}, zmm{{2 * n + 1}}
+    add             r8,     rdx
+    add             r9,     rdx
+    {% endfor %}
+    jmp             {{L}}non_linear_loop
+
+{{L}}store_i32_col_contig:
+    {% for n in range(0, 12) %}
+    vmovdqu32       [r8],   zmm{{2 * n}}
+    vmovdqu32       [r8 + 64], zmm{{2 * n + 1}}
+    add             r8,     rdx
+    {% endfor %}
+    jmp             {{L}}non_linear_loop
+
+{{L}}store_i32_row_contig:
+    // Four columns at a time, transpose them in each 128-bit lane: the lane l of the register of
+    // column 4 * q + r then holds the columns 4 * q to 4 * q + 3 of row 4 * l + r.
+    mov             eax,    4095
+    kmovw           k1,     eax                    // 12 columns
+    mov             r9,     rsi
+    shl             r9,     2                      // r9 <- 4 rows
+    lea             r11,    [r9 + 2 * r9]          // r11 <- 12 rows
+    {% for h in range(0, 2) %}
+    {% for q in range(0, 3) %}
+    {% set a = 8 * q + h %}
+    vpunpckldq      zmm24,  zmm{{a}}, zmm{{a + 2}}
+    vpunpckhdq      zmm25,  zmm{{a}}, zmm{{a + 2}}
+    vpunpckldq      zmm26,  zmm{{a + 4}}, zmm{{a + 6}}
+    vpunpckhdq      zmm27,  zmm{{a + 4}}, zmm{{a + 6}}
+    vpunpcklqdq     zmm{{a}}, zmm24, zmm26
+    vpunpckhqdq     zmm{{a + 2}}, zmm24, zmm26
+    vpunpcklqdq     zmm{{a + 4}}, zmm25, zmm27
+    vpunpckhqdq     zmm{{a + 6}}, zmm25, zmm27
+    {% endfor %}
+    {% for r in range(0, 4) %}
+    {% set a = 2 * r + h %}
+    vshufi32x4      zmm24,  zmm{{a}}, zmm{{a + 8}}, 68
+    vshufi32x4      zmm25,  zmm{{a}}, zmm{{a + 8}}, 238
+    vshufi32x4      zmm28,  zmm24,  zmm{{a + 16}}, 8
+    vshufi32x4      zmm29,  zmm24,  zmm{{a + 16}}, 93
+    vshufi32x4      zmm30,  zmm25,  zmm{{a + 16}}, 168
+    vshufi32x4      zmm31,  zmm25,  zmm{{a + 16}}, 253
+    vmovdqu32       [r8]{k1}, zmm28
+    vmovdqu32       [r8 + r9]{k1}, zmm29
+    vmovdqu32       [r8 + 2 * r9]{k1}, zmm30
+    vmovdqu32       [r8 + r11]{k1}, zmm31
+    add             r8,     rsi
+    {% endfor %}
+    add             r8,     r11                    // the rows 16 to 31
+    {% endfor %}
+    jmp             {{L}}non_linear_loop
+
+{{L}}return:
+    vzeroupper
+{% include "mxcsr_leave.j2" %}
+    add         rsp, 8
+
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+
+{% if family == "windows" %}
+    pop rsi
+    pop rdi
+
+    vmovaps xmm15, [rsp+16*9]
+    vmovaps xmm14, [rsp+16*8]
+    vmovaps xmm13, [rsp+16*7]
+    vmovaps xmm12, [rsp+16*6]
+    vmovaps xmm11, [rsp+16*5]
+    vmovaps xmm10, [rsp+16*4]
+    vmovaps xmm9, [rsp+16*3]
+    vmovaps xmm8, [rsp+16*2]
+    vmovaps xmm7, [rsp+16*1]
+    vmovaps xmm6, [rsp]
+{% endif %}
+
+    mov rsp, rbp
+    pop rbp
+    ret
+
+// ---- Read-only data (RIP-relative) ---------------------------------------
+
+.p2align 6
+{{L}}lane_indices:
+    .int  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+
+{% if msvc %}
+avx512vnni_mmm_i32_32x12_{{suffix}} endp
+_text ends
+end
+{% else %}
+.cfi_endproc
+{% endif %}
