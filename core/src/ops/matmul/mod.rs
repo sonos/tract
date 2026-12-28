@@ -1,4 +1,5 @@
 pub mod de_block_quant;
+pub mod fused_conv_gelu;
 pub mod optimized;
 pub mod pack;
 pub mod quant;
