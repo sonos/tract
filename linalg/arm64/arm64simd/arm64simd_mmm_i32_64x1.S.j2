@@ -115,22 +115,19 @@ non_linear_addc_i32:
     ldr     x3, [x0, #16]
 
     ld1         { v15.s }[0], [ x3 ]
-    xtn         v15.4h, v15.4s
 
     ld1         { v0.4s-v3.4s }, [ x2 ], #64
     ld1         { v4.4s-v7.4s }, [ x2 ], #64
 
     {% for reg in range(0, 8) %}
-        xtn         v{{reg}}.4h, v{{reg}}.4s
-        smlal        v{{ reg + 16 }}.4s, v{{reg}}.4h, v15.h[0]
+        mla         v{{ reg + 16 }}.4s, v{{reg}}.4s, v15.s[0]
     {% endfor %}
 
     ld1         { v0.4s-v3.4s }, [ x2 ], #64
     ld1         { v4.4s-v7.4s }, [ x2 ], #64
 
     {% for reg in range(0, 8) %}
-        xtn         v{{reg}}.4h, v{{reg}}.4s
-        smlal        v{{ reg + 24 }}.4s, v{{reg}}.4h, v15.h[0]
+        mla         v{{ reg + 24 }}.4s, v{{reg}}.4s, v15.s[0]
     {% endfor %}
 
     b           .non_linear_loop
