@@ -1,4 +1,5 @@
 use tract_core::internal::*;
+use tract_core::ops::cast::Cast;
 use tract_core::ops::math::{Add, Mul};
 use tract_core::ops::nn::LayerNorm;
 
@@ -48,5 +49,31 @@ pub fn fuse_layer_norm_affine(
     let bias = patch.add_const(format!("{node_name}.bias"), as_vector(bias, 0.0)?)?;
     let y = patch.wire_node(format!("{node_name}.affine"), op.clone(), &[x, scale, bias])?;
     patch.shunt_outside(model, last.id.into(), y[0])?;
+    Ok(Some(patch))
+}
+
+/// Search pattern => CAST(LAYER_NORM(CAST(A, F32), ..), H) with A of half-precision float type H
+/// (F16 or BF16). Rewrites to LAYER_NORM(A, ..), which computes in F32 whatever its input type
+/// and rounds once, to that type, on output.
+pub fn remove_layer_norm_cast(
+    _ctx: &(),
+    model: &TypedModel,
+    node: &TypedNode,
+    node_name: &str,
+    op: &LayerNorm,
+) -> TractResult<Option<TypedModelPatch>> {
+    let cast_in = model.node(node.inputs[0].node);
+    rule_if!(cast_in.op_as::<Cast>().is_some_and(|cast| cast.to == DatumType::F32));
+    let half = model.node_input_facts(cast_in.id)?[0].datum_type;
+    rule_if!(matches!(half, DatumType::F16 | DatumType::BF16));
+    rule_if!(!model.outputs.contains(&node.id.into()));
+    rule_if_some!(cast_out = model.single_succ(node.id)?);
+    rule_if!(cast_out.op_as::<Cast>().is_some_and(|cast| cast.to == half));
+
+    let mut patch = TypedModelPatch::default();
+    let mut inputs = patch.taps(model, &cast_in.inputs)?;
+    inputs.extend(patch.taps(model, &node.inputs[1..])?);
+    let out = patch.wire_node(format!("{node_name}.without-cast"), op.clone(), &inputs)?;
+    patch.shunt_outside(model, cast_out.id.into(), out[0])?;
     Ok(Some(patch))
 }

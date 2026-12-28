@@ -9,6 +9,7 @@ use tract_core::internal::*;
 use tract_core::ndarray::ArrayD;
 use tract_core::ndarray::Axis;
 use tract_core::num_traits::Float;
+use tract_core::ops::cast::cast;
 use tract_core::ops::nn::LayerNorm;
 
 use crate::tensor;
@@ -22,6 +23,8 @@ where
     axis: usize,
     affine: Option<(Vec<f32>, Vec<f32>)>,
     eps: f32,
+    /// Normalize in f32 between two casts, as ONNX does whatever the type of the input.
+    between_casts: bool,
     _phantom: PhantomData<F>,
 }
 
@@ -32,8 +35,8 @@ where
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "Input:{:?} Axis:{} Affine:{:?} Epsilon:{}",
-            self.input, self.axis, self.affine, self.eps
+            "Input:{:?} Axis:{} Affine:{:?} Epsilon:{} BetweenCasts:{}",
+            self.input, self.axis, self.affine, self.eps, self.between_casts
         )
     }
 }
@@ -42,10 +45,10 @@ impl<F> Arbitrary for LayerNormProblem<F>
 where
     F: Datum + Float,
 {
-    type Parameters = ();
+    type Parameters = bool;
     type Strategy = BoxedStrategy<LayerNormProblem<F>>;
 
-    fn arbitrary_with(_params: Self::Parameters) -> Self::Strategy {
+    fn arbitrary_with(between_casts: Self::Parameters) -> Self::Strategy {
         (vec(1usize..7, 1..4), any::<bool>(), 1f32..1000f32)
             .prop_flat_map(|(shape, affine, eps)| {
                 let axis = 0..shape.len();
@@ -60,11 +63,12 @@ where
                 };
                 (Just(input), Just(axis), affine, Just(eps))
             })
-            .prop_map(|(input, axis, affine, eps)| Self {
+            .prop_map(move |(input, axis, affine, eps)| Self {
                 input: input.into(),
                 axis,
                 affine,
                 eps,
+                between_casts,
                 _phantom: PhantomData,
             })
             .boxed()
@@ -83,7 +87,13 @@ where
             inputs.push(model.add_const("bias", tensor1(bias))?);
         }
         let op = LayerNorm { axis: self.axis, eps: tensor0(self.eps).into_arc_tensor() };
-        let output = model.wire_node("layer_norm", op, &inputs)?;
+        if self.between_casts {
+            inputs[0] = model.wire_node("to_f32", cast(f32::datum_type()), &inputs[..1])?[0];
+        }
+        let mut output = model.wire_node("layer_norm", op, &inputs)?;
+        if self.between_casts {
+            output = model.wire_node("from_f32", cast(F::datum_type()), &output)?;
+        }
         model.select_output_outlets(&output)?;
         model.into_decluttered()
     }
@@ -143,15 +153,21 @@ fn rows<F: Datum + Float>(shape: &[usize], axis: usize, affine: bool) -> LayerNo
         axis,
         affine,
         eps: 1e-5,
+        between_casts: false,
         _phantom: PhantomData,
     }
 }
 
 pub fn suite() -> TractResult<TestSuite> {
     let mut suite = TestSuite::default();
-    suite.add_arbitrary::<LayerNormProblem<f32>>("proptest_f32", ());
-    suite.add_arbitrary::<LayerNormProblem<f16>>("proptest_f16", ());
+    suite.add_arbitrary::<LayerNormProblem<f32>>("proptest_f32", false);
+    suite.add_arbitrary::<LayerNormProblem<f16>>("proptest_f16", false);
+    suite.add_arbitrary::<LayerNormProblem<f16>>("proptest_between_casts_f16", true);
     suite.add("rows_640_affine_f16", rows::<f16>(&[2, 9, 640], 2, true));
+    suite.add(
+        "rows_640_affine_between_casts_f16",
+        LayerNormProblem { between_casts: true, ..rows::<f16>(&[2, 9, 640], 2, true) },
+    );
     suite.add("rows_1280_f16", rows::<f16>(&[3, 1280], 1, false));
     suite.add("rows_2048_affine_f16", rows::<f16>(&[5, 2048], 1, true));
     suite.add("rows_1024_affine_f32", rows::<f32>(&[5, 1024], 1, true));
