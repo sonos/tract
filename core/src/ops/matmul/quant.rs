@@ -79,6 +79,8 @@ pub(crate) fn combine_scales(
     Ok(abc_scale)
 }
 
+/// Turns the product of the stored values, `A.B`, into the product of the values less their zero
+/// points: `(A - a0).(B - b0) = A.B - a0 * sum(B) + b0 * (a0 * k - sum(A))`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn compensate_zero_points(
     model: &mut TypedModel,
@@ -110,38 +112,35 @@ pub(crate) fn compensate_zero_points(
         &[a0, sum_b],
     )?[0];
 
-    let b0_sum_a = wire_with_rank_broadcast(
-        format!("{name}.b0_sum_a"),
-        model,
-        ops::math::mul(),
-        &[b0, sum_a],
-    )?[0];
-
     let a0_k =
         wire_with_rank_broadcast(format!("{name}.a0_k"), model, ops::math::mul(), &[a0, k])?[0];
 
-    let a0_k_b0 =
-        wire_with_rank_broadcast(format!("{name}.a0_k_b0"), model, ops::math::mul(), &[a0_k, b0])?
-            [0];
+    let a0_k_minus_sum_a = wire_with_rank_broadcast(
+        format!("{name}.a0_k_minus_sum_a"),
+        model,
+        ops::math::sub(),
+        &[a0_k, sum_a],
+    )?[0];
+
+    let b0_term = wire_with_rank_broadcast(
+        format!("{name}.b0_term"),
+        model,
+        ops::math::mul(),
+        &[b0, a0_k_minus_sum_a],
+    )?[0];
 
     let result = wire_with_rank_broadcast(
-        format!("{}.minus_a0_B", name),
+        format!("{name}.minus_a0_B"),
         model,
         ops::math::sub(),
         &[result, a0_sum_b],
     )?[0];
-    let result = wire_with_rank_broadcast(
-        format!("{}.minus_b0_A", name),
-        model,
-        ops::math::sub(),
-        &[result, b0_sum_a],
-    )?[0];
 
     let result = wire_with_rank_broadcast(
-        format!("{}.plus_a0_k_b0", name),
+        format!("{name}.plus_b0_term"),
         model,
         ops::math::add(),
-        &[result, a0_k_b0],
+        &[result, b0_term],
     )?[0];
 
     Ok(result)
@@ -216,6 +215,59 @@ mod test {
     use proptest::collection::vec;
     use proptest::prelude::*;
     use tract_ndarray::prelude::*;
+
+    /// Zero points known at run time only, one for `b` or one by column: the terms are right, and
+    /// only two operators run over the whole product.
+    #[test]
+    fn zero_points_take_two_passes_over_the_product() -> TractResult<()> {
+        use crate::ops::binary::TypedBinOp;
+        let (h, m, k, n) = (2, 5, 7, 3);
+        let a =
+            Array3::from_shape_fn((h, m, k), |(h, i, j)| ((h * 91 + i * 31 + j * 7) % 256) as i32);
+        let b =
+            Array3::from_shape_fn((h, k, n), |(h, i, j)| ((h * 57 + i * 13 + j * 5) % 256) as i32);
+        let a0 = 113;
+        let product = |a: &Array3<i32>, b: &Array3<i32>| {
+            Array3::from_shape_fn((h, m, n), |(h, i, j)| {
+                (0..k).map(|k| a[[h, i, k]] * b[[h, k, j]]).sum::<i32>()
+            })
+        };
+        for b0 in [tensor3(&[[[131]]]), tensor3(&[[[131, 0, 7]]])] {
+            let mut model = TypedModel::default();
+            let s = model.symbols.sym("S");
+            let result = model.add_source("result", i32::fact(dims!(h, s, n)))?;
+            let a0_wire = model.add_source("a0", i32::fact([1, 1, 1]))?;
+            let b0_wire = model.add_source("b0", i32::fact(b0.shape()))?;
+            let sum_a = model.add_source("sum_a", i32::fact(dims!(h, s, 1)))?;
+            let sum_b = model.add_source("sum_b", i32::fact([h, 1, n]))?;
+            let k = k.to_dim();
+            let output = compensate_zero_points(
+                &mut model, "zp", result, k, a0_wire, b0_wire, sum_a, sum_b,
+            )?;
+            model.select_output_outlets(&[output])?;
+            let model = model.into_decluttered()?;
+            let product_shape = &model.outlet_fact(result)?.shape;
+            let passes = model.nodes.iter().filter(|n| {
+                n.op_is::<TypedBinOp>()
+                    && n.inputs
+                        .iter()
+                        .any(|i| &model.outlet_fact(*i).unwrap().shape == product_shape)
+            });
+            assert_eq!(passes.count(), 2, "{model}");
+
+            let b0_values = b0.to_plain_array_view::<i32>()?.into_dimensionality::<Ix3>()?;
+            let expected = product(&a.mapv(|a| a - a0), &(&b - &b0_values));
+            let found = model.into_runnable()?.run(tvec!(
+                product(&a, &b).into_tvalue(),
+                tensor3(&[[[a0]]]).into_tvalue(),
+                b0.clone().into_tvalue(),
+                a.sum_axis(Axis(2)).insert_axis(Axis(2)).into_tvalue(),
+                b.sum_axis(Axis(1)).insert_axis(Axis(1)).into_tvalue(),
+            ))?;
+            assert_eq!(*found[0], expected.into_tensor());
+        }
+        Ok(())
+    }
 
     /// The weights of a quantized matmul (a constant `b` over `CONST_FOLD_MEM_BUDGET`)
     /// get their zero-point sum computed at codegen: the optimized plan sums no weight
