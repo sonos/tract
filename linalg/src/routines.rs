@@ -1414,6 +1414,26 @@ pub fn add_run<T: Datum>(output_stride: isize, input_stride: isize) -> Option<Ad
     }
 }
 
+/// The least and the greatest of zero and the values, NaN aside. Zero is never negative.
+pub type RangeWithZeroF32 = fn(&[f32]) -> (f32, f32);
+
+declare_routine! {
+    /// The range of the values of a slice and zero.
+    pub RANGE_WITH_ZERO_F32: F32, "range_with_zero", family "quantization", RangeWithZeroF32,
+        generic("generic_range_with_zero_f32", crate::generic::quantize::range_with_zero_f32)
+}
+
+/// `quantize(xs, ys, scale, zero_point)` writes `y = round(x / scale) + zero_point` for each value,
+/// the sum clamped to u8 and the ties rounded to even. A NaN quotient counts as zero. The slices
+/// have the same length.
+pub type QuantizeU8F32 = fn(&[f32], &mut [u8], f32, u8);
+
+declare_routine! {
+    /// Linear quantization to u8.
+    pub QUANTIZE_U8_F32: F32, "quantize_u8", family "quantization", QuantizeU8F32,
+        generic("generic_quantize_u8_f32", crate::generic::quantize::quantize_u8_f32)
+}
+
 /// File a kernel of a declared kind: the kind static, the kernel's name, the function, under the
 /// leading architecture ident every kernel-declaration macro takes. A build that does not compile
 /// the architecture files the name and requirements alone, so the function need not exist there.
