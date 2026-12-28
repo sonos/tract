@@ -1,6 +1,6 @@
 {{L}}return:
     vzeroupper
-    ldmxcsr     [rsp + 4]
+{% include "mxcsr_leave.j2" %}
     add         rsp, 8
 
     pop r15

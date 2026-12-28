@@ -51,13 +51,6 @@ _text segment
 {% if family == "unix" %}
 .cfi_def_cfa_offset 64
 {% endif %}
-    stmxcsr     [rsp + 4]
-{% if msvc %}
-    mov         rax, 1FC0h
-{% else %}
-    mov         rax, 0x1FC0
-{% endif %}
-    mov         [rsp], eax
-    ldmxcsr     [rsp]
+{% include "mxcsr_enter.j2" %}
 
 {% include "dispatcher.j2" %}
