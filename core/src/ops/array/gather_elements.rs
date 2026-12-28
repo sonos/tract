@@ -1,5 +1,6 @@
 use crate::internal::*;
 use ndarray::*;
+use tract_linalg::multithread::par_chunks_mut;
 
 /// For every coordinate of `indices`, reads `data` at that same coordinate with
 /// `axis` replaced by the index value found there. The output has `indices`'
@@ -48,24 +49,28 @@ impl GatherElements {
         };
         let row_len = data.shape()[last_axis];
         let gathered_len = indices.shape()[last_axis];
-        // A zero gathered length still has leading coordinates to walk, and
-        // walking them would be pure waste for an empty output.
-        let rows = if indices.is_empty() { 0 } else { indices.len() / gathered_len };
-        let mut output = Vec::with_capacity(indices.len());
-        for row in 0..rows {
-            let data_row = &data_slice[row * row_len..][..row_len];
-            for &index in &index_slice[row * gathered_len..][..gathered_len] {
-                let resolved = if index < 0 { index + row_len as i64 } else { index };
-                let value = usize::try_from(resolved)
-                    .ok()
-                    .and_then(|resolved| data_row.get(resolved))
-                    .with_context(|| {
-                        format!(
-                            "Invalid GatherElements index {index} in row {row} on axis of len {row_len}"
-                        )
-                    })?;
-                output.push(value.clone());
-            }
+        let mut output = vec![T::default(); indices.len()];
+        if !indices.is_empty() {
+            par_chunks_mut(&mut output, gathered_len, indices.len(), |first_row, chunk| {
+                for (ix, out_row) in chunk.chunks_exact_mut(gathered_len).enumerate() {
+                    let row = first_row + ix;
+                    let data_row = &data_slice[row * row_len..][..row_len];
+                    let index_row = &index_slice[row * gathered_len..][..gathered_len];
+                    for (out, &index) in out_row.iter_mut().zip(index_row) {
+                        let resolved = if index < 0 { index + row_len as i64 } else { index };
+                        *out = usize::try_from(resolved)
+                            .ok()
+                            .and_then(|resolved| data_row.get(resolved))
+                            .with_context(|| {
+                                format!(
+                                    "Invalid GatherElements index {index} in row {row} on axis of len {row_len}"
+                                )
+                            })?
+                            .clone();
+                    }
+                }
+                Ok(())
+            })?;
         }
         Ok(Some(ArrayD::from_shape_vec(indices.shape(), output)?))
     }
@@ -142,6 +147,23 @@ mod tests {
         let mut outputs = GatherElements::new(data_shape.len() - 1)
             .eval(&EvalContext::out_of_plan(), tvec!(data.into_tvalue(), indices.into_tvalue()))?;
         Ok(outputs.remove(0))
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn last_axis_across_threads_matches_serial() -> TractResult<()> {
+        let data: Vec<f32> = (0..12 * 90 * 50).map(|i| i as f32).collect();
+        let indices: Vec<i64> = (0..12 * 90 * 100).map(|i| i * 7 % 100 - 50).collect();
+        let data = Tensor::from_shape(&[12, 90, 50], &data)?.into_tvalue();
+        let indices = Tensor::from_shape(&[12, 90, 100], &indices)?.into_tvalue();
+        let eval = || {
+            GatherElements::new(2)
+                .eval(&EvalContext::out_of_plan(), tvec!(data.clone(), indices.clone()))
+        };
+        let expected = eval()?;
+        let pool = tract_linalg::multithread::Executor::multithread(4);
+        assert_eq!(tract_linalg::multithread::multithread_tract_scope(pool, eval)?, expected);
+        Ok(())
     }
 
     #[test]
