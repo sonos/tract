@@ -273,8 +273,12 @@ impl Onnx {
     /// a fix: a caller that asks for nothing should get exactly what it got
     /// before.
     fn loader(&self, options: &OnnxOptions) -> Cow<'_, tract_onnx::Onnx> {
-        if options.ignore_value_info {
-            Cow::Owned(self.0.clone().with_ignore_value_info(true))
+        if options.ignore_value_info || options.lazy_external_data {
+            let onnx = self.0.clone();
+            Cow::Owned(
+                onnx.with_ignore_value_info(options.ignore_value_info)
+                    .with_lazy_external_data(options.lazy_external_data),
+            )
         } else {
             Cow::Borrowed(&self.0)
         }

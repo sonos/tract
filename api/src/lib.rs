@@ -111,6 +111,10 @@ pub trait NnefInterface: Debug + Sized {
 pub struct OnnxOptions {
     /// Discard the shapes the model file declares and let tract infer them.
     pub ignore_value_info: bool,
+    /// Read the weights kept in files beside the model only when they are needed: a GPU
+    /// runtime then streams each of them to the device. The files must stay in place until the
+    /// model is prepared. Only for a model loaded from a path.
+    pub lazy_external_data: bool,
     /// Assertions over the model symbols, applied once the model is parsed, for
     /// instance `["h>=0", "w>=0"]`. Each one goes to tract's assertion parser
     /// unchanged.
@@ -142,6 +146,12 @@ impl OnnxOptions {
     /// Discard the shapes the model file declares and let tract infer them.
     pub fn ignore_value_info(mut self, ignore: bool) -> Self {
         self.ignore_value_info = ignore;
+        self
+    }
+
+    /// Read the weights kept in files beside the model only when they are needed.
+    pub fn lazy_external_data(mut self, lazy: bool) -> Self {
+        self.lazy_external_data = lazy;
         self
     }
 
