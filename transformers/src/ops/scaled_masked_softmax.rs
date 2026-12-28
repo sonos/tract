@@ -89,9 +89,13 @@ impl EvalOp for ScaledMaskedSoftmax {
 
     fn eval(&self, _ctx: &EvalContext, inputs: TVec<TValue>) -> TractResult<TVec<TValue>> {
         let (input, mask) = args_2!(inputs);
-        let softmax_axis = tvec!(input.rank() - 1);
         let dt = input.datum_type();
         let scale = self.scale.cast_to_dt(dt)?.into_owned().into_shape(&[])?;
+        if dt == f32::datum_type() && broadcasts_to(mask.shape(), input.shape()) {
+            let scale = scale.cast_to_scalar::<f32>()?;
+            return self.eval_f32(input.into_tensor(), &mask, scale);
+        }
+        let softmax_axis = tvec!(input.rank() - 1);
         let scaled = Mul.eval(input, scale.into_tvalue(), dt)?;
 
         let pre_softmax: TValue = if mask.datum_type() == bool::datum_type() {
@@ -119,6 +123,56 @@ impl EvalOp for ScaledMaskedSoftmax {
             Ok(tvec![softmax_out])
         }
     }
+}
+
+impl ScaledMaskedSoftmax {
+    fn eval_f32(&self, mut scores: Tensor, mask: &Tensor, scale: f32) -> TractResult<TVec<TValue>> {
+        if mask.datum_type() == bool::datum_type() {
+            zip_rows(
+                &mut scores,
+                mask,
+                |score, keep: bool| {
+                    if keep { score * scale } else { f32::NEG_INFINITY }
+                },
+            )?;
+        } else {
+            zip_rows(&mut scores, mask, |score, mask: f32| score * scale + mask)?;
+        }
+        let softmax = Softmax::new(tvec!(scores.rank() - 1), None, SoftmaxKind::Softmax);
+        let mut output =
+            softmax.eval(&EvalContext::out_of_plan(), tvec![scores.into_tvalue()])?.remove(0);
+        if self.post_softmax_mask {
+            let mut weights = output.into_tensor();
+            zip_rows(&mut weights, mask, |weight, keep: bool| if keep { weight } else { 0. })?;
+            output = weights.into_tvalue();
+        }
+        Ok(tvec![output])
+    }
+}
+
+/// Whether `shape` broadcasts to `to` as it is, without growing it.
+fn broadcasts_to(shape: &[usize], to: &[usize]) -> bool {
+    shape.len() <= to.len()
+        && shape.iter().rev().zip(to.iter().rev()).all(|(dim, to)| dim == to || *dim == 1)
+}
+
+/// Replaces each value of `values` by `f` of it and of the item `other` broadcasts there.
+fn zip_rows<T: Datum + Copy>(
+    values: &mut Tensor,
+    other: &Tensor,
+    f: impl Fn(f32, T) -> f32,
+) -> TractResult<()> {
+    let mut values = values.to_plain_array_view_mut::<f32>()?;
+    let other = other.to_plain_array_view::<T>()?;
+    let other = other.broadcast(values.raw_dim()).context("mask does not broadcast to input")?;
+    tract_ndarray::Zip::from(values.rows_mut()).and(other.rows()).for_each(|mut row, other| {
+        if let (Some(row), Some(other)) = (row.as_slice_mut(), other.as_slice()) {
+            row.iter_mut().zip(other).for_each(|(v, o)| *v = f(*v, *o));
+        } else {
+            row.zip_mut_with(&other, |v, o| *v = f(*v, *o));
+        }
+    });
+    Ok(())
 }
 
 /// A boolean expression in coordinate symbols that is false wherever the mask
