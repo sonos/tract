@@ -267,10 +267,10 @@ kv_iter_body(const int kv_tile_base, const int len_q, const int len_kv, const in
                 const bool i1_valid = Q_TILE_MODE == fullq ? true : (i1g < len_q);
                 const bool j0_valid = (j0 < len_kv);
                 const bool j1_valid = (j1 < len_kv);
-                bool c00 = j0_valid & i0_valid;
-                bool c01 = j1_valid & i0_valid;
-                bool c10 = j0_valid & i1_valid;
-                bool c11 = j1_valid & i1_valid;
+                // A query past the end attends like the others: with no key its weights would sum
+                // to 0, and 0 / 0 takes the slow path of the division.
+                bool c00 = j0_valid, c10 = c00;
+                bool c01 = j1_valid, c11 = c01;
 
                 if constexpr (MASK_MODE == causal) {
                     c00 &= (j0 <= jlim0);
