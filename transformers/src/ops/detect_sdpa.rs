@@ -515,6 +515,8 @@ impl Heads {
 /// is peeled off K, or the narrower one is repeated. A NaN replacement after the softmax
 /// (fully masked rows) moves to the `Sdpa` output, where it yields the same zeros.
 ///
+/// The mask has the rows of the scores, or one row for all of them.
+///
 /// bf16 attention accumulates in f32, like every bf16 reduction in tract. f16 accumulates in f32
 /// when any of the score einsum, the softmax or the value einsum runs in f32.
 pub fn detect_sdpa_chain_rule(
@@ -703,7 +705,9 @@ pub fn detect_sdpa_chain_rule(
         let m_shape = &model.outlet_fact(*mask)?.shape;
         let (mr, sr) = (m_shape.rank(), score_shape.rank());
         rule_if!(mr >= 2 && mr <= sr);
-        rule_if!(m_shape[mr - 2..] == score_shape[sr - 2..]);
+        rule_if!(m_shape[mr - 1] == score_shape[sr - 1]);
+        let one_row = m_shape[mr - 2].is_one();
+        rule_if!(one_row || m_shape[mr - 2] == score_shape[sr - 2]);
         let mut ops = tvec![];
         if m_shape[..mr - 2].iter().all(|d| d.is_one()) {
             ops.extend((0..mr - 2).map(|_| AxisOp::Rm(0)));
@@ -720,7 +724,7 @@ pub fn detect_sdpa_chain_rule(
         for (ix, op) in simplify_axis_ops(ops).into_iter().enumerate() {
             wire = patch.wire_node(format!("{node_name}.mask.{ix}"), op, &[wire])?[0];
         }
-        inputs.push(slice_rows(&mut patch, "mask", wire)?);
+        inputs.push(if one_row { wire } else { slice_rows(&mut patch, "mask", wire)? });
     }
 
     let sdpa = Sdpa {
@@ -910,6 +914,37 @@ mod tests {
         ];
         let fused = fuse_and_compare(model, inputs, Approximation::Close)?;
         ensure!(fused.nodes().iter().all(|n| !n.op_is::<MultiBroadcastTo>()), "K repeat left");
+        Ok(())
+    }
+
+    /// The padding mask of an encoder: one row for all the queries, the last one or all of them.
+    #[test]
+    fn padding_mask_of_one_row() -> TractResult<()> {
+        let (h, s, d) = (2, 5, 8);
+        let dt = f32::datum_type();
+        for rows in [0..s, s - 1..s] {
+            let mut model = TypedModel::default();
+            let q = model.add_source("q", dt.fact([1, h, s, d]))?;
+            let k = model.add_source("k", dt.fact([1, h, s, d]))?;
+            let v = model.add_source("v", dt.fact([1, h, s, d]))?;
+            let mask = model.add_source("mask", dt.fact([1, 1, 1, s]))?;
+            let scores = model.wire_node("qk", einsum("abmk,abnk->abmn", dt), &[q, k])?[0];
+            let scores = model.wire_node("scores.masked", add(), &[scores, mask])?[0];
+            let softmax = Softmax::new(tvec![3], None, SoftmaxKind::Softmax);
+            let mut probs = model.wire_node("softmax", softmax, &[scores])?;
+            if rows.len() < s {
+                probs = model.wire_node("rows", Slice::new(2, rows.start, rows.end), &probs)?;
+            }
+            let out = model.wire_node("pv", einsum("abmk,abkn->abmn", dt), &[probs[0], v])?;
+            model.select_output_outlets(&out)?;
+            let inputs = tvec![
+                seq_tensor(&[1, h, s, d], 0.1),
+                seq_tensor(&[1, h, s, d], 0.2),
+                seq_tensor(&[1, h, s, d], 0.3),
+                tensor4(&[[[[0f32, 0., f32::MIN, 0., f32::MIN]]]]),
+            ];
+            fuse_and_compare(model, inputs, Approximation::Close)?;
+        }
         Ok(())
     }
 
