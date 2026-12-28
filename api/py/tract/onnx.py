@@ -23,14 +23,31 @@ class OnnxOptions:
         model = tract.onnx().load("./rvm.onnx", options)
     """
 
-    def __init__(self, *, ignore_value_info: bool = False, assertions: Optional[List[str]] = None):
+    def __init__(
+        self,
+        *,
+        ignore_value_info: bool = False,
+        lazy_external_data: bool = False,
+        assertions: Optional[List[str]] = None,
+    ):
         self._ignore_value_info = ignore_value_info
+        self._lazy_external_data = lazy_external_data
         self._assertions = list(assertions) if assertions else []
         self._constant_inputs: Dict[str, dict] = {}
 
     def ignore_value_info(self, ignore: bool = True) -> "OnnxOptions":
         """Discard the shapes the model file declares and let tract infer them. Returns self for chaining."""
         self._ignore_value_info = ignore
+        return self
+
+    def lazy_external_data(self, lazy: bool = True) -> "OnnxOptions":
+        """
+        Read the weights kept in files beside the model only when they are needed. Returns self for chaining.
+
+        A GPU runtime then streams each of them to the device. The files must stay in place until
+        the model is prepared. Only for a model loaded from a path.
+        """
+        self._lazy_external_data = lazy
         return self
 
     def assertion(self, assertion: str) -> "OnnxOptions":
@@ -59,6 +76,7 @@ class OnnxOptions:
         """Serialize to the JSON the loader expects."""
         return json.dumps({
             "ignore_value_info": self._ignore_value_info,
+            "lazy_external_data": self._lazy_external_data,
             "assertions": self._assertions,
             "constant_inputs": self._constant_inputs,
         })
