@@ -7,6 +7,7 @@ mod celu;
 mod conv_transpose;
 mod convolution;
 mod global_lp_pool;
+mod scaler;
 mod selu;
 mod slice;
 mod swish;
@@ -18,6 +19,7 @@ pub fn suite() -> TestSuite {
         .with("convolution", convolution::suite())
         .with("global_lp_pool", global_lp_pool::suite())
         .with("celu", celu::suite())
+        .with("scaler", scaler::suite())
         .with("selu", selu::suite())
         .with("slice", slice::suite())
         .with("swish", swish::suite())
@@ -30,6 +32,7 @@ fn proto(name: &str, tensor: &Tensor) -> TensorProto {
         data_type: match tensor.datum_type() {
             DatumType::F16 => 10,
             DatumType::F32 => 1,
+            DatumType::F64 => 11,
             DatumType::U8 => 2,
             DatumType::I8 => 3,
             DatumType::I32 => 6,
@@ -101,6 +104,7 @@ fn check_with_opset(
         graph: Some(graph),
         opset_import: vec![
             OperatorSetIdProto { domain: "".into(), version: opset },
+            OperatorSetIdProto { domain: "ai.onnx.ml".into(), version: 1 },
             OperatorSetIdProto { domain: "com.microsoft".into(), version: 1 },
         ],
         ..Default::default()
