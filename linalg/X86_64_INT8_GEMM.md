@@ -21,7 +21,7 @@ from CPUID + (for selection among ties) the einsum kernel scorer.
 | `avx512amx_mmm_i32_16x16` | AMX-INT8 | 16×16 | `tdpbssd` (16384 MACs) | `PackedAmxA(16)` | `PackedI8K4(16)/K64` | `tract_amx_int8` |
 | `avx512amx_mmm_f32_16x16` (f32) | AMX-BF16 | 16×16 | `tdpbf16ps` | `PackedAmxBf16A(16)` | `PackedBf16K2(16)` | `tract_amx_bf16` |
 
-The two AVX-512-VNNI kernels and the AVX2 one are always compiled (their
+The three AVX-512-VNNI kernels and the AVX2 one are always compiled (their
 mnemonics are in every supported binutils); the AMX and AVX-VNNI kernels are
 behind assembler-probe cfgs (see below).
 
@@ -32,7 +32,7 @@ Lake-U / Tiger Lake / Rocket Lake) the wide zmm tile has no throughput
 advantage over the 8×8 ymm kernel and only adds overhead, so those cores use
 the 8×8 kernel exclusively. See **Dispatch** below.
 
-† `avx512vnni_mmm_i32_32x12` is never selected by the dispatch. It broadcasts
+† `avx512vnni_mmm_i32_32x12` has the same gate as the 16×16. It broadcasts
 each K=4 block of B once for two vectors of rows, 15 loads for 25 `vpdpbusd`
 where the 16×16 does 17 for 17, for the cores which cannot feed two 512-bit
 operands from memory per cycle.
@@ -104,10 +104,12 @@ avx2 → [avxvnni] → fma → avx512f → avx512vnni → [amx_int8]      (int8 
 
 Each `plug_*` pushes kernels into `ops.mmm_impls` and may set the explicit int8
 picker `ops.qmmm_i32`. Because later plugs overwrite `qmmm_i32`, the best
-available ISA wins. The pickers are **shape-adaptive**: the 16×16 tile is the
-throughput champion when both M and N fill at least one tile; the 8×8 kernel has
-lower per-call setup and wins on small problems. (AMX additionally requires
-K ≥ 64; VNNI has no K gate since one `vpdpbusd` step is just 4 K-bytes.)
+available ISA wins. The pickers are **shape-adaptive**. With AMX, the 16×16 tile is
+the throughput champion when both M and N fill at least one tile (and K ≥ 64); the
+8×8 kernel has lower per-call setup and wins on small problems. With VNNI, the
+picker weighs the throughput of the 32×12, 16×16 and 8×8 tiles by the part of
+them that M and N fill, so a product of 16 columns goes to the 16×16 and one of 12
+or of 200 to the 32×12.
 
 **FMA-port gate (VNNI).** The zmm 16×16 kernel does 2× the work per inner
 iteration, but that only becomes 2× *throughput* on cores with **two** 512-bit
@@ -115,9 +117,9 @@ FMA ports — Cascade Lake / Cooper Lake / Ice Lake-SP and later Xeons. On a
 single-512-FMA client core, one 512-bit `vpdpbusd`/cycle equals two 256-bit
 `vpdpbusd`/cycle in MAC/s, so the wider tile is pure overhead and *regresses*
 real matmuls (measured: int8 LLM/TDNN prefill −4…−11% on an i9-11900KB). So
-`plug_avx512vnni` registers the 16×16 kernel — in both the `qmmm_i32` picker and
-`mmm_impls` (hence the einsum scorer) — only when `has_dual_avx512_fma()` is
-true. Single-FMA cores keep `main`'s always-8×8 behaviour.
+`avx512vnni_preferred` names the 32×12 and the 16×16 only when
+`has_dual_avx512_fma()` is true, and elsewhere their boost is negative, which
+keeps the einsum scorer off them. Single-FMA cores always run the 8×8.
 
 `has_dual_avx512_fma()` **measures** rather than guessing from a CPU model table:
 at first use it times a tight, dependency-free `vpdpbusd` loop at both widths, in
@@ -141,13 +143,14 @@ einsum kernel scorer), selection among equal-quality kernels uses
 | Kernel | boost |
 |---|---|
 | `avx512amx_mmm_i32_16x16`, `avx512amx_mmm_f32_16x16` | 100 |
+| `avx512vnni_mmm_i32_32x12` | 51 |
 | `avx512vnni_mmm_i32_16x16` | 50 |
 | all 8×8 kernels | 0 |
 
-So for unknown shapes: AMX 16×16 ≻ VNNI 16×16 ≻ {VNNI/AMX 8×8}. When AMX is
-absent, VNNI 16×16 is the int8 champion **on dual-FMA cores** — on single-FMA
-cores it is not pushed into `mmm_impls`, so its boost never applies and the
-scorer falls back to the 8×8 kernel.
+So for unknown shapes: AMX 16×16 ≻ VNNI 32×12 ≻ VNNI 16×16 ≻ {VNNI/AMX 8×8}. When
+AMX is absent, VNNI 32×12 is the int8 champion **on dual-FMA cores** — on
+single-FMA cores the boost of both zmm tiles is negative and the scorer falls back
+to the 8×8 kernel.
 
 ## Testing and a cautionary tale
 

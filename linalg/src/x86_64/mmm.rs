@@ -22,6 +22,8 @@ use super::fma_width::has_dual_avx512_fma;
 /// 8x8. It stays runnable on every VNNI core, so that its tests run there too.
 #[cfg(tract_avx512vnni)]
 const AVX512VNNI_WIDE_TILE: fn() -> isize = || if has_dual_avx512_fma() { 50 } else { -1 };
+#[cfg(tract_avx512vnni)]
+const AVX512VNNI_WIDEST_TILE: fn() -> isize = || if has_dual_avx512_fma() { 51 } else { -1 };
 
 /// The AMX bf16 kernel truncates its f32 operands to bf16 (~1/2^8 relative error per multiply),
 /// so it is opt-in through TRACT_AMX_BF16 and off by default even where the hardware has it.
@@ -269,7 +271,7 @@ MMMExternKernel! { x86_64; avx512vnni_mmm_i32_16x16<i32>(16,16)@(64,4) isa(X86_6
 MMMExternKernel! { x86_64; avx512vnni_mmm_i32_32x12<i32>(32,12)@(64,4) isa(X86_64Avx512f, X86_64Avx512Vnni)
     packing[1] = i8i8 => |k| k.with_packing(PackedI8K4::new(32), PackedI8K4::new(12));
 
-    boost(|| crate::isa::NEVER_PREFERRED)
+    boost(AVX512VNNI_WIDEST_TILE)
     store(i8)
 }
 
@@ -340,20 +342,27 @@ MMMExternKernel! { x86_64; avx512amx_mmm_f32_16x16<f32>(16,16)@(64,4) isa(X86_64
     boost(AMX_BF16_OPT_IN)
 }
 
+/// The i32 tiles for cores with two 512-bit FMA ports, scaled by their throughput on full
+/// tiles.
+#[cfg(tract_avx512vnni)]
+const AVX512VNNI_CHOICES: &[KernelChoice] = &[
+    KernelChoice { mr: 32, nr: 12, scale: 1.0, name: || avx512vnni_mmm_i32_32x12.name.as_str() },
+    KernelChoice { mr: 16, nr: 16, scale: 0.8, name: || avx512vnni_mmm_i32_16x16.name.as_str() },
+    KernelChoice { mr: 8, nr: 8, scale: 0.5, name: || avx512vnni_mmm_i32_8x8.name.as_str() },
+];
+
 /// The zmm 16x16 kernel does 2x the work per inner iteration as the ymm 8x8, but that only
 /// becomes 2x the *throughput* on cores with two 512-bit FMA ports (Cascade Lake / Cooper Lake /
 /// Ice Lake-SP and later Xeons). On a single-512-FMA client core (Ice Lake-U / Tiger Lake /
 /// Rocket Lake) one 512-bit VPDPBUSD/cycle delivers the same MAC/s as two 256-bit
 /// VPDPBUSD/cycle, so the wider tile is pure overhead (extra A-packing, the 16-column +128 bias
 /// correction, a bigger epilogue) and regresses real matmuls -- e.g. -4..-11% on int8 LLM/TDNN
-/// prefill on an i9-11900KB. So this tier names the 16x16 only on dual-FMA cores; the einsum
-/// scorer is held off it by `AVX512VNNI_WIDE_TILE` going negative elsewhere.
+/// prefill on an i9-11900KB. So this tier names the zmm tiles only on dual-FMA cores; the
+/// einsum scorer is held off them by their boosts going negative elsewhere.
 ///
-/// Where it does name the wide tile the dispatch is shape-adaptive, mirroring the AMX int8 path:
-/// the 16x16 is the throughput champion when each of M and N fills at least one tile, and the
-/// 8x8 has lower per-call setup and wins on small problems where tile padding dominates. Unknown
-/// dims default to the champion. (No K gate: one VPDPBUSD step is only 4 K-bytes, so any K is
-/// fine; the choice is about filling the 16-wide M/N tile.)
+/// Where it does name a zmm tile, the dispatch weighs the throughput of each tile by the part of it
+/// that M and N fill, in [`AVX512VNNI_CHOICES`]. An unknown dim counts as filled. (No K gate: one
+/// VPDPBUSD step is only 4 K-bytes, so any K is fine.)
 #[cfg(tract_avx512vnni)]
 fn avx512vnni_preferred(
     _isa: &IsaSet,
@@ -364,14 +373,7 @@ fn avx512vnni_preferred(
     match (dt, query.n) {
         (DatumType::I32, Some(1)) => None,
         (DatumType::I32, _) if !has_dual_avx512_fma() => Some(avx512vnni_mmm_i32_8x8.name.as_str()),
-        (DatumType::I32, _) => {
-            let big = |o: Option<usize>, t: usize| o.is_none_or(|v| v >= t);
-            Some(if big(query.m, 16) && big(query.n, 16) {
-                avx512vnni_mmm_i32_16x16.name.as_str()
-            } else {
-                avx512vnni_mmm_i32_8x8.name.as_str()
-            })
-        }
+        (DatumType::I32, _) => Some(pick_mmm(AVX512VNNI_CHOICES, query.m, query.n)),
         _ => None,
     }
 }
