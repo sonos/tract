@@ -13,6 +13,7 @@ pub mod max_pool;
 pub mod mmm;
 pub mod nearest_upsample;
 pub mod panel_sum;
+pub mod quantize;
 pub mod reduce;
 pub mod rms_norm;
 pub mod rounding;

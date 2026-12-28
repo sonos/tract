@@ -14,6 +14,7 @@ mod min;
 mod nearest_upsample;
 mod panel_extract;
 mod panel_sum;
+pub mod quantize;
 mod rms_norm;
 mod silu;
 mod silu_fused;
