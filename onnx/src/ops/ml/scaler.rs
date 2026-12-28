@@ -43,6 +43,21 @@ impl Expansion for Scaler {
         check_output_arity(outputs, 1)?;
         s.equals(&outputs[0].datum_type, DatumType::F32)?;
         s.equals(&outputs[0].shape, &inputs[0].shape)?;
+        if self.offset.len() > 1 {
+            s.given(&inputs[0].rank, move |s, rank| {
+                ensure!(rank >= 1, "Scaler expects an input of rank 1 or more");
+                let axis = (rank - 1) as usize;
+
+                s.with(&inputs[0].shape[axis], move |s, width| {
+                    if matches!(width, DimFact::Any) {
+                        let features = self.offset.len().to_dim();
+                        s.equals(&inputs[0].shape[axis], &features)?;
+                        s.equals(&outputs[0].shape[axis], features)?;
+                    }
+                    Ok(())
+                })
+            })?;
+        }
         Ok(())
     }
 
@@ -72,5 +87,26 @@ impl Expansion for Scaler {
         let scaled =
             wire_with_rank_broadcast(format!("{prefix}.mul"), model, mul(), &[centered, wires[2]])?;
         wire_cast(prefix, model, &scaled, DatumType::F32)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn infers_feature_count() -> TractResult<()> {
+        let mut model = InferenceModel::default();
+        let input = InferenceFact::dt_shape(f32::datum_type(), shapefactoid![1, _]);
+        let source = model.add_source("x", input)?;
+        let op = Scaler { offset: rctensor1(&[10f32, 200.]), scale: rctensor1(&[0.5f32, 0.25]) };
+        let output = model.wire_node("scaler", expand(op), &[source])?[0];
+        model.select_output_outlets(&[output])?;
+        model.analyse(false)?;
+        let expected = InferenceFact::dt_shape(f32::datum_type(), [1, 2]);
+        assert_eq!(model.outlet_fact(source)?, &expected);
+        assert_eq!(model.outlet_fact(output)?, &expected);
+        model.into_typed()?;
+        Ok(())
     }
 }
