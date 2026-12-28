@@ -125,6 +125,7 @@ pub mod max;
 pub mod max_pool;
 pub mod min;
 pub mod panel_extract;
+pub mod quantize;
 pub mod rms_norm;
 pub mod softmax;
 pub mod unicast;
