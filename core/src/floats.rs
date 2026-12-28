@@ -104,6 +104,26 @@ impl FloatPrecisionTranslator {
         Ok(outputs)
     }
 
+    /// Bring the finite values of an f32 constant within the range of the destination precision, so
+    /// that the cast makes none of them infinite.
+    fn keep_finite(&self, konst: &Arc<Tensor>) -> TractResult<Arc<Tensor>> {
+        if self.from_dt != f32::datum_type() || !self.to_dt.is_float() {
+            return Ok(Arc::clone(konst));
+        }
+        let max = self.to_dt.max_value().cast_to_scalar::<f32>()?;
+        let overflows = |x: &f32| x.is_finite() && x.abs() > max;
+        if !konst.try_as_plain_ram()?.as_slice::<f32>()?.iter().any(overflows) {
+            return Ok(Arc::clone(konst));
+        }
+        let mut konst = Tensor::clone(konst);
+        for x in konst.try_as_plain_ram_mut()?.as_slice_mut::<f32>()? {
+            if overflows(x) {
+                *x = max.copysign(*x);
+            }
+        }
+        Ok(konst.into_arc_tensor())
+    }
+
     /// Resize scales determine the integer output shape: a constant scales
     /// input keeps its declared type so rounding cannot change the geometry.
     fn keep_resize_scales(
@@ -216,7 +236,7 @@ impl FloatPrecisionTranslator {
                 if konst.val().datum_type() == self.from_dt && konst.val().is_plain_ram() {
                     let wire = target.add_const(
                         format!("{}.{:?}", node.name, self.from_dt),
-                        konst.val().clone(),
+                        self.keep_finite(konst.val())?,
                     )?;
                     return target.wire_node(&node.name, cast(self.to_dt), &[wire]);
                 } else {
@@ -277,6 +297,7 @@ impl FloatPrecisionTranslator {
 mod test {
     use super::*;
     use crate::ops::math;
+    use tract_data::prelude::bf16;
     use tract_data::prelude::f16;
 
     fn build_f32_model() -> TractResult<TypedModel> {
@@ -501,6 +522,32 @@ mod test {
         assert!(!translated.nodes.iter().any(|n| n.name.contains("cast-out")));
         let outputs = translated.into_runnable()?.run(tvec![tensor1(&[5.0f32]).into_tvalue()])?;
         assert_eq!(*outputs[0], tensor1(&[f32::NEG_INFINITY]));
+        Ok(())
+    }
+
+    /// The mask of an exported encoder, `(1 - attention_mask) * f32::MIN`: zero times an infinite
+    /// constant would be NaN.
+    #[test]
+    fn narrowing_keeps_finite_constants_finite() -> TractResult<()> {
+        let mut model = TypedModel::default();
+        let masked = model.add_source("masked", f32::fact([3]))?;
+        let fill = model.add_const("fill", tensor1(&[f32::MIN, f32::MAX, f32::NEG_INFINITY]))?;
+        let output = model.wire_node("mask", math::mul(), &[masked, fill])?;
+        model.select_output_outlets(&output)?;
+        for to_dt in [f16::datum_type(), bf16::datum_type()] {
+            let narrow = FloatPrecisionTranslator::new(f32::datum_type(), to_dt);
+            let mut narrowed = model.clone();
+            narrow.transform(&mut narrowed)?;
+            let runnable = narrowed.into_runnable()?;
+            let run = |masked: [f32; 3]| -> TractResult<Vec<f32>> {
+                let masked = tensor1(&masked).cast_to_dt(to_dt)?.into_owned().into_tvalue();
+                let output = runnable.run(tvec!(masked))?.remove(0);
+                Ok(output.cast_to::<f32>()?.try_as_plain_ram()?.as_slice::<f32>()?.to_vec())
+            };
+            let max = to_dt.max_value().cast_to_scalar::<f32>()?;
+            assert_eq!(run([1.; 3])?, [-max, max, f32::NEG_INFINITY]);
+            assert_eq!(run([0., 0., 1.])?, [0., 0., f32::NEG_INFINITY]);
+        }
         Ok(())
     }
 }
