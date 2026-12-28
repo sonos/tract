@@ -9,18 +9,24 @@ use tract_ndarray::ArrayD;
 struct TileProblem {
     input_shape: Vec<usize>,
     multipliers: Vec<usize>,
+    /// The model only knows the multipliers as symbols.
+    symbolic: bool,
 }
 
 impl Arbitrary for TileProblem {
-    type Parameters = ();
+    type Parameters = bool;
     type Strategy = BoxedStrategy<TileProblem>;
-    fn arbitrary_with(_: Self::Parameters) -> Self::Strategy {
+    fn arbitrary_with(symbolic: Self::Parameters) -> Self::Strategy {
         vec(1..4usize, 1..4usize)
             .prop_flat_map(|input_shape| {
                 let rank = input_shape.len();
                 (Just(input_shape), vec(1..4usize, rank..=rank))
             })
-            .prop_map(|(input_shape, multipliers)| TileProblem { input_shape, multipliers })
+            .prop_map(move |(input_shape, multipliers)| TileProblem {
+                input_shape,
+                multipliers,
+                symbolic,
+            })
             .boxed()
     }
 }
@@ -47,11 +53,26 @@ impl Test for TileProblem {
         let mut model = TypedModel::default();
         model.properties.insert("tract-rt-test.id".to_string(), rctensor0(id.to_string()));
         let wire = model.add_source("input", TypedFact::shape_and_dt_of(&input))?;
-        let op = Tile::new(self.multipliers.iter().map(|m| m.to_dim()).collect());
+        let mut inputs = tvec![input.into_tvalue()];
+        let mut multipliers: TVec<TDim> = self.multipliers.iter().map(|m| m.to_dim()).collect();
+        let mut hints = SymbolValues::default();
+        if self.symbolic {
+            multipliers = (0..multipliers.len())
+                .map(|ax| model.symbols.sym(&format!("M{ax}")).into())
+                .collect();
+            for (ax, m) in self.multipliers.iter().enumerate() {
+                hints = hints.with(&model.symbols.sym(&format!("M{ax}")), *m as i64);
+            }
+            // Its shape is what tells the multipliers.
+            model.add_source("extents", f32::fact(multipliers.clone()))?;
+            inputs.push(Tensor::zero::<f32>(&self.multipliers)?.into_tvalue());
+        }
+        let op = Tile::new(multipliers);
         let output = model.wire_node("tile", op, &[wire])?;
         model.select_output_outlets(&output)?;
-        let prepared = runtime.prepare(model)?;
-        let mut output = prepared.run(tvec![input.into_tvalue()])?;
+        let options = RunOptions { memory_sizing_hints: Some(hints), ..RunOptions::default() };
+        let prepared = runtime.prepare_with_options(model, &options)?;
+        let mut output = prepared.run(inputs)?;
         let output = output.remove(0).into_tensor();
         output.close_enough(&reference, approx)
     }
@@ -59,14 +80,23 @@ impl Test for TileProblem {
 
 pub fn suite() -> TractResult<TestSuite> {
     let mut suite = TestSuite::default();
-    suite.add_arbitrary::<TileProblem>("proptest", ());
+    suite.add_arbitrary::<TileProblem>("proptest", false);
+    suite.add_arbitrary::<TileProblem>("symbolic_proptest", true);
     suite.add(
         "outer_axis_0",
-        TileProblem { input_shape: vec![1, 1, 1], multipliers: vec![2, 1, 1] },
+        TileProblem { input_shape: vec![1, 1, 1], multipliers: vec![2, 1, 1], symbolic: false },
     );
     suite.add(
         "every_axis_0",
-        TileProblem { input_shape: vec![2, 3, 2], multipliers: vec![2, 3, 2] },
+        TileProblem { input_shape: vec![2, 3, 2], multipliers: vec![2, 3, 2], symbolic: false },
+    );
+    suite.add(
+        "symbolic_outer_axis_0",
+        TileProblem { input_shape: vec![3, 4, 5], multipliers: vec![8, 1, 1], symbolic: true },
+    );
+    suite.add(
+        "symbolic_once_0",
+        TileProblem { input_shape: vec![3, 4, 5], multipliers: vec![1, 1, 1], symbolic: true },
     );
     Ok(suite)
 }

@@ -263,6 +263,11 @@ fn ignore_unit(t: &[String], case: &dyn Test) -> bool {
         return true;
     }
 
+    // The multiples of a TILE are written as constants.
+    if t[0] == "tile" && t[1].starts_with("symbolic") {
+        return true;
+    }
+
     [
         "apply_rope",
         "binary",
