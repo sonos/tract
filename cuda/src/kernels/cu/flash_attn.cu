@@ -401,11 +401,11 @@ static __device__ void attention_kernel(const T *__restrict__ Q, // [bs, qh, len
     const int warp_id = tid / WARP_SIZE;
     const int lane_id = tid % WARP_SIZE;
 
-    int q_block_id_offset = 0;
-    if constexpr (Q_TILE_MODE == tailq) {
-        q_block_id_offset = (len_q / BLOCK_Q);
-    }
-    const int q_block_base = (q_block_id + q_block_id_offset) * BLOCK_Q;
+    // The last full tile ends with the queries: it computes again the first rows it shares with the
+    // tile before, and leaves that one to write them.
+    const int q_first_written = q_block_id * BLOCK_Q;
+    const int q_block_base =
+        Q_TILE_MODE == fullq ? min(q_first_written, len_q - BLOCK_Q) : q_first_written;
     const int q_valid = max(0, min(BLOCK_Q, (int)len_q - q_block_base));
     const int past = len_kv - len_q; // causal base
 
@@ -651,16 +651,10 @@ static __device__ void attention_kernel(const T *__restrict__ Q, // [bs, qh, len
         T2 *p0 = reinterpret_cast<T2 *>(Optr + (row0 + 0) * DIM + col);
         T2 *p1 = reinterpret_cast<T2 *>(Optr + (row0 + 8) * DIM + col);
 
-        if constexpr (Q_TILE_MODE == fullq) {
-            // No predicates in full Q tiles
-            *p0 = v0;
-            *p1 = v1;
-        } else {
-            const bool valid0 = (q_block_base + row0) < len_q;
-            const bool valid1 = (q_block_base + row0 + 8) < len_q;
-            st_global_pair_pred(p0, v0, valid0);
-            st_global_pair_pred(p1, v1, valid1);
-        }
+        const int q0 = q_block_base + row0;
+        const int q1 = q0 + 8;
+        st_global_pair_pred(p0, v0, q0 >= q_first_written && q0 < len_q);
+        st_global_pair_pred(p1, v1, q1 >= q_first_written && q1 < len_q);
     }
 }
 

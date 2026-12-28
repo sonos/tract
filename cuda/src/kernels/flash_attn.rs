@@ -133,7 +133,6 @@ impl CudaFlashAttn {
 
         let n_warps = 4;
 
-        let num_full_q_blocks = len_q / block_q;
         let tb_size = n_warps * WARP_SIZE;
         let padded_d = Self::padded_head_dim(d, is_causal || mask.is_some())
             .with_context(|| format!("No CUDA flash attention kernel for head dim {d}"))?;
@@ -213,15 +212,13 @@ impl CudaFlashAttn {
             launch_args.launch(cfg)
         };
 
-        if num_full_q_blocks > 0 {
-            kernel_launcher("fullq_", num_full_q_blocks)?;
+        if len_q == 0 {
+            Ok(())
+        } else if len_q < block_q {
+            kernel_launcher("tailq_", 1)
+        } else {
+            kernel_launcher("fullq_", len_q.div_ceil(block_q))
         }
-
-        if !len_q.is_multiple_of(block_q) {
-            kernel_launcher("tailq_", 1)?;
-        }
-
-        Ok(())
     }
 }
 
@@ -432,6 +429,8 @@ mod tests {
         run_test_case(2, 32, 4, 64, 64, 128, 1.0f32, false, false)?;
         run_test_case(1, 1, 1, 64, 64, 128, 1.0f32, false, true)?;
         run_test_case(1, 1, 1, 64, 64, 128, 1.0f32, true, false)?;
+        run_test_case(1, 2, 2, 30, 65, 64, 0.125, true, false)?;
+        run_test_case(1, 2, 2, 0, 127, 64, 0.125, false, true)?;
         Ok(())
     }
 
