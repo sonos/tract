@@ -715,7 +715,7 @@ impl Parameters {
                                                                         ModelBuildingError(Box::new(m.clone()), e.into())
                                                                        )?;
             if let Some(fail) = m.missing_type_shape()?.first() {
-                bail!(ModelBuildingError(Box::new(m.clone()), format!("{} has incomplete typing", m.node(fail.node)).into()))
+                warn!("{} has incomplete typing", m.node(fail.node));
             }
             Ok(m)
         });
