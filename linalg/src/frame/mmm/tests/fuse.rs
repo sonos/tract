@@ -311,14 +311,18 @@ where
 {
     let len = ker.mr() * ker.nr();
     let v: Vec<TI> = (0..len).map(|f| (f + 1).as_()).collect();
-    let rows: Vec<TI> = (0..ker.mr()).map(|f| (f + 3).as_()).collect();
-    let cols: Vec<TI> = (0..ker.nr()).map(|f| (f + 2).as_()).collect();
-    fused_ops::<K, TI, _>(
-        ker,
-        &v,
-        &[FusedKerSpec::AddRowColProducts(rows.as_ptr(), cols.as_ptr())],
-        |row, col, c| c + cols[col] * rows[row],
-    )
+    // Integers too wide for 16 bits, on either side.
+    let wide = if TI::datum_type().is_integer() { 70_001 } else { 1 };
+    for (row_scale, col_scale) in [(1, 1), (wide, 1), (1, wide)] {
+        let rows: Vec<TI> = (0..ker.mr()).map(|f| ((f + 3) * row_scale).as_()).collect();
+        let cols: Vec<TI> = (0..ker.nr()).map(|f| ((f + 2) * col_scale).as_()).collect();
+        fused_ops::<K, TI, _>(
+            ker,
+            &v,
+            &[FusedKerSpec::AddRowColProducts(rows.as_ptr(), cols.as_ptr())],
+            |row, col, c| c + cols[col] * rows[row],
+        );
+    }
 }
 
 pub fn return_c_clear<K, TI>(ker: &K)
