@@ -90,6 +90,8 @@ pub struct ScratchSpaceImpl<TI: LADatum> {
     /// row-outer and unblocked: each A panel is extracted once per rectangle, at
     /// the cost of re-streaming B per A panel.
     pub(super) extracts_a: bool,
+    /// Whether an operand of an `AddMatMul` is packed or extracted panel by panel during the walk.
+    pub(super) packs_on_demand: bool,
     /// One eager product plus one store: their per-tile specs are written directly.
     simple: Option<SimpleTile>,
     border_direct: bool,
@@ -232,6 +234,7 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
         self.panel_bytes = PanelBytes::default();
         self.prefer_col_outer = false;
         self.extracts_a = false;
+        self.packs_on_demand = false;
         self.simple = None;
         self.border_direct = false;
         #[cfg(target_arch = "x86_64")]
@@ -344,6 +347,8 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
                     let a_buffer = a.scratch_panel_buffer_layout();
                     self.extracts_a |= a_buffer.is_some()
                         && a.downcast_ref::<super::PanelExtractInput>().is_some();
+                    let b_buffer = b.scratch_panel_buffer_layout();
+                    self.packs_on_demand |= a_buffer.is_some() || b_buffer.is_some();
                     ensure!(
                         k == b.k() && (k == 0 || (a.mn() >= m && b.mn() >= n)),
                         "AddMatMul operands do not fit a {m}x{n} product: a is {}x{k}, b is {}x{}",
@@ -379,7 +384,7 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
                         ld.buffer_a = Some(offset);
                         offset += tmp.size();
                     }
-                    if let Some(tmp) = b.scratch_panel_buffer_layout() {
+                    if let Some(tmp) = b_buffer {
                         align = tmp.align().lcm(&align);
                         offset = Integer::next_multiple_of(&offset, &tmp.align());
                         ld.buffer_b = Some(offset);
