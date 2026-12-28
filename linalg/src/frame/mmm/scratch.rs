@@ -105,8 +105,9 @@ pub struct ScratchSpaceImpl<TI: LADatum> {
     native_x86_64: bool,
 }
 
-/// Depth up to which a tile walk follows the contiguous axis of C. The store costs the same whatever
-/// the depth, while the panels of A, which this walk reads again for each one of B, grow with it: on
+/// Depth up to which a tile walk follows the contiguous axis of C, for x86 kernels: it is not
+/// measured on the others. The store costs the same whatever the depth, while the panels of A,
+/// which this walk reads again for each one of B, grow with it: on
 /// an AVX-512 Xeon a 1024x1024 product gains 26% at k = 256, a 384x256 one loses 7% at k = 384.
 const MAX_K_ALONG_C: usize = 256;
 
@@ -420,7 +421,10 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
                             if a.scratch_panel_buffer_layout().is_some())
                     });
                     let max_k = if packs_a { MAX_K_ALONG_C_PACKING_A } else { MAX_K_ALONG_C };
-                    if store.row_byte_stride == store.item_size as isize && self.matmul_k <= max_k {
+                    if ker.arch() == Some(crate::isa::Arch::X86_64)
+                        && store.row_byte_stride == store.item_size as isize
+                        && self.matmul_k <= max_k
+                    {
                         self.prefer_col_outer = true;
                     }
                     let tile_bytes = if row_major {
@@ -1001,9 +1005,12 @@ mod tests {
     }
 
     /// Whether the walk goes along a C contiguous along m, for an A packed ahead or on demand.
-    fn walks_along_m(k: usize, on_demand: bool) -> TractResult<bool> {
-        let ker = &*crate::generic::mmm::generic_f32_4x4;
-        let (m, n) = (8, 8);
+    fn walks_along_m<K: MatMatMulKer<Acc = f32>>(
+        ker: &K,
+        k: usize,
+        on_demand: bool,
+    ) -> TractResult<bool> {
+        let (m, n) = (2 * ker.mr(), 2 * ker.nr());
         let (pack_a, pack_b) = &ker.packings()[0];
         let a = input(&**pack_a, &Tensor::zero::<f32>(&[k, m])?, on_demand)?;
         let b = input(&**pack_b, &Tensor::zero::<f32>(&[k, n])?, false)?;
@@ -1024,10 +1031,22 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_arch = "x86_64")]
     fn only_a_shallow_product_walks_along_c() -> TractResult<()> {
+        let ker = &*crate::x86_64::mmm::fma_mmm_f32_16x6;
         for (max_k, on_demand) in [(MAX_K_ALONG_C, false), (MAX_K_ALONG_C_PACKING_A, true)] {
-            assert!(walks_along_m(max_k, on_demand)?);
-            assert!(!walks_along_m(max_k + 1, on_demand)?);
+            assert!(walks_along_m(ker, max_k, on_demand)?);
+            assert!(!walks_along_m(ker, max_k + 1, on_demand)?);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn kernels_of_other_architectures_do_not_walk_along_c() -> TractResult<()> {
+        for on_demand in [false, true] {
+            assert!(!walks_along_m(&*crate::generic::mmm::generic_f32_4x4, 1, on_demand)?);
+            #[cfg(target_arch = "aarch64")]
+            assert!(!walks_along_m(&*crate::arm64::arm64simd_mmm_f32_8x8_gen, 1, on_demand)?);
         }
         Ok(())
     }
