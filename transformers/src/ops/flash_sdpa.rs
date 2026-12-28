@@ -1,5 +1,8 @@
 use tract_nnef::internal::*;
 use tract_nnef::prelude::tract_itertools::Itertools;
+use tract_nnef::tract_core::tract_linalg::reduce::{MapReduce, Reduce};
+use tract_nnef::tract_core::tract_linalg::routines::{REDUCE_MAX_F32, SOFTMAX2_F32};
+use tract_nnef::tract_ndarray::linalg::general_mat_mul;
 use tract_nnef::tract_ndarray::{Array2, Array4, ArrayView2, ArrayView4, ArrayViewMut2, Ix4, s};
 
 tract_core::declare_knob!(
@@ -170,6 +173,18 @@ pub(crate) fn mask_as_4d(mask: &TValue, q_len: usize, kv_len: usize) -> TractRes
     Ok(repeated.to_owned())
 }
 
+/// The kernels of a softmax over a row of scores.
+struct RowKernels {
+    max: Box<dyn Reduce<f32>>,
+    exp_sum: Box<dyn MapReduce<f32, f32>>,
+}
+
+impl RowKernels {
+    fn new() -> RowKernels {
+        RowKernels { max: REDUCE_MAX_F32.reduce(), exp_sum: SOFTMAX2_F32.map_reduce() }
+    }
+}
+
 impl FlashSdpaOp {
     /// Flash Attention forward with Grouped-Query Attention (GQA).
     ///
@@ -209,8 +224,10 @@ impl FlashSdpaOp {
         // and write disjoint output slices, so this is embarrassingly parallel.
         let tasks: Vec<(usize, usize)> =
             (0..batch_size).flat_map(|b| (0..num_q_heads).map(move |qh| (b, qh))).collect();
+        let kernels = RowKernels::new();
         let compute = |&(b, qh): &(usize, usize)| {
-            self.attend_one_head(b, qh, qh / group_size, q, k, v, mask.as_ref(), pv_strided)
+            let kvh = qh / group_size;
+            self.attend_one_head(&kernels, b, qh, kvh, q, k, v, mask.as_ref(), pv_strided)
         };
 
         let results: Vec<Array2<f32>> = if Self::should_thread(tasks.len()) {
@@ -245,6 +262,7 @@ impl FlashSdpaOp {
     #[allow(clippy::too_many_arguments)]
     fn attend_one_head(
         &self,
+        kernels: &RowKernels,
         b: usize,
         qh: usize,
         kvh: usize,
@@ -264,6 +282,10 @@ impl FlashSdpaOp {
         let mb = b.min(mask.map(|m| m.shape()[0] - 1).unwrap_or(0));
         let mh = qh.min(mask.map(|m| m.shape()[1] - 1).unwrap_or(0));
 
+        // Aligned for the kernels, and its rows too, or the sums would depend on the allocator.
+        let mut scores = Tensor::zero::<f32>(&[block_q_len.min(q_len), block_kv_len])
+            .expect("a tile of f32 is a valid tensor");
+        let mut scores = scores.to_plain_array_view_mut::<f32>().expect("just made in f32");
         let mut out = Array2::<f32>::zeros((q_len, head_dim));
         let mut l = vec![0f32; q_len];
         let mut m = vec![f32::NEG_INFINITY; q_len];
@@ -286,7 +308,8 @@ impl FlashSdpaOp {
                 let vblock: ArrayView2<f32> = v.slice(s!(b, kvh, kv_range.clone(), ..));
                 let mut oblock: ArrayViewMut2<f32> = out.slice_mut(s!(q_range.clone(), ..));
                 // Sij <- QiKTj
-                let mut s = qblock.dot(&kblock.t()) * scale;
+                let mut s = scores.slice_mut(s!(..q_range.len(), ..kv_range.len()));
+                general_mat_mul(scale, &qblock, &kblock.t(), 0., &mut s);
                 if let Some(mask) = mask {
                     s += &mask.slice(s!(mb, mh, q_range.clone(), kv_range.clone()));
                 } else if self.causal {
@@ -299,26 +322,22 @@ impl FlashSdpaOp {
                     );
                     s += &mask;
                 };
-                let tile_m: Vec<f32> = s
-                    .rows()
+                // Sij <- exp(Sij - max_of_row)
+                let (tile_m, tile_l): (Vec<f32>, Vec<f32>) = s
+                    .rows_mut()
                     .into_iter()
-                    .map(|row| row.iter().copied().map(float_ord::FloatOrd).max().unwrap().0)
-                    .collect_vec();
-                for (row_ix, max) in tile_m.iter().enumerate() {
-                    if max.is_finite() {
-                        s.row_mut(row_ix).iter_mut().for_each(|x| *x -= max);
-                    }
-                }
-                // Sij <- exp(Sij * scale - max_of_row)
-                s.mapv_inplace(f32::exp);
-                let tile_l = s.sum_axis(tract_ndarray::Axis(1)).insert_axis(tract_ndarray::Axis(1));
+                    .map(|row| {
+                        let row = row.into_slice().expect("a row of a tile is contiguous");
+                        let max = kernels.max.run(row);
+                        (max, kernels.exp_sum.run_with_params(row, max))
+                    })
+                    .unzip();
                 // m_new = max(maxes, row_maxs)
                 let m_new = (0..q_range.len()).map(|i| m[i].max(tile_m[i])).collect_vec();
                 // l_new = exp(m[i] - m_new[i]) * l[i] + exp(tile_m[i] - m_new[i]) * tile_l[i]
                 let l_new = (0..q_range.len())
                     .map(|i| {
-                        (m[i] - m_new[i]).exp() * l[i]
-                            + (tile_m[i] - m_new[i]).exp() * tile_l[(i, 0)]
+                        (m[i] - m_new[i]).exp() * l[i] + (tile_m[i] - m_new[i]).exp() * tile_l[i]
                     })
                     .collect_vec();
                 // P·V as one contiguous tile GEMM (s: [q,kv] · vblock: [kv,d]) instead of

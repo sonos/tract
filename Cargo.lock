@@ -6049,7 +6049,6 @@ dependencies = [
 name = "tract-transformers"
 version = "0.23.13-pre"
 dependencies = [
- "float-ord",
  "rayon",
  "tract-data",
  "tract-nnef",
