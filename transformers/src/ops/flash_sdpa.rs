@@ -276,8 +276,8 @@ impl FlashSdpaOp {
         let kv_len = k.dim().2;
         let scale = self.scale.unwrap_or((head_dim as f32).recip().sqrt());
 
-        let block_kv_len = 32;
-        let block_q_len = 32;
+        let block_kv_len = 128;
+        let block_q_len = 64;
 
         let mb = b.min(mask.map(|m| m.shape()[0] - 1).unwrap_or(0));
         let mh = qh.min(mask.map(|m| m.shape()[1] - 1).unwrap_or(0));
@@ -384,7 +384,7 @@ mod tests {
 
     #[test]
     fn flash_sdpa_pv_matches_naive() -> TractResult<()> {
-        let (b, h, sq, sk, d) = (1usize, 2, 16, 24, 8); // non-square, multi-head
+        let (b, h, sq, sk, d) = (1usize, 2, 140, 300, 8); // non-square, multi-head, several tiles
         let scale = 1.0f32 / (d as f32).sqrt();
         let qv = rng(b * h * sq * d, 1);
         let kv = rng(b * h * sk * d, 2);
@@ -463,9 +463,35 @@ mod tests {
         Ok(())
     }
 
+    /// Queries that follow a cache of keys, in tiles all before, across and all after the diagonal.
+    #[test]
+    fn a_causal_query_sees_the_keys_up_to_its_own() -> TractResult<()> {
+        let (hq, hkv, sq, sk, d) = (4, 2, 140, 300, 8);
+        let q = Array4::from_shape_vec((1, hq, sq, d), rng(hq * sq * d, 1))?;
+        let k = Array4::from_shape_vec((1, hkv, sk, d), rng(hkv * sk * d, 2))?;
+        let v = Array4::from_shape_vec((1, hkv, sk, d), rng(hkv * sk * d, 3))?;
+        let causal = FlashSdpaOp { causal: true, scale: None };
+        let plain = FlashSdpaOp { causal: false, scale: None };
+        let found = causal.flash_attention_gqa(q.view(), k.view(), v.view(), None);
+        for query in 0..sq {
+            let keys = 0..sk - sq + query + 1;
+            let expected = plain.flash_attention_gqa(
+                q.slice(s!(.., .., query..=query, ..)),
+                k.slice(s!(.., .., keys.clone(), ..)),
+                v.slice(s!(.., .., keys, ..)),
+                None,
+            );
+            let found = found.slice(s!(.., .., query..=query, ..)).to_owned().into_tensor();
+            found
+                .close_enough(&expected.into_tensor(), Approximation::Close)
+                .with_context(|| format!("Query {query}"))?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn flash_sdpa_eval_f16_matches_f32() -> TractResult<()> {
-        let (b, hq, hkv, sq, sk, d) = (1usize, 4, 2, 1, 33, 8);
+        let (b, hq, hkv, sq, sk, d) = (1usize, 4, 2, 1, 129, 8);
         let qv = rng(b * hq * sq * d, 4);
         let kv = rng(b * hkv * sk * d, 5);
         let vv = rng(b * hkv * sk * d, 6);
