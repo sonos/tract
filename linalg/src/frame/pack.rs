@@ -1316,6 +1316,66 @@ where
     }
 }
 
+/// Packs `lanes` lanes of `k` bytes in a panel of `r`, as [`PackedI8K4`] lays them out. The lanes and
+/// the K the panel has beyond them are zeros.
+///
+/// # Safety
+/// `src` must be valid for reads of `lanes` by `k` bytes at these strides.
+unsafe fn pack_i8k4_panel(
+    src: *const u8,
+    k: usize,
+    k_stride: isize,
+    lanes: usize,
+    mn_stride: isize,
+    r: usize,
+    panel: &mut [u8],
+) {
+    if lanes < r || k * r < panel.len() {
+        panel.fill(0);
+    }
+    let at = |lane: usize, k: usize| unsafe {
+        src.offset(lane as isize * mn_stride + k as isize * k_stride)
+    };
+    // Lanes of contiguous K: 16 K of 4 lanes are a 4x4 matrix of groups to transpose.
+    let (blocks, quads) = if k_stride == 1 { (k / 16, lanes / 4) } else { (0, 0) };
+    for (block, out) in panel.chunks_exact_mut(16 * r).take(blocks).enumerate() {
+        for quad in 0..quads {
+            let rows: [[u32; 4]; 4] = std::array::from_fn(|lane| unsafe {
+                (at(quad * 4 + lane, block * 16) as *const [u32; 4]).read_unaligned()
+            });
+            for (g, out) in out.chunks_exact_mut(4 * r).enumerate() {
+                let groups: [u32; 4] = std::array::from_fn(|lane| rows[lane][g]);
+                let out: &mut [u8; 16] = (&mut out[quad * 16..][..16]).try_into().unwrap();
+                unsafe { (out as *mut [u8; 16] as *mut [u32; 4]).write_unaligned(groups) };
+            }
+        }
+    }
+    for (g, out) in panel.chunks_exact_mut(4 * r).take(k.div_ceil(4)).enumerate() {
+        let mut lane = if g < blocks * 4 { quads * 4 } else { 0 };
+        let len = 4.min(k - g * 4);
+        // Contiguous lanes: 8 at a time.
+        while len == 4 && mn_stride == 1 && lane + 8 <= lanes {
+            let rows: [[u8; 8]; 4] = std::array::from_fn(|kk| unsafe {
+                (at(lane, g * 4 + kk) as *const [u8; 8]).read_unaligned()
+            });
+            for (ix, out) in out[lane * 4..][..32].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                *out = rows.map(|row| row[ix]);
+            }
+            lane += 8;
+        }
+        for (lane, out) in out.as_chunks_mut::<4>().0.iter_mut().enumerate().take(lanes).skip(lane)
+        {
+            if len == 4 && k_stride == 1 {
+                *out = unsafe { *(at(lane, g * 4) as *const [u8; 4]) };
+                continue;
+            }
+            for (kk, out) in out.iter_mut().take(len).enumerate() {
+                *out = unsafe { *at(lane, g * 4 + kk) };
+            }
+        }
+    }
+}
+
 // K=4-inner packing for SDOT/relaxed-dot int8 matmul: 4 contiguous K per mn-lane.
 // Layout: out[(k/4)*r*4 + m*4 + (k%4)] = src[m,k]. k_alignment=4. Matmul path uses
 // pack_view; the conv im2col patchers feed write_with_k_outer in K-outer order.
@@ -1373,32 +1433,13 @@ impl PackedI8K4 {
         let k = t.shape()[k_axis];
         let mn = t.shape()[mn_axis];
         let pl = self.panel(k);
-        let panels = mn.div_ceil(self.r);
-        let st = t.strides();
-        let mut blob = unsafe { Blob::new_for_size_and_align(panels * pl, self.align) };
-        blob.as_bytes_mut().fill(0);
-        let (ks, ms) = (st[k_axis], st[mn_axis]);
-        let kblocks = k.div_ceil(4);
-        unsafe {
-            let src = t.as_ptr_unchecked::<i8>();
-            let dst = blob.as_mut_ptr() as *mut i8;
-            for p in 0..panels {
-                let pw = self.r.min(mn - p * self.r);
-                let panel = dst.add(p * pl);
-                let mn0 = (p * self.r) as isize;
-                for kb in 0..kblocks {
-                    for kr in 0..4 {
-                        let kk = kb * 4 + kr;
-                        if kk >= k {
-                            break;
-                        }
-                        let srow = src.offset(kk as isize * ks + mn0 * ms);
-                        let dcol = panel.add(kb * self.r * 4 + kr);
-                        for lm in 0..pw {
-                            *dcol.add(lm * 4) = *srow.offset(lm as isize * ms);
-                        }
-                    }
-                }
+        let mut blob = unsafe { Blob::new_for_size_and_align(self.len(k, mn), self.align) };
+        let (ks, ms) = (t.strides()[k_axis], t.strides()[mn_axis]);
+        for (ix, panel) in blob.as_bytes_mut().chunks_exact_mut(pl.max(1)).enumerate() {
+            let mn0 = ix * self.r;
+            unsafe {
+                let src = t.as_ptr_unchecked::<u8>().offset(mn0 as isize * ms);
+                pack_i8k4_panel(src, k, ks, self.r.min(mn - mn0), ms, self.r, panel);
             }
         }
         Ok(Box::new(EagerPackedInput {
@@ -2382,7 +2423,12 @@ mod test {
         type Strategy = BoxedStrategy<PackI8K4Problem>;
         fn arbitrary_with(_: ()) -> Self::Strategy {
             // r is the tile width used by the int8 kernels (SMOPA 32, SDOT 8, ...).
-            (any::<bool>(), prop::sample::select(vec![4usize, 8, 16, 32]), 1usize..40, 1usize..40)
+            (
+                any::<bool>(),
+                prop::sample::select(vec![1usize, 4, 6, 8, 16, 32]),
+                1usize..40,
+                1usize..40,
+            )
                 .prop_map(|(is_a, r, k, mn)| PackI8K4Problem { k, mn, r, is_a })
                 .boxed()
         }
@@ -2403,6 +2449,26 @@ mod test {
     fn i8k4_smallest() {
         k4(1, 1, 4, false).check();
         k4(1, 1, 4, true).check();
+    }
+
+    /// Neither the K nor the lanes are side by side: the matrix is one item out of two.
+    #[test]
+    fn i8k4_no_contiguous_axis() {
+        let pb = k4(21, 13, 8, false);
+        let logical = pb.logical();
+        let t = Array3::from_shape_fn(
+            (pb.k, pb.mn, 2),
+            |(k, m, ix)| {
+                if ix == 0 { logical[[k, m]] } else { 99 }
+            },
+        );
+        let packer = super::PackedI8K4::new(pb.r);
+        let packed = packer.pack_view(&t.into_tensor().view(), 0, 1).unwrap();
+        for (p, expected) in pb.reference().chunks(pb.panel_len()).enumerate() {
+            let panel = packed.panel_bytes(p, None).unwrap() as *const i8;
+            let panel = unsafe { std::slice::from_raw_parts(panel, pb.panel_len()) };
+            assert_eq!(panel, expected);
+        }
     }
 
     #[test]
