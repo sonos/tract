@@ -602,19 +602,20 @@ fn declutter_absorbing(
     node: &TypedNode,
     mini_op: &dyn BinMiniOp,
 ) -> TractResult<Option<TypedModelPatch>> {
-    if let Some(uniform) = crate::ops::binary::one_input_is_uniform(model, node)? {
-        let is_absorbing = mini_op
-            .absorbing_element()
-            .map(|absorb| tensor0(absorb).close_enough(&uniform.uni, false).is_ok())
-            .unwrap_or(false);
-        if is_absorbing {
+    if let Some(absorb_val) = mini_op.absorbing_element() {
+        let is_absorbing =
+            |uniform: &Arc<Tensor>| tensor0(absorb_val).close_enough(uniform, false).is_ok();
+        let input_facts = model.node_input_facts(node.id)?;
+        if let Some(uni_inlet) =
+            input_facts.iter().position(|fact| fact.uniform.as_ref().is_some_and(is_absorbing))
+        {
             let output_fact = model.outlet_fact(node.id.into())?;
             let output_dt = output_fact.datum_type;
             let output_shape = output_fact.shape.clone();
-            let uni_inlet = if uniform.left_is_uniform { 0 } else { 1 };
-            let uni_input_shape = &model.outlet_fact(node.inputs[uni_inlet])?.shape;
             // Fast path: shapes and types match — shunt the absorbing input directly.
-            if uni_input_shape == &output_shape && uniform.uni.datum_type() == output_dt {
+            if input_facts[uni_inlet].shape == output_shape
+                && input_facts[uni_inlet].datum_type == output_dt
+            {
                 return Ok(Some(TypedModelPatch::rewire(
                     model,
                     &[node.inputs[uni_inlet]],
@@ -625,7 +626,6 @@ fn declutter_absorbing(
             // General path: create a constant encoded in the output type.
             // This handles both shape mismatches and quantization mismatches
             // (e.g. absorbing input is QU8(Z:61 S:1) but output is QU8(Z:0 S:0.5)).
-            let absorb_val = mini_op.absorbing_element().unwrap();
             let absorbing_const =
                 tensor0(absorb_val as f32).cast_to_dt(output_dt)?.into_owned().into_arc_tensor();
             let mut patch = TypedModelPatch::default();
@@ -1608,6 +1608,27 @@ pub(crate) fn one_input_is_uniform(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The zero point by column of symmetric weights, times the sum of each row.
+    #[test]
+    fn a_row_of_zeros_absorbs_a_column() -> TractResult<()> {
+        use crate::ops::math::{mul, sub};
+        let mut model = TypedModel::default();
+        let s = model.symbols.sym("S");
+        let product = model.add_source("product", i32::fact(dims!(s, 4)))?;
+        let sums = model.add_source("sums", i32::fact(dims!(s, 1)))?;
+        let zeros = model.add_const("zeros", Tensor::zero::<i32>(&[1, 4])?)?;
+        let term = model.wire_node("term", mul(), &[zeros, sums])?;
+        let output = model.wire_node("output", sub(), &[product, term[0]])?;
+        model.select_output_outlets(&output)?;
+        let model = model.into_decluttered()?;
+        assert!(!model.nodes.iter().any(|n| n.op_is::<TypedBinOp>()), "{model}");
+        let product = tensor2(&[[1, 2, 3, 4], [5, 6, 7, 8]]);
+        let found = model
+            .into_runnable()?
+            .run(tvec!(product.clone().into_tvalue(), tensor2(&[[9], [10]]).into_tvalue()))?;
+        found[0].close_enough(&product, Approximation::Exact)
+    }
 
     /// The scores of an attention over a sequence of any length: scaled, biased by query, summed.
     #[test]
