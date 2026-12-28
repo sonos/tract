@@ -1,5 +1,6 @@
 use tract_nnef::internal::*;
 use tract_nnef::tract_core::axes::{AxesMapping, Axis};
+use tract_nnef::tract_core::ops::array::MultiBroadcastTo;
 use tract_nnef::tract_core::ops::binary::{BinMiniOp, TypedBinOp};
 use tract_nnef::tract_core::ops::cast::Cast;
 use tract_nnef::tract_core::ops::change_axes::{AxisChangeConsequence, AxisOp, InOut};
@@ -469,7 +470,10 @@ fn try_match_bool_iff_softmax(
     rule_if_some!(iff_node = model.previous_node(node));
     rule_if!(iff_node.op_is::<Iff>());
 
-    rule_if_some!((scores_outlet, bool_mask_outlet, fill) = match_masking_iff(model, iff_node)?);
+    rule_if_some!(
+        (scores_outlet, (bool_mask_outlet, mask_axis_ops), fill) =
+            match_masking_iff(model, iff_node)?
+    );
 
     // Optionally unwrap Mul(x, scale); fall back to identity scale (1.0).
     let (scores_outlet, scale) = try_extract_scale(model, scores_outlet, dt).unwrap_or_else(|| {
@@ -478,12 +482,16 @@ fn try_match_bool_iff_softmax(
     });
 
     // Detect optional downstream post-softmax Iff: Iff(~mask, 0, softmax_out).
-    let post_mask_succ = try_detect_post_softmax_iff(model, node, bool_mask_outlet)?;
+    let post_mask_succ =
+        try_detect_post_softmax_iff(model, node, &(bool_mask_outlet, mask_axis_ops.clone()))?;
     rule_if!(fill == f32::NEG_INFINITY || (fill <= NEGLIGIBLE_FILL && post_mask_succ.is_some()));
 
     let mut patch = TypedModelPatch::default();
     let scores = patch.tap_model(model, scores_outlet)?;
-    let bool_mask = patch.tap_model(model, bool_mask_outlet)?;
+    let mut bool_mask = patch.tap_model(model, bool_mask_outlet)?;
+    for (ix, op) in mask_axis_ops.into_iter().enumerate() {
+        bool_mask = patch.wire_node(format!("{node_name}.mask.{ix}"), op, &[bool_mask])?[0];
+    }
 
     let out = patch.wire_node(
         format!("{node_name}.scaled_masked_softmax"),
@@ -503,18 +511,21 @@ fn try_match_bool_iff_softmax(
 /// position is zero as long as the row has a valid one.
 const NEGLIGIBLE_FILL: f32 = -10_000.;
 
+/// A mask and the axis changes that fit it to the scores.
+type Mask = (OutletId, TVec<AxisOp>);
+
 /// Splits `Iff(mask, data, fill)`, or `Iff(~mask, fill, data)`, into the data, the mask, which is
 /// true where the data is kept, and the value of the fill.
 fn match_masking_iff(
     model: &TypedModel,
     iff: &TypedNode,
-) -> TractResult<Option<(OutletId, OutletId, f32)>> {
+) -> TractResult<Option<(OutletId, Mask, f32)>> {
     let [cond, branch_t, branch_f] = [iff.inputs[0], iff.inputs[1], iff.inputs[2]];
     rule_if!(model.outlet_fact(cond)?.datum_type == bool::datum_type());
     match (uniform_value(model, branch_t)?, uniform_value(model, branch_f)?) {
-        (None, Some(fill)) => Ok(Some((branch_t, cond, fill))),
+        (None, Some(fill)) => Ok(Some((branch_t, (cond, tvec!()), fill))),
         (Some(fill), None) => {
-            rule_if_some!(mask = unwrap_bool_not(model, cond));
+            rule_if_some!(mask = unwrap_bool_not(model, cond)?);
             Ok(Some((branch_f, mask, fill)))
         }
         _ => Ok(None),
@@ -528,12 +539,12 @@ fn match_masking_iff(
 fn try_detect_post_softmax_iff(
     model: &TypedModel,
     softmax_node: &TypedNode,
-    mask: OutletId,
+    mask: &Mask,
 ) -> TractResult<Option<OutletId>> {
     rule_if_some!(succ = model.single_succ(softmax_node.id)?);
     rule_if!(succ.op_is::<Iff>());
     rule_if_some!((data, post_mask, fill) = match_masking_iff(model, succ)?);
-    rule_if!(data == softmax_node.id.into() && post_mask == mask && fill == 0.);
+    rule_if!(data == softmax_node.id.into() && post_mask == *mask && fill == 0.);
     Ok(Some(OutletId::new(succ.id, 0)))
 }
 
@@ -545,30 +556,37 @@ fn uniform_value(model: &TypedModel, outlet: OutletId) -> TractResult<Option<f32
 }
 
 /// Walk the graph upstream from `outlet`, passing through shape-only ops
-/// (AddAxis / RemoveAxis / MultiBroadcastTo), looking for a logical/bitwise NOT.
-/// If found, returns the input to that NOT (the non-negated bool wire).
+/// (axis changes and MultiBroadcastTo), looking for a logical/bitwise NOT.
+/// If found, returns the input to that NOT (the non-negated bool wire) and the axis changes that
+/// fit it to the scores. Broadcasting it is left to the softmax, which pairs the axes of a mask
+/// with the last ones of the scores.
 /// Returns `None` if no such NOT is reachable.
-fn unwrap_bool_not(model: &TypedModel, outlet: OutletId) -> Option<OutletId> {
-    use tract_nnef::tract_core::ops::array::MultiBroadcastTo;
-    use tract_nnef::tract_core::ops::change_axes::AxisOp;
+fn unwrap_bool_not(
+    model: &TypedModel,
+    mut outlet: OutletId,
+) -> TractResult<Option<(OutletId, TVec<AxisOp>)>> {
     use tract_nnef::tract_core::ops::element_wise::ElementWiseOp;
     use tract_nnef::tract_core::ops::logic::{BitNot, Not};
 
-    let node = model.node(outlet.node);
-
-    // Direct Not/BitNot on bool
-    if let Some(ew) = node.op_as::<ElementWiseOp>()
-        && (ew.0.is::<Not>() || ew.0.is::<BitNot>())
-    {
-        return Some(node.inputs[0]);
+    let mut axis_ops = tvec!();
+    loop {
+        let node = model.node(outlet.node);
+        if let Some(ew) = node.op_as::<ElementWiseOp>() {
+            rule_if!(ew.0.is::<Not>() || ew.0.is::<BitNot>());
+            return Ok(Some((node.inputs[0], axis_ops)));
+        }
+        if let Some(op) = node.op_as::<AxisOp>() {
+            axis_ops.insert(0, op.clone());
+        } else {
+            rule_if_some!(op = node.op_as::<MultiBroadcastTo>());
+            // A reshape needs the dimensions the broadcast gives.
+            rule_if!(!axis_ops.iter().any(|op| matches!(op, AxisOp::Reshape(..))));
+            for _ in model.outlet_fact(node.inputs[0])?.rank()..op.shape.rank() {
+                axis_ops.insert(0, AxisOp::Add(0));
+            }
+        }
+        outlet = node.inputs[0];
     }
-
-    // Look through shape-transparent ops (AddAxis, RemoveAxis, broadcast)
-    if node.op_is::<AxisOp>() || node.op_is::<MultiBroadcastTo>() {
-        return unwrap_bool_not(model, node.inputs[0]);
-    }
-
-    None
 }
 
 /// If the node at `outlet` is `Mul(x, const_scale)`, return `(x_outlet, scale_tensor)`.
@@ -603,6 +621,7 @@ fn try_extract_scale(
 mod tests {
     use super::*;
     use tract_nnef::tract_core::ops::change_axes::InOut;
+    use tract_nnef::tract_core::ops::logic::not;
 
     fn smsoftmax() -> ScaledMaskedSoftmax {
         ScaledMaskedSoftmax { scale: tensor0(1f32).into_arc_tensor(), post_softmax_mask: false }
@@ -828,5 +847,41 @@ mod tests {
         assert_eq!(detect(0., None)?, None);
         assert_eq!(detect(-1., Some((true, 0.)))?, None);
         Ok(())
+    }
+
+    /// The mask gets the axis of the heads after it is negated. Batch and heads are as many, so
+    /// that a mask paired with the heads would go unnoticed.
+    #[test]
+    fn a_mask_negated_before_it_gets_all_its_axes() -> TractResult<()> {
+        let mut model = TypedModel::default();
+        let scores = model.add_source("scores", f32::fact([2usize, 2, 3, 3]))?;
+        let mask = model.add_source("mask", bool::fact([2usize, 1, 3]))?;
+        let fill = tensor0(f32::NEG_INFINITY).broadcast_into_rank(4)?;
+        let fill = model.add_const("fill", fill)?;
+        let masked = model.wire_node("masked", not(), &[mask])?;
+        let queries = MultiBroadcastTo { shape: [2usize, 3, 3].into() };
+        let masked = model.wire_node("queries", queries, &masked)?;
+        let masked = model.wire_node("heads", AxisOp::Add(1), &masked)?;
+        let heads = MultiBroadcastTo { shape: [2usize, 2, 3, 3].into() };
+        let masked = model.wire_node("broadcast", heads, &masked)?[0];
+        let filled = model.wire_node("filled", Iff, &[masked, fill, scores])?;
+        let softmax = Softmax::new(tvec!(3), None, SoftmaxKind::Softmax);
+        let output = model.wire_node("softmax", softmax, &filled)?;
+        model.select_output_outlets(&output)?;
+
+        let scores: Vec<f32> = (0..36).map(|i| (i * 5 % 7) as f32 - 3.).collect();
+        let mask = [true, true, true, true, false, false];
+        let inputs = tvec!(
+            Tensor::from_shape(&[2, 2, 3, 3], &scores)?.into_tvalue(),
+            Tensor::from_shape(&[2, 1, 3], &mask)?.into_tvalue(),
+        );
+        let mut detected = model.clone();
+        Rewriter::default()
+            .with_rule_for("detect-scaled-masked-softmax", scaled_masked_softmax_rule)
+            .rewrite(&(), &mut detected)?;
+        assert!(detected.nodes.iter().any(|n| n.op_is::<ScaledMaskedSoftmax>()));
+        let expected = model.into_runnable()?.run(inputs.clone())?;
+        let found = detected.into_runnable()?.run(inputs)?;
+        expected[0].close_enough(&found[0], Approximation::Close)
     }
 }
