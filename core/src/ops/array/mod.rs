@@ -24,6 +24,7 @@ pub use self::cumsum::CumSum;
 pub use self::dyn_slice::DynSlice;
 pub use self::gather::Gather;
 pub use self::gather_elements::GatherElements;
+pub use self::gather_elements::OptGatherElements;
 pub use self::gather_nd::GatherNd;
 pub use self::one_hot::OneHot;
 pub use self::pad::{Pad, PadMode};
