@@ -200,6 +200,10 @@ impl PackedAmxA {
                 for lm in 0..pw {
                     let drow = panel.add(lm * kp);
                     let srow_base = src.offset((mn0 + lm as isize) * ms);
+                    if ks == 1 {
+                        std::ptr::copy_nonoverlapping(srow_base, drow, k);
+                        continue;
+                    }
                     for kk in 0..k {
                         *drow.add(kk) = *srow_base.offset(kk as isize * ks);
                     }

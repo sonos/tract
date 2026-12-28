@@ -425,7 +425,11 @@ fn bench_shape(
 ) -> TractResult<ShapeResult> {
     let a = Tensor::zero_dt(dt, &[m, k])?;
     let b = Tensor::zero_dt(dt, &[k, n])?;
-    let mut c = Tensor::zero_dt(dt, &[m, n])?;
+    // C is laid out as the einsum lowering would have it.
+    let store = tract_linalg::MmmDispatch::native().store_preference(dt);
+    let m_contiguous = n > 1 && store.is_some_and(|s| s.axis == tract_linalg::mmm::StoreAxis::M);
+    let (m_axis, n_axis) = if m_contiguous { (1, 0) } else { (0, 1) };
+    let mut c = Tensor::zero_dt(dt, &if m_contiguous { [n, m] } else { [m, n] })?;
     let pick = planned_pick(dt, m, k, n)?;
     let mmms = tract_linalg::MmmDispatch::native().runnable();
     let mut kernels: Vec<KernelResult> = unsafe {
@@ -456,7 +460,7 @@ fn bench_shape(
                     if cold { (2 * llc_bytes() / a_bytes).clamp(2, 64) } else { 1 };
                 let a_pool: Vec<_> = (0..copies).map(|_| pa.prepare_one(&a, 1, 0).unwrap()).collect();
                 let b = pb.prepare_one(&b, 0, 1).unwrap();
-                let pc = mmm.c_view(Some(0), Some(1)).wrap(&mut c.view_mut());
+                let pc = mmm.c_view(Some(m_axis), Some(n_axis)).wrap(&mut c.view_mut());
                 let bench = |loops| {
                     let mut scratch = mmm.allocate_scratch_space();
                     for i in 0..loops {
