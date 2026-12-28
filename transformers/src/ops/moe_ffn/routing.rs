@@ -1,15 +1,12 @@
 use super::{
     GateMode, as_2d_tokens, plain_f32_slice, plain_i64_slice, router_weights_as_2d, token_count_dim,
 };
+use crate::ops::packed_product::PackedProduct;
 use crate::ops::routed_matmul::{RoutedInputRows, RoutedRowsInput, f32_input};
 use tract_ndarray::{Array2, ArrayView2, ArrayView3, s};
 use tract_nnef::internal::*;
 use tract_nnef::tract_core::ops::OpState;
-use tract_nnef::tract_core::tract_linalg::MmmDispatch;
-use tract_nnef::tract_core::tract_linalg::mmm::{
-    AsInputValue, FusedSpec, MMMInputValue, MatMatMul, Query,
-};
-use tract_nnef::tract_core::tract_linalg::pack::PackedFormat;
+use tract_nnef::tract_core::tract_linalg::mmm::MMMInputValue;
 
 /// Picks each token's `k` experts: router logits `x . wg^T` and the optional `wg_bias [E]`
 /// go through [`GateMode::route`]. Outputs `route_token_ids`, `route_expert_ids` (i64) and
@@ -187,8 +184,7 @@ struct RoutedMatMulWeightsCache {
     k_dim: usize,
     n_dim: usize,
     num_experts: usize,
-    packing: usize,
-    a_format: PackedFormat,
+    product: PackedProduct,
     packed_by_expert: Vec<Box<dyn MMMInputValue>>,
 }
 
@@ -196,23 +192,6 @@ struct RoutedMatMulWeightsCache {
 struct RoutedMatMulState {
     op: RoutedMatMul,
     cache: Option<RoutedMatMulWeightsCache>,
-}
-
-/// A plain f32 mmm kernel for this shape, packed on both sides -- no panel
-/// extractor, since the caller (`RoutedMatMul`) packs its `a` rows and `b`
-/// weights itself, directly in whichever format is chosen, rather than
-/// extracting from data already packed some other way.
-fn plain_f32_packed_mmm(
-    k_dim: usize,
-    n_dim: usize,
-) -> Option<(Box<dyn MatMatMul>, usize, PackedFormat, PackedFormat)> {
-    let mut query = Query::plain(f32::datum_type(), None, Some(k_dim), Some(n_dim));
-    query.allow_extractor = false;
-    let (mmm, packing, _extractor) = MmmDispatch::native().pick(&query)?;
-    let (a, b) = &mmm.packings()[packing];
-    let a_format = a.downcast_ref::<PackedFormat>()?.clone();
-    let b_format = b.downcast_ref::<PackedFormat>()?.clone();
-    Some((mmm, packing, a_format, b_format))
 }
 
 impl RoutedMatMul {
@@ -284,7 +263,7 @@ impl RoutedMatMul {
             return Ok(Some(Array2::<f32>::zeros((0, n_dim)).into_tensor()));
         }
 
-        let Some((mmm, packing, a_format, b_format)) = plain_f32_packed_mmm(k_dim, n_dim) else {
+        let Some(product) = PackedProduct::pick(k_dim, n_dim) else {
             return Ok(None);
         };
 
@@ -313,21 +292,11 @@ impl RoutedMatMul {
                 input_t.clone(),
                 RoutedInputRows::explicit(row_offsets, k_stride),
                 k_dim,
-                a_format.clone(),
+                product.a_format().clone(),
             )?;
             let w_e = weights_t.view_at_prefix(&[eid])?;
-            let b = b_format.pack_tensor_view(&w_e, 0, 1)?;
-            let mut expert_output = Tensor::zero::<f32>(&[routes.len(), n_dim])?;
-            let store = unsafe { mmm.c_view(Some(0), Some(1)).wrap(&mut expert_output.view_mut()) };
-            let uops = tvec![
-                FusedSpec::AddMatMul {
-                    a: AsInputValue::Borrowed(&a),
-                    b: AsInputValue::Borrowed(&*b),
-                    packing,
-                },
-                FusedSpec::Store(store),
-            ];
-            unsafe { mmm.run(routes.len(), n_dim, &uops)? };
+            let b = product.b_format().pack_tensor_view(&w_e, 0, 1)?;
+            let expert_output = product.run(&a, &*b)?;
             let expert_output: ArrayView2<f32> =
                 expert_output.to_plain_array_view::<f32>()?.into_dimensionality()?;
             for (slot, &r) in routes.iter().enumerate() {
@@ -348,24 +317,17 @@ impl RoutedMatMul {
         let num_experts = weights.shape()[0];
         let k_dim = weights.shape()[1];
         let n_dim = weights.shape()[2];
-        let Some((_mmm, packing, a_format, b_format)) = plain_f32_packed_mmm(k_dim, n_dim) else {
+        let Some(product) = PackedProduct::pick(k_dim, n_dim) else {
             return Ok(None);
         };
 
         let mut packed_by_expert = Vec::with_capacity(num_experts);
         for eid in 0..num_experts {
             let w_e = weights_t.view_at_prefix(&[eid])?;
-            packed_by_expert.push(b_format.pack_tensor_view(&w_e, 0, 1)?);
+            packed_by_expert.push(product.b_format().pack_tensor_view(&w_e, 0, 1)?);
         }
 
-        Ok(Some(RoutedMatMulWeightsCache {
-            k_dim,
-            n_dim,
-            num_experts,
-            packing,
-            a_format,
-            packed_by_expert,
-        }))
+        Ok(Some(RoutedMatMulWeightsCache { k_dim, n_dim, num_experts, product, packed_by_expert }))
     }
 
     fn eval_with_cached_mmm(
@@ -396,12 +358,6 @@ impl RoutedMatMul {
             return Ok(Array2::<f32>::zeros((0, cache.n_dim)).into_tensor());
         }
 
-        let Some((mmm, _packing, _a_format, _b_format)) =
-            plain_f32_packed_mmm(cache.k_dim, cache.n_dim)
-        else {
-            bail!("cached routed matmul MMM is no longer available");
-        };
-
         let expert_routes = self.group_routes(route_count, cache.num_experts, route_expert_ids)?;
         let mut output = Array2::<f32>::zeros((route_count, cache.n_dim));
         let row_stride = usize::try_from(input.strides()[0])?;
@@ -427,19 +383,9 @@ impl RoutedMatMul {
                 input_t.clone(),
                 RoutedInputRows::explicit(row_offsets, k_stride),
                 cache.k_dim,
-                cache.a_format.clone(),
+                cache.product.a_format().clone(),
             )?;
-            let mut expert_output = Tensor::zero::<f32>(&[routes.len(), cache.n_dim])?;
-            let store = unsafe { mmm.c_view(Some(0), Some(1)).wrap(&mut expert_output.view_mut()) };
-            let uops = tvec![
-                FusedSpec::AddMatMul {
-                    a: AsInputValue::Borrowed(&a),
-                    b: AsInputValue::Borrowed(&*cache.packed_by_expert[eid]),
-                    packing: cache.packing,
-                },
-                FusedSpec::Store(store),
-            ];
-            unsafe { mmm.run(routes.len(), cache.n_dim, &uops)? };
+            let expert_output = cache.product.run(&a, &*cache.packed_by_expert[eid])?;
             let expert_output: ArrayView2<f32> =
                 expert_output.to_plain_array_view::<f32>()?.into_dimensionality()?;
             for (slot, &r) in routes.iter().enumerate() {

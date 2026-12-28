@@ -298,16 +298,15 @@ fn test_routed_matmul_groups_by_expert_and_preserves_route_order() -> TractResul
     let route_token_ids = Tensor::from_shape(&[4], &[2i64, 0, 1, 2])?;
     let route_expert_ids = Tensor::from_shape(&[4], &[1i64, 0, 1, 0])?;
 
+    let ctx = EvalContext::out_of_plan();
+    let inputs: TVec<TValue> = tvec![
+        input.into_tvalue(),
+        weights.into_tvalue(),
+        route_token_ids.into_tvalue(),
+        route_expert_ids.into_tvalue(),
+    ];
     let op = RoutedMatMul { input_mode: RoutedInputMode::TokenRows, cache_weights: false };
-    let result = op.eval(
-        &EvalContext::out_of_plan(),
-        tvec![
-            input.into_tvalue(),
-            weights.into_tvalue(),
-            route_token_ids.into_tvalue(),
-            route_expert_ids.into_tvalue(),
-        ],
-    )?;
+    let result = op.eval(&ctx, inputs.clone())?;
 
     let expected = Tensor::from_shape(
         &[4, 2],
@@ -319,6 +318,13 @@ fn test_routed_matmul_groups_by_expert_and_preserves_route_order() -> TractResul
         ],
     )?;
     result[0].close_enough(&expected, Approximation::Approximate)?;
+
+    let caching = RoutedMatMul { cache_weights: true, ..op };
+    let mut state = caching.state(&ctx)?.context("The packed weights are kept in a state")?;
+    for _ in 0..2 {
+        let result = state.eval(&ctx, &caching, inputs.clone())?;
+        result[0].close_enough(&expected, Approximation::Approximate)?;
+    }
 
     Ok(())
 }

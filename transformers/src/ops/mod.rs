@@ -10,6 +10,7 @@ pub mod inplace_kv_cache;
 pub mod kv_quant;
 pub mod mamba2_recurrent;
 pub mod moe_ffn;
+mod packed_product;
 pub mod quant_dyn_kv_cache;
 mod routed_matmul;
 pub mod scaled_masked_softmax;
