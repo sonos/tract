@@ -93,6 +93,8 @@ pub struct ScratchSpaceImpl<TI: LADatum> {
     /// One eager product plus one store: their per-tile specs are written directly.
     simple: Option<SimpleTile>,
     border_direct: bool,
+    #[cfg(target_arch = "x86_64")]
+    native_x86_64: bool,
 }
 
 /// Bytes a kernel reads for a panel of each operand of a product.
@@ -232,6 +234,10 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
         self.extracts_a = false;
         self.simple = None;
         self.border_direct = false;
+        #[cfg(target_arch = "x86_64")]
+        {
+            self.native_x86_64 = ker.arch() == Some(crate::isa::Arch::X86_64);
+        }
         let mut seen_matmul = false;
         let mut offset = 0;
         let mut align = std::mem::size_of::<*const ()>();
@@ -448,6 +454,8 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
     {
         TLS.with_borrow_mut(|tls| {
             tls.sync(self);
+            #[cfg(target_arch = "x86_64")]
+            let _mxcsr = self.native_x86_64.then(crate::x86_64::KernelMxcsr::enter);
             f(self, tls)
         })
     }

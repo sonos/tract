@@ -8,6 +8,56 @@ mod intel_avx512_linear;
 mod intel_avx512_mmv_linear;
 mod intel_fma_linear;
 
+/// Holds MXCSR at the mode the x86_64 matmul kernels run with (denormal inputs as zero, every
+/// exception masked, round to nearest) and restores the previous value on drop. The kernels
+/// skip their own `ldmxcsr` pair when they find this mode, so holding it across a loop of
+/// kernel calls keeps the serializing writes out of the loop. Rust code in the scope runs in
+/// this mode too: it must only prepare kernel inputs or move kernel outputs, which the
+/// kernels read and write in this mode anyway.
+#[cfg(target_arch = "x86_64")]
+pub(crate) struct KernelMxcsr(Option<u32>);
+
+#[cfg(target_arch = "x86_64")]
+impl KernelMxcsr {
+    const MODE: u32 = 0x1FC0;
+    const EXCEPTION_FLAGS: u32 = 0x3F;
+
+    pub(crate) fn enter() -> KernelMxcsr {
+        let saved = read_mxcsr();
+        if saved & !Self::EXCEPTION_FLAGS == Self::MODE {
+            KernelMxcsr(None)
+        } else {
+            write_mxcsr(Self::MODE);
+            KernelMxcsr(Some(saved))
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+impl Drop for KernelMxcsr {
+    fn drop(&mut self) {
+        if let Some(saved) = self.0 {
+            write_mxcsr(saved);
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+fn read_mxcsr() -> u32 {
+    let mut value = 0u32;
+    unsafe {
+        std::arch::asm!("stmxcsr [{}]", in(reg) &mut value, options(nostack, preserves_flags));
+    }
+    value
+}
+
+#[cfg(target_arch = "x86_64")]
+fn write_mxcsr(value: u32) {
+    unsafe {
+        std::arch::asm!("ldmxcsr [{}]", in(reg) &value, options(nostack, readonly, preserves_flags));
+    }
+}
+
 /// CPU vendor, the axis (with the AVX-512-vs-FMA tier, read from the instruction set)
 /// that selects a per-target `LinearCostModel`. `TRACT_X86_KIND=intel|amd|other`
 /// overrides the CPUID probe (for forcing a cohort under emulation or in CI).
@@ -163,5 +213,35 @@ mod tests {
     fn isa_set_reports_avx512bf16_from_cpuid() {
         let reported = super::isa_set().has(crate::isa::Isa::X86_64Avx512Bf16);
         assert_eq!(reported, cfg!(tract_avx512bf16) && is_x86_feature_detected!("avx512bf16"));
+    }
+
+    #[test]
+    fn kernels_and_scope_restore_caller_mxcsr() {
+        use super::KernelMxcsr;
+        use super::mmm::fma_mmm_f32_8x8;
+        use crate::frame::mmm::FusedKerSpec;
+        use crate::frame::mmm::MatMatMulKer;
+        if !fma_mmm_f32_8x8.runnable() {
+            return;
+        }
+        let specs = [FusedKerSpec::<f32>::Clear, FusedKerSpec::Done];
+        let outer = super::read_mxcsr();
+        let caller = 0x9F80;
+        super::write_mxcsr(caller);
+        let after_kernel = unsafe { fma_mmm_f32_8x8.kernel(&specs) };
+        let mxcsr_after_kernel = super::read_mxcsr();
+        let (in_scope, after_scoped_kernel) = {
+            let _scope = KernelMxcsr::enter();
+            let in_scope = super::read_mxcsr();
+            unsafe { fma_mmm_f32_8x8.kernel(&specs) };
+            (in_scope, super::read_mxcsr())
+        };
+        let after_scope = super::read_mxcsr();
+        super::write_mxcsr(outer);
+        assert_eq!(after_kernel, 0);
+        assert_eq!(mxcsr_after_kernel, caller);
+        assert_eq!(in_scope, KernelMxcsr::MODE);
+        assert_eq!(after_scoped_kernel & !KernelMxcsr::EXCEPTION_FLAGS, KernelMxcsr::MODE);
+        assert_eq!(after_scope, caller);
     }
 }

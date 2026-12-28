@@ -1,0 +1,11 @@
+    mov         r11d, [rsp + 4]
+{% if msvc %}
+    and         r11d, 0FFC0h
+    cmp         r11d, 1FC0h
+{% else %}
+    and         r11d, 0xFFC0
+    cmp         r11d, 0x1FC0
+{% endif %}
+    je          {{L}}mxcsr_restored
+    ldmxcsr     [rsp + 4]
+{{L}}mxcsr_restored:

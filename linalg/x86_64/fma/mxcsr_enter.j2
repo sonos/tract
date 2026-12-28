@@ -1,0 +1,20 @@
+{# Kernels run with MXCSR = 0x1FC0 (DAZ, exceptions masked, round to nearest).
+   ldmxcsr serializes on some cores, so it is skipped when the caller already
+   set that mode (exception flags aside) around a loop of kernel calls. #}
+    stmxcsr     [rsp + 4]
+    mov         eax, [rsp + 4]
+{% if msvc %}
+    and         eax, 0FFC0h
+    cmp         eax, 1FC0h
+{% else %}
+    and         eax, 0xFFC0
+    cmp         eax, 0x1FC0
+{% endif %}
+    je          {{L}}mxcsr_ready
+{% if msvc %}
+    mov         dword ptr [rsp], 1FC0h
+{% else %}
+    mov         dword ptr [rsp], 0x1FC0
+{% endif %}
+    ldmxcsr     [rsp]
+{{L}}mxcsr_ready:
