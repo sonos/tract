@@ -12,10 +12,13 @@ use tract_gpu::tensor::DeviceTensor;
 
 /// Rows a block takes, one for each of its warps, when it takes several.
 const BLOCK_ROWS: usize = 4;
-/// The least rows, and their longest length, for which each takes a warp and not a block. Fewer
-/// rows would leave the device idle, and a block holds the scores of its rows in shared memory.
+/// The least rows for which each takes a warp and not a block: fewer would leave the device idle.
 const BY_ROWS_MIN_ROWS: usize = 1024;
-const BY_ROWS_MAX_LEN: usize = 2048;
+/// The longest of these rows.
+const BY_ROWS_MAX_BYTES: usize = 4096;
+/// The most scores, mask and output of an f32 softmax by rows: about the cache of a large device.
+/// Past it the time is that of the memory, and a block for each row can be faster.
+const BY_ROWS_MAX_F32_BYTES: usize = 50 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ScaledMaskedSoftmax;
@@ -89,7 +92,11 @@ impl ScaledMaskedSoftmax {
 
         let inner_len = shape[4] as usize;
         let rows = shape[..4].iter().map(|dim| *dim as usize).product::<usize>();
-        let by_rows = rows >= BY_ROWS_MIN_ROWS && inner_len <= BY_ROWS_MAX_LEN;
+        let bytes = 2 * input.len() * input.datum_type().size_of()
+            + mask.len() * mask.datum_type().size_of();
+        let by_rows = rows >= BY_ROWS_MIN_ROWS
+            && inner_len * input.datum_type().size_of() <= BY_ROWS_MAX_BYTES
+            && (input.datum_type() != f32::datum_type() || bytes <= BY_ROWS_MAX_F32_BYTES);
         let mut nth = 32;
         while nth < inner_len && nth < MAX_THREADS {
             nth *= 2;
@@ -266,7 +273,7 @@ mod tests {
     #[test]
     fn rows_that_share_a_block_match_the_cpu() -> TractResult<()> {
         crate::with_cuda_stream(|stream| {
-            for (n, dt) in [1usize, 5, 33, 64, 100, BY_ROWS_MAX_LEN]
+            for (n, dt) in [1usize, 5, 33, 64, 100, 1024, 2048]
                 .into_iter()
                 .cartesian_product([f32::datum_type(), f16::datum_type()])
             {
