@@ -2,16 +2,16 @@
 //
 // Intel AMX int8 GEMM kernel, 16 M-rows x 16 N-cols i32 accumulator output.
 //
-// One `tdpbssd tmm0, tmm1, tmm2` instruction performs:
-//   tmm0[m, n] += sum_{k=0..63} A[m, k] * B[k, n]
+// One `tdpbssd` instruction performs:
+//   C[m, n] += sum_{k=0..63} A[m, k] * B[k, n]
 // for m=0..15, n=0..15: 16 * 16 * 64 = 16384 mul-adds per single instruction.
 // That's 4x the work-per-instruction of the 8x8 sibling kernel, hitting the
 // full AMX i8 tile geometry (max colsb=64, max rows=16, max bytes=1024).
 //
 // Tile geometry (palette 1):
-//   tmm0 = C accumulator: 16 rows x 64 colsb = 16 M-rows x 16 N-cols of i32
-//   tmm1 = A tile:        16 rows x 64 colsb = 16 M-rows x 64 K-bytes per iter
-//   tmm2 = B tile:        16 rows x 64 colsb = 16 K-pair-rows x 16 N-cols * 4 K
+//   tmm0, 3, 4 = C accumulators: 16 rows x 64 colsb = 16 M-rows x 16 N-cols of i32
+//   tmm1, 5    = A tiles:        16 rows x 64 colsb = 16 M-rows x 64 K-bytes per iter
+//   tmm2, 6, 7 = B tiles:        16 rows x 64 colsb = 16 K-pair-rows x 16 N-cols * 4 K
 //
 // `tdpbssd` is signed-signed, so no +128 trick is needed; the i32 accumulators
 // are bit-identical to the AVX2 / VNNI / 8x8-AMX reference paths.
@@ -19,7 +19,7 @@
 // A is packed via PackedAmxA(16): per panel of 16 M-rows, row-major within the
 // panel, K-bytes contiguous along the row, K_padded = ceil(K/64)*64.
 // B reuses PackedI8K4(16): per K=4 block, 16 N-cols * 4 K-bytes = 64 bytes;
-// 16 such K-blocks per tmm2 tile = 1024 bytes = one tileloadd.
+// 16 such K-blocks per B tile = 1024 bytes = one tileloadd.
 //
 // REGISTER LAYOUT
 //   zmm0..zmm15 = accumulators, ROW-MAJOR: zmm{m} holds the 16 i32 lanes
@@ -82,7 +82,7 @@ avx512amx_mmm_i32_16x16_{{suffix}} proc
 {% include "mxcsr_enter.j2" %}
 
     // Reserve 64 bytes for the AMX tile-config block, zero it, populate
-    // palette + dims (all three tiles are 16 rows x 64 colsb, the maximum
+    // palette + dims (all the tiles are 16 rows x 64 colsb, the maximum
     // i8 tile geometry on Sapphire Rapids / Emerald Rapids / Granite Rapids).
     sub         rsp, 64
     vpxor       xmm15, xmm15, xmm15
@@ -91,12 +91,10 @@ avx512amx_mmm_i32_16x16_{{suffix}} proc
     vmovdqu     [rsp + 32], xmm15
     vmovdqu     [rsp + 48], xmm15
     mov         byte ptr  [rsp + 0 ], 1    // palette = 1
-    mov         word ptr  [rsp + 16], 64   // colsb[0] = 64 (tmm0)
-    mov         word ptr  [rsp + 18], 64   // colsb[1] = 64 (tmm1)
-    mov         word ptr  [rsp + 20], 64   // colsb[2] = 64 (tmm2)
-    mov         byte ptr  [rsp + 48], 16   // rows[0]  = 16 (tmm0)
-    mov         byte ptr  [rsp + 49], 16   // rows[1]  = 16 (tmm1)
-    mov         byte ptr  [rsp + 50], 16   // rows[2]  = 16 (tmm2)
+    {% for tile in range(0, 8) %}
+    mov         word ptr  [rsp + {{16 + 2 * tile}}], 64   // colsb
+    mov         byte ptr  [rsp + {{48 + tile}}], 16   // rows
+    {% endfor %}
     ldtilecfg   [rsp]
 
 {% include "dispatcher.j2" %}
@@ -148,70 +146,67 @@ avx512amx_mmm_i32_16x16_{{suffix}} proc
     //   B panel: PackedI8K4(16) -- 16 N-cols x 4 K-bytes per K=4 block, with
     //            16 K-blocks per tileloadd (16 K-pair-rows x 64 colsb).
     //
-    // Per tdpbssd: tmm0[m, n] += sum_{k=0..63} A[m, k] * B[k, n].
-    // Inner loop steps along K in 64-K chunks.
+    // Per tdpbssd: C[m, n] += sum_{k=0..63} A[m, k] * B[k, n].
+    // Inner loop steps along K in 64-K chunks, which accumulate in turn in three tiles, summed
+    // after the loop: a tdpbssd starts every 16 cycles but its result takes 52, so a single tile
+    // would have each wait for the one before.
 
     // r8 <- K_padded = ceil(k/64) * 64 = byte-stride between A's M-rows.
     mov             r8,     rcx
     add             r8,     63
     and             r8,     -64
 
-    // rcx <- ceil(k/64) = number of K=64 AMX inner iterations.
+    // rcx, r11 <- ceil(k/64) = number of K=64 AMX inner iterations.
     add             rcx,    63
     shr             rcx,    6
+    mov             r11,    rcx
 
     // r9 <- 64 = byte-stride between B's K-pair-rows (each row = 16 N-cols * 4 K).
     mov             r9,     64
 
-    tilezero        tmm0
+    {% set accumulators = [0, 3, 4] %}
+    {% set a_tiles = [1, 5, 1] %}
+    {% set b_tiles = [2, 6, 7] %}
+    {% for tile in accumulators %}
+    tilezero        tmm{{tile}}
+    {% endfor %}
 
 {{L}}loop_64k_amx_i8i8_16x16:
-    // Cache strategy follows oneDNN's AMX BRGEMM heuristics (Intel-backed):
-    //   - A is reused across N-tiles in tract's outer matmul loop, so we use
-    //     `tileloadd` (cached, brings into L1) and `prefetcht0` (to L1) for A.
-    //   - B streams through once per kernel call (one B-panel per N-tile), and
-    //     for the AMX-typical large-matmul case the B working set exceeds the
-    //     32 KB L1d on Sapphire Rapids+. We use `tileloaddt1` (non-temporal,
-    //     bypasses L1) and `prefetcht1` (to L2) for B -- the same pattern
-    //     oneDNN picks when its footprint heuristic crosses the L1 threshold.
-    //   - Sapphire Rapids has 16 L1d Fill Buffers (LFBs); each in-flight
-    //     prefetch/load consumes one. The previous version's 17 prefetches +
-    //     2 active tileloadds overflowed the LFB budget. The reduced count
-    //     below leaves headroom and lets the HW streaming prefetcher cover
-    //     the remaining B-panel lines.
-    //
-    // A advances 64 B / iter (one cache line). B advances 1024 B / iter
-    // (16 cache lines). We prime 6 of the next 16 B-lines at +1024..+1344,
-    // then trust the HW stream prefetcher (very aggressive on SPR/EMR/GNR)
-    // to cover lines +1408..+1984.
-    prefetcht0      [rax + 64]                 // next A-row K-block (to L1)
-    prefetcht1      [rbx + 1024]               // next B-panel head (to L2)
-    prefetcht1      [rbx + 1088]
-    prefetcht1      [rbx + 1152]
-    prefetcht1      [rbx + 1216]
-    prefetcht1      [rbx + 1280]
-    prefetcht1      [rbx + 1344]
-    tileloadd       tmm1,   [rax + r8 * 1]     // A tile (cached): stride = K_padded
-    tileloaddt1     tmm2,   [rbx + r9 * 1]     // B tile (non-temporal): stride = 64
-    tdpbssd         tmm0,   tmm1,   tmm2
-    add             rax,    64                 // +64 K-bytes in A row 0
-    add             rbx,    1024               // 16 K-pairs * 64 = 1024 bytes
+    // Both panels are read again for other tiles of the output: `tileloadd` keeps them in L1,
+    // and unlike `tileloaddt1` keeps up with `tdpbssd`. A advances one cache line per chunk and
+    // B 16, of which the next 6 are prefetched to L2, then left to the hardware prefetcher:
+    // each prefetch in flight takes one of the 16 L1 fill buffers.
+    {% for chunk in range(0, 3) %}
+    prefetcht0      [rax + 64]
+    {% for line in range(16, 22) %}
+    prefetcht1      [rbx + {{line * 64}}]
+    {% endfor %}
+    tileloadd       tmm{{a_tiles[chunk]}},   [rax + r8 * 1]
+    tileloadd       tmm{{b_tiles[chunk]}},   [rbx + r9 * 1]
+    tdpbssd         tmm{{accumulators[chunk]}},   tmm{{a_tiles[chunk]}},   tmm{{b_tiles[chunk]}}
+    add             rax,    64
+    add             rbx,    1024
     dec             rcx
-    jnz             {{L}}loop_64k_amx_i8i8_16x16
+    jz              {{L}}sum_accumulators_i8i8_16x16
+    {% endfor %}
+    jmp             {{L}}loop_64k_amx_i8i8_16x16
 
-    // tmm0 -> stack scratch (16 rows x 64 bytes = 1024 B row-major i32).
-    // Then load each row into zmm0..zmm15.  Row m's 16 i32 are contiguous
-    // in memory, so each load is a single 64-byte vmovdqu32.
-    sub             rsp,    1024
-    mov             r10,    rsp
-    mov             r11,    64
-    tilestored      [r10 + r11 * 1], tmm0
-
+{{L}}sum_accumulators_i8i8_16x16:
+    // Through 1024 bytes of stack, aligned so that no row spans two cache lines.
+    mov             r12,    rsp
+    lea             r10,    [rsp - 1024]
+    and             r10,    -64
+    mov             rsp,    r10
+    {% for tile in accumulators %}
+    tilestored      [r10 + r9 * 1], tmm{{tile}}
     {% for m in range(0, 16) %}
     vpaddd          zmm{{m}}, zmm{{m}}, [r10 + {{ m * 64 }}]
     {% endfor %}
-
-    add             rsp,    1024
+    dec             r11
+    jz              {{L}}accumulators_summed_i8i8_16x16
+    {% endfor %}
+{{L}}accumulators_summed_i8i8_16x16:
+    mov             rsp,    r12
 
     jmp             {{L}}non_linear_loop
 
