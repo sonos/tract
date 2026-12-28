@@ -852,7 +852,7 @@ dependencies = [
  "anyhow",
  "float-ord",
  "hound",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "tokenizers",
  "tract",
 ]
@@ -1462,9 +1462,9 @@ checksum = "877a4ace8713b0bcf2a4e7eec82529c029f1d0619886d18145fea96c3ffe5c0f"
 
 [[package]]
 name = "erased-serde"
-version = "0.4.11"
+version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1e59b668157f32d3459d4bd634861a06ffa2503a461ca5f0916b9f0252605e66"
+checksum = "8c54bb9649de9c5a40d6b8cca14d0f3d5e785b4351af73ba52de5e3b98809075"
 dependencies = [
  "serde",
  "serde_core",
@@ -2270,7 +2270,7 @@ dependencies = [
  "downcast-rs",
  "dyn-clone",
  "env_logger",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "lazy_static",
  "proptest",
  "tract-core",
@@ -2328,9 +2328,9 @@ dependencies = [
 
 [[package]]
 name = "itertools"
-version = "0.15.0"
+version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc"
+checksum = "de7aab33a5f321dcd218eee5771b2b5fab21fcc09c39b40b7e2adb8fd882bfe8"
 dependencies = [
  "either",
 ]
@@ -2535,9 +2535,9 @@ checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
 
 [[package]]
 name = "libc"
-version = "0.2.191"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libfuzzer-sys"
@@ -2821,9 +2821,9 @@ dependencies = [
 
 [[package]]
 name = "mio"
-version = "1.2.3"
+version = "1.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4b18443e9c262bfe8fa82f51666e2642c53393f7e5c27b3e1aeab922cff5b9d8"
+checksum = "2cdc282e00476816b4c0672d24e3cbf09caf9fef4916d8910fd9ffcefaebdc0b"
 dependencies = [
  "libc",
  "wasi",
@@ -2951,7 +2951,7 @@ dependencies = [
  "anyhow",
  "float-ord",
  "hound",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "ndarray",
  "serde_json",
  "tract",
@@ -2966,7 +2966,7 @@ dependencies = [
  "cpal",
  "float-ord",
  "hound",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "ndarray",
  "serde_json",
  "tract",
@@ -2979,7 +2979,7 @@ dependencies = [
  "anyhow",
  "float-ord",
  "hound",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "ndarray",
  "serde_json",
  "tract",
@@ -2992,7 +2992,7 @@ dependencies = [
  "anyhow",
  "float-ord",
  "hound",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "ndarray",
  "serde_json",
  "tract",
@@ -3729,7 +3729,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.15.0",
+ "itertools 0.14.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -3824,7 +3824,7 @@ dependencies = [
  "anyhow",
  "float-ord",
  "hound",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "ndarray",
  "tokenizers",
  "tract",
@@ -4600,9 +4600,9 @@ dependencies = [
 
 [[package]]
 name = "smallvec"
-version = "1.16.6"
+version = "1.16.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
+checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
 name = "socket2"
@@ -4805,7 +4805,7 @@ dependencies = [
  "env_logger",
  "fs2",
  "infra",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "lazy_static",
  "log",
  "proptest",
@@ -4907,9 +4907,9 @@ dependencies = [
 
 [[package]]
 name = "tar"
-version = "0.4.46"
+version = "0.4.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
+checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
 dependencies = [
  "filetime",
  "libc",
@@ -5069,7 +5069,7 @@ name = "test-nnef-cycle"
 version = "0.1.0"
 dependencies = [
  "infra",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "lazy_static",
  "log",
  "suite-onnx",
@@ -5347,9 +5347,9 @@ dependencies = [
 
 [[package]]
 name = "tokio"
-version = "1.54.2"
+version = "1.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
+checksum = "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e"
 dependencies = [
  "bytes",
  "libc",
@@ -5357,7 +5357,7 @@ dependencies = [
  "pin-project-lite",
  "socket2",
  "tokio-macros",
- "windows-sys 0.61.2",
+ "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -5757,7 +5757,7 @@ dependencies = [
  "flate2",
  "half",
  "inventory",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "lazy_static",
  "libm",
  "log",
@@ -6151,7 +6151,7 @@ dependencies = [
  "cpal",
  "float-ord",
  "hound",
- "itertools 0.15.0",
+ "itertools 0.16.0",
  "regex",
  "serde_json",
  "sonora",
@@ -7098,9 +7098,9 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "9.9.0"
+version = "9.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
+checksum = "2818a6b0a5ec71ca380f55ac6af397b26bfdb8e3764115e2e628245e096a6611"
 dependencies = [
  "constant_time_eq",
  "crc32fast",
