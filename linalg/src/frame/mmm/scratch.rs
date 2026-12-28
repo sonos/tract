@@ -653,9 +653,10 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
                         let ptr = if m_remnant < ker.mr() {
                             if m_remnant > 0 {
                                 buf.get_unchecked_mut(..m_remnant).copy_from_slice(
-                                    v.as_slice_unchecked()
-                                        .get_unchecked(down * ker.mr()..)
-                                        .get_unchecked(..m_remnant),
+                                    std::slice::from_raw_parts(
+                                        v.as_ptr_unchecked::<TI>().add(down * ker.mr()),
+                                        m_remnant,
+                                    ),
                                 );
                             }
                             // The kernel computes on the tail lanes before their
@@ -683,9 +684,10 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
                         let ptr = if n_remnant < ker.nr() {
                             if n_remnant > 0 {
                                 buf.get_unchecked_mut(..n_remnant).copy_from_slice(
-                                    v.as_slice_unchecked()
-                                        .get_unchecked(right * ker.nr()..)
-                                        .get_unchecked(..n_remnant),
+                                    std::slice::from_raw_parts(
+                                        v.as_ptr_unchecked::<TI>().add(right * ker.nr()),
+                                        n_remnant,
+                                    ),
                                 );
                             }
                             buf.get_unchecked_mut(n_remnant..)
