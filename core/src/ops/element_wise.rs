@@ -4,6 +4,12 @@ use downcast_rs::Downcast;
 use std::fmt;
 use tract_data::dyn_eq::DynEq;
 
+/// Cycles one declared [`Cost::FMA`] adds to an element of a loop, in the
+/// vectorised kernels' throughput.
+pub const LOOP_CYCLES_PER_FMA: f64 = 0.25;
+/// Cycles one declared [`Cost::Div`] adds to an element of a loop.
+pub const LOOP_CYCLES_PER_DIV: f64 = 1.0;
+
 pub trait ElementWiseMiniOp:
     fmt::Debug + dyn_clone::DynClone + DynEq + Send + Sync + 'static + Downcast
 {
@@ -33,6 +39,19 @@ pub trait ElementWiseMiniOp:
     #[allow(unused_variables)]
     fn operating_datum_type(&self, dt: DatumType) -> DatumType {
         dt
+    }
+    /// Compute cycles per element the loop cost model charges this op: one,
+    /// plus its declared [`Cost::FMA`]s and [`Cost::Div`]s at
+    /// [`LOOP_CYCLES_PER_FMA`] and [`LOOP_CYCLES_PER_DIV`].
+    fn loop_cycles_per_element(&self, dt: DatumType) -> f64 {
+        self.cost_per_element(dt).iter().fold(1.0, |acc, (c, n)| {
+            acc + *n as f64
+                * match c {
+                    Cost::FMA(_) => LOOP_CYCLES_PER_FMA,
+                    Cost::Div(_) => LOOP_CYCLES_PER_DIV,
+                    _ => 0.0,
+                }
+        })
     }
     #[allow(unused_variables)]
     fn declutter(
@@ -263,7 +282,8 @@ macro_rules! element_wise {
                         let t: &mut[$typ] = t_plain.as_slice_mut::<$typ>()?;
                         let f: fn(&Self, &mut[$typ]) -> TractResult<()> = $f;
                         let len = t.len();
-                        tract_linalg::multithread::par_chunks_mut(t, 1, len, |_, chunk| f(self, chunk))?;
+                        let cycles = $crate::ops::element_wise::ElementWiseMiniOp::loop_cycles_per_element(self, $typ::datum_type());
+                        tract_linalg::multithread::par_chunks_mut_with_cost(t, 1, len, cycles, |_, chunk| f(self, chunk))?;
                         return Ok(())
                     }
                     )*
@@ -296,7 +316,8 @@ macro_rules! element_wise {
                                Ok(())
                            };
                            let len = t.len();
-                           tract_linalg::multithread::par_chunks_mut(t, 1, len, |_, chunk| f(self, chunk, input_dt, sout_dt))?;
+                           let cycles = $crate::ops::element_wise::ElementWiseMiniOp::loop_cycles_per_element(self, sout_dt);
+                           tract_linalg::multithread::par_chunks_mut_with_cost(t, 1, len, cycles, |_, chunk| f(self, chunk, input_dt, sout_dt))?;
                            return Ok(())
                        }
                        )*
@@ -406,7 +427,8 @@ macro_rules! element_wise_oop {
                         let mut dst_plain = dst.try_as_plain_ram_mut()?;
                         let dst_slice: &mut[$typ_dst] = dst_plain.as_slice_mut::<$typ_dst>()?;
                         let len = dst_slice.len();
-                        tract_linalg::multithread::par_chunks_mut(dst_slice, 1, len, |first_row, chunk| {
+                        let cycles = $crate::ops::element_wise::ElementWiseMiniOp::loop_cycles_per_element(self, t.datum_type());
+                        tract_linalg::multithread::par_chunks_mut_with_cost(dst_slice, 1, len, cycles, |first_row, chunk| {
                             f(self, &in_slice[first_row..first_row + chunk.len()], chunk)
                         })?;
                         return Ok(dst)
