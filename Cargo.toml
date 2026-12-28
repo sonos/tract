@@ -243,7 +243,7 @@ tar = "0.4.37"
 tempfile = "3.8"
 tflitec = { git = "https://github.com/kali/tflitec-rs.git", rev="9ceb838" }
 time = "0.3.23"
-tokenizers = "0.23"
+tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
 toml = "1.1"
 unicode-normalization = "0.1.19"
 walkdir = "3"
