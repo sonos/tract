@@ -52,11 +52,13 @@ class RunOptions:
         *,
         memory_sizing_hints: Optional[Dict[str, int]] = None,
         knobs: Optional[Dict[str, Union[str, int, float, bool]]] = None,
+        threads: Optional[int] = None,
     ):
         self._memory_sizing_hints = dict(memory_sizing_hints) if memory_sizing_hints else {}
         self._knobs = {}
         for name, value in (knobs or {}).items():
             self.knob(name, value)
+        self._threads = threads
 
     def memory_sizing_hint(self, name: str, value: int) -> "RunOptions":
         """
@@ -80,9 +82,23 @@ class RunOptions:
         self._knobs[name] = _knob_value(value)
         return self
 
+    def threads(self, threads: int) -> "RunOptions":
+        """
+        Let a run of the model use ``threads`` CPU threads. Returns self for chaining.
+
+        The threads belong to the prepared model, and its concurrent runs share them. More than
+        one takes a libtract built with the ``multithread`` feature. On a GPU runtime they only
+        serve the operators left on the CPU.
+        """
+        self._threads = threads
+        return self
+
     def to_json(self) -> str:
         """Serialize to the JSON the runtime expects."""
-        return json.dumps({"memory_sizing_hints": self._memory_sizing_hints, "knobs": self._knobs})
+        options = {"memory_sizing_hints": self._memory_sizing_hints, "knobs": self._knobs}
+        if self._threads is not None:
+            options["threads"] = self._threads
+        return json.dumps(options)
 
 class Runtime:
     """

@@ -26,6 +26,7 @@ use anyhow::{Context, Result};
 use tract_core::knobs::KnobScope;
 #[cfg(feature = "onnx")]
 use tract_core::ops::konst::Const;
+use tract_core::tract_linalg::multithread::{Executor, multithread_tract_scope};
 use tract_extra::WithTractExtra;
 #[cfg(feature = "profile")]
 use tract_libcli::annotations::Annotations;
@@ -505,15 +506,29 @@ impl RuntimeInterface for Runtime {
         }
         let options = tract_core::runtime::RunOptions {
             memory_sizing_hints: (!options.memory_sizing_hints.is_empty()).then_some(hints),
+            executor: options.threads.map(executor).transpose()?,
             ..Default::default()
         };
+        let prepare = || self.0.prepare_with_options(model.0, &options);
         let (runnable, scope) = scope.enter(|| {
-            Ok::<_, anyhow::Error>((
-                self.0.prepare_with_options(model.0, &options)?,
-                KnobScope::current(),
-            ))
+            let runnable = match &options.executor {
+                Some(executor) => multithread_tract_scope(executor.clone(), prepare)?,
+                None => prepare()?,
+            };
+            Ok::<_, anyhow::Error>((runnable, KnobScope::current()))
         })?;
         Ok(Runnable(runnable.into(), scope))
+    }
+}
+
+fn executor(threads: usize) -> Result<Executor> {
+    match threads {
+        0 => anyhow::bail!("RunOptions::threads must be at least 1"),
+        1 => Ok(Executor::SingleThread),
+        #[cfg(feature = "multithread")]
+        _ => Executor::try_multithread_with_name(threads, "tract-model"),
+        #[cfg(not(feature = "multithread"))]
+        _ => anyhow::bail!("{threads} threads asked, but tract was built without `multithread`"),
     }
 }
 

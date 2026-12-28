@@ -240,6 +240,14 @@ pub struct RunOptions {
     /// `set_global_knob`. Knobs are tuning and
     /// debugging switches; their names are not part of the stable API.
     pub knobs: BTreeMap<String, String>,
+
+    /// CPU threads a run of this model may use, at least 1. The threads belong
+    /// to the prepared model, and its concurrent runs share them. More than one
+    /// takes a build with the `multithread` feature. Unset, the model runs on
+    /// the calling thread. On a GPU runtime they only serve the operators left
+    /// on the CPU.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub threads: Option<usize>,
 }
 
 impl RunOptions {
@@ -256,6 +264,12 @@ impl RunOptions {
     /// Set knob `name` to `value` while the model is prepared.
     pub fn knob(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.knobs.insert(name.into(), value.into());
+        self
+    }
+
+    /// Let a run of the model use `threads` CPU threads.
+    pub fn threads(mut self, threads: usize) -> Self {
+        self.threads = Some(threads);
         self
     }
 

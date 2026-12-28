@@ -52,3 +52,6 @@ metal = ["tract/metal"]
 # numpy `.npy` / `.npz` reading and writing (`tract_tensor_load_npy`, `tract_npz_*`...).
 # Unstable, see the `tract` crate feature of the same name.
 unstable-npyz = ["tract/unstable-npyz"]
+
+# Running a model on several CPU threads, see the `tract` crate feature of the same name.
+multithread = ["tract/multithread"]

@@ -45,6 +45,7 @@ default = [ ]
 complex = [ "tract-data/complex", "tract-linalg/complex" ]
 paranoid_assertions = []
 deploy = ["dep:figment2"]
+multithread-mm = ["tract-linalg/multithread-mm"]
 
 [dev-dependencies]
 env_logger.workspace = true
