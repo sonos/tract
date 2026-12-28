@@ -44,6 +44,15 @@ def test_set_global_knob():
             tract.set_global_knob(name, value)
 
 
+def test_run_options_threads(tmp_path):
+    runtime = tract.runtime_for_name("default")
+    runnable = runtime.prepare(model(tmp_path), tract.RunOptions(threads=1))
+    output = runnable.run([numpy.full(3, 0.5, dtype=numpy.float32)])[0].to_numpy()
+    assert numpy.allclose(output, numpy.full(3, 0.75))
+    with pytest.raises(tract.TractError):
+        runtime.prepare(model(tmp_path), tract.RunOptions().threads(0))
+
+
 def test_run_options_knobs(tmp_path):
     options = tract.RunOptions(knobs={"TRACT_DISABLE_DIRECT_SPATIAL": True})
     runnable = tract.runtime_for_name("default").prepare(model(tmp_path), options)

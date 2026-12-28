@@ -136,6 +136,10 @@ cuda-13020 = ["cuda", "dep:tract-cuda", "tract-cuda/cuda-13020"]
 # it is meant for, so it is not covered by the no-breaking-change commitment.
 unstable-autobatch = ["tract-core/deploy"]
 
+# Running a model on several CPU threads (`RunOptions::threads`). Off by default: without it a
+# model prepared for more than one thread is refused.
+multithread = ["tract-core/multithread-mm"]
+
 # Reading and writing numpy `.npy` files (`Tensor::load_npy`...) and `.npz` archives
 # (`npz::*`). Unstable: the surface is still being settled, so it is not covered by the
 # no-breaking-change commitment.
