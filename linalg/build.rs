@@ -501,12 +501,18 @@ fn main() {
                 let tmpl = path::Path::new("x86_64/fma/avx512vnni_mmm_i32_8x8.S.j2");
                 let out = out_dir.join(format!("avx512vnni_mmm_i32_8x8_{suffix}.S"));
                 preprocess_file(tmpl, &out, &[], &suffix, false);
-                // The zmm 16x16 sibling shares the VPDPBUSD probe; compile it into
-                // the same object so `tract_avx512vnni` gates both kernels together.
+                // The zmm siblings share the VPDPBUSD probe; compile them into the same
+                // archive so `tract_avx512vnni` gates the kernels together.
                 let tmpl16 = path::Path::new("x86_64/fma/avx512vnni_mmm_i32_16x16.S.j2");
                 let out16 = out_dir.join(format!("avx512vnni_mmm_i32_16x16_{suffix}.S"));
                 preprocess_file(tmpl16, &out16, &[], &suffix, false);
-                cc::Build::new().file(&out).file(&out16).flag("-mfma").compile("x86_64_avx512vnni");
+                let tmpl32 = path::Path::new("x86_64/fma/avx512vnni_mmm_i32_32x12.S.j2");
+                let out32 = out_dir.join(format!("avx512vnni_mmm_i32_32x12_{suffix}.S"));
+                preprocess_file(tmpl32, &out32, &[], &suffix, false);
+                cc::Build::new()
+                    .files([&out, &out16, &out32])
+                    .flag("-mfma")
+                    .compile("x86_64_avx512vnni");
                 println!("cargo:rustc-cfg=tract_avx512vnni");
             }
 

@@ -15,6 +15,7 @@ from CPUID + (for selection among ties) the einsum kernel scorer.
 | `avx2_mmm_i32_8x8` | AVX2 | 8×8 (ymm) | exact `vpmaddwd` on even/odd k | `PackedI8K4(8)` | `PackedI8K4(8)` | always |
 | `avx512vnni_mmm_i32_8x8` | AVX-512-VNNI | 8×8 (ymm) | `vpdpbusd` | `PackedI8K4(8)` | `PackedI8K4(8)` | always |
 | `avx512vnni_mmm_i32_16x16` | AVX-512-VNNI | 16×16 (zmm) | `vpdpbusd` ×16 rows | `PackedI8K4(16)` | `PackedI8K4(16)` | always* |
+| `avx512vnni_mmm_i32_32x12` | AVX-512-VNNI | 32×12 (zmm) | `vpdpbusd` ×2 per column | `PackedI8K4(32)` | `PackedI8K4(12)` | `tract_avx512vnni`† |
 | `avxvnni_mmm_i32_8x8` | AVX-VNNI (VEX) | 8×8 (ymm) | `{vex} vpdpbusd` | `PackedI8K4(8)` | `PackedI8K4(8)` | `tract_avxvnni` |
 | `avx512amx_mmm_i32_8x8` | AMX-INT8 | 8×8 | `tdpbssd` | `PackedAmxA(8)` | `PackedI8K4(8)/K64` | `tract_amx_int8` |
 | `avx512amx_mmm_i32_16x16` | AMX-INT8 | 16×16 | `tdpbssd` (16384 MACs) | `PackedAmxA(16)` | `PackedI8K4(16)/K64` | `tract_amx_int8` |
@@ -31,6 +32,11 @@ Lake-U / Tiger Lake / Rocket Lake) the wide zmm tile has no throughput
 advantage over the 8×8 ymm kernel and only adds overhead, so those cores use
 the 8×8 kernel exclusively. See **Dispatch** below.
 
+† `avx512vnni_mmm_i32_32x12` is never selected by the dispatch. It broadcasts
+each K=4 block of B once for two vectors of rows, 15 loads for 25 `vpdpbusd`
+where the 16×16 does 17 for 17, for the cores which cannot feed two 512-bit
+operands from memory per cycle.
+
 ## The u8×s8 `+128` bias trick (VNNI / AVX-VNNI)
 
 `vpdpbusd` is **u8 × s8** (unsigned first operand). To compute the s8×s8 product
@@ -44,6 +50,8 @@ loop with a `vpdpbusd` against an all-`0x01` u8 vector.
 - **16×16 (zmm)** accumulators are *row-major* (`zmm{m}` = row m, 16 columns in
   the 16 lanes). The per-column bias is then a single lane-aligned vector, so the
   correction is one `vpsubd` per row — cleaner and cheaper than the 8×8 path.
+- **32×12 (zmm)** accumulators are *column-major* (`zmm{2n}` and `zmm{2n+1}` = the
+  two halves of column n), so the bias is broadcast back for each column.
 
 AMX `tdpbssd` is **s8 × s8**, so the AMX int8 kernels need no `+128` trick; their
 i32 accumulators are bit-identical to the AVX2 / VNNI reference.
