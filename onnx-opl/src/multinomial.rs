@@ -103,7 +103,10 @@ impl Op for Multinomial {
 }
 
 impl EvalOp for Multinomial {
-    op_out_of_plan!();
+    fn eval_out_of_plan(&self, inputs: TVec<TValue>) -> TractResult<Option<TVec<TValue>>> {
+        rule_if!(self.seed.is_some());
+        Ok(Some(self.eval(&EvalContext::out_of_plan(), inputs)?))
+    }
 
     fn eval(&self, _ctx: &EvalContext, inputs: TVec<TValue>) -> TractResult<TVec<TValue>> {
         let input = args_1!(inputs);
@@ -185,4 +188,23 @@ fn load(builder: &mut ModelBuilder, invocation: &ResolvedInvocation) -> TractRes
 
     let op = Multinomial { dtype, sample_size, seed };
     builder.wire(op, &[input])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_draw_without_a_seed_is_not_a_constant() -> TractResult<()> {
+        for (seed, is_constant) in [(None, false), (Some(1.0), true)] {
+            let mut model = TypedModel::default();
+            let logits = model.add_const("logits", tensor2(&[[0f32, 0.0, 0.0]]))?;
+            let op = Multinomial { dtype: DatumType::I64, sample_size: 4, seed };
+            let output = model.wire_node("draw", op, &[logits])?;
+            model.select_output_outlets(&output)?;
+            let model = model.into_decluttered()?;
+            assert_eq!(model.output_fact(0)?.konst.is_some(), is_constant);
+        }
+        Ok(())
+    }
 }
