@@ -401,7 +401,8 @@ fn convert_matmul_to_cuda(
 }
 
 /// Shapes `CudaFlashAttention` takes: three or four inputs, rank 3 or 4 Q/K/V, K and V alike,
-/// and a head dim the kernel is instantiated for (see `CudaFlashAttn::padded_head_dim`).
+/// and a head dim the kernel is instantiated for (see `CudaFlashAttn::padded_head_dim`). One of
+/// 32 also needs Q, K and V in a type the kernel computes in, as it would narrow them to f16.
 /// Everything else is exploded into primitives by `flatten_unfused_sdpa` instead.
 fn cuda_flash_attn_supported(facts: &[&TypedFact], op: &Sdpa) -> bool {
     if !matches!(facts.len(), 3 | 4) {
@@ -415,8 +416,12 @@ fn cuda_flash_attn_supported(facts: &[&TypedFact], op: &Sdpa) -> bool {
         return false;
     }
     let masked_or_causal = facts.len() == 4 || op.is_causal;
+    let narrowed = kf.datum_type() != qf.datum_type()
+        || !qf.datum_type().is_some_and(kernels::flash_attn::CudaFlashAttn::is_supported_dt);
     kf.shape[kf.rank() - 1].to_usize().is_ok_and(|head_dim| {
-        kernels::flash_attn::CudaFlashAttn::padded_head_dim(head_dim, masked_or_causal).is_some()
+        !(head_dim == 32 && narrowed)
+            && kernels::flash_attn::CudaFlashAttn::padded_head_dim(head_dim, masked_or_causal)
+                .is_some()
     })
 }
 
@@ -942,15 +947,24 @@ mod tests {
 
     #[test]
     fn sdpa_at_unsupported_head_dim_explodes_and_matches_cpu() -> TractResult<()> {
-        let (model, inputs) = sdpa_model(8)?;
-        let expected = model.clone().into_runnable()?.run(inputs.clone())?;
-        let cuda = CudaTransform.transform_into(model)?;
-        assert!(
-            !cuda.nodes().iter().any(|n| n.op_is::<ops::CudaFlashAttention>()),
-            "a head dim of 8 must not reach CudaFlashAttention"
-        );
-        let found = cuda.into_runnable()?.run(inputs)?;
-        found[0].close_enough(&expected[0], Approximation::Approximate)?;
+        for head_dim in [8, 32] {
+            let (model, inputs) = sdpa_model(head_dim)?;
+            let expected = model.clone().into_runnable()?.run(inputs.clone())?;
+            let cuda = CudaTransform.transform_into(model)?;
+            assert!(
+                !cuda.nodes().iter().any(|n| n.op_is::<ops::CudaFlashAttention>()),
+                "a head dim of {head_dim} in f32 must not reach CudaFlashAttention"
+            );
+            let found = cuda.into_runnable()?.run(inputs)?;
+            found[0].close_enough(&expected[0], Approximation::Approximate)?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn half_heads_of_32_reach_flash_attention() -> TractResult<()> {
+        let cuda = CudaTransform.transform_into(kv_cache_sdpa_model(32, false)?)?;
+        assert!(cuda.nodes().iter().any(|n| n.op_is::<ops::CudaFlashAttention>()));
         Ok(())
     }
 
