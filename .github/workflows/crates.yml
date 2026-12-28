@@ -31,7 +31,7 @@ jobs:
       os: ${{steps.set-matrix.outputs.os}}
       rust: ${{steps.set-matrix.outputs.rust}}
       msrv: ${{steps.set-matrix.outputs.msrv}}
-      crates: ${{steps.scoped.outputs.crates}}
+      legs: ${{steps.scoped.outputs.legs}}
       skip: ${{steps.scope.outputs.skip || '[]'}}
 
     steps:
@@ -49,11 +49,11 @@ jobs:
           echo "msrv=$msrv" >> $GITHUB_OUTPUT
           if [ "$FULL" == "true" ]
           then
-            echo 'os=["ubuntu-24.04", "macos-latest"]' >> $GITHUB_OUTPUT
+            echo 'os=["ubuntu-24.04", "ubuntu-24.04-arm", "macos-latest"]' >> $GITHUB_OUTPUT
             echo "rust=[\"$msrv\", \"stable\", \"beta\", \"nightly\"]" >> $GITHUB_OUTPUT
           else
             echo ::notice::Skipping macOS checks on PR and commit. Dispatch workflow manually if needed.
-            echo 'os=["ubuntu-24.04"]' >> $GITHUB_OUTPUT
+            echo 'os=["ubuntu-24.04", "ubuntu-24.04-arm"]' >> $GITHUB_OUTPUT
             echo "rust=[\"$msrv\"]" >> $GITHUB_OUTPUT
           fi
       # On a PR push, ci/affected.py names the legs this change cannot affect and they are
@@ -89,29 +89,30 @@ jobs:
           echo "skip=$(jq -c '[.legs[] | select(.workflow == "crates.yml" and (.affected | not)) | .leg]' "$RUNNER_TEMP/scope.json")" >> "$GITHUB_OUTPUT"
       - id: scoped
         env:
+          OS: ${{ steps.set-matrix.outputs.os }}
           SKIP: ${{ steps.scope.outputs.skip || '[]' }}
         run: |
-          crates=$(jq -c --argjson skip "$SKIP" 'map(select(("ubuntu-24.04 / " + .) | IN($skip[]) | not))' <<'EOF'
+          legs=$(jq -c --argjson os "$OS" --argjson skip "$SKIP" \
+            '[$os[] as $runner | .[] | {os: $runner, crate: .} | select((.os + " / " + .crate) | IN($skip[]) | not)]' <<'EOF'
           [ "tract-data", "tract-linalg", "tract-core", "tract-nnef", "tract-hir", "tract-onnx",
             "tract-pulse", "tract-onnx-opl", "tract-pulse-opl", "tract",
             "test-unit-core", "test-pulse-core", "test-onnx-core", "test-nnef-cycle", "test-f16",
             "test-bf16" ]
           EOF
           )
-          echo "crates=$crates" >> "$GITHUB_OUTPUT"
+          echo "legs=$legs" >> "$GITHUB_OUTPUT"
 
   crates:
-    name: ${{matrix.os}} / ${{matrix.crate}} / ${{matrix.rust}}
+    name: ${{matrix.leg.os}} / ${{matrix.leg.crate}} / ${{matrix.rust}}
     needs: prepare-matrix
-    if: needs.prepare-matrix.outputs.crates != '[]'
+    if: needs.prepare-matrix.outputs.legs != '[]'
     strategy:
       matrix:
-        os: ${{fromJson(needs.prepare-matrix.outputs.os)}}
+        leg: ${{fromJson(needs.prepare-matrix.outputs.legs)}}
         rust: ${{fromJson(needs.prepare-matrix.outputs.rust)}}
-        crate: ${{fromJson(needs.prepare-matrix.outputs.crates)}}
       fail-fast: false
 
-    runs-on: ${{matrix.os}}
+    runs-on: ${{matrix.leg.os}}
     env:
       RUSTUP_TOOLCHAIN: ${{matrix.rust}}
 
@@ -130,14 +131,15 @@ jobs:
         save-if: ${{ github.ref == 'refs/heads/main' }}
 
     - name: CPU features
-      run: ci/cpu-features.sh
+      run: |
+        echo "::notice::$RUNNER_NAME: $(ci/cpu-features.sh | tr '\n' ' ')"
 
     - name: Cargo test
       # tract-linalg and the test-rt suites run thousands of tiny cases; -q
       # collapses the per-test lines to dots so the CI log stays readable.
       env:
-        CRATE: ${{ matrix.crate }}
-        QUIET: ${{ (matrix.crate == 'tract-linalg' || startsWith(matrix.crate, 'test-')) && '-q' || '' }}
+        CRATE: ${{ matrix.leg.crate }}
+        QUIET: ${{ (matrix.leg.crate == 'tract-linalg' || startsWith(matrix.leg.crate, 'test-')) && '-q' || '' }}
       run: cargo test $QUIET -p "$CRATE"
 
   cuda:

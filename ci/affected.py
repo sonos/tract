@@ -286,11 +286,12 @@ def legs():
 
     crates = "crates.yml"
     host = "x86_64-unknown-linux-gnu"
-    for crate in ["tract-data", "tract-linalg", "tract-core", "tract-nnef", "tract-hir",
-                  "tract-onnx", "tract-pulse", "tract-onnx-opl", "tract-pulse-opl", "tract",
-                  "test-unit-core", "test-pulse-core", "test-onnx-core", "test-nnef-cycle",
-                  "test-f16", "test-bf16"]:
-        leg(crates, f"ubuntu-24.04 / {crate}", host, [Spec(crate, dev=True)])
+    for runner, triple in [("ubuntu-24.04", host), ("ubuntu-24.04-arm", "aarch64-unknown-linux-gnu")]:
+        for crate in ["tract-data", "tract-linalg", "tract-core", "tract-nnef", "tract-hir",
+                      "tract-onnx", "tract-pulse", "tract-onnx-opl", "tract-pulse-opl", "tract",
+                      "test-unit-core", "test-pulse-core", "test-onnx-core", "test-nnef-cycle",
+                      "test-f16", "test-bf16"]:
+            leg(crates, f"{runner} / {crate}", triple, [Spec(crate, dev=True)])
     leg(crates, "cuda", host, [Spec(p, dev=True) for p in ["tract-gpu", "tract-cuda", "test-cuda", "test-cuda-bf16"]])
     leg(crates, "wgpu", host, [Spec(p, dev=True) for p in ["tract-wgpu", "test-wgpu"]])
     leg(crates, "metal", "aarch64-apple-darwin",
