@@ -510,8 +510,8 @@ impl Heads {
 /// keys; head reshapes, casts and a NaN replacement; then `EinSum(probs, v)`.
 ///
 /// Rows and keys must be the last two score axes. The leading axes are heads: kv heads (in Q and
-/// K, or in the probabilities and V) first, then query groups. Unit axes an einsum sums away are
-/// dropped. When K and V disagree on kv heads (K repeated for the score einsum only), the repeat
+/// K, or in the probabilities and V) first, then query groups. Unit axes an einsum adds or sums away
+/// are dropped. When K and V disagree on kv heads (K repeated for the score einsum only), the repeat
 /// is peeled off K, or the narrower one is repeated. A NaN replacement after the softmax
 /// (fully masked rows) moves to the `Sdpa` output, where it yields the same zeros.
 ///
@@ -537,7 +537,8 @@ pub fn detect_sdpa_chain_rule(
     rule_if!(qk_node.inputs.len() == 2 && pv_node.inputs.len() == 2);
 
     // Score einsum: the last output axis is the keys (K only), the one before the rows (Q only).
-    let r = qk_node.outputs[0].fact.rank();
+    let qk_shape = &qk_node.outputs[0].fact.shape;
+    let r = qk_shape.rank();
     rule_if!(r >= 2);
     let keys = qk.axes.axis((InOut::Out(0), r - 1))?;
     rule_if_some!(
@@ -562,6 +563,7 @@ pub fn detect_sdpa_chain_rule(
                 k_units.extend(k);
             }
             (Some(q), Some(k), None) if head.is_none() => head = Some((q, k)),
+            (None, None, Some(o)) if o < r - 2 && qk_shape[o].is_one() => (),
             _ => return Ok(None),
         }
     }
@@ -593,6 +595,7 @@ pub fn detect_sdpa_chain_rule(
                 rows_out = Some(o)
             }
             (Some(s), v, Some(o)) if s < rs - 2 => pv_leads.push((s, v, o)),
+            (Some(s), None, None) if s < rs - 2 && s_fact.shape[s].is_one() => (),
             (None, Some(v), Some(o)) if vdim.is_none() => vdim = Some((v, o)),
             (None, Some(v), None) if v_fact.shape[v].is_one() => v_units.push(v),
             (None, None, Some(o)) if o_fact.shape[o].is_one() => out_units.push(o),
@@ -935,6 +938,33 @@ mod tests {
         let inputs = tvec![
             seq_tensor(&[1, s, h, d], 0.1),
             seq_tensor(&[1, s, h, d], 0.2),
+            seq_tensor(&[s, h, d], 0.3),
+        ];
+        fuse_and_compare(model, inputs, Approximation::Close)?;
+        Ok(())
+    }
+
+    /// An encoder exported for one text: the scores get the unit batch that Q, K and V have lost, and
+    /// the value einsum sums it away.
+    #[test]
+    fn unit_batch_on_the_scores_alone() -> TractResult<()> {
+        let (h, s, d) = (3, 5, 8);
+        let dt = f32::datum_type();
+        let mut model = TypedModel::default();
+        let q = model.add_source("q", dt.fact([s, h, d]))?;
+        let k = model.add_source("k", dt.fact([s, h, d]))?;
+        let v = model.add_source("v", dt.fact([s, h, d]))?;
+        let scores = model.wire_node("qk", einsum("mbk,nbk->abmn", dt), &[q, k])?[0];
+        let mask: Vec<f32> = (0..s * s).map(|i| if i % 4 == 3 { f32::MIN } else { 0.0 }).collect();
+        let mask = model.add_const("mask", Tensor::from_shape(&[1, 1, s, s], &mask)?)?;
+        let scores = model.wire_node("scores.masked", add(), &[scores, mask])?;
+        let softmax = Softmax::new(tvec![3], None, SoftmaxKind::Softmax);
+        let probs = model.wire_node("softmax", softmax, &scores)?[0];
+        let out = model.wire_node("pv", einsum("abmk,kbn->mbn", dt), &[probs, v])?;
+        model.select_output_outlets(&out)?;
+        let inputs = tvec![
+            seq_tensor(&[s, h, d], 0.1),
+            seq_tensor(&[s, h, d], 0.2),
             seq_tensor(&[s, h, d], 0.3),
         ];
         fuse_and_compare(model, inputs, Approximation::Close)?;
