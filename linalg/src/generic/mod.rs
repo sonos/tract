@@ -5,6 +5,7 @@ pub mod by_scalar;
 pub mod erf;
 pub mod exp;
 pub mod gelu;
+pub mod gelu_exact;
 pub mod hardswish;
 pub mod leaky_relu;
 pub mod ln;

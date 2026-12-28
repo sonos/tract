@@ -43,6 +43,8 @@ pub mod exp;
 #[macro_use]
 pub mod gelu;
 #[macro_use]
+pub mod gelu_exact;
+#[macro_use]
 pub mod hardswish;
 #[macro_use]
 pub mod leaky_relu;

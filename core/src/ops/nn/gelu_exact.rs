@@ -2,6 +2,7 @@ use crate::internal::*;
 use crate::ops::binary::TypedBinOp;
 use crate::ops::math::{Add, Mul};
 use tract_linalg::routines::ERF_F32;
+use tract_linalg::routines::GELU_EXACT_F32;
 
 const CHUNK: usize = 1024;
 
@@ -27,15 +28,7 @@ crate::element_wise!(gelu_exact, GeluExact,
         Ok(())
     },
     [f32] => |_, xs| {
-        let erf = ERF_F32.ew();
-        let c = inv_sqrt2();
-        let mut scratch = vec![0f32; xs.len().min(CHUNK)];
-        for chunk in xs.chunks_mut(CHUNK) {
-            let scaled = &mut scratch[..chunk.len()];
-            scaled.iter_mut().zip(chunk.iter()).for_each(|(s, x)| *s = *x * c);
-            erf.run(scaled);
-            chunk.iter_mut().zip(scaled.iter()).for_each(|(x, e)| *x = (*x * 0.5) * (*e + 1.0));
-        }
+        GELU_EXACT_F32.ew().run(xs);
         Ok(())
     };
     cost: |dt| {tvec!((Cost::FMA(dt), 14), (Cost::Div(dt), 1))}
