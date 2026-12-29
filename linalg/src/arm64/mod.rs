@@ -29,8 +29,6 @@ pub mod arm64fp16;
 pub use arm64fp16::*;
 
 use crate::DatumType;
-#[cfg(target_arch = "aarch64")]
-use crate::f16;
 
 use crate::isa::Isa;
 use crate::isa::IsaSet;
@@ -314,38 +312,6 @@ pub fn has_dotprod() -> bool {
     // A11+ (iPhone10,1+) implement FEAT_DotProd.
     !crate::knobs::TRACT_DOTPROD_DISABLE.get()
         && IPHONE_MODEL_MAJOR.map(|it| it >= 10).unwrap_or(false)
-}
-
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "fp16")]
-#[inline]
-pub unsafe fn add_f16(a: f16, b: f16) -> f16 {
-    unsafe {
-        let result: u16;
-        std::arch::asm!(
-        "fadd {0:h}, {1:h}, {2:h}",
-        lateout(vreg) result,
-        in(vreg) a.to_bits(),
-        in(vreg) b.to_bits(),
-        options(pure, nomem, nostack, preserves_flags));
-        f16::from_bits(result)
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-#[target_feature(enable = "fp16")]
-#[inline]
-pub unsafe fn mul_f16(a: f16, b: f16) -> f16 {
-    unsafe {
-        let result: u16;
-        std::arch::asm!(
-        "fmul {0:h}, {1:h}, {2:h}",
-        lateout(vreg) result,
-        in(vreg) a.to_bits(),
-        in(vreg) b.to_bits(),
-        options(pure, nomem, nostack, preserves_flags));
-        f16::from_bits(result)
-    }
 }
 
 #[derive(Debug, PartialEq, Eq, Copy, Clone)]

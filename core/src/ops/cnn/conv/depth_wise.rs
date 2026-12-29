@@ -147,17 +147,6 @@ impl EvalOp for DepthWise {
             return Ok(tvec!(output.into_tvalue()));
         }
 
-        #[cfg(target_arch = "aarch64")]
-        if dt == f16::datum_type() && tract_linalg::arm64::has_fp16() {
-            return unsafe {
-                eval_t_aarch64fp16::<f16>(
-                    &dw,
-                    inputs,
-                    |a, b| tract_linalg::arm64::add_f16(a, b),
-                    |a, b| tract_linalg::arm64::mul_f16(a, b),
-                )
-            };
-        }
         dispatch_floatlike!(Resolved::eval_gen(dt)(&dw, inputs))
     }
 }
@@ -1191,13 +1180,6 @@ macro_rules! impl_eval {
 }
 
 impl_eval!(generic);
-impl_eval! {
-#[target_feature(enable = "fp16")]
-#[cfg(target_arch = "aarch64")]
-aarch64fp16
-}
-
-//#[target_feature(enable = "fp16")] impl_eval!(aarch64fp16);
 
 /* partial alternative impl that may be relevant when simd gets better */
 
