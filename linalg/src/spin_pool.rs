@@ -76,7 +76,7 @@ impl Shared {
 
     fn worker(&self) {
         IN_REGION.set(true);
-        let mut seen = self.state.load(Ordering::Acquire) >> EPOCH_SHIFT;
+        let mut seen = 0;
         while !self.shutdown.load(Ordering::Acquire) {
             let Some(epoch) = self.attach(seen) else {
                 self.idle(seen);
@@ -306,10 +306,11 @@ impl SpinPool {
         }
         *shared.task.lock().unwrap() = None;
         gaps.last_close = Some(Instant::now());
-        if let Err(payload) = mine {
-            resume_unwind(payload);
-        }
-        if let Some(payload) = shared.panic.lock().unwrap().take() {
+        let theirs = shared.panic.lock().unwrap().take();
+        // Unwinding with the submission guard live would poison the lock and
+        // leave every later region serial.
+        drop(gaps);
+        if let Some(payload) = mine.err().or(theirs) {
             resume_unwind(payload);
         }
     }
@@ -395,22 +396,31 @@ mod tests {
     }
 
     #[test]
-    fn panic_is_resumed_on_caller_and_pool_reusable() {
-        let pool = SpinPool::new(4, "test").unwrap();
-        let r = catch_unwind(AssertUnwindSafe(|| {
-            pool.run(64, |i| {
-                assert!(i != 40, "boom");
+    fn panics_are_resumed_on_caller_and_leave_the_pool_parallel() {
+        let pool = SpinPool::new(2, "test").unwrap();
+        let caller = std::thread::current().id();
+        for (caller_panics, worker_panics) in [(true, false), (false, true), (true, true)] {
+            // The barrier holds both tasks until each thread has one.
+            let both = std::sync::Barrier::new(2);
+            let r = catch_unwind(AssertUnwindSafe(|| {
+                pool.run(2, |_| {
+                    both.wait();
+                    let on_caller = std::thread::current().id() == caller;
+                    assert!(!if on_caller { caller_panics } else { worker_panics }, "boom");
+                    Ok(())
+                })
+            }));
+            assert!(r.is_err());
+            assert!(!pool.submit.is_poisoned());
+            assert!(pool.shared.panic.lock().unwrap().is_none());
+            let count = AtomicUsize::new(0);
+            pool.run(64, |_| {
+                count.fetch_add(1, Ordering::Relaxed);
                 Ok(())
             })
-        }));
-        assert!(r.is_err());
-        let count = AtomicUsize::new(0);
-        pool.run(64, |_| {
-            count.fetch_add(1, Ordering::Relaxed);
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(count.load(Ordering::Relaxed), 64);
+            .unwrap();
+            assert_eq!(count.load(Ordering::Relaxed), 64);
+        }
     }
 
     #[test]

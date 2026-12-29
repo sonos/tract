@@ -832,7 +832,7 @@ mod chain_tests {
 mod chunk_tests {
     use super::{
         Executor, current_executor_threads, current_threading_element_threshold,
-        multithread_tract_scope, par_chunks_mut,
+        multithread_tract_scope, par_chunks_mut, par_ranges,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -855,6 +855,23 @@ mod chunk_tests {
         });
         assert!(caught.is_err());
         assert_eq!(current_executor_threads(), before);
+    }
+
+    #[test]
+    #[cfg(not(target_family = "wasm"))]
+    fn ranges_run_across_a_spin_pool() {
+        // The barrier only opens if two threads each hold a range.
+        let both = std::sync::Barrier::new(2);
+        let covered = AtomicUsize::new(0);
+        multithread_tract_scope(Executor::spin(2), || {
+            par_ranges(5, 2, |range| {
+                both.wait();
+                covered.fetch_add(range.map(|i| 1 << i).sum::<usize>(), Ordering::Relaxed);
+                Ok(())
+            })
+        })
+        .unwrap();
+        assert_eq!(covered.into_inner(), 0b11111);
     }
 
     /// A tensor that only just clears the element threshold stays one call on
