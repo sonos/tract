@@ -311,6 +311,12 @@ where
     pub fn best_here(&'static self) -> K::Fn {
         self.native().and_then(|i| i.run).unwrap_or(self.generic.run)
     }
+
+    /// The generic implementation this kind declares, whatever the host runs.
+    #[cfg(test)]
+    pub(crate) fn declared_generic(&self) -> K::Fn {
+        self.generic.run
+    }
 }
 
 impl<K: RoutineKind> OptionalKind<K>
@@ -1246,7 +1252,13 @@ macro_rules! submit_routine {
     (generic; $kind:ident, $name:expr, $run:expr $(, $($rest:tt)*)?) => {
         #[cfg(test)]
         inventory::submit! {
-            $crate::routines::GenericClaim { kind: &$crate::routines::$kind, name: $name }
+            $crate::routines::GenericClaim {
+                kind: &$crate::routines::$kind,
+                name: $name,
+                built_name: || $crate::routines::BuiltName::built_name(
+                    $crate::routines::$kind.declared_generic(),
+                ),
+            }
         }
     };
     (@kind $arch:expr, $built:meta; $kind:ident, $name:expr, $run:expr
@@ -1306,11 +1318,70 @@ macro_rules! settled {
     };
 }
 
-/// A generic kernel's claim to be its kind's declared generic, which a test holds it to.
+/// A generic kernel's claim to be its kind's declared generic, which a test holds it to: by the
+/// name the declaration gives, and by the name the kernel the declaration builds answers with.
 #[cfg(test)]
 pub(crate) struct GenericClaim {
     pub kind: &'static dyn AnyKind,
     pub name: &'static str,
+    pub built_name: fn() -> Option<&'static str>,
+}
+
+/// The name a built kernel answers with, for the shapes whose built object carries one. A binary
+/// kind's declaration takes its name and its factory from one token, and the look-up table has a
+/// single kernel, so those answer `None`.
+#[cfg(test)]
+pub(crate) trait BuiltName {
+    fn built_name(self) -> Option<&'static str>;
+}
+
+#[cfg(test)]
+impl<T, P> BuiltName for ElementWiseFactory<T, P>
+where
+    T: Copy + std::fmt::Debug + PartialEq + Send + Sync + 'static,
+    P: Copy + Send + Sync + std::fmt::Debug + 'static + Default,
+{
+    fn built_name(self) -> Option<&'static str> {
+        // SAFETY: only a declared generic is built here, and a generic kernel needs no
+        // instruction set.
+        Some(unsafe { self() }.name())
+    }
+}
+
+#[cfg(test)]
+impl<T> BuiltName for ReduceFactory<T>
+where
+    T: Copy + std::fmt::Debug + PartialEq + Send + Sync + 'static,
+{
+    fn built_name(self) -> Option<&'static str> {
+        // SAFETY: as for the element-wise factory.
+        Some(unsafe { self() }.name())
+    }
+}
+
+#[cfg(test)]
+impl<T> BuiltName for MapReduceFactory<T>
+where
+    T: Copy + std::fmt::Debug + PartialEq + Send + Sync + Default + 'static,
+{
+    fn built_name(self) -> Option<&'static str> {
+        // SAFETY: as for the element-wise factory.
+        Some(unsafe { self() }.name())
+    }
+}
+
+#[cfg(test)]
+impl BuiltName for BinFactory {
+    fn built_name(self) -> Option<&'static str> {
+        None
+    }
+}
+
+#[cfg(test)]
+impl BuiltName for LutFactory {
+    fn built_name(self) -> Option<&'static str> {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -1414,11 +1485,22 @@ mod tests {
         }
     }
 
-    /// A generic kernel is its kind's declared generic, under the name the declaration gives it:
-    /// one written for a kind declared optional, or named otherwise, would never run.
+    /// A generic kernel is its kind's declared generic, under the name the declaration gives it
+    /// and as the kernel the declaration builds: one named otherwise would never run, and a
+    /// declaration building another kernel would compute something else wherever the generic
+    /// wins.
     #[test]
     fn every_generic_kernel_is_its_kinds() {
         for claim in inventory::iter::<GenericClaim>() {
+            if let Some(built) = (claim.built_name)() {
+                assert_eq!(
+                    built,
+                    claim.name,
+                    "{} {:?} declares a generic building another kernel",
+                    claim.kind.name(),
+                    claim.kind.dt()
+                );
+            }
             assert!(
                 claim.kind.candidates().iter().any(|c| c.arch.is_none() && c.name == claim.name),
                 "{} {:?}: {} is not its declared generic",
