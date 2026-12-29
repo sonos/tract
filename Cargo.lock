@@ -5786,6 +5786,7 @@ name = "tract-ffi"
 version = "0.23.13-pre"
 dependencies = [
  "anyhow",
+ "log",
  "serde",
  "serde_json",
  "tract",

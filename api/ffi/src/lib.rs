@@ -5,6 +5,8 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicPtr, Ordering};
 use tract::{State, Tensor};
 use tract_api::{
     AsFact, DatumType, DimInterface, FactInterface, InferenceModelInterface, ModelInterface,
@@ -836,6 +838,74 @@ pub unsafe extern "C" fn tract_set_global_knob(
         let name = CStr::from_ptr(name).to_str()?;
         let value = CStr::from_ptr(value).to_str()?;
         tract::set_global_knob(name, value)
+    })
+}
+
+/// Receives a message tract logs: its level (1 error, 2 warning, 3 info, 4 debug, 5 trace), the
+/// module it comes from, its text, and the `user_data` given to `tract_set_log_callback`.
+///
+/// The strings are null-terminated UTF-8, valid during the call only. Any thread may make the call,
+/// several at the same time, in the middle of a call to tract. The callback must return normally,
+/// and not call tract.
+#[allow(non_camel_case_types)]
+pub type TRACT_LOG_CALLBACK = Option<
+    unsafe extern "C" fn(
+        level: u32,
+        target: *const c_char,
+        message: *const c_char,
+        user_data: *mut c_void,
+    ),
+>;
+
+struct CallbackLogger {
+    callback: unsafe extern "C" fn(u32, *const c_char, *const c_char, *mut c_void),
+    user_data: AtomicPtr<c_void>,
+}
+
+impl log::Log for CallbackLogger {
+    fn enabled(&self, metadata: &log::Metadata) -> bool {
+        metadata.level() <= log::max_level()
+    }
+
+    fn log(&self, record: &log::Record) {
+        if !self.enabled(record.metadata()) {
+            return;
+        }
+        let text = |text: String| CString::new(text.replace('\0', " ")).unwrap_or_default();
+        let (target, message) = (text(record.target().into()), text(record.args().to_string()));
+        let user_data = self.user_data.load(Ordering::Relaxed);
+        unsafe {
+            (self.callback)(record.level() as u32, target.as_ptr(), message.as_ptr(), user_data)
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+/// Hands the messages tract logs, up to `max_level`, to `callback`: 0 for none, 1 for errors only,
+/// 2 for warnings too, then 3 info, 4 debug and 5 trace. Without it they are lost.
+///
+/// It can be called once in a process, best before anything else. `user_data` is passed to the
+/// callback as is. It may be null, and must otherwise be valid, from any thread, until the process
+/// ends.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tract_set_log_callback(
+    max_level: u32,
+    callback: TRACT_LOG_CALLBACK,
+    user_data: *mut c_void,
+) -> TRACT_RESULT {
+    static LOGGER: OnceLock<CallbackLogger> = OnceLock::new();
+    wrap(|| {
+        let callback = callback.context("Unexpected null pointer callback")?;
+        let max_level = log::LevelFilter::iter()
+            .nth(max_level as usize)
+            .with_context(|| format!("Log levels go from 0 to 5, got {max_level}"))?;
+        let logger = CallbackLogger { callback, user_data: AtomicPtr::new(user_data) };
+        anyhow::ensure!(LOGGER.set(logger).is_ok(), "A log callback is already set");
+        let logger = LOGGER.get().context("The log callback was just set")?;
+        log::set_logger(logger).map_err(|e| anyhow::anyhow!("Setting the log callback: {e}"))?;
+        log::set_max_level(max_level);
+        Ok(())
     })
 }
 
@@ -1846,5 +1916,35 @@ mod tests {
         assert_eq!(wrap(|| Ok(())), TRACT_RESULT::TRACT_RESULT_OK);
         assert_eq!(wrap(|| anyhow::bail!("plain error")), TRACT_RESULT::TRACT_RESULT_KO);
         assert!(last_error().contains("plain error"), "{}", last_error());
+    }
+
+    unsafe extern "C" fn keep_message(
+        level: u32,
+        target: *const c_char,
+        message: *const c_char,
+        user_data: *mut c_void,
+    ) {
+        let messages = unsafe { &*(user_data as *const std::sync::Mutex<Vec<String>>) };
+        let [target, message] =
+            [target, message].map(|text| unsafe { CStr::from_ptr(text) }.to_string_lossy());
+        messages.lock().unwrap().push(format!("{level} {target}: {message}"));
+    }
+
+    #[test]
+    fn log_messages_reach_the_callback() {
+        static MESSAGES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        let messages = &raw const MESSAGES as *mut c_void;
+        let set = |level, callback| unsafe { tract_set_log_callback(level, callback, messages) };
+        assert_eq!(set(2, None), TRACT_RESULT::TRACT_RESULT_KO);
+        assert_eq!(set(6, Some(keep_message)), TRACT_RESULT::TRACT_RESULT_KO);
+        assert!(last_error().contains("from 0 to 5"));
+        assert_eq!(set(2, Some(keep_message)), TRACT_RESULT::TRACT_RESULT_OK);
+        assert_eq!(set(2, Some(keep_message)), TRACT_RESULT::TRACT_RESULT_KO);
+        log::warn!(target: "ffi-test", "one\0two");
+        log::info!(target: "ffi-test", "too detailed");
+        std::thread::spawn(|| log::error!(target: "ffi-test", "from a thread")).join().unwrap();
+        let mut kept = MESSAGES.lock().unwrap().clone();
+        kept.retain(|message| message.contains("ffi-test"));
+        assert_eq!(kept, ["2 ffi-test: one two", "1 ffi-test: from a thread"]);
     }
 }

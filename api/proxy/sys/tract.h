@@ -71,6 +71,19 @@ typedef struct TractState TractState;
 typedef struct TractTensor TractTensor;
 
 /**
+ * Receives a message tract logs: its level (1 error, 2 warning, 3 info, 4 debug, 5 trace), the
+ * module it comes from, its text, and the `user_data` given to `tract_set_log_callback`.
+ *
+ * The strings are null-terminated UTF-8, valid during the call only. Any thread may make the call,
+ * several at the same time, in the middle of a call to tract. The callback must return normally,
+ * and not call tract.
+ */
+typedef void (*TRACT_LOG_CALLBACK)(uint32_t level,
+                                   const char *target,
+                                   const char *message,
+                                   void *user_data);
+
+/**
  * Retrieve the last error that happened in this thread. A function encountered an error if
  * its return type is of type `TRACT_RESULT` and it returned `TRACT_RESULT_KO`.
  *
@@ -422,6 +435,18 @@ enum TRACT_RESULT tract_model_destroy(struct TractModel **model);
  * the Rust API.
  */
 enum TRACT_RESULT tract_set_global_knob(const char *name, const char *value);
+
+/**
+ * Hands the messages tract logs, up to `max_level`, to `callback`: 0 for none, 1 for errors only,
+ * 2 for warnings too, then 3 info, 4 debug and 5 trace. Without it they are lost.
+ *
+ * It can be called once in a process, best before anything else. `user_data` is passed to the
+ * callback as is. It may be null, and must otherwise be valid, from any thread, until the process
+ * ends.
+ */
+enum TRACT_RESULT tract_set_log_callback(uint32_t max_level,
+                                         TRACT_LOG_CALLBACK callback,
+                                         void *user_data);
 
 /**
  * Creates an instance of a tract Runtime that can be used to run model on a specific
