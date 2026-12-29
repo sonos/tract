@@ -45,6 +45,8 @@ default = [ ]
 complex = [ "tract-data/complex", "tract-linalg/complex" ]
 paranoid_assertions = []
 deploy = ["dep:figment2"]
+# std::simd for the single-sequence GRU step; needs a nightly compiler.
+portable-simd = []
 
 [dev-dependencies]
 env_logger.workspace = true

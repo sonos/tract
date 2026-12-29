@@ -1,6 +1,7 @@
 #![allow(clippy::len_zero)]
 #![allow(clippy::missing_safety_doc)]
 #![allow(clippy::redundant_closure_call)]
+#![cfg_attr(feature = "portable-simd", feature(portable_simd))]
 //! # Tract
 //!
 //! Tiny, no-nonsense, self contained, portable TensorFlow and ONNX inference.
