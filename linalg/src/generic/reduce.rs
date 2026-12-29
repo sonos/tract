@@ -1,3 +1,17 @@
+/// Sum of `f` over the values. Each addition of a single running sum waits for the one before:
+/// independent partial sums let the compiler vectorise them.
+#[inline(always)]
+pub(crate) fn sum_f32(xs: &[f32], f: impl Fn(f32) -> f32) -> f32 {
+    let (chunks, rest) = xs.as_chunks::<16>();
+    let mut sums = [0f32; 16];
+    for chunk in chunks {
+        for (sum, x) in sums.iter_mut().zip(chunk) {
+            *sum += f(*x);
+        }
+    }
+    sums.iter().sum::<f32>() + rest.iter().map(|x| f(*x)).sum::<f32>()
+}
+
 // Reduce<max> generic implementation
 pub mod max {
     pub use tract_data::internal::f16;
@@ -59,7 +73,7 @@ pub mod sum {
         fn run(x: &[f32], _: ()) -> f32 {
             debug_assert!(x.len() % Self::nr() == 0);
             debug_assert!(x.as_ptr() as usize % Self::alignment_bytes() == 0);
-            x.iter().sum::<f32>()
+            super::sum_f32(x, |x| x)
         },
         op(Sum)
     );

@@ -3,13 +3,13 @@
 ///
 /// Replaces tract-core's 4-call composition (`Reducer::MeanOfSquares` + `Add` +
 /// `Rsqrt` + `Mul`) with a single 2-pass kernel. Overridden by AVX-512 on
-/// x86_64; non-x86 / non-AVX512 hosts keep this scalar version.
+/// x86_64; non-x86 / non-AVX512 hosts keep this version.
 pub fn rms_norm_f32(buf: &mut [f32], eps: f32) {
     if buf.is_empty() {
         return;
     }
     let n = buf.len() as f32;
-    let sum_sq: f32 = buf.iter().map(|x| x * x).sum();
+    let sum_sq = crate::generic::reduce::sum_f32(buf, |x| x * x);
     let mean_sq = sum_sq / n;
     let inv_std = (mean_sq + eps).sqrt().recip();
     for x in buf.iter_mut() {
@@ -46,6 +46,20 @@ mod tests {
         for (i, v) in buf.iter().enumerate() {
             let want = (i + 1) as f32 * inv;
             assert!(close_enough(*v, want), "i={i}: got {v}, want {want}");
+        }
+    }
+
+    #[test]
+    fn rms_norm_counts_every_value() {
+        for n in [15, 16, 17, 47] {
+            let row: Vec<f32> = (1..=n).map(|x| x as f32).collect();
+            let mut buf = row.clone();
+            rms_norm_f32(&mut buf, 0.0);
+            let mean_sq = row.iter().map(|x| (x * x) as f64).sum::<f64>() / n as f64;
+            for (got, x) in buf.iter().zip(&row) {
+                let want = (*x as f64 / mean_sq.sqrt()) as f32;
+                assert!(close_enough(*got, want), "n={n}: got {got}, want {want}");
+            }
         }
     }
 
