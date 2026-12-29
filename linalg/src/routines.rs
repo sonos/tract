@@ -1217,6 +1217,19 @@ declare_routine! {
         optional
 }
 
+/// `output[i * output_stride] += input[i * input_stride]` for every `i < len`, each sum rounded
+/// once to f16.
+///
+/// # Safety
+/// Both runs must be valid for `len` points at their strides, and must not overlap.
+pub type AddStridedF16 = unsafe fn(*mut f16, isize, *const f16, isize, usize);
+
+declare_routine! {
+    /// The strided f16 accumulation a transposed convolution sums its taps with.
+    pub ADD_STRIDED_F16: F16, "add_strided", family "deconv", AddStridedF16,
+        optional
+}
+
 /// File a kernel of a declared kind: the kind static, the kernel's name, the function, under the
 /// leading architecture ident every kernel-declaration macro takes. A build that does not compile
 /// the architecture files the name and requirements alone, so the function need not exist there.

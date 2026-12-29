@@ -289,16 +289,17 @@ fn eval(
 ) -> TractResult<()> {
     let dt = output.datum_type();
     unsafe {
-        #[cfg(target_arch = "aarch64")]
-        if dt == f16::datum_type() && tract_linalg::arm64::has_fp16() {
-            return eval_t_aarch64fp16::<f16>(
+        if dt == f16::datum_type()
+            && let Some(add) = tract_linalg::routines::ADD_STRIDED_F16.best_here()
+        {
+            return eval_t_generic::<f16>(
                 op,
                 input_shape,
                 output_shape,
                 spatial_output_details,
                 n_o_hkwk_hw,
                 output,
-                |a, b| tract_linalg::arm64::add_f16(a, b),
+                move |o, os, i, is, len| add(o, os, i, is, len),
             );
         }
         dispatch_floatlike!(eval_t_generic(dt)(
@@ -308,8 +309,70 @@ fn eval(
             spatial_output_details,
             n_o_hkwk_hw,
             output,
-            |a, b| a + b
+            |o, os, i, is, len| add_strided(o, os, i, is, len)
         ))
+    }
+}
+
+/// `output[k * output_stride] += input[k * input_stride]` for every `k < len`: the portable
+/// form of [`tract_linalg::routines::AddStridedF16`].
+///
+/// # Safety
+/// Both runs must be valid for `len` points at their strides, and must not overlap.
+unsafe fn add_strided<T: Float>(
+    output: *mut T,
+    output_stride: isize,
+    input: *const T,
+    input_stride: isize,
+    len: usize,
+) {
+    unsafe {
+        if input_stride == 1 {
+            let input = std::slice::from_raw_parts(input, len);
+            if output_stride == 1 {
+                let output = std::slice::from_raw_parts_mut(output, len);
+                for (output, &input) in output.iter_mut().zip(input) {
+                    *output = *output + input;
+                }
+                return;
+            }
+            if len == 0 {
+                return;
+            }
+            let stride = output_stride as usize;
+            let output = std::slice::from_raw_parts_mut(output, (len - 1) * stride + 1);
+            let blocks = (len - 1) / 8;
+            let (input_head, input_tail) = input.split_at(blocks * 8);
+            let (output_head, output_tail) = output.split_at_mut(blocks * 8 * stride);
+            for (output, input) in
+                output_head.chunks_exact_mut(8 * stride).zip(input_head.chunks_exact(8))
+            {
+                for i in 0..8 {
+                    output[i * stride] = output[i * stride] + input[i];
+                }
+            }
+            for (output, &input) in output_tail.iter_mut().step_by(stride).zip(input_tail) {
+                *output = *output + input;
+            }
+            return;
+        }
+        let mut k = 0;
+        let mut left = output;
+        let mut right = input;
+        while k + 8 < len {
+            let l: [T; 8] = std::array::from_fn(|j| *left.offset(j as isize * output_stride));
+            let r: [T; 8] = std::array::from_fn(|j| *right.offset(j as isize * input_stride));
+            for j in 0..8 {
+                *left.offset(j as isize * output_stride) = l[j] + r[j];
+            }
+            k += 8;
+            left = left.offset(8 * output_stride);
+            right = right.offset(8 * input_stride);
+        }
+        for k in k..len {
+            let o = output.offset(k as isize * output_stride);
+            *o = *o + *input.offset(k as isize * input_stride);
+        }
     }
 }
 
@@ -324,7 +387,7 @@ macro_rules! impl_eval {
                         spatial_output_details: &[ComputedPaddedDim<usize>],
                         n_o_hkwk_hw: &Tensor,
                         output: &mut Tensor,
-                        add: impl Fn(T, T) -> T + Copy + 'static,
+                        acc: impl Fn(*mut T, isize, *const T, isize, usize) + Copy + 'static,
                         ) -> TractResult<()> {
                         let mut output_plain = output.try_as_plain_ram_mut()?;
                         let output = output_plain.to_array_view_mut::<T>()?;
@@ -337,7 +400,7 @@ macro_rules! impl_eval {
                                 spatial_output_details,
                                 &n_o_hkwk_hw,
                                 &mut output.into_dimensionality().unwrap(),
-                                add,
+                                acc,
                                 ),
                             2 => [<main_loop_2d_ $suffix>](
                                 op,
@@ -346,7 +409,7 @@ macro_rules! impl_eval {
                                 spatial_output_details,
                                 &n_o_hkwk_hw,
                                 &mut output.into_dimensionality().unwrap(),
-                                add,
+                                acc,
                                 ),
                             3 => [<main_loop_3d_ $suffix>](
                                 op,
@@ -355,7 +418,7 @@ macro_rules! impl_eval {
                                 spatial_output_details,
                                 &n_o_hkwk_hw,
                                 &mut output.into_dimensionality().unwrap(),
-                                add,
+                                acc,
                                 ),
                             _ => [<main_loop_ $suffix>](
                                 op,
@@ -364,7 +427,7 @@ macro_rules! impl_eval {
                                 spatial_output_details,
                                 &n_o_hkwk_hw,
                                 &mut output.into_dimensionality().unwrap(),
-                                add,
+                                acc,
                                 ),
                         }
                     }
@@ -376,7 +439,7 @@ macro_rules! impl_eval {
                     spatial_output_details: &[ComputedPaddedDim<usize>],
                     n_o_hkwk_hw: &ArrayView4<T>,
                     output: &mut ArrayViewMut3<T>,
-                    add: impl Fn(T, T) -> T + Copy + 'static,
+                    acc: impl Fn(*mut T, isize, *const T, isize, usize) + Copy + 'static,
                     ) -> TractResult<()> {
                     let n = *output_shape.n().unwrap_or(&1);
                     let kernel_len = op.pool_spec.kernel_shape[0];
@@ -385,24 +448,36 @@ macro_rules! impl_eval {
                     let x_stride = op.pool_spec.strides().as_ref()[0];
                     let x_dil = op.pool_spec.dilations().as_ref()[0];
                     let x_pad = spatial_output_details[0].pad_before as isize;
-                    for n in 0..n {
-                        for o in 0..*output_shape.c() {
+                    let s = output.strides();
+                    let (o_n, o_c, o_x) = if op.pool_spec.data_format.c_is_last() {
+                        (s[0], s[2], s[1])
+                    } else {
+                        (s[0], s[1], s[2])
+                    };
+                    let t = n_o_hkwk_hw.strides();
+                    let optr = output.as_mut_ptr();
+                    let tptr = n_o_hkwk_hw.as_ptr();
+                    for n in 0..n as isize {
+                        for o in 0..*output_shape.c() as isize {
                             for kx in 0..kernel_len {
-                                for gx in 0..geo_input_len {
-                                    let x = (kx * x_dil + gx * x_stride) as isize - x_pad;
-                                    if x < 0 || x >= geo_output_len as isize {
-                                        continue;
-                                    }
-                                    let coord = if op.pool_spec.data_format.c_is_last() {
-                                        [n, x as usize, o]
-                                    } else {
-                                        [n, o, x as usize]
-                                    };
-                                    unsafe {
-                                        let value = *n_o_hkwk_hw.uget((n, o, kx, gx));
-                                        *output.uget_mut(coord) = add(*output.uget(coord), value);
-                                    }
+                                let x_base = (kx * x_dil) as isize - x_pad;
+                                let gx_start = ((-x_base).max(0) as usize).div_ceil(x_stride);
+                                let gx_end = ((geo_output_len as isize - x_base).max(0) as usize)
+                                    .div_ceil(x_stride)
+                                    .min(geo_input_len);
+                                if gx_start >= gx_end {
+                                    continue;
                                 }
+                                let x = x_base + (gx_start * x_stride) as isize;
+                                unsafe {
+                                    acc(
+                                        optr.offset(n * o_n + o * o_c + x * o_x),
+                                        x_stride as isize * o_x,
+                                        tptr.offset(n * t[0] + o * t[1] + kx as isize * t[2] + gx_start as isize * t[3]),
+                                        t[3],
+                                        gx_end - gx_start,
+                                    )
+                                };
                             }
                         }
                     }
@@ -416,7 +491,7 @@ macro_rules! impl_eval {
                     spatial_output_details: &[ComputedPaddedDim<usize>],
                     n_o_hkwk_hw: &ArrayView4<T>,
                     output: &mut ArrayViewMut4<T>,
-                    add: impl Fn(T, T) -> T + Copy + 'static,
+                    acc: impl Fn(*mut T, isize, *const T, isize, usize) + Copy + 'static,
                     ) -> TractResult<()> {
                     let n = *output_shape.n().unwrap_or(&1);
                     let x_stride = op.pool_spec.strides().as_ref()[0];
@@ -468,23 +543,7 @@ macro_rules! impl_eval {
                                             let output_start = output_base + ox * output_x_stride as usize + oy;
                                             let input = &temp[input_start..input_start + iy_end - iy_start];
                                             let output = &mut output[output_start..output_start + (input.len() - 1) * y_stride + 1];
-                                            if y_stride == 1 {
-                                                for (output, &input) in output.iter_mut().zip(input) {
-                                                    *output = add(*output, input);
-                                                }
-                                            } else {
-                                                let blocks = (input.len() - 1) / 8;
-                                                let (input_head, input_tail) = input.split_at(blocks * 8);
-                                                let (output_head, output_tail) = output.split_at_mut(blocks * 8 * y_stride);
-                                                for (output, input) in output_head.chunks_exact_mut(8 * y_stride).zip(input_head.chunks_exact(8)) {
-                                                    for i in 0..8 {
-                                                        output[i * y_stride] = add(output[i * y_stride], input[i]);
-                                                    }
-                                                }
-                                                for (output, &input) in output_tail.iter_mut().step_by(y_stride).zip(input_tail) {
-                                                    *output = add(*output, input);
-                                                }
-                                            }
+                                            acc(output.as_mut_ptr(), y_stride as isize, input.as_ptr(), 1, input.len());
                                         }
                                     }
                                 }
@@ -515,14 +574,7 @@ macro_rules! impl_eval {
                                             }
                                             let temp = temp.offset(iy as isize * temp_i_stride);
                                             let output = output.offset(oy * output_y_stride);
-                                            [<main_loop_2d_inner_ $suffix>](
-                                                output_c,
-                                                temp,
-                                                temp_o_stride,
-                                                output,
-                                                output_c_stride,
-                                                add,
-                                                )
+                                            acc(output, output_c_stride, temp, temp_o_stride, output_c)
                                         }
                                     }
                                 }
@@ -532,64 +584,6 @@ macro_rules! impl_eval {
                     Ok(())
                 }
 
-                #[inline(never)]
-                #[allow(clippy::erasing_op)]
-                #[allow(clippy::identity_op)]
-                unsafe fn [<main_loop_2d_inner_ $suffix>]<T: Datum + Float>(
-                    output_c: usize,
-                    temp: *const T,
-                    temp_o_stride: isize,
-                    output: *mut T,
-                    output_c_stride: isize,
-                    add: impl Fn(T, T) -> T + Copy + 'static,
-                    ) { unsafe {
-                    let mut c = 0;
-                    let mut right = temp;
-                    let mut left = output;
-                    while c + 8 < output_c {
-                        let mut left0 = *left.offset(0 * output_c_stride);
-                        let mut left1 = *left.offset(1 * output_c_stride);
-                        let mut left2 = *left.offset(2 * output_c_stride);
-                        let mut left3 = *left.offset(3 * output_c_stride);
-                        let mut left4 = *left.offset(4 * output_c_stride);
-                        let mut left5 = *left.offset(5 * output_c_stride);
-                        let mut left6 = *left.offset(6 * output_c_stride);
-                        let mut left7 = *left.offset(7 * output_c_stride);
-                        let right0 = *right.offset(0 * temp_o_stride);
-                        let right1 = *right.offset(1 * temp_o_stride);
-                        let right2 = *right.offset(2 * temp_o_stride);
-                        let right3 = *right.offset(3 * temp_o_stride);
-                        let right4 = *right.offset(4 * temp_o_stride);
-                        let right5 = *right.offset(5 * temp_o_stride);
-                        let right6 = *right.offset(6 * temp_o_stride);
-                        let right7 = *right.offset(7 * temp_o_stride);
-                        left0 = add(left0, right0);
-                        left1 = add(left1, right1);
-                        left2 = add(left2, right2);
-                        left3 = add(left3, right3);
-                        left4 = add(left4, right4);
-                        left5 = add(left5, right5);
-                        left6 = add(left6, right6);
-                        left7 = add(left7, right7);
-                        *left.offset(0 * output_c_stride) = left0;
-                        *left.offset(1 * output_c_stride) = left1;
-                        *left.offset(2 * output_c_stride) = left2;
-                        *left.offset(3 * output_c_stride) = left3;
-                        *left.offset(4 * output_c_stride) = left4;
-                        *left.offset(5 * output_c_stride) = left5;
-                        *left.offset(6 * output_c_stride) = left6;
-                        *left.offset(7 * output_c_stride) = left7;
-                        c += 8;
-                        left = left.offset(8 * output_c_stride);
-                        right = right.offset(8 * temp_o_stride);
-                    }
-                    for c in c..output_c {
-                        let value = *temp.offset(c as isize * temp_o_stride);
-                        let ptr = output.offset(c as isize * output_c_stride);
-                        *ptr = add(*ptr, value);
-                    }
-                }}
-
                 pub fn [<main_loop_3d_ $suffix>]<T: Datum + Float>(
                     op: &DeconvSum,
                     input_shape: &DataShape,
@@ -597,14 +591,14 @@ macro_rules! impl_eval {
                     spatial_output_details: &[ComputedPaddedDim<usize>],
                     n_o_hkwk_hw: &ArrayView4<T>,
                     output: &mut ArrayViewMut5<T>,
-                    add: impl Fn(T, T) -> T + Copy + 'static,
+                    acc: impl Fn(*mut T, isize, *const T, isize, usize) + Copy + 'static,
                     ) -> TractResult<()> {
                     let n = *output_shape.n().unwrap_or(&1);
-                    let kernel_shape: [usize; 3] =
+                    let [kx_len, ky_len, kz_len] =
                         [op.pool_spec.kernel_shape[0], op.pool_spec.kernel_shape[1], op.pool_spec.kernel_shape[2]];
-                    let geo_input_shape: [usize; 3] =
+                    let [gx_len, gy_len, gz_len] =
                         [input_shape.hw_dims()[0], input_shape.hw_dims()[1], input_shape.hw_dims()[2]];
-                    let geo_output_shape: [usize; 3] =
+                    let [ox_len, oy_len, oz_len] =
                         [output_shape.hw_dims()[0], output_shape.hw_dims()[1], output_shape.hw_dims()[2]];
                     let x_stride = op.pool_spec.strides().as_ref()[0];
                     let y_stride = op.pool_spec.strides().as_ref()[1];
@@ -615,35 +609,54 @@ macro_rules! impl_eval {
                     let x_pad = spatial_output_details[0].pad_before as isize;
                     let y_pad = spatial_output_details[1].pad_before as isize;
                     let z_pad = spatial_output_details[2].pad_before as isize;
-                    for n in 0..n {
-                        for o in 0..*output_shape.c() {
-                            for (kix, (kx, ky, kz)) in tract_ndarray::indices(kernel_shape).into_iter().enumerate()
-                            {
-                                for (gix, (gx, gy, gz)) in
-                                    tract_ndarray::indices(geo_input_shape).into_iter().enumerate()
-                                    {
-                                        let x = (kx * x_dil + gx * x_stride) as isize - x_pad;
-                                        let y = (ky * y_dil + gy * y_stride) as isize - y_pad;
-                                        let z = (kz * z_dil + gz * z_stride) as isize - z_pad;
-                                        if x < 0
-                                            || y < 0
-                                                || z < 0
-                                                || x >= geo_output_shape[0] as isize
-                                                || y >= geo_output_shape[1] as isize
-                                                || z >= geo_output_shape[2] as isize
-                                                {
+                    let s = output.strides();
+                    let (o_n, o_c, o_x, o_y, o_z) = if op.pool_spec.data_format.c_is_last() {
+                        (s[0], s[4], s[1], s[2], s[3])
+                    } else {
+                        (s[0], s[1], s[2], s[3], s[4])
+                    };
+                    let t = n_o_hkwk_hw.strides();
+                    let optr = output.as_mut_ptr();
+                    let tptr = n_o_hkwk_hw.as_ptr();
+                    for n in 0..n as isize {
+                        for o in 0..*output_shape.c() as isize {
+                            for kx in 0..kx_len {
+                                for ky in 0..ky_len {
+                                    for kz in 0..kz_len {
+                                        let kix = ((kx * ky_len + ky) * kz_len + kz) as isize;
+                                        let z_base = (kz * z_dil) as isize - z_pad;
+                                        let gz_start = ((-z_base).max(0) as usize).div_ceil(z_stride);
+                                        let gz_end = ((oz_len as isize - z_base).max(0) as usize)
+                                            .div_ceil(z_stride)
+                                            .min(gz_len);
+                                        if gz_start >= gz_end {
+                                            continue;
+                                        }
+                                        let z = z_base + (gz_start * z_stride) as isize;
+                                        for gx in 0..gx_len {
+                                            let x = (kx * x_dil + gx * x_stride) as isize - x_pad;
+                                            if x < 0 || x >= ox_len as isize {
+                                                continue;
+                                            }
+                                            for gy in 0..gy_len {
+                                                let y = (ky * y_dil + gy * y_stride) as isize - y_pad;
+                                                if y < 0 || y >= oy_len as isize {
                                                     continue;
                                                 }
-                                        let coord = if op.pool_spec.data_format.c_is_last() {
-                                            [n, x as usize, y as usize, z as usize, o]
-                                        } else {
-                                            [n, o, x as usize, y as usize, z as usize]
-                                        };
-                                        unsafe {
-                                            let value = *n_o_hkwk_hw.uget((n, o, kix, gix));
-                                            *output.uget_mut(coord) = add(*output.uget(coord), value);
+                                                let gix = ((gx * gy_len + gy) * gz_len + gz_start) as isize;
+                                                unsafe {
+                                                    acc(
+                                                        optr.offset(n * o_n + o * o_c + x * o_x + y * o_y + z * o_z),
+                                                        z_stride as isize * o_z,
+                                                        tptr.offset(n * t[0] + o * t[1] + kix * t[2] + gix * t[3]),
+                                                        t[3],
+                                                        gz_end - gz_start,
+                                                    )
+                                                };
+                                            }
                                         }
                                     }
+                                }
                             }
                         }
                     }
@@ -657,7 +670,7 @@ macro_rules! impl_eval {
                     spatial_output_details: &[ComputedPaddedDim<usize>],
                     n_o_hkwk_hw: &ArrayView4<T>,
                     output: &mut ArrayViewMutD<T>,
-                    add: impl Fn(T, T) -> T + Copy + 'static,
+                    acc: impl Fn(*mut T, isize, *const T, isize, usize) + Copy + 'static,
                     ) -> TractResult<()> {
                     let n = *output_shape.n().unwrap_or(&1);
                     let strides = op.pool_spec.strides();
@@ -690,7 +703,8 @@ macro_rules! impl_eval {
                                                         let ocoord = ocoord.iter().map(|x| *x as usize).collect::<TVec<_>>();
                                                         let ocoord = op.pool_spec.data_format.with_n().from_n_c_hw(n, o, ocoord)?;
                                                         let value = n_o_hkwk_hw[(n, o, kix, gix)];
-                                                        output[&*ocoord.shape] = add(output[&*ocoord.shape], value)
+                                                        let slot: *mut T = &mut output[&*ocoord.shape];
+                                                        acc(slot, 1, &value, 1, 1);
                                                     }
                                         }
                                 }
@@ -703,11 +717,6 @@ macro_rules! impl_eval {
     }
 
 impl_eval!(generic);
-impl_eval! {
-#[target_feature(enable = "fp16")]
-#[cfg(target_arch = "aarch64")]
-        aarch64fp16
-    }
 
 crate::declare_knob!(
     prepare TRACT_DISABLE_DEPTHWISE_DECONV,
