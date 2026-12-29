@@ -4,6 +4,9 @@ use std::borrow::Cow;
 pub trait ResolveTo<Concrete> {
     type Param: ?Sized;
     fn resolve(&self, param: &Self::Param) -> TractResult<Concrete>;
+    fn check(_concrete: &Concrete, _param: &Self::Param) -> TractResult<()> {
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
@@ -23,14 +26,20 @@ impl<S: ResolveTo<C>, C: Clone> GeometryBound<S, C> {
     pub fn into_concrete(self, param: &S::Param) -> TractResult<Self> {
         match self {
             Self::Symbolic(sym) => Ok(Self::Concrete(sym.resolve(param)?)),
-            Self::Concrete(conc) => Ok(Self::Concrete(conc)),
+            Self::Concrete(conc) => {
+                S::check(&conc, param)?;
+                Ok(Self::Concrete(conc))
+            }
         }
     }
 
     pub fn to_concrete(&self, param: &S::Param) -> TractResult<Cow<'_, C>> {
         match self {
             Self::Symbolic(sym) => Ok(Cow::Owned(sym.resolve(param)?)),
-            Self::Concrete(conc) => Ok(Cow::Borrowed(conc)),
+            Self::Concrete(conc) => {
+                S::check(conc, param)?;
+                Ok(Cow::Borrowed(conc))
+            }
         }
     }
 

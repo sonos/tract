@@ -938,4 +938,18 @@ mod tests {
         let opt = optimized.into_runnable().unwrap().run(input).unwrap();
         assert_eq!(*opt[0], *plain[0]);
     }
+
+    #[test]
+    fn opt_maxpool_rejects_mismatched_input_shape() {
+        let spec =
+            PoolSpec::new(DataFormat::NCHW, tvec![2, 2], PaddingSpec::Valid, None, None, 1, 1);
+        let geo = spec
+            .compute_geo(&[1.into(), 1.into(), 4.into(), 4.into()])
+            .unwrap()
+            .optimize_if(Some(&[1, 1, 4, 4]))
+            .unwrap();
+        let op = OptMaxPool::new(spec, None, geo);
+        let input = Tensor::zero::<f32>(&[1, 1, 1, 1]).unwrap();
+        assert!(op.eval(&EvalContext::out_of_plan(), tvec![input.into_tvalue()]).is_err());
+    }
 }
