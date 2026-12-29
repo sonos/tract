@@ -520,7 +520,7 @@ fn ser_downsample(
 }
 
 /// GATHER_ND has no batch axes, does not count negative indices from the end, and its kernel
-/// has no f64 or unsigned 16 to 64 bits variant.
+/// has no f64 or unsigned 16 to 64 bits variant. Indices are i16, i32 or i64.
 fn ser_gather_nd(
     builder: &mut SubgraphBuilder,
     model: &TypedModel,
@@ -533,7 +533,13 @@ fn ser_gather_nd(
         ![DatumType::F64, DatumType::U16, DatumType::U32, DatumType::U64].contains(&dt),
         "tflite GATHER_ND has no {dt:?} kernel"
     );
-    if let Some(indices) = &model.outlet_fact(node.inputs[1])?.konst {
+    let indices = model.outlet_fact(node.inputs[1])?;
+    ensure!(
+        [DatumType::I16, DatumType::I32, DatumType::I64].contains(&indices.datum_type),
+        "tflite GATHER_ND has no kernel for {:?} indices",
+        indices.datum_type
+    );
+    if let Some(indices) = &indices.konst {
         let indices = indices.cast_to::<i64>()?;
         ensure!(
             indices.try_as_plain_ram()?.as_slice::<i64>()?.iter().all(|ix| *ix >= 0),
@@ -639,6 +645,11 @@ mod tests {
         let x = tensor2(&[[0f32, 1.], [2., 3.]]);
         assert!(gather_nd(1, &x, &tensor2(&[[1i32], [0]]), true).is_err());
         assert!(gather_nd(0, &x, &tensor2(&[[-1i32, 0]]), true).is_err());
+        for const_indices in [false, true] {
+            assert!(gather_nd(0, &x, &tensor2(&[[1i8]]), const_indices).is_err());
+            assert!(gather_nd(0, &x, &tensor2(&[[1u8]]), const_indices).is_err());
+            assert!(gather_nd(0, &x, &tensor2(&[[1i16]]), const_indices).is_ok());
+        }
         let x = tensor2(&[[0f64, 1.], [2., 3.]]);
         assert!(gather_nd(0, &x, &tensor2(&[[1i32, 0]]), true).is_err());
     }
