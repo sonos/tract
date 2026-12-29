@@ -331,6 +331,9 @@ pub fn suite() -> TractResult<TestSuite> {
     suite.add("mul_by_itself_i32", SquareProblem { op: BinOps::Mul, input: no_f32_has_its_square });
     suite.add("pow_2_f32", square::<f32>(BinOps::Pow));
     suite.add("pow_2_i64", square::<i64>(BinOps::Pow));
+    suite.add("long_rows_sub_of_one_element", long_rows::<i64>(BinOps::Sub, &[3, 9001], &[1, 1]));
+    suite.add("long_rows_sub_from_one_element", long_rows::<i64>(BinOps::Sub, &[1, 1], &[3, 9001]));
+    suite.add("long_rows_sub_of_long_rows", long_rows::<i64>(BinOps::Sub, &[3, 9001], &[3, 9001]));
 
     Ok(suite)
 }

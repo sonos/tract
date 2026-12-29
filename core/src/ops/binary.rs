@@ -1285,6 +1285,70 @@ fn fuse_elementwise_chain(
     Ok(Some(patch))
 }
 
+/// Computes `c` from `a` and `b` over their slices when each has the shape of `c` or a single
+/// element, which stands for all. Returns whether they do.
+#[doc(hidden)]
+pub fn eval_slices<T: Datum>(
+    c: &mut Tensor,
+    a: &Tensor,
+    b: &Tensor,
+    cab: impl Fn(&mut T, &T, &T) + Sync + Send,
+) -> TractResult<bool> {
+    let (same_a, same_b) = (a.shape() == c.shape(), b.shape() == c.shape());
+    if !(same_a && same_b || same_a && b.len() == 1 || same_b && a.len() == 1) {
+        return Ok(false);
+    }
+    let a = a.try_as_plain_ram()?;
+    let a = a.as_slice::<T>()?;
+    let b = b.try_as_plain_ram()?;
+    let b = b.as_slice::<T>()?;
+    let mut c = c.try_as_plain_ram_mut()?;
+    let c = c.as_slice_mut::<T>()?;
+    let len = c.len();
+    tract_linalg::multithread::par_chunks_mut(c, 1, len, |first, c| {
+        let range = first..first + c.len();
+        if !same_a {
+            c.iter_mut().zip(&b[range]).for_each(|(c, b)| cab(c, &a[0], b));
+        } else if !same_b {
+            c.iter_mut().zip(&a[range]).for_each(|(c, a)| cab(c, a, &b[0]));
+        } else {
+            let ab = a[range.clone()].iter().zip(&b[range]);
+            c.iter_mut().zip(ab).for_each(|(c, (a, b))| cab(c, a, b));
+        }
+        Ok(())
+    })?;
+    Ok(true)
+}
+
+/// Computes `a` from itself and `b` over their slices when `b` has the shape of `a` or a single
+/// element, which stands for all. Returns whether it does.
+#[doc(hidden)]
+pub fn eval_slices_in_a<T: Datum>(
+    a: &mut Tensor,
+    b: &Tensor,
+    cab: impl Fn(&mut T, &T, &T) + Sync + Send,
+) -> TractResult<bool> {
+    let same = a.shape() == b.shape();
+    if !same && b.len() != 1 {
+        return Ok(false);
+    }
+    let b = b.try_as_plain_ram()?;
+    let b = b.as_slice::<T>()?;
+    let mut a = a.try_as_plain_ram_mut()?;
+    let a = a.as_slice_mut::<T>()?;
+    let len = a.len();
+    tract_linalg::multithread::par_chunks_mut(a, 1, len, |first, a| {
+        if same {
+            let b = &b[first..first + a.len()];
+            a.iter_mut().zip(b).for_each(|(a, b)| cab(a, &a.clone(), b));
+        } else {
+            a.iter_mut().for_each(|a| cab(a, &a.clone(), &b[0]));
+        }
+        Ok(())
+    })?;
+    Ok(true)
+}
+
 #[macro_export]
 macro_rules! bin_to_super_type {
     ($func:ident, $Op:ident,
@@ -1320,34 +1384,23 @@ macro_rules! bin_to_super_type {
                     return Ok(())
                 }
                 $(if $out_of_place(c, a, b)? { return Ok(()) } )?
+                    $(
+                        $(if c.datum_type() == $typ::datum_type() {
+                            if $crate::ops::binary::eval_slices::<$typ>(c, a, b, $cab)? {
+                                return Ok(())
+                            }
+                            let a = a.to_plain_array_view::<$typ>()?;
+                            let b = b.to_plain_array_view::<$typ>()?;
+                            let mut c_plain = c.try_as_plain_ram_mut()?;
+                            let mut c = c_plain.to_array_view_mut::<$typ>()?;
+                            $crate::ndarray::Zip::from(&mut c).and_broadcast(a).and_broadcast(b).for_each($cab);
+                            return Ok(())
+                        })*
+                     )*
                     // Same-shape fast path: bypass ndarray Zip when c, a, b
                     // share the same shape (and hence same len for plain
                     // storage). Iterate over slices directly.
                     if c.shape() == a.shape() && a.shape() == b.shape() {
-                        $(
-                            $(if c.datum_type() == $typ::datum_type() {
-                                let cab: fn(&mut $typ, &$typ, &$typ) -> () = $cab;
-                                let a_plain = a.try_as_plain_ram()?;
-                                let a_slice = a_plain.as_slice::<$typ>()?;
-                                let b_plain = b.try_as_plain_ram()?;
-                                let b_slice = b_plain.as_slice::<$typ>()?;
-                                let mut c_plain = c.try_as_plain_ram_mut()?;
-                                let c_slice = c_plain.as_slice_mut::<$typ>()?;
-                                debug_assert_eq!(c_slice.len(), a_slice.len());
-                                debug_assert_eq!(c_slice.len(), b_slice.len());
-                                let len = c_slice.len();
-                                tract_linalg::multithread::par_chunks_mut(c_slice, 1, len, |first_row, c_chunk| {
-                                    let n = c_chunk.len();
-                                    let a_chunk = &a_slice[first_row..first_row + n];
-                                    let b_chunk = &b_slice[first_row..first_row + n];
-                                    for ((cv, av), bv) in c_chunk.iter_mut().zip(a_chunk.iter()).zip(b_chunk.iter()) {
-                                        cab(cv, av, bv);
-                                    }
-                                    Ok(())
-                                })?;
-                                return Ok(())
-                            })*
-                        )*
                         $(
                             $(
                                 $(if a.datum_type().unquantized() == <$typ_dt>::datum_type().unquantized() {
@@ -1367,16 +1420,6 @@ macro_rules! bin_to_super_type {
                             )*
                         )?
                     }
-                    $(
-                        $(if c.datum_type() == $typ::datum_type() {
-                            let a = a.to_plain_array_view::<$typ>()?;
-                            let b = b.to_plain_array_view::<$typ>()?;
-                            let mut c_plain = c.try_as_plain_ram_mut()?;
-                            let mut c = c_plain.to_array_view_mut::<$typ>()?;
-                            $crate::ndarray::Zip::from(&mut c).and_broadcast(a).and_broadcast(b).for_each($cab);
-                            return Ok(())
-                        })*
-                     )*
                     $(
                         $(
                             $(if a.datum_type().unquantized() == <$typ_dt>::datum_type().unquantized() {
@@ -1413,29 +1456,22 @@ macro_rules! bin_to_super_type {
                 }
                 // c and a are same type
                 $(if $eval_in_a(a, b)? { return Ok(()) } )?
+                $(
+                    $(if b.datum_type() == $typ::datum_type() {
+                        if $crate::ops::binary::eval_slices_in_a::<$typ>(a, b, $cab)? {
+                            return Ok(())
+                        }
+                        let cab: fn(&mut $typ, &$typ, &$typ) -> () = $cab;
+                        let b = b.to_plain_array_view::<$typ>()?;
+                        let mut a_plain = a.try_as_plain_ram_mut()?;
+                        let mut a = a_plain.to_array_view_mut::<$typ>()?;
+                        $crate::ndarray::Zip::from(&mut a).and_broadcast(b).for_each(|a, b| cab(a, &a.clone(), b));
+                        return Ok(())
+                    })*
+                )*
                 // Same-shape fast path: bypass ndarray Zip when a and b share
                 // the same shape (and hence same len for plain storage).
                 if a.shape() == b.shape() {
-                    $(
-                        $(if b.datum_type() == $typ::datum_type() {
-                            let cab: fn(&mut $typ, &$typ, &$typ) -> () = $cab;
-                            let b_plain = b.try_as_plain_ram()?;
-                            let b_slice = b_plain.as_slice::<$typ>()?;
-                            let mut a_plain = a.try_as_plain_ram_mut()?;
-                            let a_slice = a_plain.as_slice_mut::<$typ>()?;
-                            debug_assert_eq!(a_slice.len(), b_slice.len());
-                            let len = a_slice.len();
-                            tract_linalg::multithread::par_chunks_mut(a_slice, 1, len, |first_row, a_chunk| {
-                                let n = a_chunk.len();
-                                let b_chunk = &b_slice[first_row..first_row + n];
-                                for (av, bv) in a_chunk.iter_mut().zip(b_chunk.iter()) {
-                                    cab(av, &av.clone(), bv);
-                                }
-                                Ok(())
-                            })?;
-                            return Ok(())
-                        })*
-                    )*
                     $(
                         $(
                             $(if a.datum_type().unquantized() == <$typ_dt>::datum_type().unquantized() {
@@ -1453,16 +1489,6 @@ macro_rules! bin_to_super_type {
                         )*
                     )?
                 }
-                $(
-                    $(if b.datum_type() == $typ::datum_type() {
-                        let cab: fn(&mut $typ, &$typ, &$typ) -> () = $cab;
-                        let b = b.to_plain_array_view::<$typ>()?;
-                        let mut a_plain = a.try_as_plain_ram_mut()?;
-                        let mut a = a_plain.to_array_view_mut::<$typ>()?;
-                        $crate::ndarray::Zip::from(&mut a).and_broadcast(b).for_each(|a, b| cab(a, &a.clone(), b));
-                        return Ok(())
-                    })*
-                )*
                 $(
                     $(
                         $(if a.datum_type().unquantized() == <$typ_dt>::datum_type().unquantized() {
