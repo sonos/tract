@@ -613,7 +613,8 @@ null,
 "9829dcb4b9802aa60b13812bf9565d55e74853f8",
 "f0036398600c85f0ecb66fadfda53772a7b43f09",
 null,
-"dc4ec38f13852785844bad61697016be6ab7d127"
+"dc4ec38f13852785844bad61697016be6ab7d127",
+"095245993d43a1d6c514a744cd544fb76eafd0da"
 ],
 "metrics": {
 "binary_size.cli": [
@@ -1034,6 +1035,7 @@ null,
 35420000,
 35420000,
 35420000,
+null,
 null,
 null,
 null,
@@ -1844,7 +1846,8 @@ null,
 3203,
 3175,
 null,
-3107
+3107,
+3309
 ],
 "llm.llama_3_1_8B_instruct_q40ef16_541.active_at_before_optimize.metal": [
 null,
@@ -2459,6 +2462,7 @@ null,
 4520000000,
 4520000000,
 null,
+4520000000,
 4520000000
 ],
 "llm.llama_3_1_8B_instruct_q40ef16_541.active_at_model_ready.metal": [
@@ -3074,6 +3078,7 @@ null,
 4522000000,
 4522000000,
 null,
+4522000000,
 4522000000
 ],
 "llm.llama_3_1_8B_instruct_q40ef16_541.pp512.metal": [
@@ -3689,7 +3694,8 @@ null,
 425.3,
 425.8,
 null,
-425.6
+425.6,
+425.8
 ],
 "llm.llama_3_1_8B_instruct_q40ef16_541.rsz_at_before_optimize.metal": [
 null,
@@ -4304,7 +4310,8 @@ null,
 4609000000,
 4609000000,
 null,
-4608000000
+4608000000,
+4609000000
 ],
 "llm.llama_3_1_8B_instruct_q40ef16_541.rsz_at_model_ready.metal": [
 null,
@@ -4919,7 +4926,8 @@ null,
 4640000000,
 4639000000,
 null,
-4639000000
+4639000000,
+4640000000
 ],
 "llm.llama_3_1_8B_instruct_q40ef16_541.tg128.metal": [
 null,
@@ -5534,7 +5542,8 @@ null,
 57.7,
 57.69,
 null,
-57.82
+57.82,
+57.89
 ],
 "llm.llama_3_1_8B_instruct_q40ef16_541.time_to_before_optimize.metal": [
 null,
@@ -6149,7 +6158,8 @@ null,
 2.09,
 2.053,
 null,
-2.013
+2.013,
+2.017
 ],
 "llm.llama_3_1_8B_instruct_q40ef16_541.time_to_model_ready.metal": [
 null,
@@ -6764,7 +6774,8 @@ null,
 2.348,
 2.308,
 null,
-2.257
+2.257,
+2.262
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.active_at_before_optimize.cpu": [
 null,
@@ -7379,6 +7390,7 @@ null,
 696800000,
 696800000,
 null,
+696800000,
 696800000
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.active_at_before_optimize.cpu_mt": [
@@ -7994,6 +8006,7 @@ null,
 696800000,
 696800000,
 null,
+696800000,
 696800000
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.active_at_before_optimize.metal": [
@@ -8609,6 +8622,7 @@ null,
 696800000,
 696800000,
 null,
+696800000,
 696800000
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.active_at_model_ready.cpu": [
@@ -9224,6 +9238,7 @@ null,
 696800000,
 696800000,
 null,
+696800000,
 696800000
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.active_at_model_ready.cpu_mt": [
@@ -9839,6 +9854,7 @@ null,
 696800000,
 696800000,
 null,
+696800000,
 696800000
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.active_at_model_ready.metal": [
@@ -10454,6 +10470,7 @@ null,
 697400000,
 697400000,
 null,
+697400000,
 697400000
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.pp512.cpu": [
@@ -11069,6 +11086,7 @@ null,
 100.9,
 100.9,
 null,
+101,
 101
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.pp512.cpu_mt": [
@@ -11684,7 +11702,8 @@ null,
 554.3,
 561.1,
 null,
-564
+564,
+564.1
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.pp512.metal": [
 null,
@@ -12299,7 +12318,8 @@ null,
 2889,
 2892,
 null,
-2890
+2890,
+2885
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.rsz_at_before_optimize.cpu": [
 null,
@@ -12914,7 +12934,8 @@ null,
 739600000,
 739300000,
 null,
-739000000
+739000000,
+739500000
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.rsz_at_before_optimize.cpu_mt": [
 null,
@@ -13529,7 +13550,8 @@ null,
 739400000,
 739500000,
 null,
-739000000
+739000000,
+739500000
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.rsz_at_before_optimize.metal": [
 null,
@@ -14144,7 +14166,8 @@ null,
 739700000,
 739500000,
 null,
-739400000
+739400000,
+739500000
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.rsz_at_model_ready.cpu": [
 null,
@@ -14759,7 +14782,8 @@ null,
 900700000,
 900400000,
 null,
-900100000
+900100000,
+900400000
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.rsz_at_model_ready.cpu_mt": [
 null,
@@ -15374,7 +15398,8 @@ null,
 900600000,
 900700000,
 null,
-900100000
+900100000,
+900500000
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.rsz_at_model_ready.metal": [
 null,
@@ -15989,7 +16014,8 @@ null,
 770900000,
 770800000,
 null,
-771200000
+771200000,
+770600000
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.tg128.cpu": [
 null,
@@ -16604,6 +16630,7 @@ null,
 21.69,
 21.6,
 null,
+21.81,
 21.81
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.tg128.cpu_mt": [
@@ -17219,7 +17246,8 @@ null,
 53.76,
 53.31,
 null,
-54.39
+54.39,
+54.57
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.tg128.metal": [
 null,
@@ -17834,7 +17862,8 @@ null,
 216.1,
 215.6,
 null,
-216.9
+216.9,
+214.4
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.time_to_before_optimize.cpu": [
 null,
@@ -18449,7 +18478,8 @@ null,
 0.656,
 0.634,
 null,
-0.636
+0.636,
+0.635
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.time_to_before_optimize.cpu_mt": [
 null,
@@ -19064,7 +19094,8 @@ null,
 0.649,
 0.628,
 null,
-0.645
+0.645,
+0.641
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.time_to_before_optimize.metal": [
 null,
@@ -19679,7 +19710,8 @@ null,
 0.671,
 0.647,
 null,
-0.666
+0.666,
+0.653
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.time_to_model_ready.cpu": [
 null,
@@ -20294,7 +20326,8 @@ null,
 4.744,
 4.723,
 null,
-4.703
+4.703,
+4.702
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.time_to_model_ready.cpu_mt": [
 null,
@@ -20909,7 +20942,8 @@ null,
 4.742,
 4.722,
 null,
-4.713
+4.713,
+4.706
 ],
 "llm.llama_3_2_1B_instruct_q40ef16_541.time_to_model_ready.metal": [
 null,
@@ -21524,7 +21558,8 @@ null,
 0.82,
 0.786,
 null,
-0.81
+0.81,
+0.788
 ],
 "llm.llama_3_2_1B_q40ef32_516.active_at_before_optimize.cpu": [
 null,
@@ -22139,6 +22174,7 @@ null,
 697200000,
 697200000,
 null,
+697200000,
 697200000
 ],
 "llm.llama_3_2_1B_q40ef32_516.active_at_before_optimize.metal": [
@@ -22754,6 +22790,7 @@ null,
 697200000,
 697200000,
 null,
+697200000,
 697200000
 ],
 "llm.llama_3_2_1B_q40ef32_516.active_at_model_ready.cpu": [
@@ -23369,6 +23406,7 @@ null,
 697600000,
 697600000,
 null,
+697600000,
 697600000
 ],
 "llm.llama_3_2_1B_q40ef32_516.active_at_model_ready.metal": [
@@ -23984,6 +24022,7 @@ null,
 697800000,
 697800000,
 null,
+697800000,
 697800000
 ],
 "llm.llama_3_2_1B_q40ef32_516.pp512.cpu": [
@@ -24599,7 +24638,8 @@ null,
 217.9,
 217.8,
 null,
-218.8
+218.8,
+218.3
 ],
 "llm.llama_3_2_1B_q40ef32_516.pp512.metal": [
 null,
@@ -25214,6 +25254,7 @@ null,
 2680,
 2687,
 null,
+2690,
 2690
 ],
 "llm.llama_3_2_1B_q40ef32_516.rsz_at_before_optimize.cpu": [
@@ -25829,7 +25870,8 @@ null,
 738300000,
 738100000,
 null,
-737700000
+737700000,
+738200000
 ],
 "llm.llama_3_2_1B_q40ef32_516.rsz_at_before_optimize.metal": [
 null,
@@ -26444,7 +26486,8 @@ null,
 738400000,
 738100000,
 null,
-737700000
+737700000,
+738300000
 ],
 "llm.llama_3_2_1B_q40ef32_516.rsz_at_model_ready.cpu": [
 null,
@@ -27059,7 +27102,8 @@ null,
 901000000,
 900900000,
 null,
-900400000
+900400000,
+900700000
 ],
 "llm.llama_3_2_1B_q40ef32_516.rsz_at_model_ready.metal": [
 null,
@@ -27674,7 +27718,8 @@ null,
 770200000,
 770000000,
 null,
-770000000
+770000000,
+770200000
 ],
 "llm.llama_3_2_1B_q40ef32_516.tg128.cpu": [
 null,
@@ -28289,6 +28334,7 @@ null,
 12.33,
 12.33,
 null,
+12.4,
 12.4
 ],
 "llm.llama_3_2_1B_q40ef32_516.tg128.metal": [
@@ -28904,7 +28950,8 @@ null,
 178.7,
 178.7,
 null,
-177.4
+177.4,
+177.5
 ],
 "llm.llama_3_2_1B_q40ef32_516.time_to_before_optimize.cpu": [
 null,
@@ -29519,7 +29566,8 @@ null,
 0.73,
 0.705,
 null,
-0.71
+0.71,
+0.703
 ],
 "llm.llama_3_2_1B_q40ef32_516.time_to_before_optimize.metal": [
 null,
@@ -30134,7 +30182,8 @@ null,
 0.739,
 0.735,
 null,
-0.727
+0.727,
+0.71
 ],
 "llm.llama_3_2_1B_q40ef32_516.time_to_model_ready.cpu": [
 null,
@@ -30749,7 +30798,8 @@ null,
 4.774,
 4.752,
 null,
-4.732
+4.732,
+4.729
 ],
 "llm.llama_3_2_1B_q40ef32_516.time_to_model_ready.metal": [
 null,
@@ -31364,7 +31414,8 @@ null,
 0.964,
 0.959,
 null,
-0.947
+0.947,
+0.934
 ],
 "llm.llama_3_2_3B_instruct_q40ef16_541.active_at_before_optimize.metal": [
 null,
@@ -31979,6 +32030,7 @@ null,
 1810000000,
 1810000000,
 null,
+1810000000,
 1810000000
 ],
 "llm.llama_3_2_3B_instruct_q40ef16_541.active_at_model_ready.metal": [
@@ -32594,6 +32646,7 @@ null,
 1811000000,
 1811000000,
 null,
+1811000000,
 1811000000
 ],
 "llm.llama_3_2_3B_instruct_q40ef16_541.pp512.metal": [
@@ -33209,6 +33262,7 @@ null,
 1021,
 1022,
 null,
+1022,
 1022
 ],
 "llm.llama_3_2_3B_instruct_q40ef16_541.rsz_at_before_optimize.metal": [
@@ -33824,6 +33878,7 @@ null,
 1894000000,
 1893000000,
 null,
+1893000000,
 1893000000
 ],
 "llm.llama_3_2_3B_instruct_q40ef16_541.rsz_at_model_ready.metal": [
@@ -34439,6 +34494,7 @@ null,
 1925000000,
 1925000000,
 null,
+1925000000,
 1925000000
 ],
 "llm.llama_3_2_3B_instruct_q40ef16_541.tg128.metal": [
@@ -35054,7 +35110,8 @@ null,
 105.5,
 105.6,
 null,
-105.4
+105.4,
+105.6
 ],
 "llm.llama_3_2_3B_instruct_q40ef16_541.time_to_before_optimize.metal": [
 null,
@@ -35669,7 +35726,8 @@ null,
 1.314,
 1.272,
 null,
-1.265
+1.265,
+1.251
 ],
 "llm.llama_3_2_3B_instruct_q40ef16_541.time_to_model_ready.metal": [
 null,
@@ -36284,7 +36342,8 @@ null,
 1.531,
 1.485,
 null,
-1.472
+1.472,
+1.463
 ],
 "llm.llama_3_2_3B_q40ef32_516.active_at_before_optimize.cpu": [
 null,
@@ -36462,6 +36521,7 @@ null,
 1811000000,
 1811000000,
 1811000000,
+null,
 null,
 null,
 null,
@@ -37514,6 +37574,7 @@ null,
 1811000000,
 1811000000,
 null,
+1811000000,
 1811000000
 ],
 "llm.llama_3_2_3B_q40ef32_516.active_at_model_ready.cpu": [
@@ -37692,6 +37753,7 @@ null,
 1811000000,
 1811000000,
 1811000000,
+null,
 null,
 null,
 null,
@@ -38744,6 +38806,7 @@ null,
 1812000000,
 1812000000,
 null,
+1812000000,
 1812000000
 ],
 "llm.llama_3_2_3B_q40ef32_516.pp512.cpu": [
@@ -38922,6 +38985,7 @@ null,
 16.9,
 16.9,
 16.9,
+null,
 null,
 null,
 null,
@@ -39974,7 +40038,8 @@ null,
 977.7,
 978.2,
 null,
-977.3
+977.3,
+978.5
 ],
 "llm.llama_3_2_3B_q40ef32_516.rsz_at_before_optimize.cpu": [
 null,
@@ -40152,6 +40217,7 @@ null,
 1901000000,
 1901000000,
 1893000000,
+null,
 null,
 null,
 null,
@@ -41204,6 +41270,7 @@ null,
 1911000000,
 1911000000,
 null,
+1911000000,
 1911000000
 ],
 "llm.llama_3_2_3B_q40ef32_516.rsz_at_model_ready.cpu": [
@@ -41382,6 +41449,7 @@ null,
 2143000000,
 2144000000,
 2135000000,
+null,
 null,
 null,
 null,
@@ -42434,7 +42502,8 @@ null,
 1944000000,
 1943000000,
 null,
-1943000000
+1943000000,
+1944000000
 ],
 "llm.llama_3_2_3B_q40ef32_516.tg128.cpu": [
 null,
@@ -42612,6 +42681,7 @@ null,
 4.7,
 4.7,
 4.7,
+null,
 null,
 null,
 null,
@@ -43664,7 +43734,8 @@ null,
 86.86,
 86.98,
 null,
-87.16
+87.16,
+87.17
 ],
 "llm.llama_3_2_3B_q40ef32_516.time_to_before_optimize.cpu": [
 null,
@@ -43842,6 +43913,7 @@ null,
 1.462,
 1.469,
 1.466,
+null,
 null,
 null,
 null,
@@ -44894,7 +44966,8 @@ null,
 1.54,
 1.496,
 null,
-1.434
+1.434,
+1.451
 ],
 "llm.llama_3_2_3B_q40ef32_516.time_to_model_ready.cpu": [
 null,
@@ -45072,6 +45145,7 @@ null,
 11.71,
 11.71,
 11.71,
+null,
 null,
 null,
 null,
@@ -46124,7 +46198,8 @@ null,
 1.914,
 1.872,
 null,
-1.791
+1.791,
+1.811
 ],
 "llm.openelm_270M_q40ef16_516.active_at_before_optimize.cpu": [
 null,
@@ -46590,6 +46665,7 @@ null,
 161300000,
 null,
 161300000,
+null,
 null,
 null,
 null,
@@ -47354,6 +47430,7 @@ null,
 null,
 null,
 null,
+null,
 null
 ],
 "llm.openelm_270M_q40ef16_516.active_at_model_ready.cpu": [
@@ -47820,6 +47897,7 @@ null,
 161500000,
 null,
 161500000,
+null,
 null,
 null,
 null,
@@ -48584,6 +48662,7 @@ null,
 null,
 null,
 null,
+null,
 null
 ],
 "llm.openelm_270M_q40ef16_516.pp512.cpu": [
@@ -49050,6 +49129,7 @@ null,
 300.2,
 null,
 300.7,
+null,
 null,
 null,
 null,
@@ -49814,6 +49894,7 @@ null,
 null,
 null,
 null,
+null,
 null
 ],
 "llm.openelm_270M_q40ef16_516.rsz_at_before_optimize.cpu": [
@@ -50280,6 +50361,7 @@ null,
 241800000,
 null,
 242100000,
+null,
 null,
 null,
 null,
@@ -51044,6 +51126,7 @@ null,
 null,
 null,
 null,
+null,
 null
 ],
 "llm.openelm_270M_q40ef16_516.rsz_at_model_ready.cpu": [
@@ -51510,6 +51593,7 @@ null,
 312100000,
 null,
 312300000,
+null,
 null,
 null,
 null,
@@ -52274,6 +52358,7 @@ null,
 null,
 null,
 null,
+null,
 null
 ],
 "llm.openelm_270M_q40ef16_516.tg128.cpu": [
@@ -52740,6 +52825,7 @@ null,
 86.38,
 null,
 86.41,
+null,
 null,
 null,
 null,
@@ -53504,6 +53590,7 @@ null,
 null,
 null,
 null,
+null,
 null
 ],
 "llm.openelm_270M_q40ef16_516.time_to_before_optimize.cpu": [
@@ -53970,6 +54057,7 @@ null,
 0.6,
 null,
 0.614,
+null,
 null,
 null,
 null,
@@ -54734,6 +54822,7 @@ null,
 null,
 null,
 null,
+null,
 null
 ],
 "llm.openelm_270M_q40ef16_516.time_to_model_ready.cpu": [
@@ -55200,6 +55289,7 @@ null,
 1.524,
 null,
 1.537,
+null,
 null,
 null,
 null,
@@ -55964,6 +56054,7 @@ null,
 null,
 null,
 null,
+null,
 null
 ],
 "llm.openelm_270M_q40ef16_541.active_at_before_optimize.cpu": [
@@ -56579,6 +56670,7 @@ null,
 160900000,
 160900000,
 null,
+160900000,
 160900000
 ],
 "llm.openelm_270M_q40ef16_541.active_at_before_optimize.metal": [
@@ -57194,6 +57286,7 @@ null,
 160900000,
 160900000,
 null,
+160900000,
 160900000
 ],
 "llm.openelm_270M_q40ef16_541.active_at_model_ready.cpu": [
@@ -57809,6 +57902,7 @@ null,
 161100000,
 161100000,
 null,
+161100000,
 161100000
 ],
 "llm.openelm_270M_q40ef16_541.active_at_model_ready.metal": [
@@ -58424,6 +58518,7 @@ null,
 161700000,
 161700000,
 null,
+161700000,
 161700000
 ],
 "llm.openelm_270M_q40ef16_541.pp512.cpu": [
@@ -59039,7 +59134,8 @@ null,
 407.2,
 410.6,
 null,
-391
+391,
+408.3
 ],
 "llm.openelm_270M_q40ef16_541.pp512.metal": [
 null,
@@ -59654,6 +59750,7 @@ null,
 10050,
 10070,
 null,
+10030,
 10030
 ],
 "llm.openelm_270M_q40ef16_541.rsz_at_before_optimize.cpu": [
@@ -60269,7 +60366,8 @@ null,
 243100000,
 243100000,
 null,
-242600000
+242600000,
+243100000
 ],
 "llm.openelm_270M_q40ef16_541.rsz_at_before_optimize.metal": [
 null,
@@ -60884,7 +60982,8 @@ null,
 243300000,
 243100000,
 null,
-242600000
+242600000,
+243100000
 ],
 "llm.openelm_270M_q40ef16_541.rsz_at_model_ready.cpu": [
 null,
@@ -61499,7 +61598,8 @@ null,
 310700000,
 310800000,
 null,
-310700000
+310700000,
+310600000
 ],
 "llm.openelm_270M_q40ef16_541.rsz_at_model_ready.metal": [
 null,
@@ -62114,7 +62214,8 @@ null,
 267800000,
 268000000,
 null,
-267600000
+267600000,
+267900000
 ],
 "llm.openelm_270M_q40ef16_541.tg128.cpu": [
 null,
@@ -62729,7 +62830,8 @@ null,
 77.49,
 77.21,
 null,
-74.52
+74.52,
+77.69
 ],
 "llm.openelm_270M_q40ef16_541.tg128.metal": [
 null,
@@ -63344,7 +63446,8 @@ null,
 264.2,
 268,
 null,
-257.6
+257.6,
+258.2
 ],
 "llm.openelm_270M_q40ef16_541.time_to_before_optimize.cpu": [
 null,
@@ -63959,7 +64062,8 @@ null,
 0.564,
 0.542,
 null,
-0.573
+0.573,
+0.537
 ],
 "llm.openelm_270M_q40ef16_541.time_to_before_optimize.metal": [
 null,
@@ -64574,7 +64678,8 @@ null,
 0.582,
 0.568,
 null,
-0.561
+0.561,
+0.566
 ],
 "llm.openelm_270M_q40ef16_541.time_to_model_ready.cpu": [
 null,
@@ -65189,7 +65294,8 @@ null,
 1.517,
 1.493,
 null,
-1.562
+1.562,
+1.479
 ],
 "llm.openelm_270M_q40ef16_541.time_to_model_ready.metal": [
 null,
@@ -65804,7 +65910,8 @@ null,
 0.754,
 0.741,
 null,
-0.739
+0.739,
+0.742
 ],
 "llm.qwen3_1_7B_q40ef16_541.active_at_before_optimize.cpu": [
 null,
@@ -65982,6 +66089,7 @@ null,
 970800000,
 970800000,
 970800000,
+null,
 null,
 null,
 null,
@@ -67034,6 +67142,7 @@ null,
 971200000,
 971200000,
 null,
+971200000,
 971200000
 ],
 "llm.qwen3_1_7B_q40ef16_541.active_at_model_ready.cpu": [
@@ -67212,6 +67321,7 @@ null,
 971900000,
 971900000,
 971900000,
+null,
 null,
 null,
 null,
@@ -68264,6 +68374,7 @@ null,
 972100000,
 972100000,
 null,
+972100000,
 972100000
 ],
 "llm.qwen3_1_7B_q40ef16_541.pp512.cpu": [
@@ -68442,6 +68553,7 @@ null,
 59.2,
 59.3,
 58.9,
+null,
 null,
 null,
 null,
@@ -69494,7 +69606,8 @@ null,
 1921,
 1923,
 null,
-1923
+1923,
+1922
 ],
 "llm.qwen3_1_7B_q40ef16_541.rsz_at_before_optimize.cpu": [
 null,
@@ -69672,6 +69785,7 @@ null,
 1055000000,
 1056000000,
 1055000000,
+null,
 null,
 null,
 null,
@@ -70724,7 +70838,8 @@ null,
 1076000000,
 1075000000,
 null,
-1075000000
+1075000000,
+1076000000
 ],
 "llm.qwen3_1_7B_q40ef16_541.rsz_at_model_ready.cpu": [
 null,
@@ -70902,6 +71017,7 @@ null,
 1234000000,
 1235000000,
 1235000000,
+null,
 null,
 null,
 null,
@@ -71954,7 +72070,8 @@ null,
 1108000000,
 1106000000,
 null,
-1106000000
+1106000000,
+1107000000
 ],
 "llm.qwen3_1_7B_q40ef16_541.tg128.cpu": [
 null,
@@ -72132,6 +72249,7 @@ null,
 15.5,
 15.5,
 15.5,
+null,
 null,
 null,
 null,
@@ -73184,6 +73302,7 @@ null,
 136.1,
 136.4,
 null,
+135.5,
 135.5
 ],
 "llm.qwen3_1_7B_q40ef16_541.time_to_before_optimize.cpu": [
@@ -73362,6 +73481,7 @@ null,
 1.252,
 1.249,
 1.252,
+null,
 null,
 null,
 null,
@@ -74414,7 +74534,8 @@ null,
 1.255,
 1.2,
 null,
-1.171
+1.171,
+1.179
 ],
 "llm.qwen3_1_7B_q40ef16_541.time_to_model_ready.cpu": [
 null,
@@ -74592,6 +74713,7 @@ null,
 7,
 6.995,
 6.997,
+null,
 null,
 null,
 null,
@@ -75644,7 +75766,8 @@ null,
 1.498,
 1.442,
 null,
-1.404
+1.404,
+1.408
 ],
 "net.arm_ml_kws_cnn_m.active_at_before_optimize.pass": [
 -1758000,
@@ -76259,6 +76382,7 @@ null,
 830600,
 830600,
 null,
+830600,
 830600
 ],
 "net.arm_ml_kws_cnn_m.active_at_model_ready.pass": [
@@ -76874,6 +76998,7 @@ null,
 1338000,
 1338000,
 null,
+1338000,
 1338000
 ],
 "net.arm_ml_kws_cnn_m.evaltime.pass": [
@@ -77489,6 +77614,7 @@ null,
 0.0001192,
 0.0001196,
 null,
+0.0001193,
 0.0001193
 ],
 "net.arm_ml_kws_cnn_m.rsz_at_before_optimize.pass": [
@@ -78104,7 +78230,8 @@ null,
 19730000,
 19610000,
 null,
-19400000
+19400000,
+19790000
 ],
 "net.arm_ml_kws_cnn_m.rsz_at_model_ready.pass": [
 14680000,
@@ -78719,7 +78846,8 @@ null,
 23530000,
 23200000,
 null,
-23090000
+23090000,
+23350000
 ],
 "net.arm_ml_kws_cnn_m.time_to_before_optimize.pass": [
 0.003,
@@ -79334,7 +79462,8 @@ null,
 0.007,
 0.006,
 null,
-0.005
+0.005,
+0.006
 ],
 "net.arm_ml_kws_cnn_m.time_to_model_ready.pass": [
 0.004,
@@ -79949,7 +80078,8 @@ null,
 0.01,
 0.009,
 null,
-0.007
+0.007,
+0.008
 ],
 "net.birefnet_general_lite_1024px.active_at_before_optimize.cpu": [
 null,
@@ -80564,6 +80694,7 @@ null,
 236500000,
 236500000,
 null,
+236500000,
 236500000
 ],
 "net.birefnet_general_lite_1024px.active_at_model_ready.cpu": [
@@ -81179,6 +81310,7 @@ null,
 269700000,
 269700000,
 null,
+269700000,
 269700000
 ],
 "net.birefnet_general_lite_1024px.evaltime.cpu": [
@@ -81794,7 +81926,8 @@ null,
 9.878,
 10.23,
 null,
-9.44
+9.44,
+9.229
 ],
 "net.birefnet_general_lite_1024px.rsz_at_before_optimize.cpu": [
 null,
@@ -82409,7 +82542,8 @@ null,
 651600000,
 651000000,
 null,
-812400000
+812400000,
+814200000
 ],
 "net.birefnet_general_lite_1024px.rsz_at_model_ready.cpu": [
 null,
@@ -83024,7 +83158,8 @@ null,
 747100000,
 746300000,
 null,
-903200000
+903200000,
+904300000
 ],
 "net.birefnet_general_lite_1024px.time_to_before_optimize.cpu": [
 null,
@@ -83639,7 +83774,8 @@ null,
 6.434,
 6.413,
 null,
-6.029
+6.029,
+5.712
 ],
 "net.birefnet_general_lite_1024px.time_to_model_ready.cpu": [
 null,
@@ -84254,7 +84390,8 @@ null,
 8.772,
 8.69,
 null,
-8.031
+8.031,
+7.726
 ],
 "net.dfn3_df_dec.active_at_before_optimize.s100": [
 null,
@@ -84869,6 +85006,7 @@ null,
 3510000,
 3510000,
 null,
+3510000,
 3510000
 ],
 "net.dfn3_df_dec.active_at_model_ready.s100": [
@@ -85484,6 +85622,7 @@ null,
 5326000,
 5326000,
 null,
+5327000,
 5327000
 ],
 "net.dfn3_df_dec.evaltime.s100": [
@@ -86099,7 +86238,8 @@ null,
 0.003976,
 0.003976,
 null,
-0.003902
+0.003902,
+0.003889
 ],
 "net.dfn3_df_dec.rsz_at_before_optimize.s100": [
 null,
@@ -86714,7 +86854,8 @@ null,
 32060000,
 31490000,
 null,
-28740000
+28740000,
+29150000
 ],
 "net.dfn3_df_dec.rsz_at_model_ready.s100": [
 null,
@@ -87329,7 +87470,8 @@ null,
 33690000,
 32920000,
 null,
-31880000
+31880000,
+32190000
 ],
 "net.dfn3_df_dec.time_to_before_optimize.s100": [
 null,
@@ -87944,7 +88086,8 @@ null,
 0.008,
 0.011,
 null,
-0.013
+0.013,
+0.011
 ],
 "net.dfn3_df_dec.time_to_model_ready.s100": [
 null,
@@ -88559,7 +88702,8 @@ null,
 0.01,
 0.014,
 null,
-0.016
+0.016,
+0.013
 ],
 "net.dfn3_enc.active_at_before_optimize.s100": [
 null,
@@ -89174,6 +89318,7 @@ null,
 2196000,
 2196000,
 null,
+2196000,
 2196000
 ],
 "net.dfn3_enc.active_at_model_ready.s100": [
@@ -89789,6 +89934,7 @@ null,
 3299000,
 3299000,
 null,
+3300000,
 3300000
 ],
 "net.dfn3_enc.evaltime.s100": [
@@ -90404,7 +90550,8 @@ null,
 0.004199,
 0.004208,
 null,
-0.004136
+0.004136,
+0.004074
 ],
 "net.dfn3_enc.rsz_at_before_optimize.s100": [
 null,
@@ -91019,7 +91166,8 @@ null,
 24150000,
 23720000,
 null,
-23860000
+23860000,
+24330000
 ],
 "net.dfn3_enc.rsz_at_model_ready.s100": [
 null,
@@ -91634,7 +91782,8 @@ null,
 26870000,
 26430000,
 null,
-26150000
+26150000,
+26440000
 ],
 "net.dfn3_enc.time_to_before_optimize.s100": [
 null,
@@ -92249,7 +92398,8 @@ null,
 0.01,
 0.014,
 null,
-0.013
+0.013,
+0.011
 ],
 "net.dfn3_enc.time_to_model_ready.s100": [
 null,
@@ -92864,7 +93014,8 @@ null,
 0.014,
 0.019,
 null,
-0.018
+0.018,
+0.015
 ],
 "net.dfn3_erb_dec.active_at_before_optimize.s100": [
 null,
@@ -93479,6 +93630,7 @@ null,
 3531000,
 3531000,
 null,
+3531000,
 3531000
 ],
 "net.dfn3_erb_dec.active_at_model_ready.s100": [
@@ -94094,6 +94246,7 @@ null,
 6560000,
 6560000,
 null,
+6561000,
 6561000
 ],
 "net.dfn3_erb_dec.evaltime.s100": [
@@ -94709,7 +94862,8 @@ null,
 0.004238,
 0.004248,
 null,
-0.004147
+0.004147,
+0.004067
 ],
 "net.dfn3_erb_dec.rsz_at_before_optimize.s100": [
 null,
@@ -95324,7 +95478,8 @@ null,
 31820000,
 31330000,
 null,
-28690000
+28690000,
+28900000
 ],
 "net.dfn3_erb_dec.rsz_at_model_ready.s100": [
 null,
@@ -95939,7 +96094,8 @@ null,
 33870000,
 33160000,
 null,
-33370000
+33370000,
+33390000
 ],
 "net.dfn3_erb_dec.time_to_before_optimize.s100": [
 null,
@@ -96554,7 +96710,8 @@ null,
 0.016,
 0.01,
 null,
-0.011
+0.011,
+0.014
 ],
 "net.dfn3_erb_dec.time_to_model_ready.s100": [
 null,
@@ -97169,7 +97326,8 @@ null,
 0.022,
 0.015,
 null,
-0.016
+0.016,
+0.02
 ],
 "net.dtln_1.active_at_before_optimize.frame": [
 null,
@@ -97784,6 +97942,7 @@ null,
 1600000,
 1600000,
 null,
+1600000,
 1600000
 ],
 "net.dtln_1.active_at_model_ready.frame": [
@@ -98399,6 +98558,7 @@ null,
 1715000,
 1715000,
 null,
+1716000,
 1716000
 ],
 "net.dtln_1.evaltime.frame": [
@@ -99014,7 +99174,8 @@ null,
 0.00002952,
 0.00002964,
 null,
-0.00002964
+0.00002964,
+0.00002957
 ],
 "net.dtln_1.rsz_at_before_optimize.frame": [
 null,
@@ -99629,7 +99790,8 @@ null,
 22300000,
 21710000,
 null,
-21640000
+21640000,
+21790000
 ],
 "net.dtln_1.rsz_at_model_ready.frame": [
 null,
@@ -100244,7 +100406,8 @@ null,
 23510000,
 22900000,
 null,
-22820000
+22820000,
+22940000
 ],
 "net.dtln_1.time_to_before_optimize.frame": [
 null,
@@ -100859,7 +101022,8 @@ null,
 0.008,
 0.007,
 null,
-0.007
+0.007,
+0.009
 ],
 "net.dtln_1.time_to_model_ready.frame": [
 null,
@@ -101474,7 +101638,8 @@ null,
 0.009,
 0.008,
 null,
-0.009
+0.009,
+0.011
 ],
 "net.dtln_2.active_at_before_optimize.frame": [
 null,
@@ -102089,6 +102254,7 @@ null,
 2827000,
 2827000,
 null,
+2827000,
 2827000
 ],
 "net.dtln_2.active_at_model_ready.frame": [
@@ -102704,6 +102870,7 @@ null,
 2806000,
 2806000,
 null,
+2807000,
 2807000
 ],
 "net.dtln_2.evaltime.frame": [
@@ -103319,7 +103486,8 @@ null,
 0.0000499,
 0.0000499,
 null,
-0.00004973
+0.00004973,
+0.00004978
 ],
 "net.dtln_2.rsz_at_before_optimize.frame": [
 null,
@@ -103934,7 +104102,8 @@ null,
 28300000,
 27660000,
 null,
-27210000
+27210000,
+27560000
 ],
 "net.dtln_2.rsz_at_model_ready.frame": [
 null,
@@ -104549,7 +104718,8 @@ null,
 29440000,
 28800000,
 null,
-28300000
+28300000,
+28610000
 ],
 "net.dtln_2.time_to_before_optimize.frame": [
 null,
@@ -105164,7 +105334,8 @@ null,
 0.018,
 0.014,
 null,
-0.013
+0.013,
+0.022
 ],
 "net.dtln_2.time_to_model_ready.frame": [
 null,
@@ -105779,7 +105950,8 @@ null,
 0.022,
 0.017,
 null,
-0.015
+0.015,
+0.026
 ],
 "net.dummy_conmer_12M.active_at_before_optimize.pulse_120ms": [
 -3160000,
@@ -106394,6 +106566,7 @@ null,
 51330000,
 51330000,
 null,
+51330000,
 51330000
 ],
 "net.dummy_conmer_12M.active_at_model_ready.pulse_120ms": [
@@ -107009,6 +107182,7 @@ null,
 51410000,
 51410000,
 null,
+51410000,
 51410000
 ],
 "net.dummy_conmer_12M.evaltime.pulse_120ms": [
@@ -107624,7 +107798,8 @@ null,
 0.001378,
 0.00139,
 null,
-0.001372
+0.001372,
+0.001379
 ],
 "net.dummy_conmer_12M.rsz_at_before_optimize.pulse_120ms": [
 91470000,
@@ -108239,7 +108414,8 @@ null,
 94290000,
 94060000,
 null,
-93650000
+93650000,
+93810000
 ],
 "net.dummy_conmer_12M.rsz_at_model_ready.pulse_120ms": [
 138300000,
@@ -108854,6 +109030,7 @@ null,
 113600000,
 113300000,
 null,
+113000000,
 113000000
 ],
 "net.dummy_conmer_12M.time_to_before_optimize.pulse_120ms": [
@@ -109469,7 +109646,8 @@ null,
 0.344,
 0.327,
 null,
-0.299
+0.299,
+0.304
 ],
 "net.dummy_conmer_12M.time_to_model_ready.pulse_120ms": [
 0.308,
@@ -110084,7 +110262,8 @@ null,
 0.376,
 0.359,
 null,
-0.32
+0.32,
+0.324
 ],
 "net.en_tdnn_15M.active_at_before_optimize.2600ms": [
 -90790000,
@@ -110699,6 +110878,7 @@ null,
 71130000,
 71130000,
 null,
+71130000,
 71130000
 ],
 "net.en_tdnn_15M.active_at_before_optimize.pulse_120ms": [
@@ -111314,6 +111494,7 @@ null,
 71140000,
 71140000,
 null,
+71140000,
 71140000
 ],
 "net.en_tdnn_15M.active_at_before_optimize.pulse_240ms": [
@@ -111929,6 +112110,7 @@ null,
 71140000,
 71140000,
 null,
+71140000,
 71140000
 ],
 "net.en_tdnn_15M.active_at_model_ready.2600ms": [
@@ -112544,6 +112726,7 @@ null,
 71500000,
 71500000,
 null,
+71510000,
 71510000
 ],
 "net.en_tdnn_15M.active_at_model_ready.pulse_120ms": [
@@ -113159,6 +113342,7 @@ null,
 71370000,
 71370000,
 null,
+71370000,
 71370000
 ],
 "net.en_tdnn_15M.active_at_model_ready.pulse_240ms": [
@@ -113774,6 +113958,7 @@ null,
 71520000,
 71520000,
 null,
+71520000,
 71520000
 ],
 "net.en_tdnn_15M.evaltime.2600ms": [
@@ -114389,7 +114574,8 @@ null,
 0.02382,
 0.02396,
 null,
-0.02243
+0.02243,
+0.02238
 ],
 "net.en_tdnn_15M.evaltime.pulse_120ms": [
 0.00354,
@@ -115004,7 +115190,8 @@ null,
 0.002238,
 0.002245,
 null,
-0.002181
+0.002181,
+0.002168
 ],
 "net.en_tdnn_15M.evaltime.pulse_240ms": [
 0.00449,
@@ -115619,7 +115806,8 @@ null,
 0.003954,
 0.00396,
 null,
-0.003699
+0.003699,
+0.003704
 ],
 "net.en_tdnn_15M.rsz_at_before_optimize.2600ms": [
 349500000,
@@ -116234,7 +116422,8 @@ null,
 320600000,
 320200000,
 null,
-264300000
+264300000,
+264800000
 ],
 "net.en_tdnn_15M.rsz_at_before_optimize.pulse_120ms": [
 350000000,
@@ -116849,7 +117038,8 @@ null,
 322000000,
 321300000,
 null,
-265600000
+265600000,
+266000000
 ],
 "net.en_tdnn_15M.rsz_at_before_optimize.pulse_240ms": [
 277100000,
@@ -117464,7 +117654,8 @@ null,
 321800000,
 321300000,
 null,
-265500000
+265500000,
+265900000
 ],
 "net.en_tdnn_15M.rsz_at_model_ready.2600ms": [
 363700000,
@@ -118079,7 +118270,8 @@ null,
 355800000,
 355300000,
 null,
-323100000
+323100000,
+323400000
 ],
 "net.en_tdnn_15M.rsz_at_model_ready.pulse_120ms": [
 364300000,
@@ -118694,7 +118886,8 @@ null,
 357300000,
 356500000,
 null,
-324300000
+324300000,
+324600000
 ],
 "net.en_tdnn_15M.rsz_at_model_ready.pulse_240ms": [
 291400000,
@@ -119309,7 +119502,8 @@ null,
 357100000,
 356500000,
 null,
-324300000
+324300000,
+324500000
 ],
 "net.en_tdnn_15M.time_to_before_optimize.2600ms": [
 0.089,
@@ -119924,7 +120118,8 @@ null,
 0.106,
 0.098,
 null,
-0.074
+0.074,
+0.079
 ],
 "net.en_tdnn_15M.time_to_before_optimize.pulse_120ms": [
 0.1,
@@ -120539,7 +120734,8 @@ null,
 0.103,
 0.102,
 null,
-0.104
+0.104,
+0.095
 ],
 "net.en_tdnn_15M.time_to_before_optimize.pulse_240ms": [
 0.096,
@@ -121154,7 +121350,8 @@ null,
 0.1,
 0.109,
 null,
-0.111
+0.111,
+0.092
 ],
 "net.en_tdnn_15M.time_to_model_ready.2600ms": [
 0.108,
@@ -121769,7 +121966,8 @@ null,
 0.119,
 0.111,
 null,
-0.088
+0.088,
+0.092
 ],
 "net.en_tdnn_15M.time_to_model_ready.pulse_120ms": [
 0.118,
@@ -122384,7 +122582,8 @@ null,
 0.117,
 0.115,
 null,
-0.118
+0.118,
+0.108
 ],
 "net.en_tdnn_15M.time_to_model_ready.pulse_240ms": [
 0.114,
@@ -122999,7 +123198,8 @@ null,
 0.114,
 0.122,
 null,
-0.124
+0.124,
+0.106
 ],
 "net.en_tdnn_15M_nnef.active_at_before_optimize.pulse_240ms": [
 64130000,
@@ -123614,6 +123814,7 @@ null,
 71110000,
 71110000,
 null,
+71110000,
 71110000
 ],
 "net.en_tdnn_15M_nnef.active_at_model_ready.pulse_240ms": [
@@ -124229,6 +124430,7 @@ null,
 71460000,
 71460000,
 null,
+71460000,
 71460000
 ],
 "net.en_tdnn_15M_nnef.evaltime.pulse_240ms": [
@@ -124844,7 +125046,8 @@ null,
 0.004117,
 0.0041,
 null,
-0.003982
+0.003982,
+0.003964
 ],
 "net.en_tdnn_15M_nnef.rsz_at_before_optimize.pulse_240ms": [
 82350000,
@@ -125459,7 +125662,8 @@ null,
 91210000,
 91130000,
 null,
-90670000
+90670000,
+91260000
 ],
 "net.en_tdnn_15M_nnef.rsz_at_model_ready.pulse_240ms": [
 118000000,
@@ -126074,7 +126278,8 @@ null,
 168100000,
 168000000,
 null,
-167500000
+167500000,
+167900000
 ],
 "net.en_tdnn_15M_nnef.time_to_before_optimize.pulse_240ms": [
 0.024,
@@ -126689,7 +126894,8 @@ null,
 0.046,
 0.035,
 null,
-0.044
+0.044,
+0.037
 ],
 "net.en_tdnn_15M_nnef.time_to_model_ready.pulse_240ms": [
 0.043,
@@ -127304,7 +127510,8 @@ null,
 0.06,
 0.048,
 null,
-0.056
+0.056,
+0.05
 ],
 "net.en_tdnn_8M.active_at_before_optimize.2600ms": [
 -28390000,
@@ -127919,6 +128126,7 @@ null,
 32870000,
 32870000,
 null,
+32870000,
 32870000
 ],
 "net.en_tdnn_8M.active_at_before_optimize.pulse_120ms": [
@@ -128534,6 +128742,7 @@ null,
 32880000,
 32880000,
 null,
+32880000,
 32880000
 ],
 "net.en_tdnn_8M.active_at_before_optimize.pulse_180ms": [
@@ -129149,6 +129358,7 @@ null,
 32880000,
 32880000,
 null,
+32880000,
 32880000
 ],
 "net.en_tdnn_8M.active_at_before_optimize.pulse_240ms": [
@@ -129764,6 +129974,7 @@ null,
 32880000,
 32880000,
 null,
+32880000,
 32880000
 ],
 "net.en_tdnn_8M.active_at_model_ready.2600ms": [
@@ -130379,6 +130590,7 @@ null,
 33150000,
 33150000,
 null,
+33160000,
 33160000
 ],
 "net.en_tdnn_8M.active_at_model_ready.pulse_120ms": [
@@ -130994,6 +131206,7 @@ null,
 33050000,
 33050000,
 null,
+33050000,
 33050000
 ],
 "net.en_tdnn_8M.active_at_model_ready.pulse_180ms": [
@@ -131609,6 +131822,7 @@ null,
 33090000,
 33090000,
 null,
+33090000,
 33090000
 ],
 "net.en_tdnn_8M.active_at_model_ready.pulse_240ms": [
@@ -132224,6 +132438,7 @@ null,
 33170000,
 33170000,
 null,
+33170000,
 33170000
 ],
 "net.en_tdnn_8M.evaltime.2600ms": [
@@ -132839,6 +133054,7 @@ null,
 0.01277,
 0.01276,
 null,
+0.01171,
 0.01171
 ],
 "net.en_tdnn_8M.evaltime.pulse_120ms": [
@@ -133454,6 +133670,7 @@ null,
 0.001117,
 0.001122,
 null,
+0.001076,
 0.001076
 ],
 "net.en_tdnn_8M.evaltime.pulse_180ms": [
@@ -134069,7 +134286,8 @@ null,
 0.001641,
 0.00164,
 null,
-0.001582
+0.001582,
+0.001585
 ],
 "net.en_tdnn_8M.evaltime.pulse_240ms": [
 0.00255,
@@ -134684,7 +134902,8 @@ null,
 0.002123,
 0.002143,
 null,
-0.001987
+0.001987,
+0.001991
 ],
 "net.en_tdnn_8M.rsz_at_before_optimize.2600ms": [
 116200000,
@@ -135299,7 +135518,8 @@ null,
 131800000,
 131300000,
 null,
-102200000
+102200000,
+102700000
 ],
 "net.en_tdnn_8M.rsz_at_before_optimize.pulse_120ms": [
 116700000,
@@ -135914,7 +136134,8 @@ null,
 132900000,
 132400000,
 null,
-103300000
+103300000,
+103700000
 ],
 "net.en_tdnn_8M.rsz_at_before_optimize.pulse_180ms": [
 116700000,
@@ -136529,7 +136750,8 @@ null,
 132800000,
 133500000,
 null,
-103300000
+103300000,
+103700000
 ],
 "net.en_tdnn_8M.rsz_at_before_optimize.pulse_240ms": [
 116700000,
@@ -137144,7 +137366,8 @@ null,
 133000000,
 132400000,
 null,
-103300000
+103300000,
+103700000
 ],
 "net.en_tdnn_8M.rsz_at_model_ready.2600ms": [
 117100000,
@@ -137759,7 +137982,8 @@ null,
 134700000,
 134200000,
 null,
-113800000
+113800000,
+114100000
 ],
 "net.en_tdnn_8M.rsz_at_model_ready.pulse_120ms": [
 117600000,
@@ -138374,7 +138598,8 @@ null,
 135900000,
 135200000,
 null,
-114200000
+114200000,
+114400000
 ],
 "net.en_tdnn_8M.rsz_at_model_ready.pulse_180ms": [
 117600000,
@@ -138989,7 +139214,8 @@ null,
 135700000,
 140200000,
 null,
-114200000
+114200000,
+114400000
 ],
 "net.en_tdnn_8M.rsz_at_model_ready.pulse_240ms": [
 117600000,
@@ -139604,7 +139830,8 @@ null,
 135800000,
 135200000,
 null,
-114200000
+114200000,
+114300000
 ],
 "net.en_tdnn_8M.time_to_before_optimize.2600ms": [
 0.06,
@@ -140219,7 +140446,8 @@ null,
 0.086,
 0.08,
 null,
-0.065
+0.065,
+0.062
 ],
 "net.en_tdnn_8M.time_to_before_optimize.pulse_120ms": [
 0.072,
@@ -140834,7 +141062,8 @@ null,
 0.09,
 0.083,
 null,
-0.083
+0.083,
+0.089
 ],
 "net.en_tdnn_8M.time_to_before_optimize.pulse_180ms": [
 0.072,
@@ -141449,7 +141678,8 @@ null,
 0.102,
 0.086,
 null,
-0.091
+0.091,
+0.076
 ],
 "net.en_tdnn_8M.time_to_before_optimize.pulse_240ms": [
 0.071,
@@ -142064,7 +142294,8 @@ null,
 0.096,
 0.091,
 null,
-0.083
+0.083,
+0.079
 ],
 "net.en_tdnn_8M.time_to_model_ready.2600ms": [
 0.07,
@@ -142679,7 +142910,8 @@ null,
 0.096,
 0.09,
 null,
-0.074
+0.074,
+0.071
 ],
 "net.en_tdnn_8M.time_to_model_ready.pulse_120ms": [
 0.082,
@@ -143294,7 +143526,8 @@ null,
 0.1,
 0.093,
 null,
-0.092
+0.092,
+0.098
 ],
 "net.en_tdnn_8M.time_to_model_ready.pulse_180ms": [
 0.082,
@@ -143909,7 +144142,8 @@ null,
 0.112,
 0.095,
 null,
-0.1
+0.1,
+0.085
 ],
 "net.en_tdnn_8M.time_to_model_ready.pulse_240ms": [
 0.081,
@@ -144524,7 +144758,8 @@ null,
 0.107,
 0.102,
 null,
-0.092
+0.092,
+0.088
 ],
 "net.en_tdnn_8M_nnef.active_at_before_optimize.pulse_240ms": [
 25810000,
@@ -145139,6 +145374,7 @@ null,
 32860000,
 32860000,
 null,
+32860000,
 32860000
 ],
 "net.en_tdnn_8M_nnef.active_at_model_ready.pulse_240ms": [
@@ -145754,6 +145990,7 @@ null,
 33110000,
 33110000,
 null,
+33110000,
 33110000
 ],
 "net.en_tdnn_8M_nnef.evaltime.pulse_240ms": [
@@ -146369,7 +146606,8 @@ null,
 0.002237,
 0.002235,
 null,
-0.002204
+0.002204,
+0.002209
 ],
 "net.en_tdnn_8M_nnef.rsz_at_before_optimize.pulse_240ms": [
 44150000,
@@ -146984,7 +147222,8 @@ null,
 52410000,
 52350000,
 null,
-51840000
+51840000,
+52460000
 ],
 "net.en_tdnn_8M_nnef.rsz_at_model_ready.pulse_240ms": [
 63130000,
@@ -147599,7 +147838,8 @@ null,
 74450000,
 74200000,
 null,
-73830000
+73830000,
+74190000
 ],
 "net.en_tdnn_8M_nnef.time_to_before_optimize.pulse_240ms": [
 0.019,
@@ -148214,7 +148454,8 @@ null,
 0.041,
 0.037,
 null,
-0.038
+0.038,
+0.034
 ],
 "net.en_tdnn_8M_nnef.time_to_model_ready.pulse_240ms": [
 0.028,
@@ -148829,7 +149070,8 @@ null,
 0.05,
 0.046,
 null,
-0.045
+0.045,
+0.042
 ],
 "net.en_tdnn_lstm_bn_q7.active_at_before_optimize.2600ms": [
 -25000000,
@@ -149444,6 +149686,7 @@ null,
 3036000,
 3036000,
 null,
+3036000,
 3036000
 ],
 "net.en_tdnn_lstm_bn_q7.active_at_before_optimize.pulse_240ms": [
@@ -150059,6 +150302,7 @@ null,
 3046000,
 3046000,
 null,
+3046000,
 3046000
 ],
 "net.en_tdnn_lstm_bn_q7.active_at_model_ready.2600ms": [
@@ -150674,6 +150918,7 @@ null,
 3153000,
 3153000,
 null,
+3151000,
 3151000
 ],
 "net.en_tdnn_lstm_bn_q7.active_at_model_ready.pulse_240ms": [
@@ -151289,6 +151534,7 @@ null,
 3164000,
 3164000,
 null,
+3163000,
 3163000
 ],
 "net.en_tdnn_lstm_bn_q7.evaltime.2600ms": [
@@ -151904,7 +152150,8 @@ null,
 0.006226,
 0.006231,
 null,
-0.004426
+0.004426,
+0.004431
 ],
 "net.en_tdnn_lstm_bn_q7.evaltime.pulse_240ms": [
 0.001031,
@@ -152519,7 +152766,8 @@ null,
 0.0006044,
 0.0006056,
 null,
-0.0004345
+0.0004345,
+0.0004355
 ],
 "net.en_tdnn_lstm_bn_q7.rsz_at_before_optimize.2600ms": [
 21500000,
@@ -153134,7 +153382,8 @@ null,
 29620000,
 29290000,
 null,
-28750000
+28750000,
+29160000
 ],
 "net.en_tdnn_lstm_bn_q7.rsz_at_before_optimize.pulse_240ms": [
 21940000,
@@ -153749,7 +153998,8 @@ null,
 31340000,
 30160000,
 null,
-29800000
+29800000,
+30000000
 ],
 "net.en_tdnn_lstm_bn_q7.rsz_at_model_ready.2600ms": [
 22640000,
@@ -154364,7 +154614,8 @@ null,
 33690000,
 33190000,
 null,
-32820000
+32820000,
+33110000
 ],
 "net.en_tdnn_lstm_bn_q7.rsz_at_model_ready.pulse_240ms": [
 22870000,
@@ -154979,7 +155230,8 @@ null,
 35310000,
 34060000,
 null,
-33780000
+33780000,
+33930000
 ],
 "net.en_tdnn_lstm_bn_q7.time_to_before_optimize.2600ms": [
 0.043,
@@ -155594,7 +155846,8 @@ null,
 0.054,
 0.053,
 null,
-0.049
+0.049,
+0.055
 ],
 "net.en_tdnn_lstm_bn_q7.time_to_before_optimize.pulse_240ms": [
 0.05,
@@ -156209,7 +156462,8 @@ null,
 0.07,
 0.072,
 null,
-0.06
+0.06,
+0.057
 ],
 "net.en_tdnn_lstm_bn_q7.time_to_model_ready.2600ms": [
 0.052,
@@ -156824,7 +157078,8 @@ null,
 0.066,
 0.066,
 null,
-0.058
+0.058,
+0.064
 ],
 "net.en_tdnn_lstm_bn_q7.time_to_model_ready.pulse_240ms": [
 0.059,
@@ -157439,7 +157694,8 @@ null,
 0.082,
 0.084,
 null,
-0.07
+0.07,
+0.066
 ],
 "net.en_tdnn_pyt_15M.active_at_before_optimize.pulse_120ms": [
 24480000,
@@ -158054,6 +158310,7 @@ null,
 45110000,
 45110000,
 null,
+45110000,
 45110000
 ],
 "net.en_tdnn_pyt_15M.active_at_model_ready.pulse_120ms": [
@@ -158669,6 +158926,7 @@ null,
 45380000,
 45380000,
 null,
+45380000,
 45380000
 ],
 "net.en_tdnn_pyt_15M.evaltime.pulse_120ms": [
@@ -159284,7 +159542,8 @@ null,
 0.001698,
 0.001701,
 null,
-0.00163
+0.00163,
+0.001631
 ],
 "net.en_tdnn_pyt_15M.rsz_at_before_optimize.pulse_120ms": [
 84930000,
@@ -159899,7 +160158,8 @@ null,
 82330000,
 82080000,
 null,
-81590000
+81590000,
+82020000
 ],
 "net.en_tdnn_pyt_15M.rsz_at_model_ready.pulse_120ms": [
 86200000,
@@ -160514,7 +160774,8 @@ null,
 101400000,
 101000000,
 null,
-100600000
+100600000,
+100700000
 ],
 "net.en_tdnn_pyt_15M.time_to_before_optimize.pulse_120ms": [
 0.08,
@@ -161129,7 +161390,8 @@ null,
 0.112,
 0.103,
 null,
-0.1
+0.1,
+0.097
 ],
 "net.en_tdnn_pyt_15M.time_to_model_ready.pulse_120ms": [
 0.092,
@@ -161744,7 +162006,8 @@ null,
 0.123,
 0.114,
 null,
-0.109
+0.109,
+0.107
 ],
 "net.fastenhancer_b.active_at_before_optimize.frame": [
 null,
@@ -162359,6 +162622,7 @@ null,
 861900,
 861900,
 null,
+860400,
 860400
 ],
 "net.fastenhancer_b.active_at_model_ready.frame": [
@@ -162974,6 +163238,7 @@ null,
 1035000,
 1035000,
 null,
+1035000,
 1035000
 ],
 "net.fastenhancer_b.evaltime.frame": [
@@ -163589,7 +163854,8 @@ null,
 0.000224,
 0.000224,
 null,
-0.0001871
+0.0001871,
+0.0001882
 ],
 "net.fastenhancer_b.rsz_at_before_optimize.frame": [
 null,
@@ -164204,7 +164470,8 @@ null,
 24430000,
 23940000,
 null,
-22430000
+22430000,
+22820000
 ],
 "net.fastenhancer_b.rsz_at_model_ready.frame": [
 null,
@@ -164819,7 +165086,8 @@ null,
 26030000,
 25430000,
 null,
-24020000
+24020000,
+24310000
 ],
 "net.fastenhancer_b.time_to_before_optimize.frame": [
 null,
@@ -165434,6 +165702,7 @@ null,
 0.024,
 0.024,
 null,
+0.027,
 0.027
 ],
 "net.fastenhancer_b.time_to_model_ready.frame": [
@@ -166049,6 +166318,7 @@ null,
 0.031,
 0.031,
 null,
+0.033,
 0.033
 ],
 "net.fastenhancer_l.active_at_before_optimize.frame": [
@@ -166664,6 +166934,7 @@ null,
 5137000,
 5137000,
 null,
+5137000,
 5137000
 ],
 "net.fastenhancer_l.active_at_model_ready.frame": [
@@ -167279,6 +167550,7 @@ null,
 5368000,
 5368000,
 null,
+5367000,
 5367000
 ],
 "net.fastenhancer_l.evaltime.frame": [
@@ -167894,7 +168166,8 @@ null,
 0.001434,
 0.001434,
 null,
-0.001427
+0.001427,
+0.001431
 ],
 "net.fastenhancer_l.rsz_at_before_optimize.frame": [
 null,
@@ -168509,7 +168782,8 @@ null,
 41760000,
 41240000,
 null,
-37830000
+37830000,
+38080000
 ],
 "net.fastenhancer_l.rsz_at_model_ready.frame": [
 null,
@@ -169124,7 +169398,8 @@ null,
 43600000,
 42980000,
 null,
-39930000
+39930000,
+40060000
 ],
 "net.fastenhancer_l.time_to_before_optimize.frame": [
 null,
@@ -169739,7 +170014,8 @@ null,
 0.044,
 0.042,
 null,
-0.039
+0.039,
+0.037
 ],
 "net.fastenhancer_l.time_to_model_ready.frame": [
 null,
@@ -170354,7 +170630,8 @@ null,
 0.055,
 0.055,
 null,
-0.047
+0.047,
+0.045
 ],
 "net.fastenhancer_m.active_at_before_optimize.frame": [
 null,
@@ -170969,6 +171246,7 @@ null,
 2586000,
 2586000,
 null,
+2586000,
 2586000
 ],
 "net.fastenhancer_m.active_at_model_ready.frame": [
@@ -171584,6 +171862,7 @@ null,
 2763000,
 2763000,
 null,
+2762000,
 2762000
 ],
 "net.fastenhancer_m.evaltime.frame": [
@@ -172199,7 +172478,8 @@ null,
 0.000656,
 0.000656,
 null,
-0.000654
+0.000654,
+0.0006558
 ],
 "net.fastenhancer_m.rsz_at_before_optimize.frame": [
 null,
@@ -172814,7 +173094,8 @@ null,
 26530000,
 26020000,
 null,
-25480000
+25480000,
+25970000
 ],
 "net.fastenhancer_m.rsz_at_model_ready.frame": [
 null,
@@ -173429,7 +173710,8 @@ null,
 28230000,
 27610000,
 null,
-27150000
+27150000,
+27510000
 ],
 "net.fastenhancer_m.time_to_before_optimize.frame": [
 null,
@@ -174044,7 +174326,8 @@ null,
 0.036,
 0.038,
 null,
-0.036
+0.036,
+0.039
 ],
 "net.fastenhancer_m.time_to_model_ready.frame": [
 null,
@@ -174659,7 +174942,8 @@ null,
 0.045,
 0.046,
 null,
-0.044
+0.044,
+0.047
 ],
 "net.fastenhancer_s.active_at_before_optimize.frame": [
 null,
@@ -175274,6 +175558,7 @@ null,
 1313000,
 1313000,
 null,
+1313000,
 1313000
 ],
 "net.fastenhancer_s.active_at_model_ready.frame": [
@@ -175889,6 +176174,7 @@ null,
 1466000,
 1466000,
 null,
+1466000,
 1466000
 ],
 "net.fastenhancer_s.evaltime.frame": [
@@ -176504,7 +176790,8 @@ null,
 0.0003225,
 0.0003216,
 null,
-0.000321
+0.000321,
+0.0003223
 ],
 "net.fastenhancer_s.rsz_at_before_optimize.frame": [
 null,
@@ -177119,7 +177406,8 @@ null,
 25150000,
 24640000,
 null,
-23120000
+23120000,
+23640000
 ],
 "net.fastenhancer_s.rsz_at_model_ready.frame": [
 null,
@@ -177734,7 +178022,8 @@ null,
 27530000,
 26890000,
 null,
-24920000
+24920000,
+25350000
 ],
 "net.fastenhancer_s.time_to_before_optimize.frame": [
 null,
@@ -178349,7 +178638,8 @@ null,
 0.036,
 0.026,
 null,
-0.035
+0.035,
+0.028
 ],
 "net.fastenhancer_s.time_to_model_ready.frame": [
 null,
@@ -178964,7 +179254,8 @@ null,
 0.044,
 0.033,
 null,
-0.043
+0.043,
+0.034
 ],
 "net.fastenhancer_t.active_at_before_optimize.frame": [
 null,
@@ -179579,6 +179870,7 @@ null,
 502700,
 502700,
 null,
+501300,
 501300
 ],
 "net.fastenhancer_t.active_at_model_ready.frame": [
@@ -180194,6 +180486,7 @@ null,
 623500,
 623500,
 null,
+624300,
 624300
 ],
 "net.fastenhancer_t.evaltime.frame": [
@@ -180809,7 +181102,8 @@ null,
 0.00009244,
 0.00009225,
 null,
-0.00009241
+0.00009241,
+0.00009302
 ],
 "net.fastenhancer_t.rsz_at_before_optimize.frame": [
 null,
@@ -181424,7 +181718,8 @@ null,
 21790000,
 21250000,
 null,
-21020000
+21020000,
+21270000
 ],
 "net.fastenhancer_t.rsz_at_model_ready.frame": [
 null,
@@ -182039,7 +182334,8 @@ null,
 23330000,
 22660000,
 null,
-22580000
+22580000,
+22710000
 ],
 "net.fastenhancer_t.time_to_before_optimize.frame": [
 null,
@@ -182654,7 +182950,8 @@ null,
 0.022,
 0.022,
 null,
-0.026
+0.026,
+0.022
 ],
 "net.fastenhancer_t.time_to_model_ready.frame": [
 null,
@@ -183269,7 +183566,8 @@ null,
 0.028,
 0.028,
 null,
-0.032
+0.032,
+0.027
 ],
 "net.gtcrn.active_at_before_optimize.frame": [
 null,
@@ -183884,6 +184182,7 @@ null,
 1858000,
 1858000,
 null,
+1858000,
 1858000
 ],
 "net.gtcrn.active_at_model_ready.frame": [
@@ -184499,6 +184798,7 @@ null,
 2155000,
 2155000,
 null,
+2156000,
 2156000
 ],
 "net.gtcrn.evaltime.frame": [
@@ -185114,7 +185414,8 @@ null,
 0.0002957,
 0.0002959,
 null,
-0.0002929
+0.0002929,
+0.0002933
 ],
 "net.gtcrn.rsz_at_before_optimize.frame": [
 null,
@@ -185729,7 +186030,8 @@ null,
 40710000,
 40090000,
 null,
-38630000
+38630000,
+39030000
 ],
 "net.gtcrn.rsz_at_model_ready.frame": [
 null,
@@ -186344,7 +186646,8 @@ null,
 44610000,
 43780000,
 null,
-42480000
+42480000,
+42660000
 ],
 "net.gtcrn.time_to_before_optimize.frame": [
 null,
@@ -186959,7 +187262,8 @@ null,
 0.145,
 0.155,
 null,
-0.134
+0.134,
+0.128
 ],
 "net.gtcrn.time_to_model_ready.frame": [
 null,
@@ -187574,7 +187878,8 @@ null,
 0.169,
 0.179,
 null,
-0.149
+0.149,
+0.143
 ],
 "net.hey_snips_v1.active_at_before_optimize.400ms": [
 -1332000,
@@ -188189,6 +188494,7 @@ null,
 1075000,
 1075000,
 null,
+1075000,
 1075000
 ],
 "net.hey_snips_v1.active_at_model_ready.400ms": [
@@ -188804,6 +189110,7 @@ null,
 1173000,
 1173000,
 null,
+1174000,
 1174000
 ],
 "net.hey_snips_v1.evaltime.400ms": [
@@ -189419,7 +189726,8 @@ null,
 0.0001265,
 0.0001265,
 null,
-0.0001251
+0.0001251,
+0.0001244
 ],
 "net.hey_snips_v1.rsz_at_before_optimize.400ms": [
 12780000,
@@ -190034,7 +190342,8 @@ null,
 18940000,
 18760000,
 null,
-18560000
+18560000,
+19120000
 ],
 "net.hey_snips_v1.rsz_at_model_ready.400ms": [
 15370000,
@@ -190649,7 +190958,8 @@ null,
 22380000,
 21940000,
 null,
-21820000
+21820000,
+22250000
 ],
 "net.hey_snips_v1.time_to_before_optimize.400ms": [
 0.003,
@@ -191264,7 +191574,8 @@ null,
 0.003,
 0.004,
 null,
-0.004
+0.004,
+0.003
 ],
 "net.hey_snips_v1.time_to_model_ready.400ms": [
 0.004,
@@ -191879,7 +192190,8 @@ null,
 0.005,
 0.007,
 null,
-0.006
+0.006,
+0.004
 ],
 "net.hey_snips_v31.active_at_before_optimize.400ms": [
 -6262000,
@@ -192494,6 +192806,7 @@ null,
 895000,
 895000,
 null,
+895000,
 895000
 ],
 "net.hey_snips_v31.active_at_model_ready.400ms": [
@@ -193109,6 +193422,7 @@ null,
 993200,
 993200,
 null,
+994000,
 994000
 ],
 "net.hey_snips_v31.evaltime.400ms": [
@@ -193724,7 +194038,8 @@ null,
 0.000123,
 0.0001231,
 null,
-0.0001197
+0.0001197,
+0.0001208
 ],
 "net.hey_snips_v31.rsz_at_before_optimize.400ms": [
 16710000,
@@ -194339,7 +194654,8 @@ null,
 21360000,
 21140000,
 null,
-21090000
+21090000,
+21430000
 ],
 "net.hey_snips_v31.rsz_at_model_ready.400ms": [
 17780000,
@@ -194954,7 +195270,8 @@ null,
 22870000,
 22530000,
 null,
-22560000
+22560000,
+22660000
 ],
 "net.hey_snips_v31.time_to_before_optimize.400ms": [
 0.011,
@@ -195569,7 +195886,8 @@ null,
 0.016,
 0.014,
 null,
-0.017
+0.017,
+0.02
 ],
 "net.hey_snips_v31.time_to_model_ready.400ms": [
 0.012,
@@ -196184,7 +196502,8 @@ null,
 0.019,
 0.016,
 null,
-0.02
+0.02,
+0.023
 ],
 "net.hey_snips_v4_model17.active_at_before_optimize.2sec": [
 -56260000,
@@ -196799,6 +197118,7 @@ null,
 1720000,
 1720000,
 null,
+1720000,
 1720000
 ],
 "net.hey_snips_v4_model17.active_at_before_optimize.pulse8": [
@@ -197414,6 +197734,7 @@ null,
 1686000,
 1686000,
 null,
+1686000,
 1686000
 ],
 "net.hey_snips_v4_model17.active_at_model_ready.2sec": [
@@ -198029,6 +198350,7 @@ null,
 1840000,
 1840000,
 null,
+1841000,
 1841000
 ],
 "net.hey_snips_v4_model17.active_at_model_ready.pulse8": [
@@ -198644,6 +198966,7 @@ null,
 1753000,
 1753000,
 null,
+1753000,
 1753000
 ],
 "net.hey_snips_v4_model17.evaltime.2sec": [
@@ -199259,7 +199582,8 @@ null,
 0.0008629,
 0.0008629,
 null,
-0.0008576
+0.0008576,
+0.000863
 ],
 "net.hey_snips_v4_model17.evaltime.pulse8": [
 0.0005805,
@@ -199874,7 +200198,8 @@ null,
 0.0001069,
 0.000107,
 null,
-0.0001072
+0.0001072,
+0.0001074
 ],
 "net.hey_snips_v4_model17.rsz_at_before_optimize.2sec": [
 33910000,
@@ -200489,7 +200814,8 @@ null,
 46690000,
 46940000,
 null,
-46500000
+46500000,
+46920000
 ],
 "net.hey_snips_v4_model17.rsz_at_before_optimize.pulse8": [
 34600000,
@@ -201104,7 +201430,8 @@ null,
 48050000,
 47680000,
 null,
-47640000
+47640000,
+47910000
 ],
 "net.hey_snips_v4_model17.rsz_at_model_ready.2sec": [
 34960000,
@@ -201719,7 +202046,8 @@ null,
 51330000,
 51530000,
 null,
-51300000
+51300000,
+51540000
 ],
 "net.hey_snips_v4_model17.rsz_at_model_ready.pulse8": [
 35750000,
@@ -202334,7 +202662,8 @@ null,
 51790000,
 51400000,
 null,
-51630000
+51630000,
+51490000
 ],
 "net.hey_snips_v4_model17.time_to_before_optimize.2sec": [
 0.125,
@@ -202949,7 +203278,8 @@ null,
 0.139,
 0.15,
 null,
-0.124
+0.124,
+0.125
 ],
 "net.hey_snips_v4_model17.time_to_before_optimize.pulse8": [
 0.156,
@@ -203564,7 +203894,8 @@ null,
 0.236,
 0.24,
 null,
-0.228
+0.228,
+0.221
 ],
 "net.hey_snips_v4_model17.time_to_model_ready.2sec": [
 0.142,
@@ -204179,6 +204510,7 @@ null,
 0.164,
 0.174,
 null,
+0.139,
 0.139
 ],
 "net.hey_snips_v4_model17.time_to_model_ready.pulse8": [
@@ -204794,7 +205126,8 @@ null,
 0.261,
 0.265,
 null,
-0.242
+0.242,
+0.235
 ],
 "net.hey_snips_v4_model17_nnef.active_at_before_optimize.pulse8": [
 -8072000,
@@ -205409,6 +205742,7 @@ null,
 1677000,
 1677000,
 null,
+1677000,
 1677000
 ],
 "net.hey_snips_v4_model17_nnef.active_at_model_ready.pulse8": [
@@ -206024,6 +206358,7 @@ null,
 1745000,
 1745000,
 null,
+1746000,
 1746000
 ],
 "net.hey_snips_v4_model17_nnef.evaltime.pulse8": [
@@ -206639,7 +206974,8 @@ null,
 0.000107,
 0.0001073,
 null,
-0.0001072
+0.0001072,
+0.0001083
 ],
 "net.hey_snips_v4_model17_nnef.rsz_at_before_optimize.pulse8": [
 14240000,
@@ -207254,7 +207590,8 @@ null,
 23090000,
 23130000,
 null,
-22690000
+22690000,
+23120000
 ],
 "net.hey_snips_v4_model17_nnef.rsz_at_model_ready.pulse8": [
 18710000,
@@ -207869,7 +208206,8 @@ null,
 31470000,
 31390000,
 null,
-31080000
+31080000,
+31460000
 ],
 "net.hey_snips_v4_model17_nnef.time_to_before_optimize.pulse8": [
 0.022,
@@ -208484,7 +208822,8 @@ null,
 0.038,
 0.033,
 null,
-0.051
+0.051,
+0.045
 ],
 "net.hey_snips_v4_model17_nnef.time_to_model_ready.pulse8": [
 0.037,
@@ -209099,7 +209438,8 @@ null,
 0.061,
 0.055,
 null,
-0.065
+0.065,
+0.059
 ],
 "net.inceptionv1q.active_at_before_optimize.pass": [
 -4469000,
@@ -209714,6 +210054,7 @@ null,
 7640000,
 7640000,
 null,
+7640000,
 7640000
 ],
 "net.inceptionv1q.active_at_model_ready.pass": [
@@ -210329,7 +210670,8 @@ null,
 9038000,
 9038000,
 null,
-9040000
+9040000,
+8919000
 ],
 "net.inceptionv1q.evaltime.pass": [
 0.09471,
@@ -210944,7 +211286,8 @@ null,
 0.02964,
 0.02968,
 null,
-0.0286
+0.0286,
+0.02084
 ],
 "net.inceptionv1q.rsz_at_before_optimize.pass": [
 24480000,
@@ -211559,7 +211902,8 @@ null,
 37900000,
 37540000,
 null,
-36910000
+36910000,
+37550000
 ],
 "net.inceptionv1q.rsz_at_model_ready.pass": [
 42580000,
@@ -212174,7 +212518,8 @@ null,
 60720000,
 60410000,
 null,
-59560000
+59560000,
+60780000
 ],
 "net.inceptionv1q.time_to_before_optimize.pass": [
 0.062,
@@ -212789,7 +213134,8 @@ null,
 0.089,
 0.074,
 null,
-0.076
+0.076,
+0.078
 ],
 "net.inceptionv1q.time_to_model_ready.pass": [
 0.189,
@@ -213404,7 +213750,8 @@ null,
 0.213,
 0.194,
 null,
-0.123
+0.123,
+0.125
 ],
 "net.inceptionv3.active_at_before_optimize.pass": [
 -83270000,
@@ -214019,6 +214366,7 @@ null,
 97040000,
 97040000,
 null,
+97040000,
 97040000
 ],
 "net.inceptionv3.active_at_before_optimize.pass_mt": [
@@ -214634,6 +214982,7 @@ null,
 97040000,
 97040000,
 null,
+97040000,
 97040000
 ],
 "net.inceptionv3.active_at_model_ready.pass": [
@@ -215249,6 +215598,7 @@ null,
 99900000,
 99900000,
 null,
+99900000,
 99900000
 ],
 "net.inceptionv3.active_at_model_ready.pass_mt": [
@@ -215864,6 +216214,7 @@ null,
 99900000,
 99900000,
 null,
+99900000,
 99900000
 ],
 "net.inceptionv3.evaltime.pass": [
@@ -216479,7 +216830,8 @@ null,
 0.05216,
 0.05234,
 null,
-0.05023
+0.05023,
+0.05055
 ],
 "net.inceptionv3.evaltime.pass_mt": [
 null,
@@ -217094,7 +217446,8 @@ null,
 0.02909,
 0.02926,
 null,
-0.02881
+0.02881,
+0.02891
 ],
 "net.inceptionv3.rsz_at_before_optimize.pass": [
 355200000,
@@ -217709,7 +218062,8 @@ null,
 378400000,
 377700000,
 null,
-377700000
+377700000,
+377900000
 ],
 "net.inceptionv3.rsz_at_before_optimize.pass_mt": [
 null,
@@ -218324,7 +218678,8 @@ null,
 378100000,
 377700000,
 null,
-377700000
+377700000,
+378000000
 ],
 "net.inceptionv3.rsz_at_model_ready.pass": [
 364700000,
@@ -218939,7 +219294,8 @@ null,
 395700000,
 394600000,
 null,
-395000000
+395000000,
+395300000
 ],
 "net.inceptionv3.rsz_at_model_ready.pass_mt": [
 null,
@@ -219554,7 +219910,8 @@ null,
 395400000,
 394900000,
 null,
-394800000
+394800000,
+395400000
 ],
 "net.inceptionv3.time_to_before_optimize.pass": [
 0.254,
@@ -220169,7 +220526,8 @@ null,
 0.251,
 0.239,
 null,
-0.169
+0.169,
+0.17
 ],
 "net.inceptionv3.time_to_before_optimize.pass_mt": [
 null,
@@ -220784,6 +221142,7 @@ null,
 0.224,
 0.223,
 null,
+0.167,
 0.167
 ],
 "net.inceptionv3.time_to_model_ready.pass": [
@@ -221399,7 +221758,8 @@ null,
 0.361,
 0.348,
 null,
-0.234
+0.234,
+0.235
 ],
 "net.inceptionv3.time_to_model_ready.pass_mt": [
 null,
@@ -222014,6 +222374,7 @@ null,
 0.334,
 0.333,
 null,
+0.232,
 0.232
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.active_at_before_optimize.2600ms": [
@@ -222629,6 +222990,7 @@ null,
 9632000,
 9632000,
 null,
+9632000,
 9632000
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.active_at_before_optimize.pulse_240ms": [
@@ -223244,6 +223606,7 @@ null,
 9643000,
 9643000,
 null,
+9643000,
 9643000
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.active_at_model_ready.2600ms": [
@@ -223859,6 +224222,7 @@ null,
 9817000,
 9817000,
 null,
+9817000,
 9817000
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.active_at_model_ready.pulse_240ms": [
@@ -224474,6 +224838,7 @@ null,
 9785000,
 9785000,
 null,
+9786000,
 9786000
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.evaltime.2600ms": [
@@ -225089,7 +225454,8 @@ null,
 0.005394,
 0.00539,
 null,
-0.004743
+0.004743,
+0.004716
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.evaltime.pulse_240ms": [
 0.001099,
@@ -225704,7 +226070,8 @@ null,
 0.0006891,
 0.0006838,
 null,
-0.0006428
+0.0006428,
+0.0006441
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.rsz_at_before_optimize.2600ms": [
 54590000,
@@ -226319,7 +226686,8 @@ null,
 55430000,
 55030000,
 null,
-49840000
+49840000,
+50280000
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.rsz_at_before_optimize.pulse_240ms": [
 55030000,
@@ -226934,7 +227302,8 @@ null,
 56520000,
 56050000,
 null,
-51020000
+51020000,
+51350000
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.rsz_at_model_ready.2600ms": [
 55570000,
@@ -227549,7 +227918,8 @@ null,
 58380000,
 57870000,
 null,
-51230000
+51230000,
+51480000
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.rsz_at_model_ready.pulse_240ms": [
 55930000,
@@ -228164,7 +228534,8 @@ null,
 59520000,
 58900000,
 null,
-52360000
+52360000,
+52460000
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.time_to_before_optimize.2600ms": [
 0.051,
@@ -228779,7 +229150,8 @@ null,
 0.059,
 0.058,
 null,
-0.056
+0.056,
+0.059
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.time_to_before_optimize.pulse_240ms": [
 0.061,
@@ -229394,7 +229766,8 @@ null,
 0.074,
 0.079,
 null,
-0.078
+0.078,
+0.073
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.time_to_model_ready.2600ms": [
 0.055,
@@ -230009,7 +230382,8 @@ null,
 0.067,
 0.066,
 null,
-0.063
+0.063,
+0.066
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.time_to_model_ready.pulse_240ms": [
 0.066,
@@ -230624,7 +230998,8 @@ null,
 0.082,
 0.087,
 null,
-0.085
+0.085,
+0.08
 ],
 "net.mobilenet_v1_1.active_at_before_optimize.pass": [
 -22550000,
@@ -231239,6 +231614,7 @@ null,
 17490000,
 17490000,
 null,
+17490000,
 17490000
 ],
 "net.mobilenet_v1_1.active_at_model_ready.pass": [
@@ -231854,6 +232230,7 @@ null,
 17960000,
 17960000,
 null,
+17960000,
 17960000
 ],
 "net.mobilenet_v1_1.evaltime.pass": [
@@ -232469,7 +232846,8 @@ null,
 0.008925,
 0.008881,
 null,
-0.008804
+0.008804,
+0.008706
 ],
 "net.mobilenet_v1_1.rsz_at_before_optimize.pass": [
 88240000,
@@ -233084,7 +233462,8 @@ null,
 99480000,
 99340000,
 null,
-99250000
+99250000,
+99650000
 ],
 "net.mobilenet_v1_1.rsz_at_model_ready.pass": [
 89190000,
@@ -233699,7 +234078,8 @@ null,
 112500000,
 109800000,
 null,
-109900000
+109900000,
+110300000
 ],
 "net.mobilenet_v1_1.time_to_before_optimize.pass": [
 0.055,
@@ -234314,7 +234694,8 @@ null,
 0.034,
 0.031,
 null,
-0.041
+0.041,
+0.033
 ],
 "net.mobilenet_v1_1.time_to_model_ready.pass": [
 0.063,
@@ -234929,7 +235310,8 @@ null,
 0.047,
 0.043,
 null,
-0.051
+0.051,
+0.042
 ],
 "net.mobilenet_v2_1.active_at_before_optimize.pass": [
 -20560000,
@@ -235544,6 +235926,7 @@ null,
 25190000,
 25190000,
 null,
+25190000,
 25190000
 ],
 "net.mobilenet_v2_1.active_at_before_optimize.pass_metal": [
@@ -236159,6 +236542,7 @@ null,
 25190000,
 25190000,
 null,
+25190000,
 25190000
 ],
 "net.mobilenet_v2_1.active_at_before_optimize.pass_mt": [
@@ -236774,6 +237158,7 @@ null,
 25190000,
 25190000,
 null,
+25190000,
 25190000
 ],
 "net.mobilenet_v2_1.active_at_model_ready.pass": [
@@ -237389,6 +237774,7 @@ null,
 26200000,
 26200000,
 null,
+26200000,
 26200000
 ],
 "net.mobilenet_v2_1.active_at_model_ready.pass_metal": [
@@ -238004,6 +238390,7 @@ null,
 25780000,
 25780000,
 null,
+25780000,
 25780000
 ],
 "net.mobilenet_v2_1.active_at_model_ready.pass_mt": [
@@ -238619,6 +239006,7 @@ null,
 26200000,
 26200000,
 null,
+26200000,
 26200000
 ],
 "net.mobilenet_v2_1.evaltime.pass": [
@@ -239234,7 +239622,8 @@ null,
 0.01576,
 0.01576,
 null,
-0.0151
+0.0151,
+0.0149
 ],
 "net.mobilenet_v2_1.evaltime.pass_metal": [
 null,
@@ -239849,7 +240238,8 @@ null,
 0.005907,
 0.005884,
 null,
-0.00592
+0.00592,
+0.005879
 ],
 "net.mobilenet_v2_1.evaltime.pass_mt": [
 null,
@@ -240464,7 +240854,8 @@ null,
 0.008145,
 0.008184,
 null,
-0.008114
+0.008114,
+0.008149
 ],
 "net.mobilenet_v2_1.rsz_at_before_optimize.pass": [
 116600000,
@@ -241079,7 +241470,8 @@ null,
 128100000,
 127800000,
 null,
-127800000
+127800000,
+128500000
 ],
 "net.mobilenet_v2_1.rsz_at_before_optimize.pass_metal": [
 null,
@@ -241694,7 +242086,8 @@ null,
 128200000,
 127900000,
 null,
-128000000
+128000000,
+128600000
 ],
 "net.mobilenet_v2_1.rsz_at_before_optimize.pass_mt": [
 null,
@@ -242309,7 +242702,8 @@ null,
 128200000,
 127900000,
 null,
-127800000
+127800000,
+128500000
 ],
 "net.mobilenet_v2_1.rsz_at_model_ready.pass": [
 117600000,
@@ -242924,7 +243318,8 @@ null,
 141600000,
 141100000,
 null,
-141100000
+141100000,
+141800000
 ],
 "net.mobilenet_v2_1.rsz_at_model_ready.pass_metal": [
 null,
@@ -243539,7 +243934,8 @@ null,
 153300000,
 153000000,
 null,
-153500000
+153500000,
+153700000
 ],
 "net.mobilenet_v2_1.rsz_at_model_ready.pass_mt": [
 null,
@@ -244154,7 +244550,8 @@ null,
 141600000,
 141000000,
 null,
-141100000
+141100000,
+141800000
 ],
 "net.mobilenet_v2_1.time_to_before_optimize.pass": [
 0.065,
@@ -244769,7 +245166,8 @@ null,
 0.06,
 0.05,
 null,
-0.047
+0.047,
+0.05
 ],
 "net.mobilenet_v2_1.time_to_before_optimize.pass_metal": [
 null,
@@ -245384,7 +245782,8 @@ null,
 0.065,
 0.059,
 null,
-0.045
+0.045,
+0.061
 ],
 "net.mobilenet_v2_1.time_to_before_optimize.pass_mt": [
 null,
@@ -245999,6 +246398,7 @@ null,
 0.048,
 0.049,
 null,
+0.043,
 0.043
 ],
 "net.mobilenet_v2_1.time_to_model_ready.pass": [
@@ -246614,7 +247014,8 @@ null,
 0.08,
 0.07,
 null,
-0.061
+0.061,
+0.064
 ],
 "net.mobilenet_v2_1.time_to_model_ready.pass_metal": [
 null,
@@ -247229,7 +247630,8 @@ null,
 0.133,
 0.136,
 null,
-0.126
+0.126,
+0.13
 ],
 "net.mobilenet_v2_1.time_to_model_ready.pass_mt": [
 null,
@@ -247844,6 +248246,7 @@ null,
 0.068,
 0.069,
 null,
+0.057,
 0.057
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.active_at_before_optimize.cpu": [
@@ -248459,6 +248862,7 @@ null,
 59990000,
 59990000,
 null,
+59990000,
 59990000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.active_at_before_optimize.metal": [
@@ -249074,6 +249478,7 @@ null,
 59990000,
 59990000,
 null,
+59990000,
 59990000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.active_at_model_ready.cpu": [
@@ -249689,6 +250094,7 @@ null,
 60060000,
 60060000,
 null,
+60060000,
 60060000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.active_at_model_ready.metal": [
@@ -250304,6 +250710,7 @@ null,
 60150000,
 60150000,
 null,
+60150000,
 60150000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.evaltime.cpu": [
@@ -250919,7 +251326,8 @@ null,
 0.0004659,
 0.0004609,
 null,
-0.0004524
+0.0004524,
+0.0004517
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.evaltime.metal": [
 null,
@@ -251534,7 +251942,8 @@ null,
 0.0006285,
 0.0006309,
 null,
-0.0006404
+0.0006404,
+0.0006357
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.rsz_at_before_optimize.cpu": [
 null,
@@ -252149,7 +252558,8 @@ null,
 85460000,
 85380000,
 null,
-84820000
+84820000,
+85340000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.rsz_at_before_optimize.metal": [
 null,
@@ -252764,7 +253174,8 @@ null,
 85430000,
 85340000,
 null,
-84740000
+84740000,
+85460000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.rsz_at_model_ready.cpu": [
 null,
@@ -253379,7 +253790,8 @@ null,
 93570000,
 93470000,
 null,
-92850000
+92850000,
+93310000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.rsz_at_model_ready.metal": [
 null,
@@ -253994,7 +254406,8 @@ null,
 111400000,
 111800000,
 null,
-111100000
+111100000,
+111500000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.time_to_before_optimize.cpu": [
 null,
@@ -254609,6 +255022,7 @@ null,
 0.041,
 0.038,
 null,
+0.037,
 0.037
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.time_to_before_optimize.metal": [
@@ -255224,7 +255638,8 @@ null,
 0.051,
 0.053,
 null,
-0.046
+0.046,
+0.06
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.time_to_model_ready.cpu": [
 null,
@@ -255839,6 +256254,7 @@ null,
 0.045,
 0.041,
 null,
+0.04,
 0.04
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.time_to_model_ready.metal": [
@@ -256454,7 +256870,8 @@ null,
 0.109,
 0.11,
 null,
-0.1
+0.1,
+0.118
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.active_at_before_optimize.cpu": [
 null,
@@ -257069,6 +257486,7 @@ null,
 2365000000,
 2365000000,
 null,
+2365000000,
 2365000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.active_at_before_optimize.cpu_mt": [
@@ -257684,6 +258102,7 @@ null,
 2365000000,
 2365000000,
 null,
+2365000000,
 2365000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.active_at_before_optimize.metal": [
@@ -258299,6 +258718,7 @@ null,
 2365000000,
 2365000000,
 null,
+2365000000,
 2365000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.active_at_model_ready.cpu": [
@@ -258914,6 +259334,7 @@ null,
 2372000000,
 2372000000,
 null,
+2372000000,
 2372000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.active_at_model_ready.cpu_mt": [
@@ -259529,6 +259950,7 @@ null,
 2372000000,
 2372000000,
 null,
+2372000000,
 2372000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.active_at_model_ready.metal": [
@@ -260144,6 +260566,7 @@ null,
 2367000000,
 2367000000,
 null,
+2367000000,
 2367000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.evaltime.cpu": [
@@ -260759,7 +261182,8 @@ null,
 0.1176,
 0.1175,
 null,
-0.1049
+0.1049,
+0.1054
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.evaltime.cpu_mt": [
 null,
@@ -261374,7 +261798,8 @@ null,
 0.0655,
 0.06582,
 null,
-0.06215
+0.06215,
+0.06338
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.evaltime.metal": [
 null,
@@ -261989,7 +262414,8 @@ null,
 0.03319,
 0.03318,
 null,
-0.03338
+0.03338,
+0.03337
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.rsz_at_before_optimize.cpu": [
 null,
@@ -262604,6 +263030,7 @@ null,
 2861000000,
 2861000000,
 null,
+2861000000,
 2861000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.rsz_at_before_optimize.cpu_mt": [
@@ -263219,7 +263646,8 @@ null,
 2861000000,
 2861000000,
 null,
-2860000000
+2860000000,
+2861000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.rsz_at_before_optimize.metal": [
 null,
@@ -263834,7 +264262,8 @@ null,
 2862000000,
 2861000000,
 null,
-2860000000
+2860000000,
+2861000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.rsz_at_model_ready.cpu": [
 null,
@@ -264449,6 +264878,7 @@ null,
 2762000000,
 2762000000,
 null,
+2761000000,
 2761000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.rsz_at_model_ready.cpu_mt": [
@@ -265064,6 +265494,7 @@ null,
 2762000000,
 2762000000,
 null,
+2761000000,
 2761000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.rsz_at_model_ready.metal": [
@@ -265679,7 +266110,8 @@ null,
 2894000000,
 2893000000,
 null,
-2893000000
+2893000000,
+2894000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.time_to_before_optimize.cpu": [
 null,
@@ -266294,7 +266726,8 @@ null,
 4.982,
 4.848,
 null,
-3.731
+3.731,
+3.726
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.time_to_before_optimize.cpu_mt": [
 null,
@@ -266909,7 +267342,8 @@ null,
 4.961,
 4.84,
 null,
-3.736
+3.736,
+3.727
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.time_to_before_optimize.metal": [
 null,
@@ -267524,7 +267958,8 @@ null,
 4.982,
 4.851,
 null,
-3.746
+3.746,
+3.749
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.time_to_model_ready.cpu": [
 null,
@@ -268139,7 +268574,8 @@ null,
 5.406,
 5.278,
 null,
-4.057
+4.057,
+4.05
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.time_to_model_ready.cpu_mt": [
 null,
@@ -268754,7 +269190,8 @@ null,
 5.388,
 5.274,
 null,
-4.061
+4.061,
+4.053
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.time_to_model_ready.metal": [
 null,
@@ -269369,7 +269806,8 @@ null,
 5.263,
 5.102,
 null,
-3.947
+3.947,
+3.95
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.active_at_before_optimize.cpu": [
 null,
@@ -269984,6 +270422,7 @@ null,
 2366000000,
 2366000000,
 null,
+2366000000,
 2366000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.active_at_before_optimize.cpu_mt": [
@@ -270599,6 +271038,7 @@ null,
 2366000000,
 2366000000,
 null,
+2366000000,
 2366000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.active_at_before_optimize.metal": [
@@ -271214,6 +271654,7 @@ null,
 2366000000,
 2366000000,
 null,
+2366000000,
 2366000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.active_at_model_ready.cpu": [
@@ -271829,6 +272270,7 @@ null,
 2377000000,
 2377000000,
 null,
+2377000000,
 2377000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.active_at_model_ready.cpu_mt": [
@@ -272444,6 +272886,7 @@ null,
 2377000000,
 2377000000,
 null,
+2377000000,
 2377000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.active_at_model_ready.metal": [
@@ -273059,6 +273502,7 @@ null,
 2367000000,
 2367000000,
 null,
+2367000000,
 2367000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.evaltime.cpu": [
@@ -273674,7 +274118,8 @@ null,
 0.06317,
 0.06311,
 null,
-0.06225
+0.06225,
+0.06213
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.evaltime.cpu_mt": [
 null,
@@ -274289,7 +274734,8 @@ null,
 0.04799,
 0.04788,
 null,
-0.04739
+0.04739,
+0.0472
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.evaltime.metal": [
 null,
@@ -274904,7 +275350,8 @@ null,
 0.03325,
 0.03328,
 null,
-0.03333
+0.03333,
+0.0333
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.rsz_at_before_optimize.cpu": [
 null,
@@ -275519,7 +275966,8 @@ null,
 2867000000,
 2867000000,
 null,
-2867000000
+2867000000,
+2866000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.rsz_at_before_optimize.cpu_mt": [
 null,
@@ -276134,7 +276582,8 @@ null,
 2867000000,
 2867000000,
 null,
-2866000000
+2866000000,
+2867000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.rsz_at_before_optimize.metal": [
 null,
@@ -276749,6 +277198,7 @@ null,
 2867000000,
 2868000000,
 null,
+2866000000,
 2866000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.rsz_at_model_ready.cpu": [
@@ -277364,6 +277814,7 @@ null,
 2779000000,
 2779000000,
 null,
+2778000000,
 2778000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.rsz_at_model_ready.cpu_mt": [
@@ -277979,6 +278430,7 @@ null,
 2779000000,
 2779000000,
 null,
+2778000000,
 2778000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.rsz_at_model_ready.metal": [
@@ -278594,7 +279046,8 @@ null,
 2903000000,
 2904000000,
 null,
-2903000000
+2903000000,
+2902000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.time_to_before_optimize.cpu": [
 null,
@@ -279209,7 +279662,8 @@ null,
 7.087,
 6.987,
 null,
-5.863
+5.863,
+5.845
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.time_to_before_optimize.cpu_mt": [
 null,
@@ -279824,7 +280278,8 @@ null,
 7.085,
 6.996,
 null,
-5.864
+5.864,
+5.847
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.time_to_before_optimize.metal": [
 null,
@@ -280439,7 +280894,8 @@ null,
 7.111,
 7.01,
 null,
-5.875
+5.875,
+5.862
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.time_to_model_ready.cpu": [
 null,
@@ -281054,7 +281510,8 @@ null,
 7.553,
 7.458,
 null,
-6.209
+6.209,
+6.195
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.time_to_model_ready.cpu_mt": [
 null,
@@ -281669,7 +282126,8 @@ null,
 7.555,
 7.471,
 null,
-6.21
+6.21,
+6.197
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.time_to_model_ready.metal": [
 null,
@@ -282284,7 +282742,8 @@ null,
 7.429,
 7.337,
 null,
-6.13
+6.13,
+6.104
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_joint_pass.active_at_before_optimize.cpu": [
 null,
@@ -282899,6 +283358,7 @@ null,
 37920000,
 37920000,
 null,
+37920000,
 37920000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_joint_pass.active_at_before_optimize.metal": [
@@ -283514,6 +283974,7 @@ null,
 37920000,
 37920000,
 null,
+37920000,
 37920000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_joint_pass.active_at_model_ready.cpu": [
@@ -284129,6 +284590,7 @@ null,
 38130000,
 38130000,
 null,
+38140000,
 38140000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_joint_pass.active_at_model_ready.metal": [
@@ -284744,6 +285206,7 @@ null,
 38050000,
 38050000,
 null,
+38050000,
 38050000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_joint_pass.evaltime.cpu": [
@@ -285359,7 +285822,8 @@ null,
 0.0006446,
 0.0006437,
 null,
-0.0006251
+0.0006251,
+0.0006238
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_joint_pass.evaltime.metal": [
 null,
@@ -285974,7 +286438,8 @@ null,
 0.0003831,
 0.0003894,
 null,
-0.0003949
+0.0003949,
+0.0003914
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_joint_pass.rsz_at_before_optimize.cpu": [
 null,
@@ -286589,7 +287054,8 @@ null,
 126700000,
 126600000,
 null,
-126200000
+126200000,
+126500000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_joint_pass.rsz_at_before_optimize.metal": [
 null,
@@ -287204,7 +287670,8 @@ null,
 126600000,
 126600000,
 null,
-126100000
+126100000,
+126500000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_joint_pass.rsz_at_model_ready.cpu": [
 null,
@@ -287819,7 +288286,8 @@ null,
 164400000,
 164200000,
 null,
-163800000
+163800000,
+164100000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_joint_pass.rsz_at_model_ready.metal": [
 null,
@@ -288434,7 +288902,8 @@ null,
 155700000,
 155800000,
 null,
-155500000
+155500000,
+155800000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_joint_pass.time_to_before_optimize.cpu": [
 null,
@@ -289049,7 +289518,8 @@ null,
 0.04,
 0.031,
 null,
-0.03
+0.03,
+0.033
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_joint_pass.time_to_before_optimize.metal": [
 null,
@@ -289664,7 +290134,8 @@ null,
 0.037,
 0.039,
 null,
-0.051
+0.051,
+0.039
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_joint_pass.time_to_model_ready.cpu": [
 null,
@@ -290279,7 +290750,8 @@ null,
 0.045,
 0.036,
 null,
-0.034
+0.034,
+0.037
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_joint_pass.time_to_model_ready.metal": [
 null,
@@ -290894,7 +291366,8 @@ null,
 0.1,
 0.088,
 null,
-0.112
+0.112,
+0.108
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.active_at_before_optimize.cpu": [
 null,
@@ -291509,6 +291982,7 @@ null,
 523300,
 523300,
 null,
+523300,
 523300
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.active_at_before_optimize.metal": [
@@ -292124,6 +292598,7 @@ null,
 523800,
 523800,
 null,
+523800,
 523800
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.active_at_model_ready.cpu": [
@@ -292739,6 +293214,7 @@ null,
 606400,
 606400,
 null,
+607100,
 607100
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.active_at_model_ready.metal": [
@@ -293354,6 +293830,7 @@ null,
 662400,
 662400,
 null,
+662400,
 662400
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.evaltime.cpu": [
@@ -293969,7 +294446,8 @@ null,
 0.000406,
 0.0004022,
 null,
-0.0002895
+0.0002895,
+0.0002888
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.evaltime.metal": [
 null,
@@ -294584,7 +295062,8 @@ null,
 0.0007173,
 0.0007125,
 null,
-0.000725
+0.000725,
+0.0007243
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.rsz_at_before_optimize.cpu": [
 null,
@@ -295199,7 +295678,8 @@ null,
 19740000,
 19610000,
 null,
-19100000
+19100000,
+19400000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.rsz_at_before_optimize.metal": [
 null,
@@ -295814,7 +296294,8 @@ null,
 19710000,
 19640000,
 null,
-19090000
+19090000,
+19450000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.rsz_at_model_ready.cpu": [
 null,
@@ -296429,7 +296910,8 @@ null,
 20870000,
 20660000,
 null,
-20170000
+20170000,
+20400000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.rsz_at_model_ready.metal": [
 null,
@@ -297044,7 +297526,8 @@ null,
 49040000,
 49200000,
 null,
-48660000
+48660000,
+48820000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.time_to_before_optimize.cpu": [
 null,
@@ -297659,7 +298142,8 @@ null,
 0.03,
 0.024,
 null,
-0.027
+0.027,
+0.02
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.time_to_before_optimize.metal": [
 null,
@@ -298274,7 +298758,8 @@ null,
 0.027,
 0.025,
 null,
-0.034
+0.034,
+0.025
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.time_to_model_ready.cpu": [
 null,
@@ -298889,7 +299374,8 @@ null,
 0.031,
 0.025,
 null,
-0.028
+0.028,
+0.021
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.time_to_model_ready.metal": [
 null,
@@ -299504,7 +299990,8 @@ null,
 0.085,
 0.09,
 null,
-0.098
+0.098,
+0.095
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.active_at_before_optimize.cpu": [
 null,
@@ -300119,6 +300606,7 @@ null,
 252700,
 252700,
 null,
+252700,
 252700
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.active_at_before_optimize.metal": [
@@ -300734,6 +301222,7 @@ null,
 253200,
 253200,
 null,
+253200,
 253200
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.active_at_model_ready.cpu": [
@@ -301349,6 +301838,7 @@ null,
 329700,
 329700,
 null,
+330500,
 330500
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.active_at_model_ready.metal": [
@@ -301964,6 +302454,7 @@ null,
 376000,
 376000,
 null,
+376000,
 376000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.evaltime.cpu": [
@@ -302579,6 +303070,7 @@ null,
 0.00005106,
 0.00005055,
 null,
+0.00003759,
 0.00003759
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.evaltime.metal": [
@@ -303194,7 +303686,8 @@ null,
 0.0009358,
 0.0009397,
 null,
-0.0009782
+0.0009782,
+0.0009786
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.rsz_at_before_optimize.cpu": [
 null,
@@ -303809,7 +304302,8 @@ null,
 21540000,
 21320000,
 null,
-20810000
+20810000,
+20960000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.rsz_at_before_optimize.metal": [
 null,
@@ -304424,7 +304918,8 @@ null,
 21560000,
 21280000,
 null,
-20810000
+20810000,
+21000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.rsz_at_model_ready.cpu": [
 null,
@@ -305039,7 +305534,8 @@ null,
 22460000,
 22100000,
 null,
-21510000
+21510000,
+21660000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.rsz_at_model_ready.metal": [
 null,
@@ -305654,6 +306150,7 @@ null,
 50400000,
 50040000,
 null,
+49870000,
 49870000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.time_to_before_optimize.cpu": [
@@ -306269,7 +306766,8 @@ null,
 0.047,
 0.037,
 null,
-0.039
+0.039,
+0.052
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.time_to_before_optimize.metal": [
 null,
@@ -306884,7 +307382,8 @@ null,
 0.058,
 0.062,
 null,
-0.064
+0.064,
+0.065
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.time_to_model_ready.cpu": [
 null,
@@ -307499,7 +307998,8 @@ null,
 0.048,
 0.037,
 null,
-0.04
+0.04,
+0.052
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.time_to_model_ready.metal": [
 null,
@@ -308114,7 +308614,8 @@ null,
 0.107,
 0.114,
 null,
-0.12
+0.12,
+0.119
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.active_at_before_optimize.cpu": [
 null,
@@ -308729,6 +309230,7 @@ null,
 47460000,
 47460000,
 null,
+47460000,
 47460000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.active_at_before_optimize.metal": [
@@ -309344,6 +309846,7 @@ null,
 47460000,
 47460000,
 null,
+47460000,
 47460000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.active_at_model_ready.cpu": [
@@ -309959,6 +310462,7 @@ null,
 47530000,
 47530000,
 null,
+47530000,
 47530000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.active_at_model_ready.metal": [
@@ -310574,6 +311078,7 @@ null,
 47610000,
 47610000,
 null,
+47610000,
 47610000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.evaltime.cpu": [
@@ -311189,7 +311694,8 @@ null,
 0.0004639,
 0.0004643,
 null,
-0.0004531
+0.0004531,
+0.0004526
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.evaltime.metal": [
 null,
@@ -311804,7 +312310,8 @@ null,
 0.0006254,
 0.0006269,
 null,
-0.0006447
+0.0006447,
+0.0006421
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.rsz_at_before_optimize.cpu": [
 null,
@@ -312419,7 +312926,8 @@ null,
 73170000,
 73110000,
 null,
-72530000
+72530000,
+73150000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.rsz_at_before_optimize.metal": [
 null,
@@ -313034,7 +313542,8 @@ null,
 73140000,
 73190000,
 null,
-72580000
+72580000,
+73190000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.rsz_at_model_ready.cpu": [
 null,
@@ -313649,7 +314158,8 @@ null,
 77890000,
 77810000,
 null,
-77190000
+77190000,
+77710000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.rsz_at_model_ready.metal": [
 null,
@@ -314264,7 +314774,8 @@ null,
 97860000,
 98040000,
 null,
-97570000
+97570000,
+97960000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.time_to_before_optimize.cpu": [
 null,
@@ -314879,7 +315390,8 @@ null,
 0.043,
 0.047,
 null,
-0.042
+0.042,
+0.048
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.time_to_before_optimize.metal": [
 null,
@@ -315494,7 +316006,8 @@ null,
 0.049,
 0.044,
 null,
-0.044
+0.044,
+0.046
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.time_to_model_ready.cpu": [
 null,
@@ -316109,7 +316622,8 @@ null,
 0.047,
 0.051,
 null,
-0.046
+0.046,
+0.051
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.time_to_model_ready.metal": [
 null,
@@ -316724,7 +317238,8 @@ null,
 0.109,
 0.112,
 null,
-0.104
+0.104,
+0.101
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.active_at_before_optimize.cpu": [
 null,
@@ -317339,6 +317854,7 @@ null,
 2342000000,
 2342000000,
 null,
+2342000000,
 2342000000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.active_at_before_optimize.cpu_mt": [
@@ -317954,6 +318470,7 @@ null,
 2342000000,
 2342000000,
 null,
+2342000000,
 2342000000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.active_at_before_optimize.metal": [
@@ -318569,6 +319086,7 @@ null,
 2342000000,
 2342000000,
 null,
+2342000000,
 2342000000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.active_at_model_ready.cpu": [
@@ -319184,6 +319702,7 @@ null,
 2351000000,
 2351000000,
 null,
+2351000000,
 2351000000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.active_at_model_ready.cpu_mt": [
@@ -319799,6 +320318,7 @@ null,
 2351000000,
 2351000000,
 null,
+2351000000,
 2351000000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.active_at_model_ready.metal": [
@@ -320414,6 +320934,7 @@ null,
 2345000000,
 2345000000,
 null,
+2345000000,
 2345000000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.evaltime.cpu": [
@@ -321029,7 +321550,8 @@ null,
 0.1167,
 0.1172,
 null,
-0.1079
+0.1079,
+0.1078
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.evaltime.cpu_mt": [
 null,
@@ -321644,7 +322166,8 @@ null,
 0.06774,
 0.06794,
 null,
-0.06457
+0.06457,
+0.06573
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.evaltime.metal": [
 null,
@@ -322259,7 +322782,8 @@ null,
 0.03327,
 0.03327,
 null,
-0.03351
+0.03351,
+0.03352
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.rsz_at_before_optimize.cpu": [
 null,
@@ -322874,7 +323398,8 @@ null,
 2835000000,
 2835000000,
 null,
-2834000000
+2834000000,
+2835000000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.rsz_at_before_optimize.cpu_mt": [
 null,
@@ -323489,7 +324014,8 @@ null,
 2835000000,
 2835000000,
 null,
-2834000000
+2834000000,
+2835000000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.rsz_at_before_optimize.metal": [
 null,
@@ -324104,7 +324630,8 @@ null,
 2836000000,
 2835000000,
 null,
-2834000000
+2834000000,
+2835000000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.rsz_at_model_ready.cpu": [
 null,
@@ -324719,7 +325246,8 @@ null,
 2735000000,
 2735000000,
 null,
-2734000000
+2734000000,
+2735000000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.rsz_at_model_ready.cpu_mt": [
 null,
@@ -325334,7 +325862,8 @@ null,
 2735000000,
 2735000000,
 null,
-2734000000
+2734000000,
+2735000000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.rsz_at_model_ready.metal": [
 null,
@@ -325949,7 +326478,8 @@ null,
 2866000000,
 2866000000,
 null,
-2865000000
+2865000000,
+2866000000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.time_to_before_optimize.cpu": [
 null,
@@ -326564,7 +327094,8 @@ null,
 9.382,
 9.347,
 null,
-8.75
+8.75,
+8.746
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.time_to_before_optimize.cpu_mt": [
 null,
@@ -327179,7 +327710,8 @@ null,
 9.433,
 9.338,
 null,
-8.753
+8.753,
+8.756
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.time_to_before_optimize.metal": [
 null,
@@ -327794,6 +328326,7 @@ null,
 9.426,
 9.351,
 null,
+8.762,
 8.762
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.time_to_model_ready.cpu": [
@@ -328409,7 +328942,8 @@ null,
 9.842,
 9.806,
 null,
-9.085
+9.085,
+9.081
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.time_to_model_ready.cpu_mt": [
 null,
@@ -329024,7 +329558,8 @@ null,
 9.891,
 9.798,
 null,
-9.082
+9.082,
+9.084
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.time_to_model_ready.metal": [
 null,
@@ -329639,7 +330174,8 @@ null,
 9.689,
 9.613,
 null,
-8.959
+8.959,
+8.962
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.active_at_before_optimize.cpu": [
 null,
@@ -330254,6 +330790,7 @@ null,
 25380000,
 25380000,
 null,
+25380000,
 25380000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.active_at_before_optimize.metal": [
@@ -330869,6 +331406,7 @@ null,
 25390000,
 25390000,
 null,
+25390000,
 25390000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.active_at_model_ready.cpu": [
@@ -331484,6 +332022,7 @@ null,
 25640000,
 25640000,
 null,
+25640000,
 25640000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.active_at_model_ready.metal": [
@@ -332099,6 +332638,7 @@ null,
 25510000,
 25510000,
 null,
+25510000,
 25510000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.evaltime.cpu": [
@@ -332714,7 +333254,8 @@ null,
 0.0004287,
 0.0004283,
 null,
-0.0004173
+0.0004173,
+0.0004186
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.evaltime.metal": [
 null,
@@ -333329,7 +333870,8 @@ null,
 0.0003573,
 0.0003553,
 null,
-0.0003708
+0.0003708,
+0.0003681
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.rsz_at_before_optimize.cpu": [
 null,
@@ -333944,7 +334486,8 @@ null,
 89160000,
 89110000,
 null,
-88570000
+88570000,
+89100000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.rsz_at_before_optimize.metal": [
 null,
@@ -334559,7 +335102,8 @@ null,
 89160000,
 89160000,
 null,
-88720000
+88720000,
+89180000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.rsz_at_model_ready.cpu": [
 null,
@@ -335174,7 +335718,8 @@ null,
 114500000,
 114300000,
 null,
-113800000
+113800000,
+114300000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.rsz_at_model_ready.metal": [
 null,
@@ -335789,7 +336334,8 @@ null,
 118200000,
 118100000,
 null,
-118000000
+118000000,
+118100000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.time_to_before_optimize.cpu": [
 null,
@@ -336404,7 +336950,8 @@ null,
 0.031,
 0.027,
 null,
-0.027
+0.027,
+0.026
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.time_to_before_optimize.metal": [
 null,
@@ -337019,7 +337566,8 @@ null,
 0.043,
 0.036,
 null,
-0.051
+0.051,
+0.032
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.time_to_model_ready.cpu": [
 null,
@@ -337634,7 +338182,8 @@ null,
 0.034,
 0.03,
 null,
-0.03
+0.03,
+0.029
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.time_to_model_ready.metal": [
 null,
@@ -338249,7 +338798,8 @@ null,
 0.1,
 0.097,
 null,
-0.109
+0.109,
+0.1
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.active_at_before_optimize.cpu": [
 null,
@@ -338864,6 +339414,7 @@ null,
 585200,
 585200,
 null,
+585200,
 585200
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.active_at_before_optimize.metal": [
@@ -339479,6 +340030,7 @@ null,
 585700,
 585700,
 null,
+585700,
 585700
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.active_at_model_ready.cpu": [
@@ -340094,6 +340646,7 @@ null,
 673500,
 673500,
 null,
+674300,
 674300
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.active_at_model_ready.metal": [
@@ -340709,6 +341262,7 @@ null,
 771800,
 771800,
 null,
+771800,
 771800
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.evaltime.cpu": [
@@ -341324,7 +341878,8 @@ null,
 0.0004481,
 0.0004437,
 null,
-0.0003214
+0.0003214,
+0.0003218
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.evaltime.metal": [
 null,
@@ -341939,7 +342494,8 @@ null,
 0.001383,
 0.001386,
 null,
-0.001437
+0.001437,
+0.001426
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.rsz_at_before_optimize.cpu": [
 null,
@@ -342554,7 +343110,8 @@ null,
 20120000,
 20070000,
 null,
-19380000
+19380000,
+19710000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.rsz_at_before_optimize.metal": [
 null,
@@ -343169,7 +343726,8 @@ null,
 20050000,
 19960000,
 null,
-19450000
+19450000,
+19790000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.rsz_at_model_ready.cpu": [
 null,
@@ -343784,7 +344342,8 @@ null,
 21230000,
 21120000,
 null,
-20510000
+20510000,
+20690000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.rsz_at_model_ready.metal": [
 null,
@@ -344399,7 +344958,8 @@ null,
 49480000,
 49590000,
 null,
-49300000
+49300000,
+49410000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.time_to_before_optimize.cpu": [
 null,
@@ -345014,7 +345574,8 @@ null,
 0.03,
 0.025,
 null,
-0.026
+0.026,
+0.038
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.time_to_before_optimize.metal": [
 null,
@@ -345629,7 +346190,8 @@ null,
 0.036,
 0.024,
 null,
-0.041
+0.041,
+0.031
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.time_to_model_ready.cpu": [
 null,
@@ -346244,7 +346806,8 @@ null,
 0.031,
 0.026,
 null,
-0.027
+0.027,
+0.039
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.time_to_model_ready.metal": [
 null,
@@ -346859,7 +347422,8 @@ null,
 0.094,
 0.083,
 null,
-0.109
+0.109,
+0.098
 ],
 "net.ppocrv6_tiny_det.active_at_before_optimize.640px": [
 null,
@@ -347474,6 +348038,7 @@ null,
 2799000,
 2799000,
 null,
+2799000,
 2799000
 ],
 "net.ppocrv6_tiny_det.active_at_before_optimize.640px_metal": [
@@ -348089,6 +348654,7 @@ null,
 2800000,
 2800000,
 null,
+2800000,
 2800000
 ],
 "net.ppocrv6_tiny_det.active_at_before_optimize.640px_mt": [
@@ -348704,6 +349270,7 @@ null,
 2799000,
 2799000,
 null,
+2799000,
 2799000
 ],
 "net.ppocrv6_tiny_det.active_at_model_ready.640px": [
@@ -349319,6 +349886,7 @@ null,
 3660000,
 3660000,
 null,
+3661000,
 3661000
 ],
 "net.ppocrv6_tiny_det.active_at_model_ready.640px_metal": [
@@ -349934,6 +350502,7 @@ null,
 4033000,
 4033000,
 null,
+4033000,
 4033000
 ],
 "net.ppocrv6_tiny_det.active_at_model_ready.640px_mt": [
@@ -350549,6 +351118,7 @@ null,
 3660000,
 3660000,
 null,
+3661000,
 3661000
 ],
 "net.ppocrv6_tiny_det.evaltime.640px": [
@@ -351164,7 +351734,8 @@ null,
 0.05129,
 0.05168,
 null,
-0.04524
+0.04524,
+0.04537
 ],
 "net.ppocrv6_tiny_det.evaltime.640px_metal": [
 null,
@@ -351779,6 +352350,7 @@ null,
 0.009349,
 0.009379,
 null,
+0.009338,
 0.009338
 ],
 "net.ppocrv6_tiny_det.evaltime.640px_mt": [
@@ -352394,7 +352966,8 @@ null,
 0.023,
 0.02328,
 null,
-0.02244
+0.02244,
+0.02238
 ],
 "net.ppocrv6_tiny_det.rsz_at_before_optimize.640px": [
 null,
@@ -353009,7 +353582,8 @@ null,
 31130000,
 30610000,
 null,
-29920000
+29920000,
+30230000
 ],
 "net.ppocrv6_tiny_det.rsz_at_before_optimize.640px_metal": [
 null,
@@ -353624,7 +354198,8 @@ null,
 31200000,
 30700000,
 null,
-30050000
+30050000,
+30310000
 ],
 "net.ppocrv6_tiny_det.rsz_at_before_optimize.640px_mt": [
 null,
@@ -354239,7 +354814,8 @@ null,
 31180000,
 30650000,
 null,
-29850000
+29850000,
+30230000
 ],
 "net.ppocrv6_tiny_det.rsz_at_model_ready.640px": [
 null,
@@ -354854,7 +355430,8 @@ null,
 36700000,
 35880000,
 null,
-36140000
+36140000,
+36390000
 ],
 "net.ppocrv6_tiny_det.rsz_at_model_ready.640px_metal": [
 null,
@@ -355469,7 +356046,8 @@ null,
 64980000,
 64440000,
 null,
-63680000
+63680000,
+63800000
 ],
 "net.ppocrv6_tiny_det.rsz_at_model_ready.640px_mt": [
 null,
@@ -356084,7 +356662,8 @@ null,
 36650000,
 35880000,
 null,
-36140000
+36140000,
+36370000
 ],
 "net.ppocrv6_tiny_det.time_to_before_optimize.640px": [
 null,
@@ -356699,7 +357278,8 @@ null,
 0.075,
 0.068,
 null,
-0.049
+0.049,
+0.052
 ],
 "net.ppocrv6_tiny_det.time_to_before_optimize.640px_metal": [
 null,
@@ -357314,7 +357894,8 @@ null,
 0.1,
 0.093,
 null,
-0.071
+0.071,
+0.065
 ],
 "net.ppocrv6_tiny_det.time_to_before_optimize.640px_mt": [
 null,
@@ -357929,7 +358510,8 @@ null,
 0.067,
 0.07,
 null,
-0.049
+0.049,
+0.047
 ],
 "net.ppocrv6_tiny_det.time_to_model_ready.640px": [
 null,
@@ -358544,7 +359126,8 @@ null,
 0.102,
 0.094,
 null,
-0.066
+0.066,
+0.069
 ],
 "net.ppocrv6_tiny_det.time_to_model_ready.640px_metal": [
 null,
@@ -359159,7 +359742,8 @@ null,
 0.176,
 0.168,
 null,
-0.144
+0.144,
+0.137
 ],
 "net.ppocrv6_tiny_det.time_to_model_ready.640px_mt": [
 null,
@@ -359774,7 +360358,8 @@ null,
 0.094,
 0.097,
 null,
-0.067
+0.067,
+0.065
 ],
 "net.ppocrv6_tiny_rec.active_at_before_optimize.320px": [
 null,
@@ -360389,6 +360974,7 @@ null,
 4937000,
 4937000,
 null,
+4937000,
 4937000
 ],
 "net.ppocrv6_tiny_rec.active_at_before_optimize.320px_metal": [
@@ -361004,6 +361590,7 @@ null,
 4938000,
 4938000,
 null,
+4938000,
 4938000
 ],
 "net.ppocrv6_tiny_rec.active_at_model_ready.320px": [
@@ -361619,6 +362206,7 @@ null,
 5250000,
 5250000,
 null,
+5251000,
 5251000
 ],
 "net.ppocrv6_tiny_rec.active_at_model_ready.320px_metal": [
@@ -362234,6 +362822,7 @@ null,
 5446000,
 5446000,
 null,
+5446000,
 5446000
 ],
 "net.ppocrv6_tiny_rec.evaltime.320px": [
@@ -362849,7 +363438,8 @@ null,
 0.003659,
 0.003652,
 null,
-0.003405
+0.003405,
+0.003409
 ],
 "net.ppocrv6_tiny_rec.evaltime.320px_metal": [
 null,
@@ -363464,7 +364054,8 @@ null,
 0.001914,
 0.001901,
 null,
-0.001949
+0.001949,
+0.001956
 ],
 "net.ppocrv6_tiny_rec.rsz_at_before_optimize.320px": [
 null,
@@ -364079,7 +364670,8 @@ null,
 38110000,
 37830000,
 null,
-36860000
+36860000,
+37320000
 ],
 "net.ppocrv6_tiny_rec.rsz_at_before_optimize.320px_metal": [
 null,
@@ -364694,7 +365286,8 @@ null,
 38130000,
 37800000,
 null,
-36860000
+36860000,
+37470000
 ],
 "net.ppocrv6_tiny_rec.rsz_at_model_ready.320px": [
 null,
@@ -365309,7 +365902,8 @@ null,
 43170000,
 42570000,
 null,
-41160000
+41160000,
+41420000
 ],
 "net.ppocrv6_tiny_rec.rsz_at_model_ready.320px_metal": [
 null,
@@ -365924,7 +366518,8 @@ null,
 68570000,
 68270000,
 null,
-67990000
+67990000,
+68190000
 ],
 "net.ppocrv6_tiny_rec.time_to_before_optimize.320px": [
 null,
@@ -366539,7 +367134,8 @@ null,
 0.025,
 0.034,
 null,
-0.024
+0.024,
+0.026
 ],
 "net.ppocrv6_tiny_rec.time_to_before_optimize.320px_metal": [
 null,
@@ -367154,6 +367750,7 @@ null,
 0.03,
 0.029,
 null,
+0.04,
 0.04
 ],
 "net.ppocrv6_tiny_rec.time_to_model_ready.320px": [
@@ -367769,7 +368366,8 @@ null,
 0.035,
 0.045,
 null,
-0.032
+0.032,
+0.034
 ],
 "net.ppocrv6_tiny_rec.time_to_model_ready.320px_metal": [
 null,
@@ -368384,7 +368982,8 @@ null,
 0.098,
 0.097,
 null,
-0.102
+0.102,
+0.107
 ],
 "net.sd15_dummy_f16_unet_step_b2.active_at_before_optimize.metal": [
 null,
@@ -368999,6 +369598,7 @@ null,
 1723000000,
 1723000000,
 null,
+1723000000,
 1723000000
 ],
 "net.sd15_dummy_f16_unet_step_b2.active_at_model_ready.metal": [
@@ -369614,6 +370214,7 @@ null,
 3142000000,
 3142000000,
 null,
+3142000000,
 3142000000
 ],
 "net.sd15_dummy_f16_unet_step_b2.evaltime.metal": [
@@ -370229,7 +370830,8 @@ null,
 0.3542,
 0.3537,
 null,
-0.3541
+0.3541,
+0.3539
 ],
 "net.sd15_dummy_f16_unet_step_b2.rsz_at_before_optimize.metal": [
 null,
@@ -370844,6 +371446,7 @@ null,
 2923000000,
 2924000000,
 null,
+2923000000,
 2923000000
 ],
 "net.sd15_dummy_f16_unet_step_b2.rsz_at_model_ready.metal": [
@@ -371459,6 +372062,7 @@ null,
 2649000000,
 2650000000,
 null,
+2649000000,
 2649000000
 ],
 "net.sd15_dummy_f16_unet_step_b2.time_to_before_optimize.metal": [
@@ -372074,7 +372678,8 @@ null,
 10.92,
 10.91,
 null,
-10.73
+10.73,
+10.74
 ],
 "net.sd15_dummy_f16_unet_step_b2.time_to_model_ready.metal": [
 null,
@@ -372689,7 +373294,8 @@ null,
 11.45,
 11.42,
 null,
-11.17
+11.17,
+11.18
 ],
 "net.sd15_dummy_f16_vae_decoder_512px.active_at_before_optimize.metal": [
 null,
@@ -373304,6 +373910,7 @@ null,
 99420000,
 99420000,
 null,
+99420000,
 99420000
 ],
 "net.sd15_dummy_f16_vae_decoder_512px.active_at_model_ready.metal": [
@@ -373919,6 +374526,7 @@ null,
 2821000000,
 2821000000,
 null,
+2821000000,
 2821000000
 ],
 "net.sd15_dummy_f16_vae_decoder_512px.evaltime.metal": [
@@ -374534,6 +375142,7 @@ null,
 0.2391,
 0.2396,
 null,
+0.2387,
 0.2387
 ],
 "net.sd15_dummy_f16_vae_decoder_512px.rsz_at_before_optimize.metal": [
@@ -375149,7 +375758,8 @@ null,
 313600000,
 313500000,
 null,
-313100000
+313100000,
+313700000
 ],
 "net.sd15_dummy_f16_vae_decoder_512px.rsz_at_model_ready.metal": [
 null,
@@ -375764,7 +376374,8 @@ null,
 209600000,
 209600000,
 null,
-196800000
+196800000,
+197200000
 ],
 "net.sd15_dummy_f16_vae_decoder_512px.time_to_before_optimize.metal": [
 null,
@@ -376379,7 +376990,8 @@ null,
 0.654,
 0.657,
 null,
-0.658
+0.658,
+0.657
 ],
 "net.sd15_dummy_f16_vae_decoder_512px.time_to_model_ready.metal": [
 null,
@@ -376994,7 +377606,8 @@ null,
 0.94,
 0.942,
 null,
-0.934
+0.934,
+0.939
 ],
 "net.sd15_dummy_f32_unet_step_b2.active_at_before_optimize.metal": [
 null,
@@ -377609,6 +378222,7 @@ null,
 3442000000,
 3442000000,
 null,
+3442000000,
 3442000000
 ],
 "net.sd15_dummy_f32_unet_step_b2.active_at_model_ready.metal": [
@@ -378224,6 +378838,7 @@ null,
 4861000000,
 4861000000,
 null,
+4861000000,
 4861000000
 ],
 "net.sd15_dummy_f32_unet_step_b2.evaltime.metal": [
@@ -378839,7 +379454,8 @@ null,
 0.5256,
 0.5241,
 null,
-0.5236
+0.5236,
+0.526
 ],
 "net.sd15_dummy_f32_unet_step_b2.rsz_at_before_optimize.metal": [
 null,
@@ -379454,6 +380070,7 @@ null,
 3514000000,
 3513000000,
 null,
+3514000000,
 3514000000
 ],
 "net.sd15_dummy_f32_unet_step_b2.rsz_at_model_ready.metal": [
@@ -380069,6 +380686,7 @@ null,
 4018000000,
 4019000000,
 null,
+4018000000,
 4018000000
 ],
 "net.sd15_dummy_f32_unet_step_b2.time_to_before_optimize.metal": [
@@ -380684,7 +381302,8 @@ null,
 10.73,
 10.73,
 null,
-10.57
+10.57,
+10.58
 ],
 "net.sd15_dummy_f32_unet_step_b2.time_to_model_ready.metal": [
 null,
@@ -381299,7 +381918,8 @@ null,
 11.31,
 11.31,
 null,
-11.07
+11.07,
+11.08
 ],
 "net.sd15_dummy_f32_vae_decoder_512px.active_at_before_optimize.metal": [
 null,
@@ -381914,6 +382534,7 @@ null,
 198300000,
 198300000,
 null,
+198300000,
 198300000
 ],
 "net.sd15_dummy_f32_vae_decoder_512px.active_at_model_ready.metal": [
@@ -382529,6 +383150,7 @@ null,
 2919000000,
 2919000000,
 null,
+2919000000,
 2919000000
 ],
 "net.sd15_dummy_f32_vae_decoder_512px.evaltime.metal": [
@@ -383144,7 +383766,8 @@ null,
 0.2564,
 0.2564,
 null,
-0.2537
+0.2537,
+0.2538
 ],
 "net.sd15_dummy_f32_vae_decoder_512px.rsz_at_before_optimize.metal": [
 null,
@@ -383759,7 +384382,8 @@ null,
 221600000,
 221600000,
 null,
-221200000
+221200000,
+221700000
 ],
 "net.sd15_dummy_f32_vae_decoder_512px.rsz_at_model_ready.metal": [
 null,
@@ -384374,7 +384998,8 @@ null,
 288300000,
 288200000,
 null,
-275700000
+275700000,
+276000000
 ],
 "net.sd15_dummy_f32_vae_decoder_512px.time_to_before_optimize.metal": [
 null,
@@ -384989,7 +385614,8 @@ null,
 0.651,
 0.645,
 null,
-0.651
+0.651,
+0.65
 ],
 "net.sd15_dummy_f32_vae_decoder_512px.time_to_model_ready.metal": [
 null,
@@ -385604,7 +386230,8 @@ null,
 0.944,
 0.938,
 null,
-0.936
+0.936,
+0.937
 ],
 "net.speaker_id.active_at_before_optimize.pulse8": [
 -4024000,
@@ -386219,6 +386846,7 @@ null,
 979200,
 979200,
 null,
+979200,
 979200
 ],
 "net.speaker_id.active_at_model_ready.pulse8": [
@@ -386834,6 +387462,7 @@ null,
 1070000,
 1070000,
 null,
+1071000,
 1071000
 ],
 "net.speaker_id.evaltime.pulse8": [
@@ -387449,7 +388078,8 @@ null,
 0.0000539,
 0.00005395,
 null,
-0.00005432
+0.00005432,
+0.0000542
 ],
 "net.speaker_id.rsz_at_before_optimize.pulse8": [
 14120000,
@@ -388064,7 +388694,8 @@ null,
 21990000,
 21430000,
 null,
-21250000
+21250000,
+21820000
 ],
 "net.speaker_id.rsz_at_model_ready.pulse8": [
 15240000,
@@ -388679,7 +389310,8 @@ null,
 23690000,
 22950000,
 null,
-22870000
+22870000,
+23300000
 ],
 "net.speaker_id.time_to_before_optimize.pulse8": [
 0.008,
@@ -389294,7 +389926,8 @@ null,
 0.018,
 0.015,
 null,
-0.012
+0.012,
+0.02
 ],
 "net.speaker_id.time_to_model_ready.pulse8": [
 0.01,
@@ -389909,7 +390542,8 @@ null,
 0.022,
 0.019,
 null,
-0.015
+0.015,
+0.025
 ],
 "net.trunet.active_at_before_optimize.pulse1_f16": [
 null,
@@ -390524,6 +391158,7 @@ null,
 2675000,
 2675000,
 null,
+2675000,
 2675000
 ],
 "net.trunet.active_at_before_optimize.pulse1_f32": [
@@ -391139,6 +391774,7 @@ null,
 3864000,
 3864000,
 null,
+3864000,
 3864000
 ],
 "net.trunet.active_at_model_ready.pulse1_f16": [
@@ -391754,6 +392390,7 @@ null,
 2340000,
 2340000,
 null,
+2340000,
 2340000
 ],
 "net.trunet.active_at_model_ready.pulse1_f32": [
@@ -392369,6 +393006,7 @@ null,
 4068000,
 4068000,
 null,
+4069000,
 4069000
 ],
 "net.trunet.evaltime.pulse1_f16": [
@@ -392984,7 +393622,8 @@ null,
 0.0001281,
 0.0001282,
 null,
-0.0001284
+0.0001284,
+0.0001291
 ],
 "net.trunet.evaltime.pulse1_f32": [
 0.0004596,
@@ -393599,6 +394238,7 @@ null,
 0.0001343,
 0.0001347,
 null,
+0.0001346,
 0.0001346
 ],
 "net.trunet.rsz_at_before_optimize.pulse1_f16": [
@@ -394214,7 +394854,8 @@ null,
 28740000,
 28540000,
 null,
-27790000
+27790000,
+28460000
 ],
 "net.trunet.rsz_at_before_optimize.pulse1_f32": [
 null,
@@ -394829,7 +395470,8 @@ null,
 28460000,
 28330000,
 null,
-27740000
+27740000,
+28110000
 ],
 "net.trunet.rsz_at_model_ready.pulse1_f16": [
 null,
@@ -395444,7 +396086,8 @@ null,
 30790000,
 30390000,
 null,
-29870000
+29870000,
+30340000
 ],
 "net.trunet.rsz_at_model_ready.pulse1_f32": [
 null,
@@ -396059,7 +396702,8 @@ null,
 30830000,
 30540000,
 null,
-30110000
+30110000,
+30340000
 ],
 "net.trunet.time_to_before_optimize.pulse1_f16": [
 null,
@@ -396674,7 +397318,8 @@ null,
 0.116,
 0.111,
 null,
-0.113
+0.113,
+0.108
 ],
 "net.trunet.time_to_before_optimize.pulse1_f32": [
 null,
@@ -397289,7 +397934,8 @@ null,
 0.116,
 0.106,
 null,
-0.098
+0.098,
+0.109
 ],
 "net.trunet.time_to_model_ready.pulse1_f16": [
 null,
@@ -397904,7 +398550,8 @@ null,
 0.127,
 0.122,
 null,
-0.122
+0.122,
+0.117
 ],
 "net.trunet.time_to_model_ready.pulse1_f32": [
 null,
@@ -398519,7 +399166,8 @@ null,
 0.127,
 0.117,
 null,
-0.107
+0.107,
+0.118
 ],
 "net.voicecom_fake_quant.active_at_before_optimize.2sec": [
 -5921000,
@@ -399134,6 +399782,7 @@ null,
 2812000,
 2812000,
 null,
+2812000,
 2812000
 ],
 "net.voicecom_fake_quant.active_at_model_ready.2sec": [
@@ -399749,6 +400398,7 @@ null,
 3526000,
 3526000,
 null,
+3527000,
 3527000
 ],
 "net.voicecom_fake_quant.evaltime.2sec": [
@@ -400364,7 +401014,8 @@ null,
 0.001471,
 0.001475,
 null,
-0.001474
+0.001474,
+0.001477
 ],
 "net.voicecom_fake_quant.rsz_at_before_optimize.2sec": [
 21250000,
@@ -400979,7 +401630,8 @@ null,
 30390000,
 30200000,
 null,
-30030000
+30030000,
+30470000
 ],
 "net.voicecom_fake_quant.rsz_at_model_ready.2sec": [
 27740000,
@@ -401594,7 +402246,8 @@ null,
 37400000,
 36960000,
 null,
-36950000
+36950000,
+37290000
 ],
 "net.voicecom_fake_quant.time_to_before_optimize.2sec": [
 0.009,
@@ -402209,6 +402862,7 @@ null,
 0.015,
 0.014,
 null,
+0.012,
 0.012
 ],
 "net.voicecom_fake_quant.time_to_model_ready.2sec": [
@@ -402824,7 +403478,8 @@ null,
 0.02,
 0.018,
 null,
-0.016
+0.016,
+0.015
 ],
 "net.voicecom_float.active_at_before_optimize.2sec": [
 -3970000,
@@ -403439,6 +404094,7 @@ null,
 2644000,
 2644000,
 null,
+2644000,
 2644000
 ],
 "net.voicecom_float.active_at_model_ready.2sec": [
@@ -404054,6 +404710,7 @@ null,
 3393000,
 3393000,
 null,
+3394000,
 3394000
 ],
 "net.voicecom_float.evaltime.2sec": [
@@ -404669,7 +405326,8 @@ null,
 0.001299,
 0.001301,
 null,
-0.001304
+0.001304,
+0.001306
 ],
 "net.voicecom_float.rsz_at_before_optimize.2sec": [
 20230000,
@@ -405284,7 +405942,8 @@ null,
 28160000,
 27850000,
 null,
-27820000
+27820000,
+28250000
 ],
 "net.voicecom_float.rsz_at_model_ready.2sec": [
 24720000,
@@ -405899,7 +406558,8 @@ null,
 35520000,
 35140000,
 null,
-35190000
+35190000,
+35490000
 ],
 "net.voicecom_float.time_to_before_optimize.2sec": [
 0.006,
@@ -406514,7 +407174,8 @@ null,
 0.007,
 0.007,
 null,
-0.01
+0.01,
+0.008
 ],
 "net.voicecom_float.time_to_model_ready.2sec": [
 0.01,
@@ -407129,7 +407790,8 @@ null,
 0.01,
 0.01,
 null,
-0.014
+0.014,
+0.011
 ]
 }
 }
