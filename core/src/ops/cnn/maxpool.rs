@@ -267,7 +267,6 @@ impl OptMaxPool {
         input: &Tensor,
         geo: &ConcretePoolGeometry,
     ) -> TractResult<Option<Tensor>> {
-        #[cfg(target_arch = "aarch64")]
         if let Some(out) = self.try_2x2_s1_f16_nchw(input, geo)? {
             return Ok(Some(out));
         }
@@ -284,15 +283,16 @@ impl OptMaxPool {
         Ok(Some(Tensor::from_shape(keys.shape(), &values)?))
     }
 
-    /// Unpadded 2x2 stride-1 NCHW f16 pool over contiguous planes. Keys are made and folded one
-    /// input row at a time in NEON registers, with two key rows and one vertical-max row as
-    /// scratch, so no full-image key copies are allocated.
-    #[cfg(target_arch = "aarch64")]
+    /// Unpadded 2x2 stride-1 NCHW f16 pool over contiguous planes, through the host's
+    /// `MaxPool2x2Planes` routine where it has one.
     fn try_2x2_s1_f16_nchw(
         &self,
         input: &Tensor,
         geo: &ConcretePoolGeometry,
     ) -> TractResult<Option<Tensor>> {
+        let Some(kernel) = tract_linalg::routines::max_pool_2x2_planes_f16() else {
+            return Ok(None);
+        };
         let patch = &geo.patch;
         let ish = &geo.input_shape;
         let osh = &geo.output_shape;
@@ -329,8 +329,10 @@ impl OptMaxPool {
         let src = src.as_slice::<f16>()?;
         let mut output = unsafe { Tensor::uninitialized_dt(input.datum_type(), &osh.shape)? };
         let dst = unsafe { output.as_slice_mut_unchecked::<f16>() };
+        // SAFETY: the geometry checks above are the kernel's contract: at least 2 rows of at
+        // least 9 contiguous points, planes packed back to back in and out.
         unsafe {
-            maxpool_2x2_s1_f16_nchw(src.as_ptr(), dst.as_mut_ptr(), h, w, oh, ow, n * c);
+            kernel(src.as_ptr(), dst.as_mut_ptr(), h, w, n * c);
         }
         Ok(Some(output))
     }
@@ -475,124 +477,6 @@ fn fold_max<'a, T: Copy + PartialOrd + 'a>(row: &mut [T], taps: impl Iterator<It
     }
 }
 
-#[cfg(target_arch = "aarch64")]
-#[inline]
-unsafe fn f16_bits_to_key(bits: std::arch::aarch64::uint16x8_t) -> std::arch::aarch64::int16x8_t {
-    use std::arch::aarch64::*;
-    unsafe {
-        let abs = vandq_u16(bits, vdupq_n_u16(0x7fff));
-        let is_nan = vcgtq_u16(abs, vdupq_n_u16(0x7c00));
-        let neg = vceqq_u16(vandq_u16(bits, vdupq_n_u16(0x8000)), vdupq_n_u16(0x8000));
-        let key = veorq_u16(bits, vandq_u16(neg, vdupq_n_u16(0x7fff)));
-        let key = vbslq_u16(is_nan, vdupq_n_u16(0x8400), key);
-        std::mem::transmute(key)
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-#[inline]
-unsafe fn key_to_f16_bits(key: std::arch::aarch64::int16x8_t) -> std::arch::aarch64::uint16x8_t {
-    use std::arch::aarch64::*;
-    unsafe {
-        let bits: uint16x8_t = std::mem::transmute(key);
-        let neg = vceqq_u16(vandq_u16(bits, vdupq_n_u16(0x8000)), vdupq_n_u16(0x8000));
-        veorq_u16(bits, vandq_u16(neg, vdupq_n_u16(0x7fff)))
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-#[inline]
-unsafe fn f16_row_keys(src: *const f16, dst: *mut i16, w: usize) {
-    use std::arch::aarch64::*;
-    unsafe {
-        let mut x = 0;
-        while x + 8 <= w {
-            let bits = vld1q_u16(src.add(x) as *const u16);
-            vst1q_s16(dst.add(x), f16_bits_to_key(bits));
-            x += 8;
-        }
-        if x < w {
-            let at = w - 8;
-            let bits = vld1q_u16(src.add(at) as *const u16);
-            vst1q_s16(dst.add(at), f16_bits_to_key(bits));
-        }
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-#[inline]
-unsafe fn max_key_rows(a: *const i16, b: *const i16, dst: *mut i16, w: usize) {
-    use std::arch::aarch64::*;
-    unsafe {
-        let mut x = 0;
-        while x + 8 <= w {
-            let v = vmaxq_s16(vld1q_s16(a.add(x)), vld1q_s16(b.add(x)));
-            vst1q_s16(dst.add(x), v);
-            x += 8;
-        }
-        if x < w {
-            let at = w - 8;
-            let v = vmaxq_s16(vld1q_s16(a.add(at)), vld1q_s16(b.add(at)));
-            vst1q_s16(dst.add(at), v);
-        }
-    }
-}
-
-#[cfg(target_arch = "aarch64")]
-#[inline]
-unsafe fn max_key_pairs_f16(v: *const i16, dst: *mut f16, ow: usize) {
-    use std::arch::aarch64::*;
-    unsafe {
-        let mut x = 0;
-        while x + 8 <= ow {
-            let m = vmaxq_s16(vld1q_s16(v.add(x)), vld1q_s16(v.add(x + 1)));
-            vst1q_u16(dst.add(x) as *mut u16, key_to_f16_bits(m));
-            x += 8;
-        }
-        if x < ow {
-            let at = ow - 8;
-            let m = vmaxq_s16(vld1q_s16(v.add(at)), vld1q_s16(v.add(at + 1)));
-            vst1q_u16(dst.add(at) as *mut u16, key_to_f16_bits(m));
-        }
-    }
-}
-
-/// 2x2 stride-1 valid max pool of `planes` contiguous NCHW f16 planes. Each input row is
-/// turned into order-preserving keys once, vertically maxed against the row before, then
-/// horizontally against its neighbour one lane over, so the work is a single pass over the
-/// input and output.
-///
-/// # Safety
-/// `input` holds `planes * h * w` f16 values and `output` has room for `planes * (h - 1) * (w - 1)`
-/// values; both slices must not overlap.
-#[cfg(target_arch = "aarch64")]
-unsafe fn maxpool_2x2_s1_f16_nchw(
-    input: *const f16,
-    output: *mut f16,
-    h: usize,
-    w: usize,
-    oh: usize,
-    ow: usize,
-    planes: usize,
-) {
-    unsafe {
-        let mut row_a = vec![0i16; w];
-        let mut row_b = vec![0i16; w];
-        let mut vrow = vec![0i16; w];
-        for p in 0..planes {
-            let src = input.add(p * h * w);
-            let dst = output.add(p * oh * ow);
-            f16_row_keys(src, row_a.as_mut_ptr(), w);
-            for y in 0..oh {
-                f16_row_keys(src.add((y + 1) * w), row_b.as_mut_ptr(), w);
-                max_key_rows(row_a.as_ptr(), row_b.as_ptr(), vrow.as_mut_ptr(), w);
-                max_key_pairs_f16(vrow.as_ptr(), dst.add(y * ow), ow);
-                std::mem::swap(&mut row_a, &mut row_b);
-            }
-        }
-    }
-}
-
 unsafe fn maxpool_2x2_f32(
     i_base: usize,
     out: &mut [f32],
@@ -622,13 +506,14 @@ unsafe fn maxpool_2x2_f32(
     let x0 = pl.max(0) as usize;
     let x1 = ((w - 1 + pl).max(0) as usize).min(ow);
     let plane_len = oh * ow;
+    let valid_block = tract_linalg::routines::max_pool_2x2_valid_f32()?;
     let one_plane = |p: isize, plane_out: *mut f32| unsafe {
         let iptr = i_base as *const f32;
         let nn = p / c;
         let cc = p % c;
         let in_base = nn * in_stride + cc * ic_stride;
         if simd_s1 && y1 > y0 && x1 > x0 {
-            maxpool_2x2_s1_valid_f32(
+            valid_block(
                 iptr.offset(in_base + (y0 as isize - pt) * ih_stride + (x0 as isize - pl)),
                 plane_out.offset(y0 as isize * oh_stride + x0 as isize),
                 y1 - y0,
@@ -674,73 +559,6 @@ unsafe fn maxpool_2x2_f32(
         }
         Ok(())
     }
-}
-
-unsafe fn maxpool_2x2_s1_valid_f32(
-    iptr: *const f32,
-    optr: *mut f32,
-    oh: usize,
-    ow: usize,
-    ih_stride: isize,
-    oh_stride: isize,
-) {
-    unsafe {
-        for oy in 0..oh {
-            let row0 = iptr.offset(oy as isize * ih_stride);
-            let row1 = iptr.offset((oy as isize + 1) * ih_stride);
-            let dst = optr.offset(oy as isize * oh_stride);
-            let mut ox = 0usize;
-            #[cfg(target_arch = "aarch64")]
-            {
-                use std::arch::aarch64::*;
-                while ox + 4 <= ow {
-                    let a = vld1q_f32(row0.add(ox));
-                    let b = vld1q_f32(row0.add(ox + 1));
-                    let c = vld1q_f32(row1.add(ox));
-                    let d = vld1q_f32(row1.add(ox + 1));
-                    vst1q_f32(dst.add(ox), vmaxq_f32(vmaxq_f32(a, b), vmaxq_f32(c, d)));
-                    ox += 4;
-                }
-            }
-            #[cfg(target_arch = "x86_64")]
-            if is_x86_feature_detected!("avx") {
-                ox = maxpool_2x2_s1_row_avx(row0, row1, dst, ow);
-            }
-            while ox < ow {
-                let m = (*row0.add(ox))
-                    .max(*row0.add(ox + 1))
-                    .max(*row1.add(ox))
-                    .max(*row1.add(ox + 1));
-                *dst.add(ox) = m;
-                ox += 1;
-            }
-        }
-    }
-}
-
-/// The 8-wide stretch of a 2x2 stride-1 row, compiled for AVX so the intrinsics inline.
-/// Returns the first output point left to the caller.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx")]
-unsafe fn maxpool_2x2_s1_row_avx(
-    row0: *const f32,
-    row1: *const f32,
-    dst: *mut f32,
-    ow: usize,
-) -> usize {
-    use std::arch::x86_64::*;
-    let mut ox = 0;
-    unsafe {
-        while ox + 8 <= ow {
-            let a = _mm256_loadu_ps(row0.add(ox));
-            let b = _mm256_loadu_ps(row0.add(ox + 1));
-            let c = _mm256_loadu_ps(row1.add(ox));
-            let d = _mm256_loadu_ps(row1.add(ox + 1));
-            _mm256_storeu_ps(dst.add(ox), _mm256_max_ps(_mm256_max_ps(a, b), _mm256_max_ps(c, d)));
-            ox += 8;
-        }
-    }
-    ox
 }
 
 #[cfg(test)]

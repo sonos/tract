@@ -7,6 +7,7 @@ pub mod hardswish;
 pub mod leaky_relu;
 pub mod ln;
 pub mod lut;
+pub mod max_pool;
 pub mod mmm;
 pub mod nearest_upsample;
 pub mod reduce;

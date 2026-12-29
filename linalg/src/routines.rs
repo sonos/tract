@@ -67,6 +67,10 @@ pub enum Func {
     ConvW4,
     /// Softmax over every row of a row-major buffer, in one call.
     SoftmaxRows,
+    /// A 2x2 stride-1 max pool over a block of one plane where every window is in bounds.
+    MaxPool2x2Valid,
+    /// A 2x2 stride-1 unpadded max pool of whole contiguous planes.
+    MaxPool2x2Planes,
 }
 
 impl Func {
@@ -93,7 +97,7 @@ impl Func {
         ]
     };
 
-    pub const ALL: [Func; 40] = [
+    pub const ALL: [Func; 42] = [
         Func::Sigmoid,
         Func::Tanh,
         Func::Silu,
@@ -134,6 +138,8 @@ impl Func {
         Func::DepthwiseS2,
         Func::SumWide,
         Func::NearestUpsampleW2,
+        Func::MaxPool2x2Valid,
+        Func::MaxPool2x2Planes,
     ];
 
     /// Where this function sits in [`Self::ALL`], which is what indexes the dispatch table.
@@ -165,6 +171,8 @@ impl Func {
             Func::DepthwiseS2 => 37,
             Func::SumWide => 38,
             Func::NearestUpsampleW2 => 39,
+            Func::MaxPool2x2Valid => 40,
+            Func::MaxPool2x2Planes => 41,
         }
     }
 
@@ -215,6 +223,8 @@ impl Func {
             Func::SoftmaxRows => "softmax_rows",
             Func::DepthwiseRows => "depthwise_rows",
             Func::DepthwiseS2 => "depthwise_s2",
+            Func::MaxPool2x2Valid => "max_pool_2x2_valid",
+            Func::MaxPool2x2Planes => "max_pool_2x2_planes",
         }
     }
 
@@ -398,6 +408,25 @@ pub type DepthwiseS2F16 = unsafe fn(*const f16, *mut f16, &[f16], f16, usize, us
 /// [`Func::Softmax2`] and [`Func::MulByScalar`] kernels of the same host.
 pub type SoftmaxRowsF32 = unsafe fn(&mut [f32], usize);
 
+/// A 2x2 stride-1 max pool over `rows` output rows of `width` points where every window is in
+/// bounds: output point `(y, x)` is the max of input points `(y, x)`, `(y, x + 1)`, `(y + 1, x)`
+/// and `(y + 1, x + 1)`. Input and output rows are `in_stride` and `out_stride` apart. Arguments:
+/// input, output, rows, width, input row stride, output row stride.
+///
+/// # Safety
+/// The input must hold `rows + 1` rows readable for `width + 1` points at the input stride, and
+/// the output `rows` rows writable for `width` points at the output stride, not overlapping it.
+pub type MaxPool2x2ValidF32 = unsafe fn(*const f32, *mut f32, usize, usize, isize, isize);
+
+/// A 2x2 stride-1 unpadded max pool of `planes` contiguous f16 planes of `h` rows of `w` points
+/// into planes of `h - 1` rows of `w - 1` points. NaN taps are never picked unless all four are,
+/// and then the point is `f16::MIN`, as the max pool's own f16 fold does.
+///
+/// # Safety
+/// `h` must be at least 2 and `w` at least 9, the input must hold `planes * h * w` points and the
+/// output `planes * (h - 1) * (w - 1)`, not overlapping the input.
+pub type MaxPool2x2PlanesF16 = unsafe fn(*const f16, *mut f16, usize, usize, usize);
+
 /// Four convolution output runs of `len` contiguous points, channel `o` written from
 /// `output.offset(o * oc_stride)`. Point `i` of channel `o` is `bias[o]` plus every
 /// `taps[o * offsets.len() + t] * input[offsets[t] + i * in_stride]`, so `taps` holds the four
@@ -507,6 +536,15 @@ pub enum RoutineFactory {
         name: &'static str,
         run: SoftmaxRowsF32,
     },
+    /// A max pool block or plane kernel, a plain function like the depthwise one.
+    MaxPool2x2ValidF32 {
+        name: &'static str,
+        run: MaxPool2x2ValidF32,
+    },
+    MaxPool2x2PlanesF16 {
+        name: &'static str,
+        run: MaxPool2x2PlanesF16,
+    },
 }
 
 /// One kernel, enumerable uniformly on every host.
@@ -544,7 +582,8 @@ impl Routine {
             | RoutineFactory::DepthwiseCF32 { .. }
             | RoutineFactory::DepthwiseRowsF32 { .. }
             | RoutineFactory::ConvW4F32 { .. }
-            | RoutineFactory::SoftmaxRowsF32 { .. } => DatumType::F32,
+            | RoutineFactory::SoftmaxRowsF32 { .. }
+            | RoutineFactory::MaxPool2x2ValidF32 { .. } => DatumType::F32,
             RoutineFactory::F16(_)
             | RoutineFactory::F16Param(_)
             | RoutineFactory::F16Reduce(_)
@@ -553,7 +592,8 @@ impl Routine {
             | RoutineFactory::DepthwiseWF16 { .. }
             | RoutineFactory::DepthwiseCF16 { .. }
             | RoutineFactory::DepthwiseRowsF16 { .. }
-            | RoutineFactory::DepthwiseS2F16 { .. } => DatumType::F16,
+            | RoutineFactory::DepthwiseS2F16 { .. }
+            | RoutineFactory::MaxPool2x2PlanesF16 { .. } => DatumType::F16,
             RoutineFactory::LutU8 { .. } => DatumType::U8,
             RoutineFactory::BinF32 { .. } => DatumType::F32,
             RoutineFactory::BinF16 { .. } => DatumType::F16,
@@ -587,6 +627,8 @@ impl Routine {
             RoutineFactory::DepthwiseS2F16 { name, .. } => name,
             RoutineFactory::ConvW4F32 { name, .. } => name,
             RoutineFactory::SoftmaxRowsF32 { name, .. } => name,
+            RoutineFactory::MaxPool2x2ValidF32 { name, .. } => name,
+            RoutineFactory::MaxPool2x2PlanesF16 { name, .. } => name,
             RoutineFactory::LutU8 { name, .. } => name(),
             RoutineFactory::BinF32 { name, .. }
             | RoutineFactory::BinF16 { name, .. }
@@ -952,6 +994,23 @@ pub fn softmax_rows_f32() -> Option<impl Fn(&mut [f32], usize) + Copy + Send + S
     }
 }
 
+/// The 2x2 stride-1 max pool this host runs on f32 blocks of in-bounds windows.
+pub fn max_pool_2x2_valid_f32() -> TractResult<MaxPool2x2ValidF32> {
+    match Func::MaxPool2x2Valid.best_here(DatumType::F32)?.factory {
+        RoutineFactory::MaxPool2x2ValidF32 { run, .. } => Ok(run),
+        _ => bail!("max_pool_2x2_valid for F32 is not a plain function"),
+    }
+}
+
+/// The 2x2 stride-1 max pool plane kernel this host runs on f16 data, `None` where none is
+/// written. Optional like [`depthwise_w_f32`]: the max pool keeps its generic f16 path.
+pub fn max_pool_2x2_planes_f16() -> Option<MaxPool2x2PlanesF16> {
+    match native_best(Func::MaxPool2x2Planes, DatumType::F16)?.factory {
+        RoutineFactory::MaxPool2x2PlanesF16 { run, .. } => Some(run),
+        _ => None,
+    }
+}
+
 /// The look-up table kernel this host runs, over the table the caller owns.
 pub fn lut_u8(table: &[u8; 256]) -> TractResult<Box<dyn Lut>> {
     match Func::Lut.best_here(DatumType::U8)?.factory {
@@ -1049,6 +1108,18 @@ macro_rules! submit_routine {
      $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
         submit_routine!(@@ $arch, $func,
             $crate::routines::RoutineFactory::ConvW4F32 { name: $name, run: $run }
+            $(, isa($($isa),+))? $(, boost($boost))?);
+    };
+    (@ $arch:expr; MaxPool2x2ValidF32, $func:ident, $name:literal, $run:path
+     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
+        submit_routine!(@@ $arch, $func,
+            $crate::routines::RoutineFactory::MaxPool2x2ValidF32 { name: $name, run: $run }
+            $(, isa($($isa),+))? $(, boost($boost))?);
+    };
+    (@ $arch:expr; MaxPool2x2PlanesF16, $func:ident, $name:literal, $run:path
+     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
+        submit_routine!(@@ $arch, $func,
+            $crate::routines::RoutineFactory::MaxPool2x2PlanesF16 { name: $name, run: $run }
             $(, isa($($isa),+))? $(, boost($boost))?);
     };
     (@ $arch:expr; SoftmaxRowsF32, $func:ident, $name:literal, $run:path
@@ -1333,7 +1404,9 @@ mod tests {
                     | RoutineFactory::DepthwiseRowsF16 { name, .. }
                     | RoutineFactory::DepthwiseS2F16 { name, .. }
                     | RoutineFactory::ConvW4F32 { name, .. }
-                    | RoutineFactory::SoftmaxRowsF32 { name, .. } => Ok(name),
+                    | RoutineFactory::SoftmaxRowsF32 { name, .. }
+                    | RoutineFactory::MaxPool2x2ValidF32 { name, .. }
+                    | RoutineFactory::MaxPool2x2PlanesF16 { name, .. } => Ok(name),
                     RoutineFactory::LutU8 { name, .. } => lut_u8(&[0u8; 256]).map(|_| name()),
                     RoutineFactory::BinF32 { name, .. }
                     | RoutineFactory::BinF16 { name, .. }
