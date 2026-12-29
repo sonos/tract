@@ -46,6 +46,8 @@ pub enum Func {
     /// A nearest upsample of a plane, by 2 along its rows and by any factor across them: each
     /// element written twice in a row, each doubled row written as many times as the factor.
     NearestUpsampleW2,
+    /// The column sums of a packed integer matmul panel, into i32 totals.
+    PanelSum,
     Softmax2,
     RmsNorm,
     Lut,
@@ -100,7 +102,7 @@ impl Func {
         ]
     };
 
-    pub const ALL: [Func; 43] = [
+    pub const ALL: [Func; 44] = [
         Func::Sigmoid,
         Func::Tanh,
         Func::Silu,
@@ -144,6 +146,7 @@ impl Func {
         Func::MaxPool2x2Valid,
         Func::MaxPool2x2Planes,
         Func::BlockedConv,
+        Func::PanelSum,
     ];
 
     /// Where this function sits in [`Self::ALL`], which is what indexes the dispatch table.
@@ -178,6 +181,7 @@ impl Func {
             Func::MaxPool2x2Valid => 40,
             Func::MaxPool2x2Planes => 41,
             Func::BlockedConv => 42,
+            Func::PanelSum => 43,
         }
     }
 
@@ -199,6 +203,7 @@ impl Func {
             Func::ReduceSum => "reduce_sum",
             Func::SumWide => "sum_wide",
             Func::NearestUpsampleW2 => "nearest_upsample_w2",
+            Func::PanelSum => "panel_sum",
             Func::Softmax2 => "softmax2",
             Func::RmsNorm => "rms_norm",
             Func::Lut => "lut",
@@ -479,6 +484,16 @@ pub enum RoutineFactory {
         name: &'static str,
         run: NearestUpsampleW2F16,
     },
+    /// The column sums of a packed i8 panel.
+    I8PanelSum {
+        name: &'static str,
+        run: PanelSum<i8>,
+    },
+    /// The column sums of a packed u8 panel.
+    U8PanelSum {
+        name: &'static str,
+        run: PanelSum<u8>,
+    },
     /// A kernel built around a table, which the caller owns and hands over per op.
     LutU8 {
         name: fn() -> &'static str,
@@ -606,7 +621,8 @@ impl Routine {
             | RoutineFactory::DepthwiseRowsF16 { .. }
             | RoutineFactory::DepthwiseS2F16 { .. }
             | RoutineFactory::MaxPool2x2PlanesF16 { .. } => DatumType::F16,
-            RoutineFactory::LutU8 { .. } => DatumType::U8,
+            RoutineFactory::LutU8 { .. } | RoutineFactory::U8PanelSum { .. } => DatumType::U8,
+            RoutineFactory::I8PanelSum { .. } => DatumType::I8,
             RoutineFactory::BinF32 { .. } => DatumType::F32,
             RoutineFactory::BinF16 { .. } => DatumType::F16,
             RoutineFactory::BinBF16 { .. } => DatumType::BF16,
@@ -630,6 +646,8 @@ impl Routine {
             RoutineFactory::F16SumF32 { name, .. } => name,
             RoutineFactory::NearestUpsampleW2F32 { name, .. } => name,
             RoutineFactory::NearestUpsampleW2F16 { name, .. } => name,
+            RoutineFactory::I8PanelSum { name, .. } => name,
+            RoutineFactory::U8PanelSum { name, .. } => name,
             RoutineFactory::DepthwiseWF32 { name, .. } => name,
             RoutineFactory::DepthwiseCF32 { name, .. } => name,
             RoutineFactory::DepthwiseWF16 { name, .. } => name,
@@ -778,7 +796,8 @@ pub fn settled_why(func: Func, dt: DatumType, isa: &IsaSet) -> Option<&'static s
 /// eval, so the scan over every declared routine runs at first use and the answers are kept in a
 /// flat table nothing has to hash.
 fn native_best(func: Func, dt: DatumType) -> Option<&'static Routine> {
-    const DTS: [DatumType; 4] = [DatumType::F32, DatumType::F16, DatumType::U8, DatumType::BF16];
+    const DTS: [DatumType; 5] =
+        [DatumType::F32, DatumType::F16, DatumType::U8, DatumType::I8, DatumType::BF16];
     const SLOTS: usize = Func::ALL.len() * DTS.len();
     static NATIVE: std::sync::OnceLock<[Option<&'static Routine>; SLOTS]> =
         std::sync::OnceLock::new();
@@ -887,6 +906,30 @@ pub fn nearest_upsample_w2_f16() -> TractResult<NearestUpsampleW2F16> {
     match Func::NearestUpsampleW2.best_here(DatumType::F16)?.factory {
         RoutineFactory::NearestUpsampleW2F16 { run, .. } => Ok(run),
         _ => bail!("nearest_upsample_w2 for F16 is not a plain function"),
+    }
+}
+
+/// Sums each of the `r` columns of a packed integer panel over `k` into `acc[..r]`,
+/// overwriting it. The panel is K-major (element `(ik, ir)` at `ik * r + ir`), or K=4-inner when
+/// `k4` is set (at `(ik / 4) * r * 4 + ir * 4 + ik % 4`, `k` padded up to a multiple of 4).
+///
+/// Panics if `panel` is shorter than that layout or `acc` shorter than `r`: the caller sizes
+/// both from the packing it owns.
+pub type PanelSum<T> = fn(&[T], usize, usize, bool, &mut [i32]);
+
+/// The i8 panel sum this host runs.
+pub fn panel_sum_i8() -> TractResult<PanelSum<i8>> {
+    match Func::PanelSum.best_here(DatumType::I8)?.factory {
+        RoutineFactory::I8PanelSum { run, .. } => Ok(run),
+        _ => bail!("panel_sum for I8 is not a plain function"),
+    }
+}
+
+/// The u8 panel sum this host runs.
+pub fn panel_sum_u8() -> TractResult<PanelSum<u8>> {
+    match Func::PanelSum.best_here(DatumType::U8)?.factory {
+        RoutineFactory::U8PanelSum { run, .. } => Ok(run),
+        _ => bail!("panel_sum for U8 is not a plain function"),
     }
 }
 
@@ -1109,6 +1152,18 @@ macro_rules! submit_routine {
      $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
         submit_routine!(@@ $arch, $func,
             $crate::routines::RoutineFactory::BlockedConvF32 { name: $name, run: $run }
+            $(, isa($($isa),+))? $(, boost($boost))?);
+    };
+    (@ $arch:expr; I8PanelSum, $func:ident, $name:literal, $run:path
+     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
+        submit_routine!(@@ $arch, $func,
+            $crate::routines::RoutineFactory::I8PanelSum { name: $name, run: $run }
+            $(, isa($($isa),+))? $(, boost($boost))?);
+    };
+    (@ $arch:expr; U8PanelSum, $func:ident, $name:literal, $run:path
+     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
+        submit_routine!(@@ $arch, $func,
+            $crate::routines::RoutineFactory::U8PanelSum { name: $name, run: $run }
             $(, isa($($isa),+))? $(, boost($boost))?);
     };
     (@ $arch:expr; F16SumF32, $func:ident, $name:literal, $run:path
@@ -1387,7 +1442,7 @@ mod tests {
         assert_eq!(slots.len(), Func::ALL.len());
         let isa = crate::isa::native();
         for func in Func::ALL {
-            for dt in [DatumType::F32, DatumType::F16, DatumType::U8] {
+            for dt in [DatumType::F32, DatumType::F16, DatumType::U8, DatumType::I8] {
                 assert_eq!(
                     native_best(func, dt).map(|r| r.name()),
                     best_for(func, dt, &isa).map(|r| r.name()),
@@ -1406,7 +1461,9 @@ mod tests {
         let mut chosen = std::collections::HashSet::new();
         for isa in IsaSet::every_ladder() {
             for func in Func::ALL {
-                for dt in [DatumType::F32, DatumType::F16, DatumType::U8, DatumType::BF16] {
+                for dt in
+                    [DatumType::F32, DatumType::F16, DatumType::U8, DatumType::I8, DatumType::BF16]
+                {
                     if let Some(r) = best_for(func, dt, &isa) {
                         chosen.insert((func, dt, r.name()));
                     }
@@ -1445,7 +1502,9 @@ mod tests {
     fn what_this_machine_declares_it_can_build() {
         let isa = crate::isa::native();
         for func in Func::ALL {
-            for dt in [DatumType::F32, DatumType::F16, DatumType::U8, DatumType::BF16] {
+            for dt in
+                [DatumType::F32, DatumType::F16, DatumType::U8, DatumType::I8, DatumType::BF16]
+            {
                 let Some(routine) = best_for(func, dt, &isa) else { continue };
                 let built = match routine.factory {
                     RoutineFactory::F32(_) => func.ew_f32().map(|k| k.name()),
@@ -1465,6 +1524,8 @@ mod tests {
                     RoutineFactory::BlockedConvF32 { .. } => {
                         blocked_conv_f32().map(|_| routine.name())
                     }
+                    RoutineFactory::I8PanelSum { .. } => panel_sum_i8().map(|_| routine.name()),
+                    RoutineFactory::U8PanelSum { .. } => panel_sum_u8().map(|_| routine.name()),
                     RoutineFactory::RmsNormF32 { name, .. }
                     | RoutineFactory::DepthwiseWF32 { name, .. }
                     | RoutineFactory::DepthwiseCF32 { name, .. }
@@ -1521,7 +1582,7 @@ mod tests {
     fn a_cell_is_settled_once() {
         for isa in IsaSet::every_ladder() {
             for func in Func::ALL {
-                for dt in [DatumType::F32, DatumType::F16, DatumType::U8] {
+                for dt in [DatumType::F32, DatumType::F16, DatumType::U8, DatumType::I8] {
                     let count = settlements()
                         .filter(|s| s.func == func && s.dt == dt && s.covers(&isa))
                         .count();
