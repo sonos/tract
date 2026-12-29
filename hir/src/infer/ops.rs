@@ -19,8 +19,8 @@ pub trait InferenceOp: Op {
     ///
     /// The default implementation will call the private infer_facts method,
     /// which is usually implemented using the InferenceRulesOp trait. It will
-    /// also try to eval() the op if its a EvalOp and if the inputs are
-    /// fully determined.
+    /// also try to eval() the op if its a EvalOp, if the inputs are fully
+    /// determined and if the value of an output is still to be found.
     ///
     /// Facts carry no graph, so that eager eval cannot count a constant's
     /// consumers: on top of holding the output within
@@ -39,6 +39,7 @@ pub trait InferenceOp: Op {
             self.infer_facts(inputs, outputs, observed).context("Infering facts")?;
 
         if infered_inputs.len() > 0
+            && !infered_outputs.iter().all(|o| o.value.is_concrete())
             && let Some(input_values) = infered_inputs
                 .iter()
                 .map(|i| {
