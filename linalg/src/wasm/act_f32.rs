@@ -1,3 +1,4 @@
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 use crate::frame::element_wise::ElementWiseKer;
 
 // f32 SIMD activation kernels for WASM +simd128 (no relaxed-simd required).
@@ -12,9 +13,11 @@ use crate::frame::element_wise::ElementWiseKer;
 // kernel is slower. Their relaxed-simd FMA variants in act.rs remain the
 // only WASM overrides.
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[derive(Clone, Debug)]
 pub struct WasmGelu4;
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 impl ElementWiseKer<f32> for WasmGelu4 {
     fn name() -> &'static str {
         "wasm_simd128"
@@ -32,7 +35,6 @@ impl ElementWiseKer<f32> for WasmGelu4 {
         4
     }
 
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     unsafe fn run(buf: &mut [f32], _: ()) {
         use std::arch::wasm32::*;
 
@@ -103,12 +105,13 @@ impl ElementWiseKer<f32> for WasmGelu4 {
             }
         }
     }
-    bail_stub!(wasm32; unsafe fn run(&mut [f32], ()));
 }
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[derive(Clone, Debug)]
 pub struct WasmSilu4;
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 impl ElementWiseKer<f32> for WasmSilu4 {
     fn name() -> &'static str {
         "wasm_simd128"
@@ -126,7 +129,6 @@ impl ElementWiseKer<f32> for WasmSilu4 {
         4
     }
 
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     unsafe fn run(buf: &mut [f32], _: ()) {
         use std::arch::wasm32::*;
 
@@ -201,12 +203,13 @@ impl ElementWiseKer<f32> for WasmSilu4 {
             }
         }
     }
-    bail_stub!(wasm32; unsafe fn run(&mut [f32], ()));
 }
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[derive(Clone, Debug)]
 pub struct WasmErf4;
 
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 impl ElementWiseKer<f32> for WasmErf4 {
     fn name() -> &'static str {
         "wasm_simd128"
@@ -224,7 +227,6 @@ impl ElementWiseKer<f32> for WasmErf4 {
         4
     }
 
-    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
     unsafe fn run(buf: &mut [f32], _: ()) {
         use std::arch::wasm32::*;
 
@@ -278,12 +280,11 @@ impl ElementWiseKer<f32> for WasmErf4 {
             }
         }
     }
-    bail_stub!(wasm32; unsafe fn run(&mut [f32], ()));
 }
 
-submit_routine!(wasm32; F32, Gelu, WasmGelu4);
-submit_routine!(wasm32; F32, Silu, WasmSilu4);
-submit_routine!(wasm32; F32, Erf, WasmErf4);
+submit_routine!(wasm32; GELU_F32, "wasm_simd128", crate::routines::factory_of::<WasmGelu4, f32, ()>);
+submit_routine!(wasm32; SILU_F32, "wasm_simd128", crate::routines::factory_of::<WasmSilu4, f32, ()>);
+submit_routine!(wasm32; ERF_F32, "wasm_simd128", crate::routines::factory_of::<WasmErf4, f32, ()>);
 
 #[cfg(all(test, target_feature = "simd128"))]
 #[macro_use]

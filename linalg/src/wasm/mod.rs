@@ -30,11 +30,15 @@ mod reduce;
 mod softmax_rows;
 
 pub use act::*;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub use act_f32::*;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub use by_scalar::*;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub use depthwise::*;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub use exp::*;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub use ln::*;
 pub use mmm_f32_gemm::*;
 pub use mmm_f32_gemv::*;

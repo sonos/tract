@@ -1,6 +1,6 @@
 use crate::internal::*;
 use tract_linalg::element_wise::ElementWise;
-use tract_linalg::routines::Func;
+use tract_linalg::routines::{SIGMOID_F16, SIGMOID_F32, TANH_F16, TANH_F32};
 
 /// Fused GRU cell epilogue.
 ///
@@ -48,12 +48,8 @@ impl EvalOp for GruEpilogue {
 
     fn eval(&self, _ctx: &EvalContext, inputs: TVec<TValue>) -> TractResult<TVec<TValue>> {
         match inputs[0].datum_type().unquantized() {
-            DatumType::F32 => {
-                self.eval_t::<f32>(inputs, Func::Sigmoid.ew_f32()?, Func::Tanh.ew_f32()?)
-            }
-            DatumType::F16 => {
-                self.eval_t::<f16>(inputs, Func::Sigmoid.ew_f16()?, Func::Tanh.ew_f16()?)
-            }
+            DatumType::F32 => self.eval_t::<f32>(inputs, SIGMOID_F32.ew(), TANH_F32.ew()),
+            DatumType::F16 => self.eval_t::<f16>(inputs, SIGMOID_F16.ew(), TANH_F16.ew()),
             dt => bail!("GruEpilogue only supports f32 and f16 preactivations, got {dt:?}"),
         }
     }

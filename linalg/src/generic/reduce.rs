@@ -98,11 +98,8 @@ pub mod sum {
     pub fn sum_f16_f32(x: &[f16]) -> f32 {
         use crate::frame::reduce::Reduce;
         const BLOCK: usize = 1024;
-        static SUM: std::sync::LazyLock<Box<dyn Reduce<f32>>> = std::sync::LazyLock::new(|| {
-            crate::routines::Func::ReduceSum
-                .reduce_f32()
-                .expect("the generic f32 sum is registered on every host")
-        });
+        static SUM: std::sync::LazyLock<Box<dyn Reduce<f32>>> =
+            std::sync::LazyLock::new(|| crate::routines::REDUCE_SUM_F32.reduce());
         let mut wide = [0f32; BLOCK];
         let mut total = 0f32;
         for block in x.chunks(BLOCK) {

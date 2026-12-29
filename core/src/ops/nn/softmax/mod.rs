@@ -14,7 +14,9 @@ use crate::internal::*;
 use ndarray::prelude::*;
 use tract_linalg::half_slice::f16_to_f32;
 use tract_linalg::half_slice::f32_to_f16;
-use tract_linalg::routines::Func;
+use tract_linalg::routines::{
+    MUL_BY_SCALAR_F16, MUL_BY_SCALAR_F32, REDUCE_MAX_F16, REDUCE_MAX_F32, SOFTMAX2_F32,
+};
 
 #[derive(Debug, Copy, Clone, Hash, PartialEq, Eq, Default)]
 pub enum SoftmaxKind {
@@ -314,9 +316,9 @@ struct F32Kernels {
 impl F32Kernels {
     fn new() -> TractResult<F32Kernels> {
         Ok(F32Kernels {
-            max: Func::ReduceMax.reduce_f32()?,
-            exp_sum: Func::Softmax2.map_reduce_f32()?,
-            scale: Func::MulByScalar.ew_f32_param()?,
+            max: REDUCE_MAX_F32.reduce(),
+            exp_sum: SOFTMAX2_F32.map_reduce(),
+            scale: MUL_BY_SCALAR_F32.ew(),
         })
     }
 }
@@ -329,10 +331,7 @@ struct F16Kernels {
 
 impl F16Kernels {
     fn new() -> TractResult<F16Kernels> {
-        Ok(F16Kernels {
-            max: Func::ReduceMax.reduce_f16()?,
-            scale: Func::MulByScalar.ew_f16_param()?,
-        })
+        Ok(F16Kernels { max: REDUCE_MAX_F16.reduce(), scale: MUL_BY_SCALAR_F16.ew() })
     }
 }
 

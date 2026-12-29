@@ -9,14 +9,21 @@ mod max;
 pub mod panel_extract;
 mod sum;
 mod unicast;
+#[cfg(target_arch = "aarch64")]
 pub use by_scalar::*;
 #[cfg(target_arch = "aarch64")]
 pub use depthwise::depthwise_rows_f16;
+#[cfg(target_arch = "aarch64")]
 pub use gelu::*;
+#[cfg(target_arch = "aarch64")]
 pub use hardswish::*;
+#[cfg(target_arch = "aarch64")]
 pub use leaky_relu::*;
+#[cfg(target_arch = "aarch64")]
 pub use max::*;
+#[cfg(target_arch = "aarch64")]
 pub use sum::*;
+#[cfg(target_arch = "aarch64")]
 pub use unicast::*;
 
 use crate::block_quant::PackedBlockQuantFormat;

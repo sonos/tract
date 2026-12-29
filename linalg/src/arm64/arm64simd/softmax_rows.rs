@@ -148,13 +148,13 @@ submit_routine!(aarch64; SOFTMAX_ROWS_F32, "arm64simd_softmax_rows_f32", softmax
 #[cfg(all(test, target_arch = "aarch64"))]
 mod tests {
     use super::*;
-    use crate::routines::Func;
+    use crate::routines::{MUL_BY_SCALAR_F32, REDUCE_MAX_F32, SOFTMAX2_F32};
 
     /// The per-row kernels the softmax op runs without this one.
     fn per_row(buf: &mut [f32], row_len: usize) {
-        let max = Func::ReduceMax.reduce_f32().unwrap();
-        let exp_sum = Func::Softmax2.map_reduce_f32().unwrap();
-        let scale = Func::MulByScalar.ew_f32_param().unwrap();
+        let max = REDUCE_MAX_F32.reduce();
+        let exp_sum = SOFTMAX2_F32.map_reduce();
+        let scale = MUL_BY_SCALAR_F32.ew();
         for row in buf.chunks_mut(row_len) {
             let m = max.run(row);
             let s = exp_sum.run_with_params(row, m);

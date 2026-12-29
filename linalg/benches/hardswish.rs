@@ -28,7 +28,7 @@ fn rust_f32(input: &mut [f32]) {
 
 #[inline(never)]
 fn linalg32(input: &mut [f32]) {
-    tract_linalg::routines::Func::Hardswish.ew_f32().unwrap().run(input);
+    tract_linalg::routines::HARDSWISH_F32.ew().run(input);
 }
 
 criterion_group!(benches, hardswish_f32);

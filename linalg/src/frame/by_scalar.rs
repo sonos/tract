@@ -81,9 +81,9 @@ where
 }
 
 // A by-scalar binary kernel from a `run` body. A leading arch ident is for bodies that are
-// inline arch asm or intrinsics, which will not even compile elsewhere: those builds get a
-// signature-matched panic stub instead, so the kernel struct exists everywhere.
-/// Declare a by-scalar routine: the kernel, its registry descriptors and its accuracy tests, from
+// inline arch asm or intrinsics, which will not even compile elsewhere: only builds of that
+// arch emit the kernel and its tests, and the others file its routines as metadata alone.
+/// Declare a by-scalar routine: the kernel, its registry submissions and its accuracy tests, from
 /// one statement. `op` is what the kernel computes, which is what the tests compare against; `bin`
 /// and `param` ask for the two shapes a by-scalar kernel can answer in -- two views, or a typed
 /// scalar -- and `isa` says which machines may run it, and therefore which may test it.
@@ -104,12 +104,13 @@ macro_rules! routine_by_scalar_rust {
     };
     (generic; $($rest:tt)*) => { routine_by_scalar_rust!(@ generic, all(); $($rest)*); };
 
-    // Each descriptor clause adds its own and hands the rest on, so the kernel and its tests are
+    // Each submission clause adds its own and hands the rest on, so the kernel and its tests are
     // written once and no clause has to be spelled inside another.
     (@ $arch:ident, $built:meta; $ti:ident, $ker:ident, $nr:expr, $alignment_items:expr,
      $run:item, op($op:ident), bin $(, param($param:ident))? $(, isa($($isa:ident),+))?) => {
         paste! {
-            submit_routine!($arch; [<Bin $ti:upper>], BinByScalar($op), $ker $(, isa($($isa),+))?);
+            submit_routine!($arch; [<BY_SCALAR_ $op:upper _ $ti:upper>], stringify!($ker),
+                <$ker as $crate::by_scalar::ByScalarKer<$ti>>::bin $(, isa($($isa),+))?);
         }
         routine_by_scalar_rust!(@ $arch, $built; $ti, $ker, $nr, $alignment_items, $run,
             op($op) $(, param($param))? $(, isa($($isa),+))?);
@@ -118,7 +119,8 @@ macro_rules! routine_by_scalar_rust {
     (@ $arch:ident, $built:meta; $ti:ident, $ker:ident, $nr:expr, $alignment_items:expr,
      $run:item, op($op:ident), param($param:ident) $(, isa($($isa:ident),+))?) => {
         paste! {
-            submit_routine!($arch; [<$ti:upper Param>], $param, $ker $(, isa($($isa),+))?);
+            submit_routine!($arch; [<$param:snake:upper _ $ti:upper>], stringify!($ker),
+                $crate::routines::factory_of::<$ker, $ti, $ti> $(, isa($($isa),+))?);
         }
         routine_by_scalar_rust!(@ $arch, $built; $ti, $ker, $nr, $alignment_items, $run,
             op($op) $(, isa($($isa),+))?);
@@ -128,7 +130,7 @@ macro_rules! routine_by_scalar_rust {
      $run:item, op($op:ident) $(, isa($($isa:ident),+))?) => {
         by_scalar_kernel!(@ $built; $ti, $ker, $nr, $alignment_items, $ti, $run);
         paste! {
-            #[cfg(test)]
+            #[cfg(all(test, $built))]
             mod [<test_ $ker:snake>] {
                 use super::*;
                 by_scalar_frame_tests!(
@@ -155,12 +157,6 @@ macro_rules! by_scalar_kernel {
     (@ $built:meta; $ti:ident, $func:ident, $nr:expr, $alignment_items:expr, $params:ty, $run:item) => {
         #[cfg($built)]
         by_scalar_kernel!($ti, $func, $nr, $alignment_items, $params, $run);
-        #[cfg(not($built))]
-        by_scalar_kernel!($ti, $func, $nr, $alignment_items, $params,
-            fn run(_vec: &mut [$ti], _params: $params) {
-                panic!(concat!(stringify!($func), ": kernel not built for this target"))
-            }
-        );
     };
 
     ($ti: ident, $func: ident, $nr: expr, $alignment_items: expr, $params: ty, $run: item) => {

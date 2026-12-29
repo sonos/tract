@@ -42,7 +42,7 @@ fn rust_scalar(input: &mut [f32]) {
 
 #[inline(never)]
 fn linalg(input: &mut [f32]) {
-    tract_linalg::routines::Func::Silu.ew_f32().unwrap().run(input);
+    tract_linalg::routines::SILU_F32.ew().run(input);
 }
 
 #[cfg(target_arch = "aarch64")]

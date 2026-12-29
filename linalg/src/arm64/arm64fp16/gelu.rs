@@ -1,3 +1,4 @@
+#[cfg(target_arch = "aarch64")]
 use tract_data::internal::f16;
 
 // gelu(x) = relu(x) - |x| * sigmoid(-|u|) with the tanh-form argument u. |x| is clamped to 4.5,
@@ -414,7 +415,7 @@ routine_ew_rust!(aarch64;
     isa(Aarch64Fp16)
 );
 
-#[cfg(test)]
+#[cfg(all(test, target_arch = "aarch64"))]
 mod test {
     use super::arm64fp16_gelu_f16_8n;
     use crate::frame::element_wise::ElementWiseKer;

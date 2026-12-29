@@ -90,7 +90,7 @@ fn normalize_rows(
     eps: f32,
     affine: Option<(&[f32], &[f32])>,
 ) -> TractResult<()> {
-    let sum = tract_linalg::routines::Func::ReduceSum.reduce_f32()?;
+    let sum = tract_linalg::routines::REDUCE_SUM_F32.reduce();
     let rms_norm = tract_linalg::routines::rms_norm_f32();
     let total = data.len();
     tract_linalg::multithread::par_chunks_mut(data, dim, total, |_, chunk| {

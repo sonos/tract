@@ -1,3 +1,4 @@
+#[cfg(target_arch = "aarch64")]
 use crate::f16;
 
 routine_by_scalar_rust!(aarch64;

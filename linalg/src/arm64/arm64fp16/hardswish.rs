@@ -1,3 +1,4 @@
+#[cfg(target_arch = "aarch64")]
 use tract_data::internal::f16;
 
 routine_ew_rust!(aarch64;

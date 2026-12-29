@@ -2,7 +2,7 @@ use crate::internal::*;
 use tract_linalg::MmmDispatch;
 use tract_linalg::mmm::{AsInputValue, FusedSpec, MMMInputValue, MatMatMul, Query};
 use tract_linalg::pack::PackedFormat;
-use tract_linalg::routines::Func;
+use tract_linalg::routines::{SIGMOID_F32, TANH_F32};
 use tract_ndarray::linalg::general_mat_mul;
 use tract_ndarray::prelude::*;
 
@@ -207,8 +207,8 @@ impl GruSeq {
             None => squeeze_state(h0, batch, h)?,
         };
 
-        let sigmoid = Func::Sigmoid.ew_f32()?;
-        let tanh = Func::Tanh.ew_f32()?;
+        let sigmoid = SIGMOID_F32.ew();
+        let tanh = TANH_F32.ew();
 
         // Everything the loop needs, allocated once -- including the packed form of
         // the per-step state. `prepare_one` would allocate a fresh panel buffer on

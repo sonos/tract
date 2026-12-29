@@ -40,7 +40,7 @@ impl LutKer for GenericLut8 {
     }
 }
 
-submit_routine!(LutU8, Lut, GenericLut8);
+submit_routine!(generic; LUT_U8, "generic", crate::routines::lut_of::<GenericLut8>);
 
 #[cfg(test)]
 #[macro_use]

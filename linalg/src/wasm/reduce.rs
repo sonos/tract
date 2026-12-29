@@ -127,6 +127,7 @@ routine_reduce_rust!(wasm32;
 
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 use std::arch::wasm32::*;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 use tract_data::internal::f16;
 
 // f16 orders correctly as sign-magnitude, so this monotone integer mapping lets i16x8_max

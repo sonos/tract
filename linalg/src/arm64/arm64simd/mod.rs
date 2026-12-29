@@ -21,16 +21,21 @@ mod softmax_rows;
 mod sum;
 mod unicast;
 
+#[cfg(target_arch = "aarch64")]
 pub use act_f16::arm64simd_sigmoid_f16_4n;
+#[cfg(target_arch = "aarch64")]
 pub use act_f16::arm64simd_silu_f16_4n;
+#[cfg(target_arch = "aarch64")]
 pub use act_f16::arm64simd_silu_f16_lut_8n;
 #[cfg(target_arch = "aarch64")]
 pub use act_f16::arm64simd_sum_f16_f32;
+#[cfg(target_arch = "aarch64")]
 pub use act_f16::arm64simd_tanh_f16_4n;
 #[cfg(target_arch = "aarch64")]
 pub(crate) use act_f16::cvt_f16_to_f32;
 #[cfg(target_arch = "aarch64")]
 pub(crate) use act_f16::cvt_f32_to_f16;
+#[cfg(target_arch = "aarch64")]
 pub use by_scalar::*;
 #[cfg(target_arch = "aarch64")]
 pub use depthwise::depthwise_c_f32 as arm64simd_depthwise_c_f32;
@@ -38,17 +43,25 @@ pub use depthwise::depthwise_c_f32 as arm64simd_depthwise_c_f32;
 pub use depthwise::depthwise_rows_f32 as arm64simd_depthwise_rows_f32;
 #[cfg(target_arch = "aarch64")]
 pub use depthwise::depthwise_w_f32 as arm64simd_depthwise_w_f32;
+#[cfg(target_arch = "aarch64")]
 pub use exp::arm64simd_exp_f32_16n;
+#[cfg(target_arch = "aarch64")]
 pub use gelu::arm64simd_gelu_f32_4n;
+#[cfg(target_arch = "aarch64")]
 pub use gelu_fused::arm64simd_gelu_f32_4n_fused;
+#[cfg(target_arch = "aarch64")]
 pub use hardswish::arm64simd_hardswish_f32_8n;
+#[cfg(target_arch = "aarch64")]
 pub use leaky_relu::arm64simd_leaky_relu_f32_8n;
+#[cfg(target_arch = "aarch64")]
 pub use ln::arm64simd_ln_f32_16n;
+#[cfg(target_arch = "aarch64")]
 pub use max::arm64simd_max_f32_16n;
 #[cfg(target_arch = "aarch64")]
 pub use max_pool::max_pool_2x2_planes_f16 as arm64simd_max_pool_2x2_planes_f16;
 #[cfg(target_arch = "aarch64")]
 pub use max_pool::max_pool_2x2_valid_f32 as arm64simd_max_pool_2x2_valid_f32;
+#[cfg(target_arch = "aarch64")]
 pub use min::arm64simd_min_f32_16n;
 #[cfg(target_arch = "aarch64")]
 pub use nearest_upsample::arm64simd_nearest_upsample_w2_f16;
@@ -60,9 +73,13 @@ pub use panel_sum::arm64simd_panel_sum_i8;
 pub use panel_sum::arm64simd_panel_sum_u8;
 #[cfg(target_arch = "aarch64")]
 pub use rms_norm::rms_norm_f32 as arm64simd_rms_norm_f32;
+#[cfg(target_arch = "aarch64")]
 pub use silu::arm64simd_silu_f32_4n;
+#[cfg(target_arch = "aarch64")]
 pub use silu_fused::arm64simd_silu_f32_4n_fused;
+#[cfg(target_arch = "aarch64")]
 pub use sum::arm64simd_sum_f32_16n;
+#[cfg(target_arch = "aarch64")]
 pub use unicast::*;
 
 use crate::block_quant::{PackedBlockQuantFormat, Q2_0_T, Q4_0, Q4_K, Q5_K, Q6_K, Q8_0};

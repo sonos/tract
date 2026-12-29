@@ -9,7 +9,6 @@ use tract_linalg::{BinFn, BinOp};
 
 use super::math::{Add, Div, DivF, Max, Min, Mul, Sub};
 use super::{cast::cast, math::SubF};
-use tract_linalg::routines::Func;
 
 pub trait BinMiniOp:
     fmt::Debug + dyn_clone::DynClone + DynEq + Send + Sync + 'static + Downcast
@@ -410,7 +409,7 @@ impl TypedOp for TypedBinOp {
 
             let dt = model.node_input_facts(node.id)?[0].datum_type;
             if by_scalar_should_be_efficient & can_eval_in_a & !op_is_quant {
-                rule_if_some!(func = Func::BinByScalar(actual_linalg_op).bin(dt));
+                rule_if_some!(func = tract_linalg::routines::by_scalar(actual_linalg_op, dt));
                 let eval_fn = Arc::from(func);
                 return Ok(Some(
                     TypedModelPatch::replace_single_op(
@@ -428,7 +427,7 @@ impl TypedOp for TypedBinOp {
             }
 
             if unicast_should_be_efficient & can_eval_in_a & !op_is_quant {
-                rule_if_some!(func = Func::BinUnicast(actual_linalg_op).bin(dt));
+                rule_if_some!(func = tract_linalg::routines::unicast(actual_linalg_op, dt));
                 let eval_fn = Arc::from(func);
                 return Ok(Some(
                     TypedModelPatch::replace_single_op(
@@ -1702,8 +1701,7 @@ mod tests {
         let b_data: Vec<f32> = vec![1.0; 640];
         let b = tensor1(&b_data).into_shape(&[1, 1, 640]).unwrap();
 
-        let linalg_fn = Func::BinUnicast(BinOp::Add)
-            .bin(f32::datum_type())
+        let linalg_fn = tract_linalg::routines::unicast(BinOp::Add, f32::datum_type())
             .expect("f32 unicast Add kernel available");
         let op = OptBinUnicast { binop: Box::new(Add), eval_fn: Arc::from(linalg_fn) };
 
@@ -1727,8 +1725,7 @@ mod tests {
     fn zero_sized_outer_dim_is_a_noop() {
         let a = Tensor::zero::<f32>(&[0, 4, 8]).unwrap();
         let b = Tensor::zero::<f32>(&[0, 4, 1]).unwrap();
-        let linalg_fn = Func::BinByScalar(BinOp::Add)
-            .bin(f32::datum_type())
+        let linalg_fn = tract_linalg::routines::by_scalar(BinOp::Add, f32::datum_type())
             .expect("f32 by_scalar Add kernel available");
         let op = OptBinByScalar {
             binop: Box::new(Add),
@@ -1741,8 +1738,7 @@ mod tests {
 
         let a = Tensor::zero::<f32>(&[0, 4, 16]).unwrap();
         let b = Tensor::zero::<f32>(&[1, 4, 16]).unwrap();
-        let linalg_fn = Func::BinUnicast(BinOp::Add)
-            .bin(f32::datum_type())
+        let linalg_fn = tract_linalg::routines::unicast(BinOp::Add, f32::datum_type())
             .expect("f32 unicast Add kernel available");
         let op = OptBinUnicast { binop: Box::new(Add), eval_fn: Arc::from(linalg_fn) };
         let out =

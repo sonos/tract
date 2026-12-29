@@ -9,9 +9,9 @@ use crate::frame::element_wise_helper::TempBuffer;
 use crate::{BinFn, LADatum};
 
 // A unicast binary kernel from a `run` body. A leading arch ident is for bodies that are
-// inline arch asm or intrinsics, which will not even compile elsewhere: those builds get a
-// signature-matched panic stub instead, so the kernel struct exists everywhere.
-/// Declare a unicast routine: the kernel, its registry descriptor and its accuracy tests, from one
+// inline arch asm or intrinsics, which will not even compile elsewhere: only builds of that
+// arch emit the kernel and its tests, and the others file its routine as metadata alone.
+/// Declare a unicast routine: the kernel, its registry submission and its accuracy tests, from one
 /// statement. `op` is what the kernel computes, which is what the tests compare against, and `isa`
 /// says which machines may run it, and therefore which may test it.
 macro_rules! routine_unicast_rust {
@@ -35,8 +35,9 @@ macro_rules! routine_unicast_rust {
      $run:item, op($op:ident) $(, isa($($isa:ident),+))?) => {
         unicast_kernel!(@ $built; $ti, $ker, $nr, $alignment_items, $run);
         paste! {
-            submit_routine!($arch; [<Bin $ti:upper>], BinUnicast($op), $ker $(, isa($($isa),+))?);
-            #[cfg(test)]
+            submit_routine!($arch; [<UNICAST_ $op:upper _ $ti:upper>], stringify!($ker),
+                <$ker as $crate::unicast::UnicastKer<$ti>>::bin $(, isa($($isa),+))?);
+            #[cfg(all(test, $built))]
             mod [<test_ $ker:snake>] {
                 use super::*;
                 unicast_frame_tests!(
@@ -63,12 +64,6 @@ macro_rules! unicast_kernel {
     (@ $built:meta; $ti:ident, $func:ident, $nr:expr, $alignment_items:expr, $run:item) => {
         #[cfg($built)]
         unicast_kernel!($ti, $func, $nr, $alignment_items, $run);
-        #[cfg(not($built))]
-        unicast_kernel!($ti, $func, $nr, $alignment_items,
-            fn run(_a: &mut [$ti], _b: &[$ti]) {
-                panic!(concat!(stringify!($func), ": kernel not built for this target"))
-            }
-        );
     };
 
     ($ti: ident, $func: ident, $nr: expr, $alignment_items: expr, $run: item) => {
