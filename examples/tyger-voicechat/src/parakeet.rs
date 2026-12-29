@@ -123,5 +123,5 @@ impl Parakeet {
 }
 
 fn argmax(v: &[f32]) -> usize {
-    v.iter().position_max_by_key(|x| FloatOrd(**x)).unwrap()
+    v.iter().position_max_by_key(|x| FloatOrd(*x)).unwrap()
 }

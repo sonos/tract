@@ -109,7 +109,7 @@ impl Models {
         let mut outputs = self.decoder.run(inputs)?;
         let kv = outputs.split_off(2);
         let logits = outputs[0].as_slice::<f32>()?;
-        Ok((logits.iter().position_max_by_key(|x| FloatOrd(**x)).unwrap(), kv))
+        Ok((logits.iter().position_max_by_key(|x| FloatOrd(*x)).unwrap(), kv))
     }
 
     /// Prefills `ids` after `kv`, then decodes greedily until end of turn.
