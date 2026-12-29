@@ -1,3 +1,4 @@
+#[cfg(target_arch = "aarch64")]
 use tract_data::internal::f16;
 
 /// The NEON [`crate::routines::NearestUpsampleW2F32`]: rows are doubled four elements per
@@ -40,20 +41,5 @@ pub fn arm64simd_nearest_upsample_w2_f16(src: &[f16], w: usize, sh: usize, dst: 
     })
 }
 
-bail_stub!(aarch64; pub fn arm64simd_nearest_upsample_w2_f32(&[f32], usize, usize, &mut [f32]));
-bail_stub!(aarch64; pub fn arm64simd_nearest_upsample_w2_f16(&[f16], usize, usize, &mut [f16]));
-
-submit_routine!(
-    aarch64;
-    NearestUpsampleW2F32,
-    NearestUpsampleW2,
-    "arm64simd_nearest_upsample_w2_f32",
-    arm64simd_nearest_upsample_w2_f32
-);
-submit_routine!(
-    aarch64;
-    NearestUpsampleW2F16,
-    NearestUpsampleW2,
-    "arm64simd_nearest_upsample_w2_f16",
-    arm64simd_nearest_upsample_w2_f16
-);
+submit_routine!(aarch64; NEAREST_UPSAMPLE_W2_F32, "arm64simd_nearest_upsample_w2_f32", arm64simd_nearest_upsample_w2_f32);
+submit_routine!(aarch64; NEAREST_UPSAMPLE_W2_F16, "arm64simd_nearest_upsample_w2_f16", arm64simd_nearest_upsample_w2_f16);

@@ -115,7 +115,7 @@ impl EvalOp for BlockedConv {
             pad_before_h: self.pad_before_h,
             h_out: self.h_out,
         };
-        let conv = tract_linalg::routines::blocked_conv_f32()?;
+        let conv = tract_linalg::routines::BLOCKED_CONV_F32.best_here();
         // SAFETY: `Conv::codegen` only builds this op for a group dividing both channel counts,
         // and the tensors above have the shapes the geometry names.
         unsafe { conv(&geometry, x, kernel, bias, out) };

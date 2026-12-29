@@ -114,11 +114,12 @@ impl DirectSpatialConv {
     }
 
     unsafe fn eval_f32(&self, img: &Tensor, kernel: &Tensor, bias: &Tensor) -> TractResult<Tensor> {
-        let conv_w4 = tract_linalg::routines::conv_w4_f32()
+        let conv_w4 = tract_linalg::routines::CONV_W4_F32
+            .best_here()
             .context("DirectSpatialConv needs a conv_w4 kernel")?;
         let ic = *self.input_shape.c();
         let oc = *self.output_shape.c();
-        let conv_w1 = tract_linalg::routines::depthwise_w_f32();
+        let conv_w1 = tract_linalg::routines::DEPTHWISE_W_F32.best_here();
         ensure!(
             oc.is_multiple_of(4) || conv_w1.is_some(),
             "DirectSpatialConv needs a depthwise_w kernel for its last channels"

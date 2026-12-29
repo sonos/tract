@@ -143,9 +143,7 @@ pub unsafe fn softmax_rows_f32(buf: &mut [f32], row_len: usize) {
     }
 }
 
-bail_stub!(aarch64; pub unsafe fn softmax_rows_f32(&mut [f32], usize));
-
-submit_routine!(aarch64; SoftmaxRowsF32, SoftmaxRows, "arm64simd_softmax_rows_f32", softmax_rows_f32);
+submit_routine!(aarch64; SOFTMAX_ROWS_F32, "arm64simd_softmax_rows_f32", softmax_rows_f32);
 
 #[cfg(all(test, target_arch = "aarch64"))]
 mod tests {

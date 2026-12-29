@@ -209,10 +209,6 @@ unsafe fn rows_pass<const R: usize, const KH: usize, const KW: usize>(
     }
 }
 
-bail_stub!(aarch64; pub unsafe fn depthwise_rows_f32(
-    *const f32, *mut f32, &[f32], usize, usize, f32, usize, usize, isize, isize
-) -> bool);
-
 /// Any tap count at input stride `S`, with the count taken at runtime. Taps are the outer loop
 /// and up to 64 output points the inner one, so a long run gives the FMA unit sixteen
 /// independent chains, and each tap's broadcast is paid once per pass rather than once per
@@ -481,10 +477,6 @@ unsafe fn scalar(
     }
 }
 
-bail_stub!(aarch64; pub unsafe fn depthwise_w_f32(
-    *const f32, *mut f32, &[f32], &[isize], f32, usize, isize
-));
-
 /// Depthwise convolution with the channel as the contiguous dim: `len` output positions of
 /// `channels` channels each. Point `i`, channel `c`, is `bias[c]` plus every
 /// `kernel[tap_indices[t] * k_stride + c] * input[i * in_stride + offsets[t] + c]`.
@@ -650,14 +642,9 @@ unsafe fn position(
     }
 }
 
-bail_stub!(aarch64; pub unsafe fn depthwise_c_f32(
-    *const f32, *mut f32, *const f32, &[usize], &[isize], *const f32, usize, usize, usize, isize,
-    isize
-));
-
-submit_routine!(aarch64; DepthwiseWF32, DepthwiseW, "arm64simd_depthwise_w_f32", depthwise_w_f32);
-submit_routine!(aarch64; DepthwiseRowsF32, DepthwiseRows, "arm64simd_depthwise_rows_f32", depthwise_rows_f32);
-submit_routine!(aarch64; DepthwiseCF32, DepthwiseC, "arm64simd_depthwise_c_f32", depthwise_c_f32);
+submit_routine!(aarch64; DEPTHWISE_W_F32, "arm64simd_depthwise_w_f32", depthwise_w_f32);
+submit_routine!(aarch64; DEPTHWISE_ROWS_F32, "arm64simd_depthwise_rows_f32", depthwise_rows_f32);
+submit_routine!(aarch64; DEPTHWISE_C_F32, "arm64simd_depthwise_c_f32", depthwise_c_f32);
 
 #[cfg(all(test, target_arch = "aarch64"))]
 mod tests {

@@ -65,31 +65,12 @@ fn family(factory: &RoutineFactory) -> &'static str {
         RoutineFactory::F32Param(_) | RoutineFactory::F16Param(_) => {
             "element-wise, scalar parameter"
         }
-        RoutineFactory::F32Reduce(_)
-        | RoutineFactory::F16Reduce(_)
-        | RoutineFactory::I8PanelSum { .. }
-        | RoutineFactory::U8PanelSum { .. } => "reduction",
+        RoutineFactory::F32Reduce(_) | RoutineFactory::F16Reduce(_) => "reduction",
         RoutineFactory::F32MapReduce(_) => "map-reduction",
-        RoutineFactory::NearestUpsampleW2F32 { .. }
-        | RoutineFactory::NearestUpsampleW2F16 { .. } => "data movement",
-        RoutineFactory::RmsNormF32 { .. } | RoutineFactory::SoftmaxRowsF32 { .. } => {
-            "fused row-wise"
-        }
         RoutineFactory::LutU8 { .. } => "look-up table",
         RoutineFactory::BinF32 { .. }
         | RoutineFactory::BinF16 { .. }
         | RoutineFactory::BinBF16 { .. } => "binary",
-        RoutineFactory::DepthwiseWF32 { .. }
-        | RoutineFactory::DepthwiseCF32 { .. }
-        | RoutineFactory::DepthwiseWF16 { .. }
-        | RoutineFactory::DepthwiseCF16 { .. }
-        | RoutineFactory::DepthwiseRowsF32 { .. }
-        | RoutineFactory::DepthwiseRowsF16 { .. }
-        | RoutineFactory::DepthwiseS2F16 { .. } => "depthwise",
-        RoutineFactory::ConvW4F32 { .. } | RoutineFactory::BlockedConvF32 { .. } => "convolution",
-        RoutineFactory::MaxPool2x2ValidF32 { .. } | RoutineFactory::MaxPool2x2PlanesF16 { .. } => {
-            "pooling"
-        }
     }
 }
 

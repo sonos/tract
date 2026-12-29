@@ -339,7 +339,7 @@ impl<T: Datum + Copy + Zero> PaddedPlanes<T> {
             && spec.kernel_shape[..] == [3, 3]
             && T::datum_type() == f16::datum_type()
         {
-            tract_linalg::routines::depthwise_s2_f16()
+            tract_linalg::routines::DEPTHWISE_S2_F16.best_here()
         } else {
             None
         };

@@ -4,10 +4,10 @@ use std::hint::black_box;
 use std::time::Duration;
 
 use criterion::*;
-use tract_linalg::routines::depthwise_w_f32;
+use tract_linalg::routines::DEPTHWISE_W_F32;
 
 fn depthwise(c: &mut Criterion) {
-    let Some(kernel) = depthwise_w_f32() else { return };
+    let Some(kernel) = DEPTHWISE_W_F32.best_here() else { return };
     for taps in [9usize, 25, 49] {
         let mut group = c.benchmark_group(format!("depthwise/{taps}"));
         for len in [20usize, 40, 80, 160, 320] {

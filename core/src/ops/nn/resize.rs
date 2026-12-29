@@ -792,13 +792,13 @@ impl EvalOp for NearestUpsample {
                 &input,
                 &self.scales,
                 &out_shape,
-                tract_linalg::routines::nearest_upsample_w2_f32()?,
+                tract_linalg::routines::NEAREST_UPSAMPLE_W2_F32.best_here(),
             )?,
             DatumType::F16 => nearest_hw::<f16>(
                 &input,
                 &self.scales,
                 &out_shape,
-                tract_linalg::routines::nearest_upsample_w2_f16()?,
+                tract_linalg::routines::NEAREST_UPSAMPLE_W2_F16.best_here(),
             )?,
             _ => None,
         };

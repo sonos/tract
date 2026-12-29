@@ -460,12 +460,7 @@ unsafe fn plane_masked<const R: usize, const S: usize>(
     }
 }
 
-bail_stub!(x86_64; pub unsafe fn depthwise_w_f32(
-    *const f32, *mut f32, &[f32], &[isize], f32, usize, isize
-));
-
-submit_routine!(x86_64; DepthwiseWF32, DepthwiseW, "x86_64_avx_depthwise_w_f32", depthwise_w_f32,
-    isa(X86_64Avx));
+submit_routine!(x86_64; DEPTHWISE_W_F32, "x86_64_avx_depthwise_w_f32", depthwise_w_f32, isa(X86_64Avx));
 
 #[cfg(all(test, target_arch = "x86_64"))]
 mod tests {

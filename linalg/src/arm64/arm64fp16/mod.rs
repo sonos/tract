@@ -10,6 +10,7 @@ pub mod panel_extract;
 mod sum;
 mod unicast;
 pub use by_scalar::*;
+#[cfg(target_arch = "aarch64")]
 pub use depthwise::depthwise_rows_f16;
 pub use gelu::*;
 pub use hardswish::*;

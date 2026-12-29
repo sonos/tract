@@ -48,7 +48,7 @@ impl EvalOp for RmsNorm {
             let row_len = buf.shape()[self.axis];
             if row_len > 0 {
                 let data = unsafe { buf.as_slice_mut_unchecked::<f32>() };
-                let rms_norm = tract_linalg::routines::rms_norm_f32()?;
+                let rms_norm = tract_linalg::routines::rms_norm_f32();
                 let total = data.len();
                 tract_linalg::multithread::par_chunks_mut(data, row_len, total, |_, chunk| {
                     for row in chunk.chunks_mut(row_len) {

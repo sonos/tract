@@ -295,7 +295,7 @@ impl TypedModel {
     pub fn optimize(&mut self) -> TractResult<()> {
         crate::ops::einsum::ocr_pruned_ffn::rewrite_cpu(self)?;
         use crate::optim::cnn_layout::CnnLayout;
-        let layout = if tract_linalg::routines::depthwise_c_f32().is_some() {
+        let layout = if tract_linalg::routines::DEPTHWISE_C_F32.best_here().is_some() {
             CnnLayout::Mincut
         } else {
             CnnLayout::Keep

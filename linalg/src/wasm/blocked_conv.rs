@@ -1,3 +1,4 @@
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 use crate::routines::BlockedConvGeometry;
 
 /// Width of the block of the contiguous W axis whose accumulators stay in registers: four
@@ -221,8 +222,4 @@ fn run_simd_generic(
     }
 }
 
-bail_stub!(wasm32; pub unsafe fn blocked_conv_f32(
-    &BlockedConvGeometry, &[f32], &[f32], &[f32], &mut [f32]
-));
-
-submit_routine!(wasm32; BlockedConvF32, BlockedConv, "wasm_simd128_blocked_conv_f32", blocked_conv_f32);
+submit_routine!(wasm32; BLOCKED_CONV_F32, "wasm_simd128_blocked_conv_f32", blocked_conv_f32);

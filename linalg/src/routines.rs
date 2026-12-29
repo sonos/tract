@@ -40,39 +40,12 @@ pub enum Func {
     ReduceMax,
     ReduceMin,
     ReduceSum,
-    /// A nearest upsample of a plane, by 2 along its rows and by any factor across them: each
-    /// element written twice in a row, each doubled row written as many times as the factor.
-    NearestUpsampleW2,
-    /// The column sums of a packed integer matmul panel, into i32 totals.
-    PanelSum,
     Softmax2,
-    RmsNorm,
     Lut,
     /// A binary operation with the scalar broadcast over the whole slice.
     BinByScalar(crate::BinOp),
     /// A binary operation between two slices of the same length.
     BinUnicast(crate::BinOp),
-    /// Depthwise convolution over an axis the output is contiguous on.
-    DepthwiseW,
-    /// Depthwise convolution with the channel as the contiguous dim: `len` output positions of
-    /// a whole channel vector each.
-    DepthwiseC,
-    /// Depthwise convolution of a whole zero-padded plane, several output rows at a time.
-    DepthwiseRows,
-    /// Stride-2 3x3 depthwise convolution of a zero-padded plane.
-    DepthwiseS2,
-    /// Four output channels of a convolution over an axis the output is contiguous on, reading
-    /// each input point once for all four.
-    ConvW4,
-    /// Softmax over every row of a row-major buffer, in one call.
-    SoftmaxRows,
-    /// A 2x2 stride-1 max pool over a block of one plane where every window is in bounds.
-    MaxPool2x2Valid,
-    /// A 2x2 stride-1 unpadded max pool of whole contiguous planes.
-    MaxPool2x2Planes,
-    /// Direct convolution of a whole NCHW tensor by a kernel one point wide, register-blocked
-    /// over the output channels of a group: see [`BlockedConvGeometry`].
-    BlockedConv,
 }
 
 impl Func {
@@ -99,7 +72,7 @@ impl Func {
         ]
     };
 
-    pub const ALL: [Func; 43] = [
+    pub const ALL: [Func; 31] = [
         Func::Sigmoid,
         Func::Tanh,
         Func::Silu,
@@ -112,7 +85,6 @@ impl Func {
         Func::ReduceMin,
         Func::ReduceSum,
         Func::Softmax2,
-        Func::RmsNorm,
         Func::Lut,
         Func::LeakyRelu,
         Func::MulByScalar,
@@ -132,17 +104,6 @@ impl Func {
         Func::BIN[13],
         Func::BIN[14],
         Func::BIN[15],
-        Func::DepthwiseW,
-        Func::DepthwiseC,
-        Func::ConvW4,
-        Func::SoftmaxRows,
-        Func::DepthwiseRows,
-        Func::DepthwiseS2,
-        Func::NearestUpsampleW2,
-        Func::MaxPool2x2Valid,
-        Func::MaxPool2x2Planes,
-        Func::BlockedConv,
-        Func::PanelSum,
     ];
 
     /// Where this function sits in [`Self::ALL`], which is what indexes the dispatch table.
@@ -160,23 +121,11 @@ impl Func {
             Func::ReduceMin => 9,
             Func::ReduceSum => 10,
             Func::Softmax2 => 11,
-            Func::RmsNorm => 12,
-            Func::Lut => 13,
-            Func::LeakyRelu => 14,
-            Func::MulByScalar => 15,
-            Func::BinByScalar(op) => 16 + op as usize,
-            Func::BinUnicast(op) => 24 + op as usize,
-            Func::DepthwiseW => 32,
-            Func::DepthwiseC => 33,
-            Func::ConvW4 => 34,
-            Func::SoftmaxRows => 35,
-            Func::DepthwiseRows => 36,
-            Func::DepthwiseS2 => 37,
-            Func::NearestUpsampleW2 => 38,
-            Func::MaxPool2x2Valid => 39,
-            Func::MaxPool2x2Planes => 40,
-            Func::BlockedConv => 41,
-            Func::PanelSum => 42,
+            Func::Lut => 12,
+            Func::LeakyRelu => 13,
+            Func::MulByScalar => 14,
+            Func::BinByScalar(op) => 15 + op as usize,
+            Func::BinUnicast(op) => 23 + op as usize,
         }
     }
 
@@ -196,10 +145,7 @@ impl Func {
             Func::ReduceMax => "reduce_max",
             Func::ReduceMin => "reduce_min",
             Func::ReduceSum => "reduce_sum",
-            Func::NearestUpsampleW2 => "nearest_upsample_w2",
-            Func::PanelSum => "panel_sum",
             Func::Softmax2 => "softmax2",
-            Func::RmsNorm => "rms_norm",
             Func::Lut => "lut",
             Func::BinByScalar(op) => match op {
                 crate::BinOp::Min => "by_scalar_min",
@@ -221,15 +167,6 @@ impl Func {
                 crate::BinOp::Div => "unicast_div",
                 crate::BinOp::DivF => "unicast_divf",
             },
-            Func::DepthwiseW => "depthwise_w",
-            Func::DepthwiseC => "depthwise_c",
-            Func::ConvW4 => "conv_w4",
-            Func::SoftmaxRows => "softmax_rows",
-            Func::DepthwiseRows => "depthwise_rows",
-            Func::DepthwiseS2 => "depthwise_s2",
-            Func::MaxPool2x2Valid => "max_pool_2x2_valid",
-            Func::MaxPool2x2Planes => "max_pool_2x2_planes",
-            Func::BlockedConv => "blocked_conv",
         }
     }
 
@@ -322,128 +259,6 @@ impl Func {
     }
 }
 
-/// One depthwise output run: `len` contiguous output points, each the bias plus every
-/// `taps[t] * input[offsets[t] + i * in_stride]`. `taps` and `offsets` are one kernel tap each
-/// and are the same length; `in_stride` is the input step one output point costs, in elements.
-///
-/// # Safety
-/// `input.offset(offsets[t] + i * in_stride)` must be readable for every tap and every `i` below
-/// `len`, and `len` output points writable from `output`.
-pub type DepthwiseWF32 = unsafe fn(*const f32, *mut f32, &[f32], &[isize], f32, usize, isize);
-
-/// One channel-inner depthwise run: `len` output positions of `channels` contiguous channels
-/// each. Point `i`, channel `c`, is `bias[c]` plus every
-/// `kernel[tap_indices[t] * k_stride + c] * input[i * in_stride + offsets[t] + c]`, `k_stride`
-/// (at least `channels`) being the kernel's per-tap stride, so a block of channels runs on its own.
-/// `tap_indices` and `offsets` are one kernel tap each and are the same length; `in_stride` and
-/// `out_stride` are the input and output steps one output position costs, in elements.
-///
-/// # Safety
-/// `input.offset(i * in_stride + offsets[t] + c)` and `kernel.add(tap_indices[t] * k_stride + c)`
-/// must be readable for every tap, every `i` below `len` and every `c` below `channels`;
-/// `channels` values must be readable from `bias`, and `channels` values writable from
-/// `output.offset(i * out_stride)` for every `i` below `len`.
-pub type DepthwiseCF32 = unsafe fn(
-    *const f32,
-    *mut f32,
-    *const f32,
-    &[usize],
-    &[isize],
-    *const f32,
-    usize,
-    usize,
-    usize,
-    isize,
-    isize,
-);
-
-/// [`DepthwiseWF32`] on f16 data, accumulating in f16.
-///
-/// # Safety
-/// As [`DepthwiseWF32`].
-pub type DepthwiseWF16 = unsafe fn(*const f16, *mut f16, &[f16], &[isize], f16, usize, isize);
-
-/// [`DepthwiseCF32`] on f16 data, accumulating in f16.
-///
-/// # Safety
-/// As [`DepthwiseCF32`].
-pub type DepthwiseCF16 = unsafe fn(
-    *const f16,
-    *mut f16,
-    *const f16,
-    &[usize],
-    &[isize],
-    *const f16,
-    usize,
-    usize,
-    usize,
-    isize,
-    isize,
-);
-
-/// [`DepthwiseRows`] on f32 data: a 3x3 or 5x5 stride-1 depthwise convolution of a
-/// zero-padded plane, `rows` output rows of `width` points, returning `false` having
-/// written nothing for any other kernel size or a narrower width.
-///
-/// # Safety
-/// As [`DepthwiseRows`].
-pub type DepthwiseRowsF32 =
-    unsafe fn(*const f32, *mut f32, &[f32], usize, usize, f32, usize, usize, isize, isize) -> bool;
-
-/// [`DepthwiseRowsF32`] on f16 data, accumulating in f16.
-///
-/// # Safety
-/// As [`DepthwiseRowsF32`].
-pub type DepthwiseRowsF16 =
-    unsafe fn(*const f16, *mut f16, &[f16], usize, usize, f16, usize, usize, isize, isize) -> bool;
-
-/// A 3x3 stride-2 depthwise convolution of a zero-padded f16 plane, `rows` output rows
-/// of `width` points at stride 2 in an input `in_stride` apart, returning `false` having
-/// written nothing for a width under 32 or any other tap count than nine.
-///
-/// # Safety
-/// The input must hold `2 * rows + 1` rows at the input stride, each readable for
-/// `2 * width + 1` points, the taps nine values, and the output `rows * width` points
-/// not overlapping the input.
-pub type DepthwiseS2F16 = unsafe fn(*const f16, *mut f16, &[f16], f16, usize, usize, isize) -> bool;
-
-/// Softmax in place over each `row_len` row of a row-major buffer, `row_len` a non-zero
-/// multiple of 4: per row, the row max, `exp(x - max)` summed, then a multiply by `1 / sum`,
-/// with the same arithmetic and summation order as the per-row [`Func::ReduceMax`],
-/// [`Func::Softmax2`] and [`Func::MulByScalar`] kernels of the same host.
-pub type SoftmaxRowsF32 = unsafe fn(&mut [f32], usize);
-
-/// A 2x2 stride-1 max pool over `rows` output rows of `width` points where every window is in
-/// bounds: output point `(y, x)` is the max of input points `(y, x)`, `(y, x + 1)`, `(y + 1, x)`
-/// and `(y + 1, x + 1)`. Input and output rows are `in_stride` and `out_stride` apart. Arguments:
-/// input, output, rows, width, input row stride, output row stride.
-///
-/// # Safety
-/// The input must hold `rows + 1` rows readable for `width + 1` points at the input stride, and
-/// the output `rows` rows writable for `width` points at the output stride, not overlapping it.
-pub type MaxPool2x2ValidF32 = unsafe fn(*const f32, *mut f32, usize, usize, isize, isize);
-
-/// A 2x2 stride-1 unpadded max pool of `planes` contiguous f16 planes of `h` rows of `w` points
-/// into planes of `h - 1` rows of `w - 1` points. NaN taps are never picked unless all four are,
-/// and then the point is `f16::MIN`, as the max pool's own f16 fold does.
-///
-/// # Safety
-/// `h` must be at least 2 and `w` at least 9, the input must hold `planes * h * w` points and the
-/// output `planes * (h - 1) * (w - 1)`, not overlapping the input.
-pub type MaxPool2x2PlanesF16 = unsafe fn(*const f16, *mut f16, usize, usize, usize);
-
-/// Four convolution output runs of `len` contiguous points, channel `o` written from
-/// `output.offset(o * oc_stride)`. Point `i` of channel `o` is `bias[o]` plus every
-/// `taps[o * offsets.len() + t] * input[offsets[t] + i * in_stride]`, so `taps` holds the four
-/// channels' taps one after another, each in the order of `offsets`.
-///
-/// # Safety
-/// `input.offset(offsets[t] + i * in_stride)` must be readable for every tap and every `i` below
-/// `len`, `taps` must be four times as long as `offsets`, and `len` points writable from
-/// `output.offset(o * oc_stride)` for every `o` below four.
-pub type ConvW4F32 =
-    unsafe fn(*const f32, *mut f32, &[f32], &[isize], &[f32; 4], usize, isize, isize);
-
 /// Builds the kernel behind a descriptor. The arm is what says which datum type the descriptor
 /// is for, so nothing repeats it as a field.
 #[allow(clippy::type_complexity)]
@@ -458,31 +273,6 @@ pub enum RoutineFactory {
     F16Reduce(unsafe fn() -> Box<dyn Reduce<f16>>),
     /// A kernel rewriting a slice and folding it in the same pass.
     F32MapReduce(unsafe fn() -> Box<dyn MapReduce<f32, f32>>),
-    /// A kernel that is a plain function rather than a boxed object, so its name is a field:
-    /// there is no object to ask for one.
-    RmsNormF32 {
-        name: &'static str,
-        run: unsafe fn(&mut [f32], f32),
-    },
-    /// A plane upsampler, see [`Func::NearestUpsampleW2`].
-    NearestUpsampleW2F32 {
-        name: &'static str,
-        run: NearestUpsampleW2F32,
-    },
-    NearestUpsampleW2F16 {
-        name: &'static str,
-        run: NearestUpsampleW2F16,
-    },
-    /// The column sums of a packed i8 panel.
-    I8PanelSum {
-        name: &'static str,
-        run: PanelSum<i8>,
-    },
-    /// The column sums of a packed u8 panel.
-    U8PanelSum {
-        name: &'static str,
-        run: PanelSum<u8>,
-    },
     /// A kernel built around a table, which the caller owns and hands over per op.
     LutU8 {
         name: fn() -> &'static str,
@@ -501,64 +291,6 @@ pub enum RoutineFactory {
     BinBF16 {
         name: fn() -> &'static str,
         make: unsafe fn() -> Box<crate::BinFn>,
-    },
-    /// A depthwise inner-loop kernel, a plain function rather than a boxed object, so its name
-    /// is a field.
-    DepthwiseWF32 {
-        name: &'static str,
-        run: DepthwiseWF32,
-    },
-    /// A channel-inner depthwise kernel, a plain function like the W-inner one.
-    DepthwiseCF32 {
-        name: &'static str,
-        run: DepthwiseCF32,
-    },
-    /// A four-channel convolution inner-loop kernel, a plain function like the depthwise one.
-    DepthwiseWF16 {
-        name: &'static str,
-        run: DepthwiseWF16,
-    },
-    DepthwiseCF16 {
-        name: &'static str,
-        run: DepthwiseCF16,
-    },
-    /// A multi-row depthwise kernel over a zero-padded plane, a plain function like the W one.
-    DepthwiseRowsF32 {
-        name: &'static str,
-        run: DepthwiseRowsF32,
-    },
-    DepthwiseRowsF16 {
-        name: &'static str,
-        run: DepthwiseRowsF16,
-    },
-    /// A stride-2 3x3 depthwise kernel over a zero-padded plane, a plain function like the
-    /// W one.
-    DepthwiseS2F16 {
-        name: &'static str,
-        run: DepthwiseS2F16,
-    },
-    ConvW4F32 {
-        name: &'static str,
-        run: ConvW4F32,
-    },
-    /// A whole blocked convolution, a plain function like the four-channel one.
-    BlockedConvF32 {
-        name: &'static str,
-        run: BlockedConvF32,
-    },
-    /// A whole-buffer row softmax, a plain function like the depthwise one.
-    SoftmaxRowsF32 {
-        name: &'static str,
-        run: SoftmaxRowsF32,
-    },
-    /// A max pool block or plane kernel, a plain function like the depthwise one.
-    MaxPool2x2ValidF32 {
-        name: &'static str,
-        run: MaxPool2x2ValidF32,
-    },
-    MaxPool2x2PlanesF16 {
-        name: &'static str,
-        run: MaxPool2x2PlanesF16,
     },
 }
 
@@ -591,29 +323,13 @@ impl Routine {
             | RoutineFactory::F32Param(_)
             | RoutineFactory::F32Reduce(_)
             | RoutineFactory::F32MapReduce(_)
-            | RoutineFactory::RmsNormF32 { .. }
-            | RoutineFactory::NearestUpsampleW2F32 { .. }
-            | RoutineFactory::DepthwiseWF32 { .. }
-            | RoutineFactory::DepthwiseCF32 { .. }
-            | RoutineFactory::DepthwiseRowsF32 { .. }
-            | RoutineFactory::ConvW4F32 { .. }
-            | RoutineFactory::BlockedConvF32 { .. }
-            | RoutineFactory::SoftmaxRowsF32 { .. }
-            | RoutineFactory::MaxPool2x2ValidF32 { .. } => DatumType::F32,
+            | RoutineFactory::BinF32 { .. } => DatumType::F32,
             RoutineFactory::F16(_)
             | RoutineFactory::F16Param(_)
             | RoutineFactory::F16Reduce(_)
-            | RoutineFactory::NearestUpsampleW2F16 { .. }
-            | RoutineFactory::DepthwiseWF16 { .. }
-            | RoutineFactory::DepthwiseCF16 { .. }
-            | RoutineFactory::DepthwiseRowsF16 { .. }
-            | RoutineFactory::DepthwiseS2F16 { .. }
-            | RoutineFactory::MaxPool2x2PlanesF16 { .. } => DatumType::F16,
-            RoutineFactory::LutU8 { .. } | RoutineFactory::U8PanelSum { .. } => DatumType::U8,
-            RoutineFactory::I8PanelSum { .. } => DatumType::I8,
-            RoutineFactory::BinF32 { .. } => DatumType::F32,
-            RoutineFactory::BinF16 { .. } => DatumType::F16,
+            | RoutineFactory::BinF16 { .. } => DatumType::F16,
             RoutineFactory::BinBF16 { .. } => DatumType::BF16,
+            RoutineFactory::LutU8 { .. } => DatumType::U8,
         }
     }
 
@@ -630,23 +346,6 @@ impl Routine {
             RoutineFactory::F32Reduce(f) => unsafe { f() }.name(),
             RoutineFactory::F16Reduce(f) => unsafe { f() }.name(),
             RoutineFactory::F32MapReduce(f) => unsafe { f() }.name(),
-            RoutineFactory::RmsNormF32 { name, .. } => name,
-            RoutineFactory::NearestUpsampleW2F32 { name, .. } => name,
-            RoutineFactory::NearestUpsampleW2F16 { name, .. } => name,
-            RoutineFactory::I8PanelSum { name, .. } => name,
-            RoutineFactory::U8PanelSum { name, .. } => name,
-            RoutineFactory::DepthwiseWF32 { name, .. } => name,
-            RoutineFactory::DepthwiseCF32 { name, .. } => name,
-            RoutineFactory::DepthwiseWF16 { name, .. } => name,
-            RoutineFactory::DepthwiseCF16 { name, .. } => name,
-            RoutineFactory::DepthwiseRowsF32 { name, .. } => name,
-            RoutineFactory::DepthwiseRowsF16 { name, .. } => name,
-            RoutineFactory::DepthwiseS2F16 { name, .. } => name,
-            RoutineFactory::ConvW4F32 { name, .. } => name,
-            RoutineFactory::BlockedConvF32 { name, .. } => name,
-            RoutineFactory::SoftmaxRowsF32 { name, .. } => name,
-            RoutineFactory::MaxPool2x2ValidF32 { name, .. } => name,
-            RoutineFactory::MaxPool2x2PlanesF16 { name, .. } => name,
             RoutineFactory::LutU8 { name, .. } => name(),
             RoutineFactory::BinF32 { name, .. }
             | RoutineFactory::BinF16 { name, .. }
@@ -1139,15 +838,131 @@ fn native_best(func: Func, dt: DatumType) -> Option<&'static Routine> {
     })[func.slot() * DTS.len() + dt_slot]
 }
 
+/// A row normalised in place by the root mean square of its elements, the epsilon added to the
+/// mean square: the row and the epsilon.
+pub type RmsNormF32 = unsafe fn(&mut [f32], f32);
+
+declare_routine! {
+    /// The fused row-wise RmsNorm.
+    pub RMS_NORM_F32: F32, "rms_norm", family "fused row-wise", RmsNormF32,
+        generic("generic", crate::generic::rms_norm::rms_norm_f32)
+}
+
 /// The fused row-wise RmsNorm this host runs: the row and the epsilon, in place.
-pub fn rms_norm_f32() -> TractResult<impl Fn(&mut [f32], f32) + Copy + Send + Sync> {
-    match Func::RmsNorm.best_here(DatumType::F32)?.factory {
-        // SAFETY: `best_here` only picks kernels whose instruction set this host offers.
-        RoutineFactory::RmsNormF32 { run, .. } => {
-            Ok(move |row: &mut [f32], eps| unsafe { run(row, eps) })
-        }
-        _ => bail!("rms_norm is not a plain function"),
-    }
+pub fn rms_norm_f32() -> impl Fn(&mut [f32], f32) + Copy + Send + Sync {
+    let run = RMS_NORM_F32.best_here();
+    // SAFETY: the registry only hands out kernels whose instruction set this host offers.
+    move |row: &mut [f32], eps| unsafe { run(row, eps) }
+}
+
+/// Softmax in place over each `row_len` row of a row-major buffer, `row_len` a non-zero
+/// multiple of 4: per row, the row max, `exp(x - max)` summed, then a multiply by `1 / sum`,
+/// with the same arithmetic and summation order as the per-row [`Func::ReduceMax`],
+/// [`Func::Softmax2`] and [`Func::MulByScalar`] kernels of the same host.
+pub type SoftmaxRowsF32 = unsafe fn(&mut [f32], usize);
+
+declare_routine! {
+    /// Softmax over every row of a row-major buffer, in one call.
+    pub SOFTMAX_ROWS_F32: F32, "softmax_rows", family "fused row-wise", SoftmaxRowsF32,
+        optional
+}
+
+/// The whole-buffer row softmax this host runs, `None` where none is written: the softmax op
+/// keeps its per-row kernels for the machines without one.
+///
+/// Panics unless `row_len` is a non-zero multiple of 4.
+pub fn softmax_rows_f32() -> Option<impl Fn(&mut [f32], usize) + Copy + Send + Sync> {
+    let run = SOFTMAX_ROWS_F32.best_here()?;
+    Some(move |buf: &mut [f32], row_len: usize| {
+        assert!(row_len > 0 && row_len.is_multiple_of(4), "softmax rows of {row_len}");
+        // SAFETY: the registry only hands out kernels whose instruction set this host offers,
+        // and the row length is checked above.
+        unsafe { run(buf, row_len) }
+    })
+}
+
+/// An f16 sum into an f32 total, returned unrounded.
+pub type SumF16F32 = fn(&[f16]) -> f32;
+
+declare_routine! {
+    /// A sum returning its total in a type wider than its input: f16 summed into an f32 total,
+    /// left unrounded for the caller.
+    pub SUM_WIDE_F16: F16, "sum_wide", family "reduction", SumF16F32,
+        generic("generic_sum_f16_f32", crate::generic::reduce::sum::sum_f16_f32)
+}
+
+/// Sums each of the `r` columns of a packed integer panel over `k` into `acc[..r]`,
+/// overwriting it. The panel is K-major (element `(ik, ir)` at `ik * r + ir`), or K=4-inner when
+/// `k4` is set (at `(ik / 4) * r * 4 + ir * 4 + ik % 4`, `k` padded up to a multiple of 4).
+///
+/// Panics if `panel` is shorter than that layout or `acc` shorter than `r`: the caller sizes
+/// both from the packing it owns.
+pub type PanelSum<T> = fn(&[T], usize, usize, bool, &mut [i32]);
+
+declare_routine! {
+    /// The column sums of a packed i8 matmul panel, into i32 totals.
+    pub PANEL_SUM_I8: I8, "panel_sum", family "reduction", PanelSum<i8>,
+        generic("generic_panel_sum_i8", crate::generic::panel_sum::panel_sum_i8)
+}
+
+declare_routine! {
+    /// The column sums of a packed u8 matmul panel, into i32 totals.
+    pub PANEL_SUM_U8: U8, "panel_sum", family "reduction", PanelSum<u8>,
+        generic("generic_panel_sum_u8", crate::generic::panel_sum::panel_sum_u8)
+}
+
+/// `(src, w, sh, dst)`: for each row `r` of `src`, its `r`-th run of `w` elements, writes the
+/// row with each element twice in a row to each of the `sh` rows of `2 * w` elements at
+/// `dst[r * sh * 2 * w..]`. A `dst` too short for them all is written as far as it holds whole
+/// rows; a `w` or `sh` of zero writes nothing.
+pub type NearestUpsampleW2F32 = fn(&[f32], usize, usize, &mut [f32]);
+
+/// The f16 [`NearestUpsampleW2F32`].
+pub type NearestUpsampleW2F16 = fn(&[f16], usize, usize, &mut [f16]);
+
+declare_routine! {
+    /// A nearest upsample of a plane, by 2 along its rows and by any factor across them: each
+    /// element written twice in a row, each doubled row written as many times as the factor.
+    pub NEAREST_UPSAMPLE_W2_F32: F32, "nearest_upsample_w2", family "data movement", NearestUpsampleW2F32,
+        generic("generic_nearest_upsample_w2_f32", crate::generic::nearest_upsample::nearest_upsample_w2_f32)
+}
+
+declare_routine! {
+    /// The f16 [`NEAREST_UPSAMPLE_W2_F32`].
+    pub NEAREST_UPSAMPLE_W2_F16: F16, "nearest_upsample_w2", family "data movement", NearestUpsampleW2F16,
+        generic("generic_nearest_upsample_w2_f16", crate::generic::nearest_upsample::nearest_upsample_w2_f16)
+}
+
+/// A 2x2 stride-1 max pool over `rows` output rows of `width` points where every window is in
+/// bounds: output point `(y, x)` is the max of input points `(y, x)`, `(y, x + 1)`, `(y + 1, x)`
+/// and `(y + 1, x + 1)`. Input and output rows are `in_stride` and `out_stride` apart. Arguments:
+/// input, output, rows, width, input row stride, output row stride.
+///
+/// # Safety
+/// The input must hold `rows + 1` rows readable for `width + 1` points at the input stride, and
+/// the output `rows` rows writable for `width` points at the output stride, not overlapping it.
+pub type MaxPool2x2ValidF32 = unsafe fn(*const f32, *mut f32, usize, usize, isize, isize);
+
+declare_routine! {
+    /// A 2x2 stride-1 max pool over a block of one plane where every window is in bounds.
+    pub MAX_POOL_2X2_VALID_F32: F32, "max_pool_2x2_valid", family "pooling", MaxPool2x2ValidF32,
+        generic("generic_max_pool_2x2_valid_f32", crate::generic::max_pool::max_pool_2x2_valid_f32)
+}
+
+/// A 2x2 stride-1 unpadded max pool of `planes` contiguous f16 planes of `h` rows of `w` points
+/// into planes of `h - 1` rows of `w - 1` points. NaN taps are never picked unless all four are,
+/// and then the point is `f16::MIN`, as the max pool's own f16 fold does.
+///
+/// # Safety
+/// `h` must be at least 2 and `w` at least 9, the input must hold `planes * h * w` points and the
+/// output `planes * (h - 1) * (w - 1)`, not overlapping the input.
+pub type MaxPool2x2PlanesF16 = unsafe fn(*const f16, *mut f16, usize, usize, usize);
+
+declare_routine! {
+    /// A 2x2 stride-1 unpadded max pool of whole contiguous planes. Optional: the max pool keeps
+    /// its portable f16 path for the machines without one.
+    pub MAX_POOL_2X2_PLANES_F16: F16, "max_pool_2x2_planes", family "pooling", MaxPool2x2PlanesF16,
+        optional
 }
 
 /// The shape of a blocked convolution: input `[n, c_in, h_in, w]` and output
@@ -1190,111 +1005,141 @@ impl BlockedConvGeometry {
 /// `oc * icg * kh`, `bias` `oc`, and `out` `n * oc * h_out * w`.
 pub type BlockedConvF32 = unsafe fn(&BlockedConvGeometry, &[f32], &[f32], &[f32], &mut [f32]);
 
-/// The blocked convolution this host runs.
-pub fn blocked_conv_f32() -> TractResult<BlockedConvF32> {
-    match Func::BlockedConv.best_here(DatumType::F32)?.factory {
-        RoutineFactory::BlockedConvF32 { run, .. } => Ok(run),
-        _ => bail!("blocked_conv for F32 is not a plain function"),
-    }
+declare_routine! {
+    /// Direct convolution of a whole NCHW tensor by a kernel one point wide, register-blocked
+    /// over the output channels of a group: see [`BlockedConvGeometry`].
+    pub BLOCKED_CONV_F32: F32, "blocked_conv", family "convolution", BlockedConvF32,
+        generic("generic_blocked_conv_f32", crate::generic::blocked_conv::blocked_conv_f32)
 }
 
-/// An f16 sum into an f32 total, returned unrounded.
-pub type SumF16F32 = fn(&[f16]) -> f32;
+/// Four convolution output runs of `len` contiguous points, channel `o` written from
+/// `output.offset(o * oc_stride)`. Point `i` of channel `o` is `bias[o]` plus every
+/// `taps[o * offsets.len() + t] * input[offsets[t] + i * in_stride]`, so `taps` holds the four
+/// channels' taps one after another, each in the order of `offsets`.
+///
+/// # Safety
+/// `input.offset(offsets[t] + i * in_stride)` must be readable for every tap and every `i` below
+/// `len`, `taps` must be four times as long as `offsets`, and `len` points writable from
+/// `output.offset(o * oc_stride)` for every `o` below four.
+pub type ConvW4F32 =
+    unsafe fn(*const f32, *mut f32, &[f32], &[isize], &[f32; 4], usize, isize, isize);
 
 declare_routine! {
-    /// A sum returning its total in a type wider than its input: f16 summed into an f32 total,
-    /// left unrounded for the caller.
-    pub SUM_WIDE_F16: F16, "sum_wide", family "reduction", SumF16F32,
-        generic("generic_sum_f16_f32", crate::generic::reduce::sum::sum_f16_f32)
+    /// Four output channels of a convolution over an axis the output is contiguous on, reading
+    /// each input point once for all four. Optional: a machine without one lowers the convolution
+    /// another way.
+    pub CONV_W4_F32: F32, "conv_w4", family "convolution", ConvW4F32,
+        optional
 }
 
-/// `(src, w, sh, dst)`: for each row `r` of `src`, its `r`-th run of `w` elements, writes the
-/// row with each element twice in a row to each of the `sh` rows of `2 * w` elements at
-/// `dst[r * sh * 2 * w..]`. A `dst` too short for them all is written as far as it holds whole
-/// rows; a `w` or `sh` of zero writes nothing.
-pub type NearestUpsampleW2F32 = fn(&[f32], usize, usize, &mut [f32]);
-
-/// The f16 [`NearestUpsampleW2F32`].
-pub type NearestUpsampleW2F16 = fn(&[f16], usize, usize, &mut [f16]);
-
-/// The f32 [`Func::NearestUpsampleW2`] this host runs.
-pub fn nearest_upsample_w2_f32() -> TractResult<NearestUpsampleW2F32> {
-    match Func::NearestUpsampleW2.best_here(DatumType::F32)?.factory {
-        RoutineFactory::NearestUpsampleW2F32 { run, .. } => Ok(run),
-        _ => bail!("nearest_upsample_w2 for F32 is not a plain function"),
-    }
-}
-
-/// The f16 [`Func::NearestUpsampleW2`] this host runs.
-pub fn nearest_upsample_w2_f16() -> TractResult<NearestUpsampleW2F16> {
-    match Func::NearestUpsampleW2.best_here(DatumType::F16)?.factory {
-        RoutineFactory::NearestUpsampleW2F16 { run, .. } => Ok(run),
-        _ => bail!("nearest_upsample_w2 for F16 is not a plain function"),
-    }
-}
-
-/// Sums each of the `r` columns of a packed integer panel over `k` into `acc[..r]`,
-/// overwriting it. The panel is K-major (element `(ik, ir)` at `ik * r + ir`), or K=4-inner when
-/// `k4` is set (at `(ik / 4) * r * 4 + ir * 4 + ik % 4`, `k` padded up to a multiple of 4).
+/// One depthwise output run: `len` contiguous output points, each the bias plus every
+/// `taps[t] * input[offsets[t] + i * in_stride]`. `taps` and `offsets` are one kernel tap each
+/// and are the same length; `in_stride` is the input step one output point costs, in elements.
 ///
-/// Panics if `panel` is shorter than that layout or `acc` shorter than `r`: the caller sizes
-/// both from the packing it owns.
-pub type PanelSum<T> = fn(&[T], usize, usize, bool, &mut [i32]);
+/// # Safety
+/// `input.offset(offsets[t] + i * in_stride)` must be readable for every tap and every `i` below
+/// `len`, and `len` output points writable from `output`.
+pub type DepthwiseWF32 = unsafe fn(*const f32, *mut f32, &[f32], &[isize], f32, usize, isize);
 
-/// The i8 panel sum this host runs.
-pub fn panel_sum_i8() -> TractResult<PanelSum<i8>> {
-    match Func::PanelSum.best_here(DatumType::I8)?.factory {
-        RoutineFactory::I8PanelSum { run, .. } => Ok(run),
-        _ => bail!("panel_sum for I8 is not a plain function"),
-    }
+/// [`DepthwiseWF32`] on f16 data, accumulating in f16.
+///
+/// # Safety
+/// As [`DepthwiseWF32`].
+pub type DepthwiseWF16 = unsafe fn(*const f16, *mut f16, &[f16], &[isize], f16, usize, isize);
+
+declare_routine! {
+    /// Depthwise convolution over an axis the output is contiguous on. Optional: its caller keeps
+    /// the scalar loop it needs anyway for the zones no kernel covers.
+    pub DEPTHWISE_W_F32: F32, "depthwise_w", family "depthwise", DepthwiseWF32,
+        optional
 }
 
-/// The u8 panel sum this host runs.
-pub fn panel_sum_u8() -> TractResult<PanelSum<u8>> {
-    match Func::PanelSum.best_here(DatumType::U8)?.factory {
-        RoutineFactory::U8PanelSum { run, .. } => Ok(run),
-        _ => bail!("panel_sum for U8 is not a plain function"),
-    }
-}
-
-/// The depthwise inner-loop kernel this host runs, `None` where none is written. Optional rather
-/// than fallible, like [`Func::bin`]: its caller keeps the scalar loop it needs anyway for the
-/// zones no kernel covers, so a machine without one is an ordinary answer.
-pub fn depthwise_w_f32() -> Option<DepthwiseWF32> {
-    match native_best(Func::DepthwiseW, DatumType::F32)?.factory {
-        RoutineFactory::DepthwiseWF32 { run, .. } => Some(run),
-        _ => None,
-    }
-}
-
-/// The channel-inner depthwise kernel this host runs, `None` where none is written. Optional
-/// like [`depthwise_w_f32`]: its caller keeps a generic loop for the machines without one.
-pub fn depthwise_c_f32() -> Option<DepthwiseCF32> {
-    match native_best(Func::DepthwiseC, DatumType::F32)?.factory {
-        RoutineFactory::DepthwiseCF32 { run, .. } => Some(run),
-        _ => None,
-    }
-}
-
-/// The f16 [`depthwise_w_f32`], `None` where none is written.
-pub fn depthwise_w_f16() -> Option<DepthwiseWF16> {
-    match native_best(Func::DepthwiseW, DatumType::F16)?.factory {
-        RoutineFactory::DepthwiseWF16 { run, .. } => Some(run),
-        _ => None,
-    }
-}
-
-/// The f16 [`depthwise_c_f32`], `None` where none is written.
-pub fn depthwise_c_f16() -> Option<DepthwiseCF16> {
-    match native_best(Func::DepthwiseC, DatumType::F16)?.factory {
-        RoutineFactory::DepthwiseCF16 { run, .. } => Some(run),
-        _ => None,
-    }
+declare_routine! {
+    /// The f16 [`DEPTHWISE_W_F32`].
+    pub DEPTHWISE_W_F16: F16, "depthwise_w", family "depthwise", DepthwiseWF16,
+        optional
 }
 
 /// [`DepthwiseWF32`] over any element type: the depthwise kernel for `T`, `None` where none is
 /// written for it.
 pub type DepthwiseW<T> = unsafe fn(*const T, *mut T, &[T], &[isize], T, usize, isize);
+
+/// The width-inner depthwise kernel this host runs for `T`, `None` where none is written.
+pub fn depthwise_w<T: Datum>() -> Option<DepthwiseW<T>> {
+    let dt = T::datum_type();
+    // SAFETY: the kernel for `dt` has the signature of `DepthwiseW<T>` with `T` its own element type,
+    // so the cast only renames a type the pointer already has.
+    unsafe {
+        if dt == DatumType::F32 {
+            DEPTHWISE_W_F32
+                .best_here()
+                .map(|k| std::mem::transmute::<DepthwiseWF32, DepthwiseW<T>>(k))
+        } else if dt == DatumType::F16 {
+            DEPTHWISE_W_F16
+                .best_here()
+                .map(|k| std::mem::transmute::<DepthwiseWF16, DepthwiseW<T>>(k))
+        } else {
+            None
+        }
+    }
+}
+
+/// One channel-inner depthwise run: `len` output positions of `channels` contiguous channels
+/// each. Point `i`, channel `c`, is `bias[c]` plus every
+/// `kernel[tap_indices[t] * k_stride + c] * input[i * in_stride + offsets[t] + c]`, `k_stride`
+/// (at least `channels`) being the kernel's per-tap stride, so a block of channels runs on its own.
+/// `tap_indices` and `offsets` are one kernel tap each and are the same length; `in_stride` and
+/// `out_stride` are the input and output steps one output position costs, in elements.
+///
+/// # Safety
+/// `input.offset(i * in_stride + offsets[t] + c)` and `kernel.add(tap_indices[t] * k_stride + c)`
+/// must be readable for every tap, every `i` below `len` and every `c` below `channels`;
+/// `channels` values must be readable from `bias`, and `channels` values writable from
+/// `output.offset(i * out_stride)` for every `i` below `len`.
+pub type DepthwiseCF32 = unsafe fn(
+    *const f32,
+    *mut f32,
+    *const f32,
+    &[usize],
+    &[isize],
+    *const f32,
+    usize,
+    usize,
+    usize,
+    isize,
+    isize,
+);
+
+/// [`DepthwiseCF32`] on f16 data, accumulating in f16.
+///
+/// # Safety
+/// As [`DepthwiseCF32`].
+pub type DepthwiseCF16 = unsafe fn(
+    *const f16,
+    *mut f16,
+    *const f16,
+    &[usize],
+    &[isize],
+    *const f16,
+    usize,
+    usize,
+    usize,
+    isize,
+    isize,
+);
+
+declare_routine! {
+    /// Depthwise convolution with the channel as the contiguous dim: `len` output positions of a
+    /// whole channel vector each. Optional: its caller keeps a generic loop.
+    pub DEPTHWISE_C_F32: F32, "depthwise_c", family "depthwise", DepthwiseCF32,
+        optional
+}
+
+declare_routine! {
+    /// The f16 [`DEPTHWISE_C_F32`].
+    pub DEPTHWISE_C_F16: F16, "depthwise_c", family "depthwise", DepthwiseCF16,
+        optional
+}
 
 /// [`DepthwiseCF32`] over any element type.
 pub type DepthwiseC<T> = unsafe fn(
@@ -1311,16 +1156,20 @@ pub type DepthwiseC<T> = unsafe fn(
     isize,
 );
 
-/// The width-inner depthwise kernel this host runs for `T`, `None` where none is written.
-pub fn depthwise_w<T: Datum>() -> Option<DepthwiseW<T>> {
+/// The channel-inner depthwise kernel this host runs for `T`, `None` where none is written.
+pub fn depthwise_c<T: Datum>() -> Option<DepthwiseC<T>> {
     let dt = T::datum_type();
-    // SAFETY: the kernel for `dt` has the signature of `DepthwiseW<T>` with `T` its own element
-    // type, so the cast only renames a type the pointer already has.
+    // SAFETY: the kernel for `dt` has the signature of `DepthwiseC<T>` with `T` its own element type,
+    // so the cast only renames a type the pointer already has.
     unsafe {
         if dt == DatumType::F32 {
-            depthwise_w_f32().map(|k| std::mem::transmute::<DepthwiseWF32, DepthwiseW<T>>(k))
+            DEPTHWISE_C_F32
+                .best_here()
+                .map(|k| std::mem::transmute::<DepthwiseCF32, DepthwiseC<T>>(k))
         } else if dt == DatumType::F16 {
-            depthwise_w_f16().map(|k| std::mem::transmute::<DepthwiseWF16, DepthwiseW<T>>(k))
+            DEPTHWISE_C_F16
+                .best_here()
+                .map(|k| std::mem::transmute::<DepthwiseCF16, DepthwiseC<T>>(k))
         } else {
             None
         }
@@ -1338,33 +1187,47 @@ pub fn depthwise_w<T: Datum>() -> Option<DepthwiseW<T>> {
 pub type DepthwiseRows<T> =
     unsafe fn(*const T, *mut T, &[T], usize, usize, T, usize, usize, isize, isize) -> bool;
 
-/// The f32 [`depthwise_rows`], `None` where none is written.
-pub fn depthwise_rows_f32() -> Option<DepthwiseRowsF32> {
-    match native_best(Func::DepthwiseRows, DatumType::F32)?.factory {
-        RoutineFactory::DepthwiseRowsF32 { run, .. } => Some(run),
-        _ => None,
-    }
+/// [`DepthwiseRows`] on f32 data: a 3x3 or 5x5 stride-1 depthwise convolution of a
+/// zero-padded plane, `rows` output rows of `width` points, returning `false` having
+/// written nothing for any other kernel size or a narrower width.
+///
+/// # Safety
+/// As [`DepthwiseRows`].
+pub type DepthwiseRowsF32 =
+    unsafe fn(*const f32, *mut f32, &[f32], usize, usize, f32, usize, usize, isize, isize) -> bool;
+
+/// [`DepthwiseRowsF32`] on f16 data, accumulating in f16.
+///
+/// # Safety
+/// As [`DepthwiseRowsF32`].
+pub type DepthwiseRowsF16 =
+    unsafe fn(*const f16, *mut f16, &[f16], usize, usize, f16, usize, usize, isize, isize) -> bool;
+
+declare_routine! {
+    /// Depthwise convolution of a whole zero-padded plane, several output rows at a time.
+    pub DEPTHWISE_ROWS_F32: F32, "depthwise_rows", family "depthwise", DepthwiseRowsF32,
+        optional
 }
 
-/// The f16 [`depthwise_rows`], `None` where none is written.
-pub fn depthwise_rows_f16() -> Option<DepthwiseRowsF16> {
-    match native_best(Func::DepthwiseRows, DatumType::F16)?.factory {
-        RoutineFactory::DepthwiseRowsF16 { run, .. } => Some(run),
-        _ => None,
-    }
+declare_routine! {
+    /// The f16 [`DEPTHWISE_ROWS_F32`].
+    pub DEPTHWISE_ROWS_F16: F16, "depthwise_rows", family "depthwise", DepthwiseRowsF16,
+        optional
 }
 
 /// The multi-row depthwise kernel this host runs for `T`, `None` where none is written.
 pub fn depthwise_rows<T: Datum>() -> Option<DepthwiseRows<T>> {
     let dt = T::datum_type();
-    // SAFETY: the kernel for `dt` has the signature of `DepthwiseRows<T>` with `T` its own
-    // element type, so the cast only renames a type the pointer already has.
+    // SAFETY: the kernel for `dt` has the signature of `DepthwiseRows<T>` with `T` its own element type,
+    // so the cast only renames a type the pointer already has.
     unsafe {
         if dt == DatumType::F32 {
-            depthwise_rows_f32()
+            DEPTHWISE_ROWS_F32
+                .best_here()
                 .map(|k| std::mem::transmute::<DepthwiseRowsF32, DepthwiseRows<T>>(k))
         } else if dt == DatumType::F16 {
-            depthwise_rows_f16()
+            DEPTHWISE_ROWS_F16
+                .best_here()
                 .map(|k| std::mem::transmute::<DepthwiseRowsF16, DepthwiseRows<T>>(k))
         } else {
             None
@@ -1372,71 +1235,20 @@ pub fn depthwise_rows<T: Datum>() -> Option<DepthwiseRows<T>> {
     }
 }
 
-/// The stride-2 depthwise kernel this host runs on f16 data, `None` where none is written.
-pub fn depthwise_s2_f16() -> Option<DepthwiseS2F16> {
-    match native_best(Func::DepthwiseS2, DatumType::F16)?.factory {
-        RoutineFactory::DepthwiseS2F16 { run, .. } => Some(run),
-        _ => None,
-    }
-}
-
-/// The channel-inner depthwise kernel this host runs for `T`, `None` where none is written.
-pub fn depthwise_c<T: Datum>() -> Option<DepthwiseC<T>> {
-    let dt = T::datum_type();
-    // SAFETY: as in `depthwise_w`.
-    unsafe {
-        if dt == DatumType::F32 {
-            depthwise_c_f32().map(|k| std::mem::transmute::<DepthwiseCF32, DepthwiseC<T>>(k))
-        } else if dt == DatumType::F16 {
-            depthwise_c_f16().map(|k| std::mem::transmute::<DepthwiseCF16, DepthwiseC<T>>(k))
-        } else {
-            None
-        }
-    }
-}
-
-/// The four-channel convolution kernel this host runs, `None` where none is written. Optional
-/// like [`depthwise_w_f32`]: a machine without one lowers the convolution another way.
-pub fn conv_w4_f32() -> Option<ConvW4F32> {
-    match native_best(Func::ConvW4, DatumType::F32)?.factory {
-        RoutineFactory::ConvW4F32 { run, .. } => Some(run),
-        _ => None,
-    }
-}
-
-/// The whole-buffer row softmax this host runs, `None` where none is written. Optional like
-/// [`depthwise_w_f32`]: the softmax op keeps its per-row kernels for the machines without one.
+/// A 3x3 stride-2 depthwise convolution of a zero-padded f16 plane, `rows` output rows
+/// of `width` points at stride 2 in an input `in_stride` apart, returning `false` having
+/// written nothing for a width under 32 or any other tap count than nine.
 ///
-/// Panics unless `row_len` is a non-zero multiple of 4.
-pub fn softmax_rows_f32() -> Option<impl Fn(&mut [f32], usize) + Copy + Send + Sync> {
-    match native_best(Func::SoftmaxRows, DatumType::F32)?.factory {
-        RoutineFactory::SoftmaxRowsF32 { run, .. } => {
-            Some(move |buf: &mut [f32], row_len: usize| {
-                assert!(row_len > 0 && row_len.is_multiple_of(4), "softmax rows of {row_len}");
-                // SAFETY: `native_best` only picks kernels whose instruction set this host offers,
-                // and the row length is checked above.
-                unsafe { run(buf, row_len) }
-            })
-        }
-        _ => None,
-    }
-}
+/// # Safety
+/// The input must hold `2 * rows + 1` rows at the input stride, each readable for
+/// `2 * width + 1` points, the taps nine values, and the output `rows * width` points
+/// not overlapping the input.
+pub type DepthwiseS2F16 = unsafe fn(*const f16, *mut f16, &[f16], f16, usize, usize, isize) -> bool;
 
-/// The 2x2 stride-1 max pool this host runs on f32 blocks of in-bounds windows.
-pub fn max_pool_2x2_valid_f32() -> TractResult<MaxPool2x2ValidF32> {
-    match Func::MaxPool2x2Valid.best_here(DatumType::F32)?.factory {
-        RoutineFactory::MaxPool2x2ValidF32 { run, .. } => Ok(run),
-        _ => bail!("max_pool_2x2_valid for F32 is not a plain function"),
-    }
-}
-
-/// The 2x2 stride-1 max pool plane kernel this host runs on f16 data, `None` where none is
-/// written. Optional like [`depthwise_w_f32`]: the max pool keeps its generic f16 path.
-pub fn max_pool_2x2_planes_f16() -> Option<MaxPool2x2PlanesF16> {
-    match native_best(Func::MaxPool2x2Planes, DatumType::F16)?.factory {
-        RoutineFactory::MaxPool2x2PlanesF16 { run, .. } => Some(run),
-        _ => None,
-    }
+declare_routine! {
+    /// Stride-2 3x3 depthwise convolution of a zero-padded f16 plane.
+    pub DEPTHWISE_S2_F16: F16, "depthwise_s2", family "depthwise", DepthwiseS2F16,
+        optional
 }
 
 /// The look-up table kernel this host runs, over the table the caller owns.
@@ -1515,108 +1327,6 @@ macro_rules! submit_routine {
     // One arm per kernel shape: the trait a kernel implements decides how it is built, and
     // nothing else here varies. The clauses are spelled out rather than forwarded as tokens
     // because a `path` fragment may only be followed by a comma.
-    (@ $arch:expr; RmsNormF32, $func:ident, $name:literal, $run:path
-     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
-        submit_routine!(@@ $arch, $func,
-            $crate::routines::RoutineFactory::RmsNormF32 { name: $name, run: $run }
-            $(, isa($($isa),+))? $(, boost($boost))?);
-    };
-    (@ $arch:expr; BlockedConvF32, $func:ident, $name:literal, $run:path
-     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
-        submit_routine!(@@ $arch, $func,
-            $crate::routines::RoutineFactory::BlockedConvF32 { name: $name, run: $run }
-            $(, isa($($isa),+))? $(, boost($boost))?);
-    };
-    (@ $arch:expr; I8PanelSum, $func:ident, $name:literal, $run:path
-     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
-        submit_routine!(@@ $arch, $func,
-            $crate::routines::RoutineFactory::I8PanelSum { name: $name, run: $run }
-            $(, isa($($isa),+))? $(, boost($boost))?);
-    };
-    (@ $arch:expr; U8PanelSum, $func:ident, $name:literal, $run:path
-     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
-        submit_routine!(@@ $arch, $func,
-            $crate::routines::RoutineFactory::U8PanelSum { name: $name, run: $run }
-            $(, isa($($isa),+))? $(, boost($boost))?);
-    };
-    (@ $arch:expr; NearestUpsampleW2F32, $func:ident, $name:literal, $run:path
-     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
-        submit_routine!(@@ $arch, $func,
-            $crate::routines::RoutineFactory::NearestUpsampleW2F32 { name: $name, run: $run }
-            $(, isa($($isa),+))? $(, boost($boost))?);
-    };
-    (@ $arch:expr; NearestUpsampleW2F16, $func:ident, $name:literal, $run:path
-     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
-        submit_routine!(@@ $arch, $func,
-            $crate::routines::RoutineFactory::NearestUpsampleW2F16 { name: $name, run: $run }
-            $(, isa($($isa),+))? $(, boost($boost))?);
-    };
-    (@ $arch:expr; DepthwiseWF32, $func:ident, $name:literal, $run:path
-     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
-        submit_routine!(@@ $arch, $func,
-            $crate::routines::RoutineFactory::DepthwiseWF32 { name: $name, run: $run }
-            $(, isa($($isa),+))? $(, boost($boost))?);
-    };
-    (@ $arch:expr; DepthwiseCF32, $func:ident, $name:literal, $run:path
-     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
-        submit_routine!(@@ $arch, $func,
-            $crate::routines::RoutineFactory::DepthwiseCF32 { name: $name, run: $run }
-            $(, isa($($isa),+))? $(, boost($boost))?);
-    };
-    (@ $arch:expr; DepthwiseWF16, $func:ident, $name:literal, $run:path
-     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
-        submit_routine!(@@ $arch, $func,
-            $crate::routines::RoutineFactory::DepthwiseWF16 { name: $name, run: $run }
-            $(, isa($($isa),+))? $(, boost($boost))?);
-    };
-    (@ $arch:expr; DepthwiseCF16, $func:ident, $name:literal, $run:path
-     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
-        submit_routine!(@@ $arch, $func,
-            $crate::routines::RoutineFactory::DepthwiseCF16 { name: $name, run: $run }
-            $(, isa($($isa),+))? $(, boost($boost))?);
-    };
-    (@ $arch:expr; DepthwiseRowsF32, $func:ident, $name:literal, $run:path
-     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
-        submit_routine!(@@ $arch, $func,
-            $crate::routines::RoutineFactory::DepthwiseRowsF32 { name: $name, run: $run }
-            $(, isa($($isa),+))? $(, boost($boost))?);
-    };
-    (@ $arch:expr; DepthwiseRowsF16, $func:ident, $name:literal, $run:path
-     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
-        submit_routine!(@@ $arch, $func,
-            $crate::routines::RoutineFactory::DepthwiseRowsF16 { name: $name, run: $run }
-            $(, isa($($isa),+))? $(, boost($boost))?);
-    };
-    (@ $arch:expr; DepthwiseS2F16, $func:ident, $name:literal, $run:path
-     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
-        submit_routine!(@@ $arch, $func,
-            $crate::routines::RoutineFactory::DepthwiseS2F16 { name: $name, run: $run }
-            $(, isa($($isa),+))? $(, boost($boost))?);
-    };
-    (@ $arch:expr; ConvW4F32, $func:ident, $name:literal, $run:path
-     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
-        submit_routine!(@@ $arch, $func,
-            $crate::routines::RoutineFactory::ConvW4F32 { name: $name, run: $run }
-            $(, isa($($isa),+))? $(, boost($boost))?);
-    };
-    (@ $arch:expr; MaxPool2x2ValidF32, $func:ident, $name:literal, $run:path
-     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
-        submit_routine!(@@ $arch, $func,
-            $crate::routines::RoutineFactory::MaxPool2x2ValidF32 { name: $name, run: $run }
-            $(, isa($($isa),+))? $(, boost($boost))?);
-    };
-    (@ $arch:expr; MaxPool2x2PlanesF16, $func:ident, $name:literal, $run:path
-     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
-        submit_routine!(@@ $arch, $func,
-            $crate::routines::RoutineFactory::MaxPool2x2PlanesF16 { name: $name, run: $run }
-            $(, isa($($isa),+))? $(, boost($boost))?);
-    };
-    (@ $arch:expr; SoftmaxRowsF32, $func:ident, $name:literal, $run:path
-     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
-        submit_routine!(@@ $arch, $func,
-            $crate::routines::RoutineFactory::SoftmaxRowsF32 { name: $name, run: $run }
-            $(, isa($($isa),+))? $(, boost($boost))?);
-    };
     (@ $arch:expr; BinF32, BinByScalar($op:ident), $ker:path
      $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
         submit_routine!(@@ $arch, BinByScalar($crate::BinOp::$op),
@@ -1929,29 +1639,6 @@ mod tests {
                     RoutineFactory::F32Reduce(_) => func.reduce_f32().map(|k| k.name()),
                     RoutineFactory::F16Reduce(_) => func.reduce_f16().map(|k| k.name()),
                     RoutineFactory::F32MapReduce(_) => func.map_reduce_f32().map(|k| k.name()),
-                    RoutineFactory::NearestUpsampleW2F32 { .. } => {
-                        nearest_upsample_w2_f32().map(|_| routine.name())
-                    }
-                    RoutineFactory::NearestUpsampleW2F16 { .. } => {
-                        nearest_upsample_w2_f16().map(|_| routine.name())
-                    }
-                    RoutineFactory::BlockedConvF32 { .. } => {
-                        blocked_conv_f32().map(|_| routine.name())
-                    }
-                    RoutineFactory::I8PanelSum { .. } => panel_sum_i8().map(|_| routine.name()),
-                    RoutineFactory::U8PanelSum { .. } => panel_sum_u8().map(|_| routine.name()),
-                    RoutineFactory::RmsNormF32 { name, .. }
-                    | RoutineFactory::DepthwiseWF32 { name, .. }
-                    | RoutineFactory::DepthwiseCF32 { name, .. }
-                    | RoutineFactory::DepthwiseWF16 { name, .. }
-                    | RoutineFactory::DepthwiseCF16 { name, .. }
-                    | RoutineFactory::DepthwiseRowsF32 { name, .. }
-                    | RoutineFactory::DepthwiseRowsF16 { name, .. }
-                    | RoutineFactory::DepthwiseS2F16 { name, .. }
-                    | RoutineFactory::ConvW4F32 { name, .. }
-                    | RoutineFactory::SoftmaxRowsF32 { name, .. }
-                    | RoutineFactory::MaxPool2x2ValidF32 { name, .. }
-                    | RoutineFactory::MaxPool2x2PlanesF16 { name, .. } => Ok(name),
                     RoutineFactory::LutU8 { name, .. } => lut_u8(&[0u8; 256]).map(|_| name()),
                     RoutineFactory::BinF32 { name, .. }
                     | RoutineFactory::BinF16 { name, .. }

@@ -43,11 +43,8 @@ pub fn arm64simd_panel_sum_u8(panel: &[u8], r: usize, k: usize, k4: bool, acc: &
     }
 }
 
-bail_stub!(aarch64; pub fn arm64simd_panel_sum_i8(&[i8], usize, usize, bool, &mut [i32]));
-bail_stub!(aarch64; pub fn arm64simd_panel_sum_u8(&[u8], usize, usize, bool, &mut [i32]));
-
-submit_routine!(aarch64; I8PanelSum, PanelSum, "arm64simd_panel_sum_i8", arm64simd_panel_sum_i8);
-submit_routine!(aarch64; U8PanelSum, PanelSum, "arm64simd_panel_sum_u8", arm64simd_panel_sum_u8);
+submit_routine!(aarch64; PANEL_SUM_I8, "arm64simd_panel_sum_i8", arm64simd_panel_sum_i8);
+submit_routine!(aarch64; PANEL_SUM_U8, "arm64simd_panel_sum_u8", arm64simd_panel_sum_u8);
 
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "neon")]
