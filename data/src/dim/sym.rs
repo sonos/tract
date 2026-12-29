@@ -11,6 +11,7 @@ use string_interner::Symbol as _;
 use crate::TractResult;
 
 use super::parse::parse_assertion;
+use super::tree::Structural;
 use super::{Assertion, TDim, parse_tdim};
 
 static SCOPE_COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -55,7 +56,12 @@ pub struct SymbolScopeData {
     table: DefaultStringInterner,
     assertions: Vec<Assertion>,
     scenarios: Vec<(String, Vec<Assertion>)>,
+    /// The result of [`TDim::reduce`] by its input, under the assertions above.
+    reductions: RefCell<HashMap<Structural, TDim>>,
 }
+
+/// Reductions a scope keeps before it starts over.
+const MAX_REDUCTIONS: usize = 1 << 14;
 
 impl Default for SymbolScopeData {
     fn default() -> Self {
@@ -64,6 +70,7 @@ impl Default for SymbolScopeData {
             table: DefaultStringInterner::default(),
             assertions: Vec::new(),
             scenarios: Vec::new(),
+            reductions: RefCell::default(),
         }
     }
 }
@@ -125,6 +132,7 @@ impl SymbolScope {
         let locked = self.0.lock();
         let mut locked = locked.borrow_mut();
         locked.assertions.push(assert);
+        locked.reductions.get_mut().clear();
         Ok(())
     }
 
@@ -151,6 +159,7 @@ impl SymbolScope {
         let s = scenario.into();
         if !locked.scenarios.iter().any(|sc| sc.0 == s) {
             locked.scenarios.push((s, vec![]));
+            locked.reductions.get_mut().clear();
             self.0.has_scenarios.store(true, Ordering::Relaxed);
         }
         Ok(())
@@ -165,6 +174,7 @@ impl SymbolScope {
         let s = scenario.into();
         let locked = self.0.lock();
         let mut locked = locked.borrow_mut();
+        locked.reductions.get_mut().clear();
         if let Some(s) = locked.scenarios.iter_mut().find(|sc| sc.0 == s) {
             s.1.push(assert);
         } else {
@@ -280,6 +290,18 @@ impl Drop for ProofCacheSession {
 }
 
 impl SymbolScopeData {
+    pub(super) fn reduction(&self, t: &Structural) -> Option<TDim> {
+        self.reductions.borrow().get(t).cloned()
+    }
+
+    pub(super) fn keep_reduction(&self, t: Structural, reduced: &TDim) {
+        let mut reductions = self.reductions.borrow_mut();
+        if reductions.len() >= MAX_REDUCTIONS {
+            reductions.clear();
+        }
+        reductions.insert(t, reduced.clone());
+    }
+
     pub fn all_assertions(&self) -> &[Assertion] {
         &self.assertions
     }
@@ -438,6 +460,10 @@ impl PartialEq for Symbol {
 impl Symbol {
     pub fn scope(&self) -> Option<SymbolScope> {
         self.0.upgrade().map(SymbolScope)
+    }
+
+    pub(super) fn belongs_to(&self, scope: &SymbolScope) -> bool {
+        std::ptr::eq(self.0.as_ptr(), Arc::as_ptr(&scope.0))
     }
 }
 
