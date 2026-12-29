@@ -40,9 +40,6 @@ pub enum Func {
     ReduceMax,
     ReduceMin,
     ReduceSum,
-    /// A sum returning its total in a type wider than its input: f16 summed into an f32 total,
-    /// left unrounded for the caller.
-    SumWide,
     /// A nearest upsample of a plane, by 2 along its rows and by any factor across them: each
     /// element written twice in a row, each doubled row written as many times as the factor.
     NearestUpsampleW2,
@@ -102,7 +99,7 @@ impl Func {
         ]
     };
 
-    pub const ALL: [Func; 44] = [
+    pub const ALL: [Func; 43] = [
         Func::Sigmoid,
         Func::Tanh,
         Func::Silu,
@@ -141,7 +138,6 @@ impl Func {
         Func::SoftmaxRows,
         Func::DepthwiseRows,
         Func::DepthwiseS2,
-        Func::SumWide,
         Func::NearestUpsampleW2,
         Func::MaxPool2x2Valid,
         Func::MaxPool2x2Planes,
@@ -176,12 +172,11 @@ impl Func {
             Func::SoftmaxRows => 35,
             Func::DepthwiseRows => 36,
             Func::DepthwiseS2 => 37,
-            Func::SumWide => 38,
-            Func::NearestUpsampleW2 => 39,
-            Func::MaxPool2x2Valid => 40,
-            Func::MaxPool2x2Planes => 41,
-            Func::BlockedConv => 42,
-            Func::PanelSum => 43,
+            Func::NearestUpsampleW2 => 38,
+            Func::MaxPool2x2Valid => 39,
+            Func::MaxPool2x2Planes => 40,
+            Func::BlockedConv => 41,
+            Func::PanelSum => 42,
         }
     }
 
@@ -201,7 +196,6 @@ impl Func {
             Func::ReduceMax => "reduce_max",
             Func::ReduceMin => "reduce_min",
             Func::ReduceSum => "reduce_sum",
-            Func::SumWide => "sum_wide",
             Func::NearestUpsampleW2 => "nearest_upsample_w2",
             Func::PanelSum => "panel_sum",
             Func::Softmax2 => "softmax2",
@@ -470,11 +464,6 @@ pub enum RoutineFactory {
         name: &'static str,
         run: unsafe fn(&mut [f32], f32),
     },
-    /// An f16 sum returning its f32 total unrounded.
-    F16SumF32 {
-        name: &'static str,
-        run: SumF16F32,
-    },
     /// A plane upsampler, see [`Func::NearestUpsampleW2`].
     NearestUpsampleW2F32 {
         name: &'static str,
@@ -614,7 +603,6 @@ impl Routine {
             RoutineFactory::F16(_)
             | RoutineFactory::F16Param(_)
             | RoutineFactory::F16Reduce(_)
-            | RoutineFactory::F16SumF32 { .. }
             | RoutineFactory::NearestUpsampleW2F16 { .. }
             | RoutineFactory::DepthwiseWF16 { .. }
             | RoutineFactory::DepthwiseCF16 { .. }
@@ -643,7 +631,6 @@ impl Routine {
             RoutineFactory::F16Reduce(f) => unsafe { f() }.name(),
             RoutineFactory::F32MapReduce(f) => unsafe { f() }.name(),
             RoutineFactory::RmsNormF32 { name, .. } => name,
-            RoutineFactory::F16SumF32 { name, .. } => name,
             RoutineFactory::NearestUpsampleW2F32 { name, .. } => name,
             RoutineFactory::NearestUpsampleW2F16 { name, .. } => name,
             RoutineFactory::I8PanelSum { name, .. } => name,
@@ -792,6 +779,344 @@ pub fn settled_why(func: Func, dt: DatumType, isa: &IsaSet) -> Option<&'static s
     Some(settled_for(func, dt, isa).map_or(NO_FP16_ARITHMETIC, |settled| settled.why))
 }
 
+/// Whether a kernel of `arch` needing `req` runs on a machine offering `isa`.
+fn runs_on(arch: Option<Arch>, req: IsaReq, isa: &IsaSet) -> bool {
+    arch.is_none_or(|a| Some(a) == isa.arch()) && req.satisfied_by(*isa)
+}
+
+/// What a kernel is worth on a machine that can run it: its ladder step, plus whatever a
+/// measurement said the step gets wrong.
+fn preference(req: IsaReq, boost: isize) -> isize {
+    req.level() as isize * LEVEL_BOOST + boost
+}
+
+/// What a machine's answer amounts to, settlements aside, given the kernel it runs.
+fn judge(
+    arch: Option<Arch>,
+    req: IsaReq,
+    round_trip: bool,
+    dt: DatumType,
+    isa: &IsaSet,
+) -> Standing {
+    // Portable f16 arithmetic goes through `f16`'s operators, which convert to f32 and back
+    // around every single one, whatever the machine underneath. A conversion-free portable f16
+    // kernel -- a table, or bit work -- would need saying so here.
+    if arch.is_none() && dt == DatumType::F16 {
+        Standing::Emulated
+    } else if round_trip && !isa.fp16_arithmetic() {
+        Standing::Settled
+    } else if arch.is_some() && req.level() == isa.level() {
+        Standing::Dedicated
+    } else {
+        Standing::Unspecialized
+    }
+}
+
+/// Where one implementation of a [`Kind`] runs and how it ranks against its siblings there.
+#[derive(Copy, Clone, Debug)]
+pub struct Candidate {
+    /// The kernel's own name.
+    pub name: &'static str,
+    /// Architecture the kernel is written for, `None` for generic Rust every target builds.
+    pub arch: Option<Arch>,
+    /// What the instruction set must offer for this kernel to run at all.
+    pub isa: IsaReq,
+    /// As [`Routine::boost`].
+    pub boost: isize,
+}
+
+impl Candidate {
+    /// Whether `isa` describes a machine this kernel runs on.
+    pub fn runnable_on(&self, isa: &IsaSet) -> bool {
+        runs_on(self.arch, self.isa, isa)
+    }
+
+    /// [`best_for`]'s ordering: an architecture kernel over a generic one, then the most capable
+    /// instruction set, then the name.
+    fn rank(&self) -> (bool, isize, &'static str) {
+        (self.arch.is_some(), preference(self.isa, self.boost), self.name)
+    }
+}
+
+/// The signature every implementation of one kind has. Implemented by the marker type
+/// [`declare_routine!`] generates for each kind, which also keys the kind's own inventory.
+pub trait RoutineKind: 'static {
+    type Fn: Copy + Send + Sync + 'static;
+}
+
+/// One kernel of kind `K`, as [`submit_routine!`] files it. `run` is `None` for a kernel of an
+/// architecture this build did not compile, which the `foreign-inventory` feature still declares
+/// so the matrix can show it.
+pub struct Implementation<K: RoutineKind> {
+    pub candidate: Candidate,
+    pub run: Option<K::Fn>,
+}
+
+/// The portable implementation a kind declares itself, which every machine can run.
+pub struct Generic<K: RoutineKind> {
+    pub candidate: Candidate,
+    pub run: K::Fn,
+}
+
+impl<K: RoutineKind> Generic<K> {
+    pub const fn new(name: &'static str, run: K::Fn) -> Self {
+        Generic { candidate: Candidate { name, arch: None, isa: IsaReq::ANY, boost: 0 }, run }
+    }
+}
+
+/// The marker of a kind declared without a generic implementation: no machine is promised a
+/// kernel, and the accessor says so with an `Option`.
+pub struct Optional;
+
+/// A kind of routine: one contract, one signature, one datum type, and every kernel filed for
+/// it. Declared with [`declare_routine!`], either with a generic implementation, which makes
+/// [`Kind::best_here`] infallible, or optional.
+pub struct Kind<K: RoutineKind, G: 'static> {
+    name: &'static str,
+    dt: DatumType,
+    family: &'static str,
+    generic: G,
+    native: std::sync::OnceLock<Option<&'static Implementation<K>>>,
+}
+
+/// A kind every machine can run, through its generic implementation at worst.
+pub type GenericKind<K> = Kind<K, Generic<K>>;
+
+/// A kind only some machines have a kernel for.
+pub type OptionalKind<K> = Kind<K, Optional>;
+
+impl<K: RoutineKind, G> Kind<K, G>
+where
+    Implementation<K>: inventory::Collect,
+{
+    /// The name the matrix and the logs use.
+    pub fn name(&self) -> &'static str {
+        self.name
+    }
+
+    pub fn dt(&self) -> DatumType {
+        self.dt
+    }
+
+    /// What a kernel of this kind is, for grouping in the matrix.
+    pub fn family(&self) -> &'static str {
+        self.family
+    }
+
+    /// Files a kernel this build compiled, for [`submit_routine!`]; `self` only says which kind
+    /// it fills.
+    pub const fn built(&self, candidate: Candidate, run: K::Fn) -> Implementation<K> {
+        Implementation { candidate, run: Some(run) }
+    }
+
+    /// Files a kernel of an architecture this build did not compile, for [`submit_routine!`].
+    pub const fn foreign(&self, candidate: Candidate) -> Implementation<K> {
+        Implementation { candidate, run: None }
+    }
+
+    fn submitted() -> impl Iterator<Item = &'static Implementation<K>> {
+        inventory::iter::<Implementation<K>>()
+    }
+
+    /// The best submitted kernel for `isa`, the generic one aside.
+    fn best_submitted(isa: &IsaSet) -> Option<&'static Implementation<K>> {
+        Self::submitted()
+            .filter(|i| i.candidate.runnable_on(isa))
+            .max_by_key(|i| i.candidate.rank())
+    }
+
+    /// The best kernel this build compiled for its own machine.
+    fn best_built() -> Option<&'static Implementation<K>> {
+        let isa = crate::isa::native();
+        Self::submitted()
+            .filter(|i| i.run.is_some() && i.candidate.runnable_on(&isa))
+            .max_by_key(|i| i.candidate.rank())
+    }
+}
+
+impl<K: RoutineKind> GenericKind<K>
+where
+    Implementation<K>: inventory::Collect,
+{
+    pub const fn with_generic(
+        name: &'static str,
+        dt: DatumType,
+        family: &'static str,
+        generic: Generic<K>,
+    ) -> Self {
+        Kind { name, dt, family, generic, native: std::sync::OnceLock::new() }
+    }
+
+    fn outranks_generic(&self, i: &Implementation<K>) -> bool {
+        i.candidate.rank() > self.generic.candidate.rank()
+    }
+
+    /// The kernel `isa` would run: the best submitted one that outranks the generic, else it.
+    pub fn best_for(&'static self, isa: &IsaSet) -> Candidate {
+        Self::best_submitted(isa)
+            .filter(|i| self.outranks_generic(i))
+            .map_or(self.generic.candidate, |i| i.candidate)
+    }
+
+    /// The submitted kernel this host runs, resolved once; `None` when the generic wins.
+    fn native(&'static self) -> Option<&'static Implementation<K>> {
+        *self.native.get_or_init(|| Self::best_built().filter(|i| self.outranks_generic(i)))
+    }
+
+    /// The kernel this host runs.
+    pub fn best_here(&'static self) -> K::Fn {
+        self.native().and_then(|i| i.run).unwrap_or(self.generic.run)
+    }
+}
+
+impl<K: RoutineKind> OptionalKind<K>
+where
+    Implementation<K>: inventory::Collect,
+{
+    pub const fn optional(name: &'static str, dt: DatumType, family: &'static str) -> Self {
+        Kind { name, dt, family, generic: Optional, native: std::sync::OnceLock::new() }
+    }
+
+    /// The kernel `isa` would run, `None` when nothing is written for it.
+    pub fn best_for(&'static self, isa: &IsaSet) -> Option<&'static Implementation<K>> {
+        Self::best_submitted(isa)
+    }
+
+    fn native(&'static self) -> Option<&'static Implementation<K>> {
+        *self.native.get_or_init(Self::best_built)
+    }
+
+    /// The kernel this host runs, resolved once, `None` when none is written for it.
+    pub fn best_here(&'static self) -> Option<K::Fn> {
+        self.native().and_then(|i| i.run)
+    }
+}
+
+/// What every kind answers whatever its signature: what the matrix and the tests read.
+pub trait AnyKind: Sync {
+    fn name(&'static self) -> &'static str;
+    fn dt(&'static self) -> DatumType;
+    fn family(&'static self) -> &'static str;
+    /// Every kernel declared for this kind, the generic one included.
+    fn candidates(&'static self) -> Vec<Candidate>;
+    /// The kernel `isa` would run.
+    fn best_for(&'static self, isa: &IsaSet) -> Option<Candidate>;
+    /// The kernel this host dispatches to, through the same cache as the typed accessor.
+    fn best_here(&'static self) -> Option<&'static str>;
+
+    /// What `isa`'s answer amounts to. No settlement speaks for a kind.
+    fn standing(&'static self, isa: &IsaSet) -> Standing {
+        self.best_for(isa)
+            .map_or(Standing::Missing, |c| judge(c.arch, c.isa, false, self.dt(), isa))
+    }
+}
+
+impl<K: RoutineKind> AnyKind for GenericKind<K>
+where
+    Implementation<K>: inventory::Collect,
+{
+    fn name(&'static self) -> &'static str {
+        self.name
+    }
+    fn dt(&'static self) -> DatumType {
+        self.dt
+    }
+    fn family(&'static self) -> &'static str {
+        self.family
+    }
+    fn candidates(&'static self) -> Vec<Candidate> {
+        std::iter::once(self.generic.candidate)
+            .chain(Self::submitted().map(|i| i.candidate))
+            .collect()
+    }
+    fn best_for(&'static self, isa: &IsaSet) -> Option<Candidate> {
+        Some(GenericKind::best_for(self, isa))
+    }
+    fn best_here(&'static self) -> Option<&'static str> {
+        Some(self.native().map_or(self.generic.candidate.name, |i| i.candidate.name))
+    }
+}
+
+impl<K: RoutineKind> AnyKind for OptionalKind<K>
+where
+    Implementation<K>: inventory::Collect,
+{
+    fn name(&'static self) -> &'static str {
+        self.name
+    }
+    fn dt(&'static self) -> DatumType {
+        self.dt
+    }
+    fn family(&'static self) -> &'static str {
+        self.family
+    }
+    fn candidates(&'static self) -> Vec<Candidate> {
+        Self::submitted().map(|i| i.candidate).collect()
+    }
+    fn best_for(&'static self, isa: &IsaSet) -> Option<Candidate> {
+        OptionalKind::best_for(self, isa).map(|i| i.candidate)
+    }
+    fn best_here(&'static self) -> Option<&'static str> {
+        self.native().map(|i| i.candidate.name)
+    }
+}
+
+/// One declared kind, as [`declare_routine!`] files it for enumeration.
+pub struct DeclaredKind(pub &'static dyn AnyKind);
+
+inventory::collect!(DeclaredKind);
+
+/// Every kind this build declares, with or without a kernel for any machine.
+pub fn kinds() -> impl Iterator<Item = &'static dyn AnyKind> {
+    inventory::iter::<DeclaredKind>().map(|k| k.0)
+}
+
+/// Declare a routine kind: a static of that name, its contract as the doc, its datum type, the
+/// name the matrix uses, its family, the signature of its kernels, and either its generic
+/// implementation (`generic("name", path)`, which makes `best_here` infallible) or `optional`.
+/// Kernels then file themselves against it with [`submit_routine!`].
+macro_rules! declare_routine {
+    ($(#[$doc:meta])* $vis:vis $NAME:ident: $dt:ident, $name:literal, family $family:literal,
+     $fn_ty:ty, generic($gname:literal, $gen:path) $(,)?) => {
+        declare_routine!(@marker $NAME, $fn_ty);
+        pastey::paste! {
+            $(#[$doc])*
+            $vis static $NAME: $crate::routines::GenericKind<[<$NAME:camel Kind>]> =
+                $crate::routines::GenericKind::with_generic(
+                    $name,
+                    tract_data::prelude::DatumType::$dt,
+                    $family,
+                    $crate::routines::Generic::<[<$NAME:camel Kind>]>::new($gname, $gen),
+                );
+        }
+        inventory::submit! { $crate::routines::DeclaredKind(&$NAME) }
+    };
+    ($(#[$doc:meta])* $vis:vis $NAME:ident: $dt:ident, $name:literal, family $family:literal,
+     $fn_ty:ty, optional $(,)?) => {
+        declare_routine!(@marker $NAME, $fn_ty);
+        pastey::paste! {
+            $(#[$doc])*
+            $vis static $NAME: $crate::routines::OptionalKind<[<$NAME:camel Kind>]> =
+                $crate::routines::OptionalKind::optional(
+                    $name,
+                    tract_data::prelude::DatumType::$dt,
+                    $family,
+                );
+        }
+        inventory::submit! { $crate::routines::DeclaredKind(&$NAME) }
+    };
+    (@marker $NAME:ident, $fn_ty:ty) => {
+        pastey::paste! {
+            #[doc(hidden)]
+            pub enum [<$NAME:camel Kind>] {}
+            impl $crate::routines::RoutineKind for [<$NAME:camel Kind>] {
+                type Fn = $fn_ty;
+            }
+            inventory::collect!($crate::routines::Implementation<[<$NAME:camel Kind>]>);
+        }
+    };
+}
+
 /// The kernel this host runs for a function and datum type, resolved once. Dispatch happens per
 /// eval, so the scan over every declared routine runs at first use and the answers are kept in a
 /// flat table nothing has to hash.
@@ -876,12 +1201,11 @@ pub fn blocked_conv_f32() -> TractResult<BlockedConvF32> {
 /// An f16 sum into an f32 total, returned unrounded.
 pub type SumF16F32 = fn(&[f16]) -> f32;
 
-/// The f16 sum this host runs into an f32 total, returned unrounded.
-pub fn sum_f16_f32() -> TractResult<SumF16F32> {
-    match Func::SumWide.best_here(DatumType::F16)?.factory {
-        RoutineFactory::F16SumF32 { run, .. } => Ok(run),
-        _ => bail!("sum_wide for F16 is not a plain function"),
-    }
+declare_routine! {
+    /// A sum returning its total in a type wider than its input: f16 summed into an f32 total,
+    /// left unrounded for the caller.
+    pub SUM_WIDE_F16: F16, "sum_wide", family "reduction", SumF16F32,
+        generic("generic_sum_f16_f32", crate::generic::reduce::sum::sum_f16_f32)
 }
 
 /// `(src, w, sh, dst)`: for each row `r` of `src`, its `r`-th run of `w` elements, writes the
@@ -1130,6 +1454,55 @@ pub fn lut_u8(table: &[u8; 256]) -> TractResult<Box<dyn Lut>> {
 /// says the kernel's shape and datum type; `isa` is omitted for a kernel whose architecture
 /// needs nothing extra to run it, `boost` for one its ladder step already ranks right.
 macro_rules! submit_routine {
+    // A kernel of a declared kind: the kind static, the kernel's name, the function. A build that
+    // does not compile the architecture files the name and requirements alone, so the function
+    // needs no stand-in there.
+    (arm; $kind:ident, $name:literal, $($rest:tt)*) => {
+        submit_routine!(@kind Some($crate::isa::Arch::Arm), target_arch = "arm"; $kind, $name, $($rest)*);
+    };
+    (aarch64; $kind:ident, $name:literal, $($rest:tt)*) => {
+        submit_routine!(@kind Some($crate::isa::Arch::Aarch64), target_arch = "aarch64"; $kind, $name, $($rest)*);
+    };
+    (x86_64; $kind:ident, $name:literal, $($rest:tt)*) => {
+        submit_routine!(@kind Some($crate::isa::Arch::X86_64), target_arch = "x86_64"; $kind, $name, $($rest)*);
+    };
+    (riscv64; $kind:ident, $name:literal, $($rest:tt)*) => {
+        submit_routine!(@kind Some($crate::isa::Arch::RiscV64), target_arch = "riscv64"; $kind, $name, $($rest)*);
+    };
+    (wasm32; $kind:ident, $name:literal, $($rest:tt)*) => {
+        submit_routine!(@kind Some($crate::isa::Arch::Wasm32Simd128),
+            all(target_arch = "wasm32", target_feature = "simd128"); $kind, $name, $($rest)*);
+    };
+    (@kind $arch:expr, $built:meta; $kind:ident, $name:literal, $run:path
+     $(, isa($($isa:ident),+))? $(, boost($boost:expr))? $(,)?) => {
+        #[cfg($built)]
+        inventory::submit! {
+            $crate::routines::$kind.built(
+                submit_routine!(@candidate $arch, $name $(, isa($($isa),+))? $(, boost($boost))?),
+                $run,
+            )
+        }
+        #[cfg(not($built))]
+        inventory::submit! {
+            $crate::routines::$kind.foreign(
+                submit_routine!(@candidate $arch, $name $(, isa($($isa),+))? $(, boost($boost))?),
+            )
+        }
+    };
+    (@candidate $arch:expr, $name:literal $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
+        $crate::routines::Candidate {
+            name: $name,
+            arch: $arch,
+            isa: $crate::isa::IsaReq::ANY $(.needing(&[$($crate::isa::Isa::$isa),+]))?,
+            boost: {
+                #[allow(unused_mut, unused_assignments)]
+                let mut boost = 0;
+                $(boost = $boost;)?
+                boost
+            },
+        }
+    };
+
     (arm; $($rest:tt)*) => { submit_routine!(@ Some($crate::isa::Arch::Arm); $($rest)*); };
     (aarch64; $($rest:tt)*) => { submit_routine!(@ Some($crate::isa::Arch::Aarch64); $($rest)*); };
     (x86_64; $($rest:tt)*) => { submit_routine!(@ Some($crate::isa::Arch::X86_64); $($rest)*); };
@@ -1164,12 +1537,6 @@ macro_rules! submit_routine {
      $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
         submit_routine!(@@ $arch, $func,
             $crate::routines::RoutineFactory::U8PanelSum { name: $name, run: $run }
-            $(, isa($($isa),+))? $(, boost($boost))?);
-    };
-    (@ $arch:expr; F16SumF32, $func:ident, $name:literal, $run:path
-     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
-        submit_routine!(@@ $arch, $func,
-            $crate::routines::RoutineFactory::F16SumF32 { name: $name, run: $run }
             $(, isa($($isa),+))? $(, boost($boost))?);
     };
     (@ $arch:expr; NearestUpsampleW2F32, $func:ident, $name:literal, $run:path
@@ -1479,6 +1846,54 @@ mod tests {
                 r.name()
             );
         }
+        for kind in kinds() {
+            let chosen: std::collections::HashSet<&str> = IsaSet::every_ladder()
+                .filter_map(|isa| kind.best_for(&isa))
+                .map(|c| c.name)
+                .collect();
+            for c in kind.candidates() {
+                assert!(
+                    chosen.contains(c.name) || c.boost < 0,
+                    "{} {:?} {} can never be chosen, and does not decline",
+                    kind.name(),
+                    kind.dt(),
+                    c.name
+                );
+            }
+        }
+    }
+
+    /// A kind's accessor and its `best_for` are two ways to ask one question, and the matrix shows
+    /// the second.
+    #[test]
+    fn a_kind_dispatches_what_it_would_choose() {
+        let isa = crate::isa::native();
+        for kind in kinds() {
+            assert_eq!(
+                kind.best_here(),
+                kind.best_for(&isa).map(|c| c.name),
+                "{} {:?}",
+                kind.name(),
+                kind.dt()
+            );
+        }
+    }
+
+    /// The matrix has one row per name and datum type, whichever registry it comes from.
+    #[test]
+    fn a_kind_is_its_own_row() {
+        let mut rows = std::collections::HashSet::new();
+        for kind in kinds() {
+            assert!(rows.insert((kind.name(), kind.dt())), "{} {:?} twice", kind.name(), kind.dt());
+        }
+        for r in declared() {
+            assert!(
+                !rows.contains(&(r.func.name(), r.dt())),
+                "{} {:?} is both a kind and a function",
+                r.func.name(),
+                r.dt()
+            );
+        }
     }
 
     /// A pair with no kernel fails rather than falling back on something that computes a
@@ -1514,7 +1929,6 @@ mod tests {
                     RoutineFactory::F32Reduce(_) => func.reduce_f32().map(|k| k.name()),
                     RoutineFactory::F16Reduce(_) => func.reduce_f16().map(|k| k.name()),
                     RoutineFactory::F32MapReduce(_) => func.map_reduce_f32().map(|k| k.name()),
-                    RoutineFactory::F16SumF32 { .. } => sum_f16_f32().map(|_| routine.name()),
                     RoutineFactory::NearestUpsampleW2F32 { .. } => {
                         nearest_upsample_w2_f32().map(|_| routine.name())
                     }

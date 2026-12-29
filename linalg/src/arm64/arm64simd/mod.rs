@@ -24,6 +24,7 @@ mod unicast;
 pub use act_f16::arm64simd_sigmoid_f16_4n;
 pub use act_f16::arm64simd_silu_f16_4n;
 pub use act_f16::arm64simd_silu_f16_lut_8n;
+#[cfg(target_arch = "aarch64")]
 pub use act_f16::arm64simd_sum_f16_f32;
 pub use act_f16::arm64simd_tanh_f16_4n;
 #[cfg(target_arch = "aarch64")]
