@@ -43,6 +43,9 @@ pub enum Func {
     /// A sum returning its total in a type wider than its input: f16 summed into an f32 total,
     /// left unrounded for the caller.
     SumWide,
+    /// A nearest upsample of a plane, by 2 along its rows and by any factor across them: each
+    /// element written twice in a row, each doubled row written as many times as the factor.
+    NearestUpsampleW2,
     Softmax2,
     RmsNorm,
     Lut,
@@ -90,7 +93,7 @@ impl Func {
         ]
     };
 
-    pub const ALL: [Func; 39] = [
+    pub const ALL: [Func; 40] = [
         Func::Sigmoid,
         Func::Tanh,
         Func::Silu,
@@ -130,6 +133,7 @@ impl Func {
         Func::DepthwiseRows,
         Func::DepthwiseS2,
         Func::SumWide,
+        Func::NearestUpsampleW2,
     ];
 
     /// Where this function sits in [`Self::ALL`], which is what indexes the dispatch table.
@@ -160,6 +164,7 @@ impl Func {
             Func::DepthwiseRows => 36,
             Func::DepthwiseS2 => 37,
             Func::SumWide => 38,
+            Func::NearestUpsampleW2 => 39,
         }
     }
 
@@ -180,6 +185,7 @@ impl Func {
             Func::ReduceMin => "reduce_min",
             Func::ReduceSum => "reduce_sum",
             Func::SumWide => "sum_wide",
+            Func::NearestUpsampleW2 => "nearest_upsample_w2",
             Func::Softmax2 => "softmax2",
             Func::RmsNorm => "rms_norm",
             Func::Lut => "lut",
@@ -429,6 +435,15 @@ pub enum RoutineFactory {
         name: &'static str,
         run: SumF16F32,
     },
+    /// A plane upsampler, see [`Func::NearestUpsampleW2`].
+    NearestUpsampleW2F32 {
+        name: &'static str,
+        run: NearestUpsampleW2F32,
+    },
+    NearestUpsampleW2F16 {
+        name: &'static str,
+        run: NearestUpsampleW2F16,
+    },
     /// A kernel built around a table, which the caller owns and hands over per op.
     LutU8 {
         name: fn() -> &'static str,
@@ -524,6 +539,7 @@ impl Routine {
             | RoutineFactory::F32Reduce(_)
             | RoutineFactory::F32MapReduce(_)
             | RoutineFactory::RmsNormF32 { .. }
+            | RoutineFactory::NearestUpsampleW2F32 { .. }
             | RoutineFactory::DepthwiseWF32 { .. }
             | RoutineFactory::DepthwiseCF32 { .. }
             | RoutineFactory::DepthwiseRowsF32 { .. }
@@ -533,6 +549,7 @@ impl Routine {
             | RoutineFactory::F16Param(_)
             | RoutineFactory::F16Reduce(_)
             | RoutineFactory::F16SumF32 { .. }
+            | RoutineFactory::NearestUpsampleW2F16 { .. }
             | RoutineFactory::DepthwiseWF16 { .. }
             | RoutineFactory::DepthwiseCF16 { .. }
             | RoutineFactory::DepthwiseRowsF16 { .. }
@@ -559,6 +576,8 @@ impl Routine {
             RoutineFactory::F32MapReduce(f) => unsafe { f() }.name(),
             RoutineFactory::RmsNormF32 { name, .. } => name,
             RoutineFactory::F16SumF32 { name, .. } => name,
+            RoutineFactory::NearestUpsampleW2F32 { name, .. } => name,
+            RoutineFactory::NearestUpsampleW2F16 { name, .. } => name,
             RoutineFactory::DepthwiseWF32 { name, .. } => name,
             RoutineFactory::DepthwiseCF32 { name, .. } => name,
             RoutineFactory::DepthwiseWF16 { name, .. } => name,
@@ -740,6 +759,31 @@ pub fn sum_f16_f32() -> TractResult<SumF16F32> {
     match Func::SumWide.best_here(DatumType::F16)?.factory {
         RoutineFactory::F16SumF32 { run, .. } => Ok(run),
         _ => bail!("sum_wide for F16 is not a plain function"),
+    }
+}
+
+/// `(src, w, sh, dst)`: for each row `r` of `src`, its `r`-th run of `w` elements, writes the
+/// row with each element twice in a row to each of the `sh` rows of `2 * w` elements at
+/// `dst[r * sh * 2 * w..]`. A `dst` too short for them all is written as far as it holds whole
+/// rows; a `w` or `sh` of zero writes nothing.
+pub type NearestUpsampleW2F32 = fn(&[f32], usize, usize, &mut [f32]);
+
+/// The f16 [`NearestUpsampleW2F32`].
+pub type NearestUpsampleW2F16 = fn(&[f16], usize, usize, &mut [f16]);
+
+/// The f32 [`Func::NearestUpsampleW2`] this host runs.
+pub fn nearest_upsample_w2_f32() -> TractResult<NearestUpsampleW2F32> {
+    match Func::NearestUpsampleW2.best_here(DatumType::F32)?.factory {
+        RoutineFactory::NearestUpsampleW2F32 { run, .. } => Ok(run),
+        _ => bail!("nearest_upsample_w2 for F32 is not a plain function"),
+    }
+}
+
+/// The f16 [`Func::NearestUpsampleW2`] this host runs.
+pub fn nearest_upsample_w2_f16() -> TractResult<NearestUpsampleW2F16> {
+    match Func::NearestUpsampleW2.best_here(DatumType::F16)?.factory {
+        RoutineFactory::NearestUpsampleW2F16 { run, .. } => Ok(run),
+        _ => bail!("nearest_upsample_w2 for F16 is not a plain function"),
     }
 }
 
@@ -945,6 +989,18 @@ macro_rules! submit_routine {
      $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
         submit_routine!(@@ $arch, $func,
             $crate::routines::RoutineFactory::F16SumF32 { name: $name, run: $run }
+            $(, isa($($isa),+))? $(, boost($boost))?);
+    };
+    (@ $arch:expr; NearestUpsampleW2F32, $func:ident, $name:literal, $run:path
+     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
+        submit_routine!(@@ $arch, $func,
+            $crate::routines::RoutineFactory::NearestUpsampleW2F32 { name: $name, run: $run }
+            $(, isa($($isa),+))? $(, boost($boost))?);
+    };
+    (@ $arch:expr; NearestUpsampleW2F16, $func:ident, $name:literal, $run:path
+     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
+        submit_routine!(@@ $arch, $func,
+            $crate::routines::RoutineFactory::NearestUpsampleW2F16 { name: $name, run: $run }
             $(, isa($($isa),+))? $(, boost($boost))?);
     };
     (@ $arch:expr; DepthwiseWF32, $func:ident, $name:literal, $run:path
@@ -1262,6 +1318,12 @@ mod tests {
                     RoutineFactory::F16Reduce(_) => func.reduce_f16().map(|k| k.name()),
                     RoutineFactory::F32MapReduce(_) => func.map_reduce_f32().map(|k| k.name()),
                     RoutineFactory::F16SumF32 { .. } => sum_f16_f32().map(|_| routine.name()),
+                    RoutineFactory::NearestUpsampleW2F32 { .. } => {
+                        nearest_upsample_w2_f32().map(|_| routine.name())
+                    }
+                    RoutineFactory::NearestUpsampleW2F16 { .. } => {
+                        nearest_upsample_w2_f16().map(|_| routine.name())
+                    }
                     RoutineFactory::RmsNormF32 { name, .. }
                     | RoutineFactory::DepthwiseWF32 { name, .. }
                     | RoutineFactory::DepthwiseCF32 { name, .. }

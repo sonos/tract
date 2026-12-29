@@ -788,8 +788,18 @@ impl EvalOp for NearestUpsample {
         let out_shape: TVec<usize> =
             input.shape().iter().zip(self.scales.iter()).map(|(d, s)| d * s).collect();
         let fast = match input.datum_type() {
-            DatumType::F32 => nearest_hw::<f32>(&input, &self.scales, &out_shape, double_row_f32)?,
-            DatumType::F16 => nearest_hw::<f16>(&input, &self.scales, &out_shape, double_row_f16)?,
+            DatumType::F32 => nearest_hw::<f32>(
+                &input,
+                &self.scales,
+                &out_shape,
+                tract_linalg::routines::nearest_upsample_w2_f32()?,
+            )?,
+            DatumType::F16 => nearest_hw::<f16>(
+                &input,
+                &self.scales,
+                &out_shape,
+                tract_linalg::routines::nearest_upsample_w2_f16()?,
+            )?,
             _ => None,
         };
         if let Some(out) = fast {
@@ -829,15 +839,11 @@ impl TypedOp for NearestUpsample {
     as_op!();
 }
 
-/// Writes a prefix of `w` pixels of `src` twice each to `dst`, returning its
-/// length; the caller writes the rest.
-type DoubleRow<T> = unsafe fn(src: *const T, dst: *mut T, w: usize) -> usize;
-
 fn nearest_hw<T: Datum + Copy>(
     input: &Tensor,
     scales: &[usize],
     out_shape: &[usize],
-    double_row: DoubleRow<T>,
+    upsample_w2: fn(&[T], usize, usize, &mut [T]),
 ) -> TractResult<Option<Tensor>> {
     if scales.len() < 2 || input.len() == 0 {
         return Ok(None);
@@ -864,10 +870,18 @@ fn nearest_hw<T: Datum + Copy>(
         for p in 0..planes {
             let src = ip.add(p * h * w);
             let dst = op.add(p * h * sh * ow);
+            if sw == 2 {
+                upsample_w2(
+                    std::slice::from_raw_parts(src, h * w),
+                    w,
+                    sh,
+                    std::slice::from_raw_parts_mut(dst, h * sh * ow),
+                );
+                continue;
+            }
             for y in 0..h {
-                let srow = src.add(y * w);
                 let drow = dst.add(y * sh * ow);
-                expand_row(srow, drow, w, sw, double_row);
+                expand_row(src.add(y * w), drow, w, sw);
                 for ry in 1..sh {
                     std::ptr::copy_nonoverlapping(drow, drow.add(ry * ow), ow);
                 }
@@ -877,22 +891,8 @@ fn nearest_hw<T: Datum + Copy>(
     Ok(Some(output))
 }
 
-unsafe fn expand_row<T: Copy>(
-    src: *const T,
-    dst: *mut T,
-    w: usize,
-    sw: usize,
-    double_row: DoubleRow<T>,
-) {
+unsafe fn expand_row<T: Copy>(src: *const T, dst: *mut T, w: usize, sw: usize) {
     unsafe {
-        if sw == 2 {
-            for x in double_row(src, dst, w)..w {
-                let v = *src.add(x);
-                *dst.add(2 * x) = v;
-                *dst.add(2 * x + 1) = v;
-            }
-            return;
-        }
         for x in 0..w {
             let v = *src.add(x);
             for rx in 0..sw {
@@ -900,44 +900,6 @@ unsafe fn expand_row<T: Copy>(
             }
         }
     }
-}
-
-#[cfg(target_arch = "aarch64")]
-unsafe fn double_row_f32(src: *const f32, dst: *mut f32, w: usize) -> usize {
-    use std::arch::aarch64::*;
-    let mut x = 0;
-    unsafe {
-        while x + 4 <= w {
-            let v = vld1q_f32(src.add(x));
-            vst2q_f32(dst.add(2 * x), float32x4x2_t(v, v));
-            x += 4;
-        }
-    }
-    x
-}
-
-#[cfg(target_arch = "aarch64")]
-unsafe fn double_row_f16(src: *const f16, dst: *mut f16, w: usize) -> usize {
-    use std::arch::aarch64::*;
-    let mut x = 0;
-    unsafe {
-        while x + 8 <= w {
-            let v = vld1q_u16(src.add(x) as *const u16);
-            vst2q_u16(dst.add(2 * x) as *mut u16, uint16x8x2_t(v, v));
-            x += 8;
-        }
-    }
-    x
-}
-
-#[cfg(not(target_arch = "aarch64"))]
-unsafe fn double_row_f32(_src: *const f32, _dst: *mut f32, _w: usize) -> usize {
-    0
-}
-
-#[cfg(not(target_arch = "aarch64"))]
-unsafe fn double_row_f16(_src: *const f16, _dst: *mut f16, _w: usize) -> usize {
-    0
 }
 
 fn nearest_generic<T: Datum + Copy>(
