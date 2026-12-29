@@ -77,6 +77,17 @@ fn eq_structural(a: &TDim, b: &TDim) -> bool {
     }
 }
 
+/// A key that only equals the same tree, where `TDim` also equals its other forms.
+#[allow(clippy::derived_hash_with_manual_eq)]
+#[derive(Eq, Hash)]
+pub(super) struct Structural(TDim);
+
+impl PartialEq for Structural {
+    fn eq(&self, other: &Self) -> bool {
+        eq_structural(&self.0, &other.0)
+    }
+}
+
 // Thread-local guard: while simplifying the difference inside `eq`, fall back
 // to the structural-only path for any nested `==` calls.  Without this guard
 // the simplifier's internal `HashMap<TDim, i64>` would re-enter `eq` from
@@ -413,7 +424,27 @@ impl TDim {
         }
     }
 
+    /// The cheapest form of `self`, kept in its scope until the assertions change.
     pub fn reduce(self) -> TDim {
+        if matches!(self, Val(_)) {
+            return self;
+        }
+        // Under `EQ_GUARD` nested comparisons are structural only: such a form is not kept.
+        let scope = if EQ_GUARD.with(|g| g.get()) { None } else { self.single_scope() };
+        let Some(scope) = scope else {
+            return self.search_reduction();
+        };
+        let locked = scope.0.lock();
+        let key = Structural(self);
+        if let Some(reduced) = locked.borrow().reduction(&key) {
+            return reduced;
+        }
+        let reduced = key.0.clone().search_reduction();
+        locked.borrow().keep_reduction(key, &reduced);
+        reduced
+    }
+
+    fn search_reduction(self) -> TDim {
         self.simplify()
             .wiggle()
             .into_iter()
@@ -532,6 +563,22 @@ impl TDim {
 
     pub fn find_scope(&self) -> Option<SymbolScope> {
         Self::find_any_sym(self).and_then(|s| s.scope().clone())
+    }
+
+    /// The scope of the symbols of `self` when they all share it.
+    fn single_scope(&self) -> Option<SymbolScope> {
+        fn within(tdim: &TDim, scope: &SymbolScope) -> bool {
+            match tdim {
+                Val(_) => true,
+                Sym(s) => s.belongs_to(scope),
+                Add(terms) | Mul(terms) | Min(terms) | Max(terms) | Broadcast(terms) => {
+                    terms.iter().all(|t| within(t, scope))
+                }
+                MulInt(_, t) | Div(t, _) => within(t, scope),
+                Ge(a, b) | Eq(a, b) => within(a, scope) && within(b, scope),
+            }
+        }
+        self.find_scope().filter(|scope| within(self, scope))
     }
 
     /// Fully distribute every `Mul` of `Add`s in `self` into a flat sum of
@@ -2441,5 +2488,44 @@ mod tests {
         let sv = SymbolValues::default().with(&n, i64::MAX / 2 + 1);
         assert!(twice.eval_to_i64(&sv).is_err());
         assert!(twice.eval(&sv).to_i64().is_err());
+    }
+
+    #[test]
+    fn reduce_follows_new_assertions() -> TractResult<()> {
+        let scope = SymbolScope::default();
+        let min = Min(vec![scope.sym("s").to_dim(), Val(10)]);
+        assert_eq!(min.clone().reduce(), min);
+        scope.add_assertion("s<=10")?;
+        assert_eq!(min.reduce(), scope.sym("s").to_dim());
+        Ok(())
+    }
+
+    #[test]
+    fn reduce_follows_new_scenarios() -> TractResult<()> {
+        let scope = SymbolScope::default();
+        let next = Add(vec![scope.sym("s").to_dim(), Val(1)]);
+        assert_eq!(next.clone().reduce(), next);
+        scope.add_scenario_assertion("streaming", "s==4")?;
+        assert_eq!(next.reduce(), Val(5));
+        Ok(())
+    }
+
+    #[test]
+    fn reduce_tells_apart_symbols_of_other_scopes() {
+        let (scope, other) = (SymbolScope::default(), SymbolScope::default());
+        let [a, b] = ["a", "b"].map(|s| scope.sym(s));
+        let [_, y] = ["x", "y"].map(|s| other.sym(s));
+        Add(vec![Sym(a.clone()), Sym(y)]).reduce();
+        assert_eq!(Add(vec![Sym(a), Sym(b)]).reduce().to_string(), "a+b");
+    }
+
+    #[test]
+    fn reduce_tells_apart_other_forms_of_the_same_value() {
+        let scope = SymbolScope::default();
+        let s = scope.sym("s").to_dim();
+        let forms = [Add(vec![s.clone(), s.clone()]), MulInt(2, b!(s))];
+        for form in forms.iter().chain(&forms) {
+            assert_eq!(form.clone().reduce(), form.clone().search_reduction());
+        }
     }
 }
