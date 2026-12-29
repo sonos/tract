@@ -1,3 +1,4 @@
+pub mod accumulate_strided;
 pub mod bf16_bin;
 pub mod blocked_conv;
 pub mod by_scalar;

@@ -1,6 +1,6 @@
 use tract_data::half::f16;
 
-mod add_strided;
+mod accumulate_strided;
 mod by_scalar;
 mod depthwise;
 mod gelu;

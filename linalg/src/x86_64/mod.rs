@@ -100,6 +100,7 @@ fn cpuid_vendor() -> Vendor {
     Vendor::Other
 }
 
+pub mod accumulate_strided;
 pub mod act;
 pub mod act_f16;
 pub mod act_f16_fp16;
