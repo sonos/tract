@@ -1217,6 +1217,63 @@ declare_routine! {
         optional
 }
 
+/// `output[i * output_stride] += input[i * input_stride]` for every `i < len`, each sum rounded
+/// once to `T`.
+///
+/// # Safety
+/// Both runs must be valid for `len` points at their strides, and must not overlap. A kernel may
+/// read the output points between the run's own and write them back unchanged, so nothing else
+/// may write that span meanwhile.
+pub type AccumulateStrided<T> = unsafe fn(*mut T, isize, *const T, isize, usize);
+
+declare_routine! {
+    /// The strided accumulation a transposed convolution sums its taps with.
+    pub ACCUMULATE_STRIDED_F32: F32, "accumulate_strided", family "accumulate",
+        AccumulateStrided<f32>,
+        generic("generic_accumulate_strided",
+            crate::generic::accumulate_strided::accumulate_strided::<f32>)
+}
+
+declare_routine! {
+    /// The strided accumulation a transposed convolution sums its taps with.
+    pub ACCUMULATE_STRIDED_F16: F16, "accumulate_strided", family "accumulate",
+        AccumulateStrided<f16>,
+        generic("generic_accumulate_strided",
+            crate::generic::accumulate_strided::accumulate_strided::<f16>)
+}
+
+declare_routine! {
+    /// The strided accumulation a transposed convolution sums its taps with.
+    pub ACCUMULATE_STRIDED_F64: F64, "accumulate_strided", family "accumulate",
+        AccumulateStrided<f64>,
+        generic("generic_accumulate_strided",
+            crate::generic::accumulate_strided::accumulate_strided::<f64>)
+}
+
+/// The strided accumulation this host runs for `T`, for every float type.
+pub fn accumulate_strided<T: Datum>() -> Option<AccumulateStrided<T>> {
+    let dt = T::datum_type();
+    // SAFETY: the kernel for `dt` has the signature of `AccumulateStrided<T>` with `T` its own
+    // element type, so the cast only renames a type the pointer already has.
+    unsafe {
+        if dt == DatumType::F32 {
+            Some(std::mem::transmute::<AccumulateStrided<f32>, AccumulateStrided<T>>(
+                ACCUMULATE_STRIDED_F32.best_here(),
+            ))
+        } else if dt == DatumType::F16 {
+            Some(std::mem::transmute::<AccumulateStrided<f16>, AccumulateStrided<T>>(
+                ACCUMULATE_STRIDED_F16.best_here(),
+            ))
+        } else if dt == DatumType::F64 {
+            Some(std::mem::transmute::<AccumulateStrided<f64>, AccumulateStrided<T>>(
+                ACCUMULATE_STRIDED_F64.best_here(),
+            ))
+        } else {
+            None
+        }
+    }
+}
+
 /// File a kernel of a declared kind: the kind static, the kernel's name, the function, under the
 /// leading architecture ident every kernel-declaration macro takes. A build that does not compile
 /// the architecture files the name and requirements alone, so the function need not exist there.
