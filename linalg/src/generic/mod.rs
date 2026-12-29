@@ -8,6 +8,7 @@ pub mod leaky_relu;
 pub mod ln;
 pub mod lut;
 pub mod mmm;
+pub mod nearest_upsample;
 pub mod reduce;
 pub mod rms_norm;
 pub mod rounding;
