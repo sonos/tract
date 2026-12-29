@@ -202,6 +202,16 @@ impl super::ResolveTo<ConcretePoolGeometry> for SymbolicPoolGeometry {
         )?;
         Ok(ConcretePoolGeometry { input_shape, patch, output_shape })
     }
+
+    fn check(concrete: &ConcretePoolGeometry, input_full_shape: &[usize]) -> TractResult<()> {
+        ensure!(
+            &*concrete.input_shape.shape == input_full_shape,
+            "Concrete pool geometry expects input shape {:?}, got {:?}",
+            &*concrete.input_shape.shape,
+            input_full_shape,
+        );
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -257,5 +267,19 @@ mod tests {
     #[test]
     fn channel_move_folds_into_sumpool() -> TractResult<()> {
         moved_pool_folds(SumPool::new(spec(), false, true))
+    }
+
+    #[test]
+    fn concrete_pool_geometry_checks_input_shape() -> TractResult<()> {
+        let pool_spec =
+            PoolSpec::new(DataFormat::NCHW, tvec![2, 2], PaddingSpec::Valid, None, None, 1, 1);
+        let geo = pool_spec
+            .compute_geo(&[1.into(), 1.into(), 4.into(), 4.into()])?
+            .optimize_if(Some(&[1, 1, 4, 4]))?;
+        assert!(geo.to_concrete(&[1, 1, 4, 4]).is_ok());
+        assert!(geo.to_concrete(&[1, 1, 1, 1]).is_err());
+        assert!(geo.clone().into_concrete(&[1, 1, 4, 4]).is_ok());
+        assert!(geo.into_concrete(&[1, 1, 1, 1]).is_err());
+        Ok(())
     }
 }

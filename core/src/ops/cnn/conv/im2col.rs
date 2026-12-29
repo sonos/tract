@@ -94,6 +94,16 @@ impl ResolveTo<ConcreteGeometry> for SymbolicGeometry {
             packed_shape,
         })
     }
+
+    fn check(concrete: &ConcreteGeometry, input_full_shape: &[usize]) -> TractResult<()> {
+        ensure!(
+            &*concrete.pool.input_shape.shape == input_full_shape,
+            "Concrete im2col geometry expects input shape {:?}, got {:?}",
+            &*concrete.pool.input_shape.shape,
+            input_full_shape,
+        );
+        Ok(())
+    }
 }
 
 impl Im2Col {

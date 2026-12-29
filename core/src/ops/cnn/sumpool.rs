@@ -1051,4 +1051,18 @@ mod tests {
         let max_abs = generic.iter().zip(sep).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
         assert!(max_abs < 1e-4, "separable NHWC vs generic max abs diff {max_abs}");
     }
+
+    #[test]
+    fn opt_sumpool_rejects_mismatched_input_shape() {
+        let spec =
+            PoolSpec::new(DataFormat::NCHW, tvec![2, 2], PaddingSpec::Valid, None, None, 1, 1);
+        let geo = spec
+            .compute_geo(&[1.into(), 1.into(), 4.into(), 4.into()])
+            .unwrap()
+            .optimize_if(Some(&[1, 1, 4, 4]))
+            .unwrap();
+        let op = OptSumPool::new(spec, false, true, geo);
+        let input = Tensor::zero::<f32>(&[1, 1, 1, 1]).unwrap();
+        assert!(op.eval(&EvalContext::out_of_plan(), tvec![input.into_tvalue()]).is_err());
+    }
 }
