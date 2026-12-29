@@ -8,15 +8,20 @@ pub fn arm64simd_range_with_zero_f32(xs: &[f32]) -> (f32, f32) {
         for chunk in chunks {
             for i in 0..4 {
                 let x = vld1q_f32(chunk.as_ptr().add(4 * i));
-                // Not `vminnmq_f32`, which returns a NaN when one of the two is a signaling NaN.
-                min[i] = vbslq_f32(vcltq_f32(x, min[i]), x, min[i]);
-                max[i] = vbslq_f32(vcgtq_f32(x, max[i]), x, max[i]);
+                // Once they meet a NaN, these return NaNs to the end.
+                min[i] = vminq_f32(min[i], x);
+                max[i] = vmaxq_f32(max[i], x);
             }
         }
         let min = vminq_f32(vminq_f32(min[0], min[1]), vminq_f32(min[2], min[3]));
         let max = vmaxq_f32(vmaxq_f32(max[0], max[1]), vmaxq_f32(max[2], max[3]));
+        let (min, max) = (vminvq_f32(min), vmaxvq_f32(max));
+        if min.is_nan() || max.is_nan() {
+            return crate::generic::quantize::range_with_zero_f32(xs);
+        }
         let (least, most) = crate::generic::quantize::range_with_zero_f32(rest);
-        (vminvq_f32(min).min(least), vmaxvq_f32(max).max(most))
+        // Adding zero turns -0. into 0.
+        (min.min(least) + 0., max.max(most) + 0.)
     }
 }
 
