@@ -8,8 +8,10 @@
 //! helpers below) because rustc + LLVM do not autovectorize the scalar
 //! `f16::to_f32` / `f16::from_f32` loops.
 
+#[cfg(target_arch = "x86_64")]
 use tract_data::internal::f16;
 
+#[cfg(target_arch = "x86_64")]
 const CHUNK: usize = 256;
 
 /// SiLU's f32 scratch length, wider than `CHUNK`.
@@ -20,6 +22,7 @@ const CHUNK: usize = 256;
 /// `CHUNK` to amortise that and to get its four 64-lane groups in flight across
 /// the divide; at `CHUNK` the ymm `fma_silu_f32`, whose groups are 16 lanes wide,
 /// wins instead. Must stay a multiple of `nr`.
+#[cfg(target_arch = "x86_64")]
 const SILU_CHUNK: usize = 1024;
 
 // Vectorized f16 <-> f32 helpers using vcvtph2ps / vcvtps2ph. Rustc + LLVM
@@ -47,8 +50,6 @@ unsafe fn cvt_f16_to_f32(src: &[f16], dst: &mut [f32]) {
     }
 }
 
-bail_stub!(x86_64; unsafe fn cvt_f16_to_f32(&[f16], &mut [f32]));
-
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f")]
 unsafe fn cvt_f32_to_f16(src: &[f32], dst: &mut [f16]) {
@@ -68,8 +69,6 @@ unsafe fn cvt_f32_to_f16(src: &[f32], dst: &mut [f16]) {
         }
     }
 }
-
-bail_stub!(x86_64; unsafe fn cvt_f32_to_f16(&[f32], &mut [f16]));
 
 // hardswish_f16
 routine_ew_via_f32!(x86_64;

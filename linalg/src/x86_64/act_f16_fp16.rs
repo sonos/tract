@@ -17,6 +17,7 @@
 // (Skylake-X, Cascade Lake, Ice Lake server prior to fp16 extension) keep
 // using `act_f16.rs`'s f32-roundtrip versions.
 
+#[cfg(target_arch = "x86_64")]
 use tract_data::internal::f16;
 
 // hardswish(x) = x * (clamp(x + 3, 0, 6) * (1/6)), scaled before the multiply by x
@@ -142,8 +143,7 @@ routine_ew_rust!(x86_64;
 
 settled!(
     X86_64Avx512Fp16,
-    LeakyRelu,
-    F16,
+    LEAKY_RELU_F16,
     x86_64_avx512_leaky_relu_f16_64n,
     "the native fp16 kernel above is the slower of the two on Sapphire Rapids: two f16 ops per \
      element do not saturate its fp16 port the way f32 mul and max saturate the f32 ones"

@@ -7,7 +7,7 @@ use tract_core::internal::*;
 use tract_core::ndarray::ArrayD;
 use tract_core::num_traits::Float;
 use tract_core::ops::nn::gelu_exact::gelu_exact;
-use tract_core::tract_linalg::routines::Func;
+use tract_core::tract_linalg::routines::ERF_F32;
 
 use crate::tensor;
 
@@ -50,7 +50,7 @@ where
     fn reference(&self) -> TractResult<ArrayD<F>> {
         let x = self.input.mapv(|v| v.to_f32().unwrap());
         let mut e: Vec<f32> = x.iter().map(|v| v * std::f32::consts::FRAC_1_SQRT_2).collect();
-        Func::Erf.ew_f32()?.run(&mut e);
+        ERF_F32.ew().run(&mut e);
         let out: Vec<F> =
             x.iter().zip(e).map(|(x, e)| F::from(0.5 * x * (1.0 + e)).unwrap()).collect();
         Ok(ArrayD::from_shape_vec(x.shape(), out)?)

@@ -99,7 +99,6 @@ pub mod mmm_tiers;
 
 pub use self::frame::mmm::MmmDispatch;
 pub use self::frame::*;
-pub use self::routines::Func;
 
 use tract_data::prelude::*;
 

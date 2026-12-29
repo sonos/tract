@@ -7,7 +7,7 @@ use crate::ops::math::PowConst;
 use crate::ops::math::Square;
 
 use tract_data::half::f16;
-use tract_linalg::routines::Func;
+use tract_linalg::routines::{GELU_F16, GELU_F32};
 
 fn gelu_approx_f32(x: f32, pow: i32) -> f32 {
     let sqrt_2_over_pi = (2.0 / std::f32::consts::PI).sqrt();
@@ -22,7 +22,7 @@ element_wise!(gelu_approximate, GeluApproximate { fast_impl: bool },
             });
             Ok(())
         } else {
-            Func::Gelu.ew_f16()?.run(xs);
+            GELU_F16.ew().run(xs);
             Ok(())
         }
     },
@@ -35,7 +35,7 @@ element_wise!(gelu_approximate, GeluApproximate { fast_impl: bool },
             Ok(())
         } else {
             // pow=3 canonical path: linalg NEON kernel composes with tanh.
-            Func::Gelu.ew_f32()?.run(xs);
+            GELU_F32.ew().run(xs);
             Ok(())
         }
     };

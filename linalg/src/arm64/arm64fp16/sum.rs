@@ -1,3 +1,4 @@
+#[cfg(target_arch = "aarch64")]
 use tract_data::half::f16;
 
 routine_reduce_rust!(aarch64;

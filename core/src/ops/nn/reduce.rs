@@ -13,7 +13,7 @@ use std::mem::transmute;
 use tract_data::internal::ClampCast;
 use tract_data::itertools::Itertools;
 use tract_linalg::multithread::par_chunks_mut;
-use tract_linalg::routines::Func;
+use tract_linalg::routines::{REDUCE_MAX_F32, REDUCE_MIN_F32, REDUCE_SUM_F16, REDUCE_SUM_F32};
 use tract_ndarray::prelude::*;
 use tract_num_traits::{AsPrimitive, Bounded};
 
@@ -97,11 +97,11 @@ impl Reducer {
                     r!(Self::reduce_t(dt)(self, axes, &output_shape, input, argmin_t, *last))
                 }
                 Min => {
-                    let kernel = Func::ReduceMin.reduce_f32()?;
+                    let kernel = REDUCE_MIN_F32.reduce();
                     r!(Self::reduce_t(dt)(self, axes, &output_shape, input, min_t, &*kernel))
                 }
                 Max => {
-                    let kernel = Func::ReduceMax.reduce_f32()?;
+                    let kernel = REDUCE_MAX_F32.reduce();
                     r!(Self::reduce_t(dt)(self, axes, &output_shape, input, max_t, &*kernel))
                 }
                 Prod => {
@@ -292,8 +292,8 @@ impl Reducer {
                     let n_rows = full.len() / reduced_dim;
                     let mut out = vec![T::zero(); n_rows];
                     let total = full.len();
-                    let sum_f16 = Func::ReduceSum.reduce_f16()?;
-                    let sum_f32 = Func::ReduceSum.reduce_f32()?;
+                    let sum_f16 = REDUCE_SUM_F16.reduce();
+                    let sum_f32 = REDUCE_SUM_F32.reduce();
                     tract_linalg::multithread::par_chunks_mut(
                         &mut out,
                         1,

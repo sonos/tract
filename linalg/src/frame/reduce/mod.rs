@@ -11,10 +11,10 @@ use crate::LADatum;
 use super::element_wise_helper::{map_reduce_slice_with_alignment, reduce_slice_with_alignment};
 
 // A reduction kernel from a `run` body. A leading arch ident is for bodies that are inline
-// arch asm or intrinsics, which will not even compile elsewhere: those builds get
-// signature-matched panic stubs instead, so the kernel struct exists everywhere.
-/// Declare a reduction routine: the kernel, its registry descriptor and its accuracy tests, from
-/// one statement. `op` is what the kernel folds, which gives the descriptor's function, the tests'
+// arch asm or intrinsics, which will not even compile elsewhere: only builds of that arch
+// emit the kernel and its tests, and the others file its routine as metadata alone.
+/// Declare a reduction routine: the kernel, its registry submission and its accuracy tests, from
+/// one statement. `op` is what the kernel folds, which gives its kind, the tests'
 /// reference, the identity to start from and how two answers combine; `isa` says which machines
 /// may run it, and therefore which may test it.
 macro_rules! routine_reduce_rust {
@@ -59,8 +59,9 @@ macro_rules! routine_reduce_rust {
      $run:item, $op:ident, $neutral:expr, $fold:item $(, isa($($isa:ident),+))?) => {
         reduce_kernel!(@ $built; $ti, $ker, $nr, $alignment_items, (), $neutral, $run, $fold);
         paste! {
-            submit_routine!($arch; [<$ti:upper Reduce>], [<Reduce $op>], $ker $(, isa($($isa),+))?);
-            #[cfg(test)]
+            submit_routine!($arch; [<REDUCE_ $op:upper _ $ti:upper>], stringify!($ker),
+                $crate::routines::reduce_of::<$ker, $ti> $(, isa($($isa),+))?);
+            #[cfg(all(test, $built))]
             mod [<test_ $ker:snake>] {
                 use super::*;
                 crate::[<$op:snake _frame_tests>]!(
@@ -86,15 +87,6 @@ macro_rules! reduce_kernel {
     (@ $built:meta; $ti:ident, $func:ident, $nr:expr, $alignment_items:expr, $params:ty, $neutral:expr, $run:item, $reduce_two:item) => {
         #[cfg($built)]
         reduce_kernel!($ti, $func, $nr, $alignment_items, $params, $neutral, $run, $reduce_two);
-        #[cfg(not($built))]
-        reduce_kernel!($ti, $func, $nr, $alignment_items, $params, $neutral,
-            fn run(_vec: &[$ti], _params: $params) -> $ti {
-                panic!(concat!(stringify!($func), ": kernel not built for this target"))
-            },
-            fn reduce_two(_a: $ti, _b: $ti) -> $ti {
-                panic!(concat!(stringify!($func), ": kernel not built for this target"))
-            }
-        );
     };
 
     ($ti: ident, $func: ident, $nr: expr, $alignment_items: expr, $params: ty, $neutral: expr, $run: item, $reduce_two: item) => {
@@ -232,7 +224,7 @@ where
 
 #[allow(unused_macros)]
 // A map-reduce kernel from a `run` body, arch ident as in `reduce_kernel!`.
-/// Declare a map-reduction routine: the kernel, its registry descriptor and its accuracy tests,
+/// Declare a map-reduction routine: the kernel, its registry submission and its accuracy tests,
 /// from one statement. One arm per operation, naming the two identities it starts from and how two
 /// answers combine, which is the only place those follow from the operation.
 macro_rules! routine_map_reduce_rust {
@@ -258,8 +250,9 @@ macro_rules! routine_map_reduce_rust {
             <$ti>::NEG_INFINITY, <$ti as num_traits::Zero>::zero(), $run,
             fn reduce_two(a: $ti, b: $ti) -> $ti { a + b });
         paste! {
-            submit_routine!($arch; [<$ti:upper MapReduce>], Softmax2, $ker $(, isa($($isa),+))?);
-            #[cfg(test)]
+            submit_routine!($arch; [<SOFTMAX2_ $ti:upper>], stringify!($ker),
+                $crate::routines::map_reduce_of::<$ker, $ti> $(, isa($($isa),+))?);
+            #[cfg(all(test, $built))]
             mod [<test_ $ker:snake>] {
                 use super::*;
                 crate::softmax_l2_frame_tests!(
@@ -285,15 +278,6 @@ macro_rules! map_reduce_kernel {
     (@ $built:meta; $ti:ident, $func:ident, $nr:expr, $alignment_items:expr, $params:ty, $map_neutral:expr, $reduce_neutral:expr, $run:item, $reduce_two:item) => {
         #[cfg($built)]
         map_reduce_kernel!($ti, $func, $nr, $alignment_items, $params, $map_neutral, $reduce_neutral, $run, $reduce_two);
-        #[cfg(not($built))]
-        map_reduce_kernel!($ti, $func, $nr, $alignment_items, $params, $map_neutral, $reduce_neutral,
-            fn run(_vec: &mut [$ti], _params: $params) -> $ti {
-                panic!(concat!(stringify!($func), ": kernel not built for this target"))
-            },
-            fn reduce_two(_a: $ti, _b: $ti) -> $ti {
-                panic!(concat!(stringify!($func), ": kernel not built for this target"))
-            }
-        );
     };
 
     ($ti: ident, $func: ident, $nr: expr, $alignment_items: expr, $params: ty, $map_neutral: expr, $reduce_neutral: expr, $run: item, $reduce_two: item) => {

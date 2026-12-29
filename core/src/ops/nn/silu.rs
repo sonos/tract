@@ -4,11 +4,11 @@ use crate::ops::math::Mul;
 use crate::ops::nn::Sigmoid;
 
 use tract_data::half::f16;
-use tract_linalg::routines::Func;
+use tract_linalg::routines::{SILU_F16, SILU_F32};
 
 element_wise!(silu, Silu,
-    [f16] => |_, xs| { Func::Silu.ew_f16()?.run(xs); Ok(()) },
-    [f32] => |_, xs| { Func::Silu.ew_f32()?.run(xs); Ok(()) };
+    [f16] => |_, xs| { SILU_F16.ew().run(xs); Ok(()) },
+    [f32] => |_, xs| { SILU_F32.ew().run(xs); Ok(()) };
     cost: |dt| {tvec!((Cost::FMA(dt), 12), (Cost::Div(dt), 1))};
     declutter: detect_silu
 );

@@ -6,12 +6,14 @@
 //! by converting into an f32 scratch, running the existing f32 kernel, and
 //! converting back — rather than dropping to the generic scalar path.
 
+#[cfg(target_arch = "aarch64")]
 use tract_data::internal::f16;
 
 /// f32 scratch length for the f16 round-trip, in elements. Kept small so the
 /// scratch stays cache-hot across the three passes over each chunk (convert in,
 /// run the f32 kernel in place, convert out) instead of being sized to fill a
 /// cache level. The conversions handle any length, so nothing else constrains it.
+#[cfg(target_arch = "aarch64")]
 const CHUNK: usize = 256;
 
 /// Convert `src` (f16) into `dst` (f32) via FCVTL/FCVTL2 for any length: a
@@ -77,8 +79,6 @@ pub(crate) unsafe fn cvt_f16_to_f32(src: &[f16], dst: &mut [f32]) {
     }
 }
 
-bail_stub!(aarch64; unsafe fn cvt_f16_to_f32(&[f16], &mut [f32]));
-
 /// Convert `src` (f32) into `dst` (f16) via FCVTN/FCVTN2 for any length: a
 /// 32-lane unrolled main loop, an 8-lane fallback loop, then a scalar-step
 /// FCVT loop for the final <8 elements — all in asm, no Rust tail. FCVTN and
@@ -142,8 +142,6 @@ pub(crate) unsafe fn cvt_f32_to_f16(src: &[f32], dst: &mut [f16]) {
         );
     }
 }
-
-bail_stub!(aarch64; unsafe fn cvt_f32_to_f16(&[f32], &mut [f16]));
 
 /// Sums `src` into an f32 total: sixteen halves per step, widened into four f32 accumulators.
 /// FCVTL and FCVT are baseline ASIMD, so no FP16 extension is needed.

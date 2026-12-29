@@ -119,11 +119,11 @@ impl ElementWiseKer<f32> for WasmSigmoid4Relaxed {
     }
 }
 
-submit_routine!(wasm32; F32, Sigmoid, WasmSigmoid4Relaxed, isa(Wasm32RelaxedSimd));
+submit_routine!(wasm32; SIGMOID_F32, "wasm_relaxed_simd",
+    crate::routines::factory_of::<WasmSigmoid4Relaxed, f32, ()>, isa(Wasm32RelaxedSimd));
 settled!(
     Wasm32Simd128,
-    Sigmoid,
-    F32,
+    SIGMOID_F32,
     generic_sigmoid_f32_4n,
     "an explicit simd128 kernel measured slower than the portable polynomial, which V8 \
      auto-vectorises; only the relaxed-simd madd chain beats it"
@@ -225,11 +225,11 @@ impl ElementWiseKer<f32> for WasmTanh4Relaxed {
     }
 }
 
-submit_routine!(wasm32; F32, Tanh, WasmTanh4Relaxed, isa(Wasm32RelaxedSimd));
+submit_routine!(wasm32; TANH_F32, "wasm_relaxed_simd",
+    crate::routines::factory_of::<WasmTanh4Relaxed, f32, ()>, isa(Wasm32RelaxedSimd));
 settled!(
     Wasm32Simd128,
-    Tanh,
-    F32,
+    TANH_F32,
     generic_tanh_f32_4n,
     "an explicit simd128 kernel measured slower than the portable polynomial, which V8 \
      auto-vectorises; only the relaxed-simd madd chain beats it"
