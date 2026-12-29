@@ -29,6 +29,7 @@ mod mmm_i32;
 mod reduce;
 mod softmax_rows;
 
+#[cfg(target_feature = "relaxed-simd")]
 pub use act::*;
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub use act_f32::*;

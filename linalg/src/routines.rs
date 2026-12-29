@@ -1233,6 +1233,12 @@ macro_rules! submit_routine {
     (riscv64; $kind:ident, $name:expr, $($rest:tt)*) => {
         submit_routine!(@kind Some($crate::isa::Arch::RiscV64), target_arch = "riscv64"; $kind, $name, $($rest)*);
     };
+    // A wasm kernel whose body needs relaxed-simd, which wasm offers at compile time only.
+    (wasm32 + relaxed_simd; $kind:ident, $name:expr, $($rest:tt)*) => {
+        submit_routine!(@kind Some($crate::isa::Arch::Wasm32Simd128),
+            all(target_arch = "wasm32", target_feature = "simd128", target_feature = "relaxed-simd");
+            $kind, $name, $($rest)*);
+    };
     (wasm32; $kind:ident, $name:expr, $($rest:tt)*) => {
         submit_routine!(@kind Some($crate::isa::Arch::Wasm32Simd128),
             all(target_arch = "wasm32", target_feature = "simd128"); $kind, $name, $($rest)*);
