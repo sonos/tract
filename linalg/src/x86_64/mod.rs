@@ -120,6 +120,7 @@ pub mod exp;
 #[cfg(tract_avx512vnni)]
 pub mod fma_width;
 pub mod ln;
+pub mod maddubs;
 pub mod max;
 pub mod min;
 pub mod panel_extract;

@@ -16,6 +16,7 @@ use super::amx::PackedAmxA;
 use super::amx_bf16::{PackedAmxBf16A, PackedBf16K2};
 #[cfg(tract_avx512vnni)]
 use super::fma_width::has_dual_avx512_fma;
+use super::maddubs::PackedI8K4Maddubs;
 
 /// The zmm 16x16 VNNI tile only out-throughputs the ymm 8x8 on cores with two 512-bit FMA
 /// ports; elsewhere it is pure tile-padding overhead, so there it must lose every tie to the
@@ -217,7 +218,7 @@ MMMExternKernel! { x86_64; avx_mmm_i32_8x4<i32>(8,4)@(256,4) isa(X86_64Avx)
 }
 
 MMMExternKernel! { x86_64; avx2_mmm_i32_8x8<i32>(8,8)@(256,4) isa(X86_64Avx2)
-    packing[1] = i8i8 => |k| k.with_packing(PackedI8K4::new(8), PackedI8K4::new(8));
+    packing[1] = i8i8 => |k| k.with_packing(PackedI8K4Maddubs, PackedI8K4::new(8));
 
     store(i8)
 }
@@ -734,6 +735,20 @@ mod tests {
                 let (a, b) = (vec![a; 8 * k], vec![b; 8 * k]);
                 PackedPackedProblem::kernel(&*avx2_mmm_i32_8x8, 1, a, b).check()?;
             }
+        }
+        Ok(())
+    }
+
+    /// Values of all magnitudes, so that the blocks of A end up in groups of every sort.
+    #[test]
+    fn avx2_8x8_i8i8_groups_of_every_sort() -> TractResult<()> {
+        use crate::frame::mmm::tests::packed_packed::PackedPackedProblem;
+        let value = |i: usize| ((i * 7919 + i / 13) % 256) as i32 - 128;
+        for k in [1usize, 5, 40, 257, 1100] {
+            // A goes by rows of k.
+            let a: Vec<f32> = (0..8 * k).map(|i| (value(i) >> (i % k / 4 % 8)) as f32).collect();
+            let b: Vec<f32> = (0..8 * k).map(|i| value(i + 77) as f32).collect();
+            PackedPackedProblem::kernel(&*avx2_mmm_i32_8x8, 1, a, b).check()?;
         }
         Ok(())
     }
