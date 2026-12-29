@@ -1,3 +1,4 @@
+#[cfg(target_feature = "relaxed-simd")]
 use crate::frame::element_wise::ElementWiseKer;
 
 // Relaxed-SIMD activation kernels (f32, FMA path).
@@ -17,9 +18,11 @@ use crate::frame::element_wise::ElementWiseKer;
 // requires the relaxed-simd proposal to be enabled at compile time.
 // ---------------------------------------------------------------------------
 
+#[cfg(target_feature = "relaxed-simd")]
 #[derive(Clone, Debug)]
 pub struct WasmSigmoid4Relaxed;
 
+#[cfg(target_feature = "relaxed-simd")]
 impl ElementWiseKer<f32> for WasmSigmoid4Relaxed {
     fn name() -> &'static str {
         "wasm_relaxed_simd"
@@ -37,7 +40,6 @@ impl ElementWiseKer<f32> for WasmSigmoid4Relaxed {
         4
     }
 
-    #[cfg(target_feature = "relaxed-simd")]
     unsafe fn run(buf: &mut [f32], _: ()) {
         use std::arch::wasm32::*;
 
@@ -113,13 +115,9 @@ impl ElementWiseKer<f32> for WasmSigmoid4Relaxed {
             }
         }
     }
-    #[cfg(not(target_feature = "relaxed-simd"))]
-    unsafe fn run(_buf: &mut [f32], _: ()) {
-        panic!("WasmSigmoid4Relaxed: kernel not built for this target")
-    }
 }
 
-submit_routine!(wasm32; SIGMOID_F32, "wasm_relaxed_simd",
+submit_routine!(wasm32 + relaxed_simd; SIGMOID_F32, "wasm_relaxed_simd",
     crate::routines::factory_of::<WasmSigmoid4Relaxed, f32, ()>, isa(Wasm32RelaxedSimd));
 settled!(
     Wasm32Simd128,
@@ -129,9 +127,11 @@ settled!(
      auto-vectorises; only the relaxed-simd madd chain beats it"
 );
 
+#[cfg(target_feature = "relaxed-simd")]
 #[derive(Clone, Debug)]
 pub struct WasmTanh4Relaxed;
 
+#[cfg(target_feature = "relaxed-simd")]
 impl ElementWiseKer<f32> for WasmTanh4Relaxed {
     fn name() -> &'static str {
         "wasm_relaxed_simd"
@@ -149,7 +149,6 @@ impl ElementWiseKer<f32> for WasmTanh4Relaxed {
         4
     }
 
-    #[cfg(target_feature = "relaxed-simd")]
     unsafe fn run(buf: &mut [f32], _: ()) {
         use std::arch::wasm32::*;
 
@@ -219,13 +218,9 @@ impl ElementWiseKer<f32> for WasmTanh4Relaxed {
             }
         }
     }
-    #[cfg(not(target_feature = "relaxed-simd"))]
-    unsafe fn run(_buf: &mut [f32], _: ()) {
-        panic!("WasmTanh4Relaxed: kernel not built for this target")
-    }
 }
 
-submit_routine!(wasm32; TANH_F32, "wasm_relaxed_simd",
+submit_routine!(wasm32 + relaxed_simd; TANH_F32, "wasm_relaxed_simd",
     crate::routines::factory_of::<WasmTanh4Relaxed, f32, ()>, isa(Wasm32RelaxedSimd));
 settled!(
     Wasm32Simd128,
@@ -245,4 +240,24 @@ mod test_wasm_sigmoid_relaxed {
 #[macro_use]
 mod test_wasm_tanh_relaxed {
     tanh_frame_tests!(true, f32, crate::wasm::WasmTanh4Relaxed);
+}
+
+/// A build without relaxed-simd cannot run these kernels whatever the machine says, so it files
+/// them as metadata alone: forcing the instruction set then finds nothing to call.
+#[cfg(all(test, not(target_feature = "relaxed-simd")))]
+mod test_relaxed_not_built {
+    use crate::routines::{Implementation, SigmoidF32Kind, TanhF32Kind};
+
+    #[test]
+    fn a_simd128_build_files_the_relaxed_kernels_without_a_function() {
+        let sigmoid: Vec<bool> = inventory::iter::<Implementation<SigmoidF32Kind>>()
+            .filter(|i| i.candidate.name == "wasm_relaxed_simd")
+            .map(|i| i.run.is_none())
+            .collect();
+        let tanh: Vec<bool> = inventory::iter::<Implementation<TanhF32Kind>>()
+            .filter(|i| i.candidate.name == "wasm_relaxed_simd")
+            .map(|i| i.run.is_none())
+            .collect();
+        assert_eq!((sigmoid, tanh), (vec![true], vec![true]));
+    }
 }
