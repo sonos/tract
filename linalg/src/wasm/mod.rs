@@ -16,6 +16,7 @@ mod fuse;
 
 mod act;
 mod act_f32;
+mod blocked_conv;
 mod by_scalar;
 mod depthwise;
 #[cfg(all(test, target_arch = "wasm32", target_feature = "simd128"))]
@@ -98,6 +99,7 @@ pub fn isa_set() -> crate::isa::IsaSet {
         <wasm_min_by_scalar_f32_16n as crate::frame::element_wise::ElementWiseKer<f32, f32>>::run
             as *const (),
         softmax_rows::softmax_rows_f32 as *const (),
+        blocked_conv::blocked_conv_f32 as *const (),
     ));
     if cfg!(target_feature = "relaxed-simd") {
         set = set.with(Isa::Wasm32RelaxedSimd);

@@ -71,6 +71,9 @@ pub enum Func {
     MaxPool2x2Valid,
     /// A 2x2 stride-1 unpadded max pool of whole contiguous planes.
     MaxPool2x2Planes,
+    /// Direct convolution of a whole NCHW tensor by a kernel one point wide, register-blocked
+    /// over the output channels of a group: see [`BlockedConvGeometry`].
+    BlockedConv,
 }
 
 impl Func {
@@ -97,7 +100,7 @@ impl Func {
         ]
     };
 
-    pub const ALL: [Func; 42] = [
+    pub const ALL: [Func; 43] = [
         Func::Sigmoid,
         Func::Tanh,
         Func::Silu,
@@ -140,6 +143,7 @@ impl Func {
         Func::NearestUpsampleW2,
         Func::MaxPool2x2Valid,
         Func::MaxPool2x2Planes,
+        Func::BlockedConv,
     ];
 
     /// Where this function sits in [`Self::ALL`], which is what indexes the dispatch table.
@@ -173,6 +177,7 @@ impl Func {
             Func::NearestUpsampleW2 => 39,
             Func::MaxPool2x2Valid => 40,
             Func::MaxPool2x2Planes => 41,
+            Func::BlockedConv => 42,
         }
     }
 
@@ -225,6 +230,7 @@ impl Func {
             Func::DepthwiseS2 => "depthwise_s2",
             Func::MaxPool2x2Valid => "max_pool_2x2_valid",
             Func::MaxPool2x2Planes => "max_pool_2x2_planes",
+            Func::BlockedConv => "blocked_conv",
         }
     }
 
@@ -531,6 +537,11 @@ pub enum RoutineFactory {
         name: &'static str,
         run: ConvW4F32,
     },
+    /// A whole blocked convolution, a plain function like the four-channel one.
+    BlockedConvF32 {
+        name: &'static str,
+        run: BlockedConvF32,
+    },
     /// A whole-buffer row softmax, a plain function like the depthwise one.
     SoftmaxRowsF32 {
         name: &'static str,
@@ -582,6 +593,7 @@ impl Routine {
             | RoutineFactory::DepthwiseCF32 { .. }
             | RoutineFactory::DepthwiseRowsF32 { .. }
             | RoutineFactory::ConvW4F32 { .. }
+            | RoutineFactory::BlockedConvF32 { .. }
             | RoutineFactory::SoftmaxRowsF32 { .. }
             | RoutineFactory::MaxPool2x2ValidF32 { .. } => DatumType::F32,
             RoutineFactory::F16(_)
@@ -626,6 +638,7 @@ impl Routine {
             RoutineFactory::DepthwiseRowsF16 { name, .. } => name,
             RoutineFactory::DepthwiseS2F16 { name, .. } => name,
             RoutineFactory::ConvW4F32 { name, .. } => name,
+            RoutineFactory::BlockedConvF32 { name, .. } => name,
             RoutineFactory::SoftmaxRowsF32 { name, .. } => name,
             RoutineFactory::MaxPool2x2ValidF32 { name, .. } => name,
             RoutineFactory::MaxPool2x2PlanesF16 { name, .. } => name,
@@ -790,6 +803,54 @@ pub fn rms_norm_f32() -> TractResult<impl Fn(&mut [f32], f32) + Copy + Send + Sy
             Ok(move |row: &mut [f32], eps| unsafe { run(row, eps) })
         }
         _ => bail!("rms_norm is not a plain function"),
+    }
+}
+
+/// The shape of a blocked convolution: input `[n, c_in, h_in, w]` and output
+/// `[n, oc, h_out, w]`, both NCHW f32, with `group` groups and a kernel `kh` points high and one
+/// wide. The kernel is `[oc, icg * kh]`, row `oc` holding its group's weights input-channel-major,
+/// height-minor; the bias holds one value per output channel. The W axis has unit stride and
+/// dilation and no padding; on H, input row `oh * stride_h + kh_i * dil_h - pad_before_h` feeds
+/// output row `oh`, and rows outside the input count as zeros.
+#[derive(Debug, Clone, Copy, Hash, PartialEq, Eq)]
+pub struct BlockedConvGeometry {
+    pub n: usize,
+    pub c_in: usize,
+    pub h_in: usize,
+    pub w: usize,
+    pub oc: usize,
+    pub group: usize,
+    pub kh: usize,
+    pub stride_h: usize,
+    pub dil_h: usize,
+    pub pad_before_h: usize,
+    pub h_out: usize,
+}
+
+impl BlockedConvGeometry {
+    /// Input channels per group.
+    pub fn icg(&self) -> usize {
+        self.c_in / self.group
+    }
+
+    /// Output channels per group.
+    pub fn ocg(&self) -> usize {
+        self.oc / self.group
+    }
+}
+
+/// A blocked convolution: fills `out` from `x`, `kernel` and `bias` laid out as `geometry` says.
+///
+/// # Safety
+/// `group` must divide `c_in` and `oc`; `x` must hold `n * c_in * h_in * w` values, `kernel`
+/// `oc * icg * kh`, `bias` `oc`, and `out` `n * oc * h_out * w`.
+pub type BlockedConvF32 = unsafe fn(&BlockedConvGeometry, &[f32], &[f32], &[f32], &mut [f32]);
+
+/// The blocked convolution this host runs.
+pub fn blocked_conv_f32() -> TractResult<BlockedConvF32> {
+    match Func::BlockedConv.best_here(DatumType::F32)?.factory {
+        RoutineFactory::BlockedConvF32 { run, .. } => Ok(run),
+        _ => bail!("blocked_conv for F32 is not a plain function"),
     }
 }
 
@@ -1042,6 +1103,12 @@ macro_rules! submit_routine {
      $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
         submit_routine!(@@ $arch, $func,
             $crate::routines::RoutineFactory::RmsNormF32 { name: $name, run: $run }
+            $(, isa($($isa),+))? $(, boost($boost))?);
+    };
+    (@ $arch:expr; BlockedConvF32, $func:ident, $name:literal, $run:path
+     $(, isa($($isa:ident),+))? $(, boost($boost:expr))?) => {
+        submit_routine!(@@ $arch, $func,
+            $crate::routines::RoutineFactory::BlockedConvF32 { name: $name, run: $run }
             $(, isa($($isa),+))? $(, boost($boost))?);
     };
     (@ $arch:expr; F16SumF32, $func:ident, $name:literal, $run:path
@@ -1394,6 +1461,9 @@ mod tests {
                     }
                     RoutineFactory::NearestUpsampleW2F16 { .. } => {
                         nearest_upsample_w2_f16().map(|_| routine.name())
+                    }
+                    RoutineFactory::BlockedConvF32 { .. } => {
+                        blocked_conv_f32().map(|_| routine.name())
                     }
                     RoutineFactory::RmsNormF32 { name, .. }
                     | RoutineFactory::DepthwiseWF32 { name, .. }

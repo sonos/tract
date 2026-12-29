@@ -70,7 +70,9 @@ fn family(factory: &RoutineFactory) -> (u8, &'static str) {
         | RoutineFactory::DepthwiseRowsF32 { .. }
         | RoutineFactory::DepthwiseRowsF16 { .. }
         | RoutineFactory::DepthwiseS2F16 { .. } => (7, "depthwise"),
-        RoutineFactory::ConvW4F32 { .. } => (8, "convolution"),
+        RoutineFactory::ConvW4F32 { .. } | RoutineFactory::BlockedConvF32 { .. } => {
+            (8, "convolution")
+        }
         RoutineFactory::MaxPool2x2ValidF32 { .. } | RoutineFactory::MaxPool2x2PlanesF16 { .. } => {
             (9, "pooling")
         }
