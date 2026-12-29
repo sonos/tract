@@ -8,6 +8,7 @@ mod clamped_swiglu;
 mod complex;
 mod cumsum;
 mod downsample;
+mod dyn_quant;
 mod dyn_slice;
 mod einsum;
 mod fft;
@@ -65,6 +66,7 @@ pub fn register(registry: &mut Registry) {
     complex::register(registry);
     cumsum::register(registry);
     downsample::register(registry);
+    dyn_quant::register(registry);
     dyn_slice::register(registry);
     einsum::register(registry);
     fft::register(registry);
