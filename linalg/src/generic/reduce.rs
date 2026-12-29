@@ -112,8 +112,6 @@ pub mod sum {
         }
         total
     }
-
-    submit_routine!(F16SumF32, SumWide, "generic_sum_f16_f32", sum_f16_f32);
 }
 
 // Softmax generic implementation

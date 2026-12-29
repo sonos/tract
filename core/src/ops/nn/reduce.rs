@@ -395,7 +395,7 @@ fn mean_f16_rows(input: &Tensor, leading: usize) -> TractResult<Tensor> {
     let mut output = Tensor::zero::<f16>(&shape)?;
     let plain = input.try_as_plain_ram()?;
     let src = plain.as_slice::<f16>()?;
-    let sum = tract_linalg::routines::sum_f16_f32()?;
+    let sum = tract_linalg::routines::SUM_WIDE_F16.best_here();
     par_chunks_mut(
         output.try_as_plain_ram_mut()?.as_slice_mut::<f16>()?,
         1,
