@@ -1,4 +1,5 @@
 pub mod bf16_bin;
+pub mod blocked_conv;
 pub mod by_scalar;
 pub mod erf;
 pub mod exp;
