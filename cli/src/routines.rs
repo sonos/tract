@@ -52,7 +52,9 @@ fn family(factory: &RoutineFactory) -> (u8, &'static str) {
         }
         RoutineFactory::F32Reduce(_)
         | RoutineFactory::F16Reduce(_)
-        | RoutineFactory::F16SumF32 { .. } => (2, "reduction"),
+        | RoutineFactory::F16SumF32 { .. }
+        | RoutineFactory::I8PanelSum { .. }
+        | RoutineFactory::U8PanelSum { .. } => (2, "reduction"),
         RoutineFactory::F32MapReduce(_) => (3, "map-reduction"),
         RoutineFactory::NearestUpsampleW2F32 { .. }
         | RoutineFactory::NearestUpsampleW2F16 { .. } => (9, "data movement"),
