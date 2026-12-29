@@ -26,11 +26,9 @@ impl EvalOp for Trilu {
             for coords in tract_ndarray::indices(view.shape()) {
                 let row = coords[view.ndim() - 2] as i64;
                 let col = coords[view.ndim() - 1] as i64;
-                if upper {
-                    if col < row + k {
-                        view[coords] = T::default();
-                    }
-                } else if col > row + k {
+                let diagonal = col - row;
+                let keep = if upper { diagonal >= k } else { diagonal <= k };
+                if !keep {
                     view[coords] = T::default();
                 }
             }

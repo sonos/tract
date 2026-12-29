@@ -11,6 +11,7 @@ mod scaler;
 mod selu;
 mod slice;
 mod swish;
+mod trilu;
 
 pub fn suite() -> TestSuite {
     TestSuite::default()
@@ -23,6 +24,7 @@ pub fn suite() -> TestSuite {
         .with("selu", selu::suite())
         .with("slice", slice::suite())
         .with("swish", swish::suite())
+        .with("trilu", trilu::suite())
 }
 
 fn proto(name: &str, tensor: &Tensor) -> TensorProto {

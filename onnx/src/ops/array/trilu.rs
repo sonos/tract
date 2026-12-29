@@ -1,4 +1,4 @@
-use crate::model::ParsingContext;
+use crate::model::{ParsingContext, optional_inputs};
 use crate::pb::*;
 use tract_hir::internal::*;
 
@@ -7,7 +7,7 @@ pub fn trilu(
     node: &NodeProto,
 ) -> TractResult<(Box<dyn InferenceOp>, Vec<String>)> {
     let upper: i64 = node.get_attr_opt("upper")?.unwrap_or(1);
-    let has_k = node.input.len() == 2;
+    let has_k = optional_inputs(node).nth(1).flatten().is_some();
     Ok((expand(Trilu { upper: upper == 1, has_k }), vec![]))
 }
 
