@@ -152,10 +152,20 @@ fn sum_panel_k4_scalar<T: tract_num_traits::AsPrimitive<i32>>(
     k: usize,
     acc: &mut [i32],
 ) {
-    for ik in 0..k {
-        let kbase = (ik / 4) * r * 4 + ik % 4;
-        for ir in 0..r {
-            acc[ir] += panel[kbase + ir * 4].as_();
+    let acc = &mut acc[..r];
+    if r == 0 {
+        return;
+    }
+    let panel = &panel[..r * k.div_ceil(4) * 4];
+    let groups = k / 4;
+    for group in panel.chunks_exact(r * 4).take(groups) {
+        for (acc, quad) in acc.iter_mut().zip(group.chunks_exact(4)) {
+            *acc += quad.iter().map(|v| v.as_()).sum::<i32>();
+        }
+    }
+    if let Some(group) = panel.chunks_exact(r * 4).nth(groups) {
+        for (acc, quad) in acc.iter_mut().zip(group.chunks_exact(4)) {
+            *acc += quad[..k % 4].iter().map(|v| v.as_()).sum::<i32>();
         }
     }
 }
@@ -166,9 +176,13 @@ fn sum_panel_k_major_scalar<T: tract_num_traits::AsPrimitive<i32>>(
     k: usize,
     acc: &mut [i32],
 ) {
-    for ik in 0..k {
-        for ir in 0..r {
-            acc[ir] += panel[ik * r + ir].as_();
+    if r == 0 {
+        return;
+    }
+    let acc = &mut acc[..r];
+    for row in panel[..r * k].chunks_exact(r) {
+        for (acc, v) in acc.iter_mut().zip(row) {
+            *acc += v.as_();
         }
     }
 }
@@ -335,6 +349,25 @@ unsafe fn sum_k_major_u8_neon(panel: *const u8, r: usize, k: usize, acc: &mut [i
 mod tests {
     use super::*;
 
+    fn reference<T: tract_num_traits::AsPrimitive<i32>>(
+        panel: &[T],
+        r: usize,
+        k: usize,
+        is_k4: bool,
+    ) -> Vec<i32> {
+        (0..r)
+            .map(|ir| {
+                (0..k)
+                    .map(|ik| {
+                        let at =
+                            if is_k4 { (ik / 4) * r * 4 + ir * 4 + ik % 4 } else { ik * r + ir };
+                        panel[at].as_()
+                    })
+                    .sum()
+            })
+            .collect()
+    }
+
     fn check_i8(r: usize, k: usize, is_k4: bool) {
         let panel_len = if is_k4 { r * k.div_ceil(4) * 4 } else { r * k };
         let panel: Vec<i8> = (0..panel_len).map(|i| ((i * 17 + 3) % 251) as u8 as i8).collect();
@@ -346,7 +379,9 @@ mod tests {
         } else {
             sum_panel_k_major_scalar(&panel, r, k, &mut slow);
         }
-        assert_eq!(fast, slow, "r={r} k={k} k4={is_k4}");
+        let expected = reference(&panel, r, k, is_k4);
+        assert_eq!(fast, expected, "r={r} k={k} k4={is_k4}");
+        assert_eq!(slow, expected, "scalar r={r} k={k} k4={is_k4}");
     }
 
     fn check_u8(r: usize, k: usize, is_k4: bool) {
@@ -360,13 +395,15 @@ mod tests {
         } else {
             sum_panel_k_major_scalar(&panel, r, k, &mut slow);
         }
-        assert_eq!(fast, slow, "u8 r={r} k={k} k4={is_k4}");
+        let expected = reference(&panel, r, k, is_k4);
+        assert_eq!(fast, expected, "u8 r={r} k={k} k4={is_k4}");
+        assert_eq!(slow, expected, "u8 scalar r={r} k={k} k4={is_k4}");
     }
 
     #[test]
-    fn qsumb_matches_scalar() {
-        for r in [8usize, 32] {
-            for k in [1usize, 3, 4, 5, 7, 16, 144, 576] {
+    fn qsumb_matches_reference() {
+        for r in [1usize, 3, 4, 8, 12, 32] {
+            for k in [0usize, 1, 3, 4, 5, 7, 16, 144, 576, 577] {
                 check_i8(r, k, true);
                 check_i8(r, k, false);
                 check_u8(r, k, true);
