@@ -4,11 +4,11 @@ use std::fmt::{self, Debug};
 use tract_data::dyn_eq::DynEq;
 use tract_data::itertools::izip;
 use tract_itertools::Itertools;
-use tract_linalg::multithread::BShare;
+use tract_linalg::multithread::{BShare, BinChainStep};
 use tract_linalg::{BinFn, BinOp};
 
-use super::math::{Add, Div, DivF, Max, Min, Mul, Sub};
-use super::{cast::cast, math::SubF};
+use super::cast::{Cast, cast};
+use super::math::{Add, Div, DivF, Max, Min, Mul, Sub, SubF};
 
 pub trait BinMiniOp:
     fmt::Debug + dyn_clone::DynClone + DynEq + Send + Sync + 'static + Downcast
@@ -972,21 +972,27 @@ impl Eq for OptBinChainStep {}
 /// [`tract_linalg::multithread::par_bin_chain`] does — replaces one full memory
 /// pass per step by one pass total, with a bit-identical result. Formed by the
 /// `fuse` pass on `OptBinUnicast`/`OptBinByScalar`/`OptBinChain` chains where
-/// every step keeps `a`'s datum type.
+/// every step keeps `a`'s datum type. With `from_i32`, `a` comes as i32, the
+/// accumulators of a quantized product, and the walk casts it to f32 in place
+/// ahead of the first step.
 #[derive(Clone)]
 pub struct OptBinChain {
     pub steps: TVec<OptBinChainStep>,
+    pub from_i32: bool,
 }
 
 impl Debug for OptBinChain {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> Result<(), std::fmt::Error> {
-        f.debug_tuple("OptBinChain").field(&self.steps).finish()
+        f.debug_struct("OptBinChain")
+            .field("steps", &self.steps)
+            .field("from_i32", &self.from_i32)
+            .finish()
     }
 }
 
 impl PartialEq for OptBinChain {
     fn eq(&self, other: &Self) -> bool {
-        self.steps == other.steps
+        self.steps == other.steps && self.from_i32 == other.from_i32
     }
 }
 impl Eq for OptBinChain {}
@@ -1053,9 +1059,21 @@ fn eval_bin_chain_step(step: &OptBinChainStep, a: TValue, b: TValue) -> TractRes
     Ok(a.into_tvalue())
 }
 
+/// Turns the i32 whose bits fill the f32 view `a` into f32, in place.
+fn i32_bits_to_f32(a: &mut TensorViewMut, _: &TensorView) -> TractResult<()> {
+    ensure!(a.datum_type() == DatumType::F32);
+    // SAFETY: f32 and i32 have the same size and alignment, and take any bits. An f32 read would not
+    // do: some targets change the bits of a signalling NaN on the way.
+    let a = unsafe { a.as_slice_mut_unchecked::<i32>() };
+    a.iter_mut().for_each(|a| *a = (*a as f32).to_bits() as i32);
+    Ok(())
+}
+
 impl Op for OptBinChain {
     fn name(&self) -> StaticName {
-        format!("OptBinChain({})", self.steps.iter().map(|s| s.binop.name()).join("+")).into()
+        let cast = self.from_i32.then_some("Cast");
+        let mut steps = cast.into_iter().chain(self.steps.iter().map(|s| s.binop.name()));
+        format!("OptBinChain({})", steps.join("+")).into()
     }
 
     op_as_typed_op!();
@@ -1078,36 +1096,52 @@ impl EvalOp for OptBinChain {
                 .zip(operands.iter())
                 .try_fold(acc, |acc, (step, b)| eval_bin_chain_step(step, acc, b.clone()))
         };
+        let as_f32 = |acc: TValue| -> TractResult<TValue> {
+            if self.from_i32 {
+                Ok(acc.cast_to::<f32>()?.into_owned().into_tvalue())
+            } else {
+                Ok(acc)
+            }
+        };
         if !all_natural {
-            return Ok(tvec!(sequential(acc)?));
+            return Ok(tvec!(sequential(as_f32(acc)?)?));
         }
-        let mut a = acc.into_tensor();
         // A PerBlock operand sharing one scalar with fewer than a vector's
         // worth of elements belongs on `repeat_broadcast`; run the chain one
         // step at a time so that step can take it.
         let tiny_period = self.steps.iter().zip(operands.iter()).any(|(s, b)| {
             s.share == BShare::PerBlock && {
-                let period = a.len() / b.len().max(1);
+                let period = acc.len() / b.len().max(1);
                 period > 1 && period < 16
             }
         });
         if tiny_period {
-            return Ok(tvec!(sequential(a.into_tvalue())?));
+            return Ok(tvec!(sequential(as_f32(acc)?)?));
         }
-        let steps: Vec<tract_linalg::multithread::BinChainStep> = self
-            .steps
-            .iter()
-            .zip(operands.iter())
-            .map(|(s, b)| tract_linalg::multithread::BinChainStep {
-                eval_fn: &*s.eval_fn,
-                b,
-                period: match s.share {
-                    BShare::Lockstep => b.len(),
-                    BShare::PerBlock => a.len() / b.len().max(1),
-                },
-                share: s.share,
-            })
-            .collect();
+        let mut a = acc.into_tensor();
+        let no_operand = tensor0(0f32);
+        let mut steps = Vec::with_capacity(self.steps.len() + 1);
+        if self.from_i32 {
+            ensure!(a.datum_type() == DatumType::I32 && a.is_plain_ram());
+            // SAFETY: `a` is owned, i32 and f32 have the same layout, and the first step turns each
+            // chunk into f32 before any other reads it.
+            unsafe { a.set_datum_type(f32::datum_type()) };
+            steps.push(BinChainStep {
+                eval_fn: &i32_bits_to_f32,
+                b: &no_operand,
+                period: a.len(),
+                share: BShare::PerBlock,
+            });
+        }
+        steps.extend(self.steps.iter().zip(operands.iter()).map(|(s, b)| BinChainStep {
+            eval_fn: &*s.eval_fn,
+            b,
+            period: match s.share {
+                BShare::Lockstep => b.len(),
+                BShare::PerBlock => a.len() / b.len().max(1),
+            },
+            share: s.share,
+        }));
         tract_linalg::multithread::par_bin_chain(&steps, &mut a)?;
         Ok(tvec!(a.into_tvalue()))
     }
@@ -1116,21 +1150,25 @@ impl EvalOp for OptBinChain {
 impl TypedOp for OptBinChain {
     fn output_facts(&self, inputs: &[&TypedFact]) -> TractResult<TVec<TypedFact>> {
         ensure!(inputs.len() == self.steps.len() + 1);
-        for (step, fact) in self.steps.iter().zip(inputs[1..].iter()) {
-            ensure!(
-                step.binop.result_datum_type(inputs[0].datum_type, fact.datum_type)?
-                    == inputs[0].datum_type
-            );
+        let mut output = inputs[0].without_value();
+        if self.from_i32 {
+            ensure!(output.datum_type == DatumType::I32);
+            output.datum_type = DatumType::F32;
         }
-        Ok(tvec!(inputs[0].without_value()))
+        let dt = output.datum_type;
+        for (step, fact) in self.steps.iter().zip(inputs[1..].iter()) {
+            ensure!(step.binop.result_datum_type(dt, fact.datum_type)? == dt);
+        }
+        Ok(tvec!(output))
     }
 
     fn cost(&self, inputs: &[&TypedFact]) -> TractResult<TVec<(Cost, TDim)>> {
-        let count: TDim = self.output_facts(inputs)?[0].shape.iter().product();
+        let output = self.output_facts(inputs)?.remove(0);
+        let count: TDim = output.shape.iter().product();
         Ok(self
             .steps
             .iter()
-            .flat_map(|s| s.binop.cost_per_element(inputs[0].datum_type))
+            .flat_map(|s| s.binop.cost_per_element(output.datum_type))
             .map(|(c, n)| (c, count.clone() * n))
             .collect())
     }
@@ -1147,7 +1185,8 @@ impl TypedOp for OptBinChain {
 /// fires on the head of a run — when the `a` producer could itself absorb this
 /// node, defer to its `fuse` instead — and only while every step's operand has
 /// the accumulator's datum type and the step maps it back to that type, which
-/// is what keeps the pass in place on `a`.
+/// is what keeps the pass in place on `a`. A cast from i32 to f32 right before
+/// the run joins it, even if the run is one node.
 fn fuse_elementwise_chain(
     model: &TypedModel,
     node: &TypedNode,
@@ -1183,7 +1222,9 @@ fn fuse_elementwise_chain(
     {
         return Ok(None);
     }
-    let a_dt = model.outlet_fact(node.inputs[0])?.datum_type;
+    let was_from_i32 = node.op_as::<OptBinChain>().is_some_and(|chain| chain.from_i32);
+    let a_dt =
+        if was_from_i32 { DatumType::F32 } else { model.outlet_fact(node.inputs[0])?.datum_type };
     rule_if!(a_dt.is_float());
     let mut inlets: TVec<OutletId> = node.inputs.iter().cloned().collect();
     let mut last = node.id;
@@ -1223,13 +1264,24 @@ fn fuse_elementwise_chain(
             break;
         }
     }
-    rule_if!(last != node.id);
+    let joins_cast = !was_from_i32
+        && a_dt == DatumType::F32
+        && node.outputs[0].fact.datum_type == a_dt
+        && pred.op_is::<Cast>()
+        && model.outlet_fact(pred.inputs[0])?.datum_type == DatumType::I32
+        && pred.outputs[0].successors.len() == 1
+        && !model.output_outlets()?.contains(&pred_out);
+    rule_if!(joins_cast || last != node.id);
+    if joins_cast {
+        inlets[0] = pred.inputs[0];
+    }
     let mut patch = TypedModelPatch::new("fusing elementwise chain");
     let wires = inlets
         .iter()
         .map(|i| patch.tap_model(model, *i))
         .collect::<TractResult<Vec<OutletId>>>()?;
-    let wire = patch.wire_node(&model.node(last).name, OptBinChain { steps }, &wires)?[0];
+    let op = OptBinChain { steps, from_i32: was_from_i32 || joins_cast };
+    let wire = patch.wire_node(&model.node(last).name, op, &wires)?[0];
     patch.shunt_outside(model, last.into(), wire)?;
     Ok(Some(patch))
 }
@@ -1721,6 +1773,41 @@ mod tests {
             let found = optimized.run(inputs)?;
             for (expected, found) in expected.iter().zip(found.iter()) {
                 expected.close_enough(found, Approximation::Exact)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The accumulators of a quantized product, cast, scaled and biased in one pass.
+    #[test]
+    fn a_cast_from_i32_joins_the_chain() -> TractResult<()> {
+        use crate::ops::math::{add, mul};
+        for biases in [0, 1, 18] {
+            let mut model = TypedModel::default();
+            let s = model.symbols.sym("S");
+            let acc = model.add_source("acc", i32::fact(dims!(1, s, 32)))?;
+            let scale = model.add_source("scale", f32::fact(dims!(1, 1, 1)))?;
+            let float = model.wire_node("cast", cast(f32::datum_type()), &[acc])?[0];
+            let mut out = model.wire_node("scaled", mul(), &[float, scale])?[0];
+            for ix in 0..biases {
+                let bias: Vec<f32> = (0..32).map(|i| (i * ix + 1) as f32 / 7.).collect();
+                let bias = Tensor::from_shape(&[1, 1, 32], &bias)?;
+                let bias = model.add_const(format!("bias_{ix}"), bias)?;
+                out = model.wire_node(format!("biased_{ix}"), add(), &[out, bias])?[0];
+            }
+            model.select_output_outlets(&[out])?;
+            let optimized = model.clone().into_optimized()?;
+            let is_chain = |n: &TypedNode| n.op_as::<OptBinChain>().is_some_and(|c| c.from_i32);
+            assert!(optimized.nodes.iter().any(is_chain), "{optimized}");
+            assert!(!optimized.nodes.iter().any(|n| n.op_is::<Cast>()), "{optimized}");
+            let (model, optimized) = (model.into_runnable()?, optimized.into_runnable()?);
+            for s in [0, 1, 3, 40, 600] {
+                let acc: Vec<i32> = (0..s * 32).map(|i| (i as i32 - 500) * 70_001).collect();
+                let acc = Tensor::from_shape(&[1, s, 32], &acc)?.into_tvalue();
+                let scale = tensor3(&[[[0.003f32]]]).into_tvalue();
+                let expected = model.run(tvec!(acc.clone(), scale.clone()))?;
+                let found = optimized.run(tvec!(acc, scale))?;
+                expected[0].close_enough(&found[0], Approximation::Exact)?;
             }
         }
         Ok(())
