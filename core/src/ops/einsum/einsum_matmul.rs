@@ -461,7 +461,10 @@ impl EinSumMatMul {
         compute_dt: DatumType,
     ) -> Option<bool> {
         let prefer = tract_linalg::MmmDispatch::native().store_preference(compute_dt)?;
-        if self.m.as_i64()? < MIN_STORE_VECTOR || self.n.as_i64()? < MIN_STORE_VECTOR {
+        // The tiles of a square product, as the scores of an attention over a symbolic length, are
+        // the same either way.
+        let short = |dim: &TDim| dim.as_i64().map_or(self.m != self.n, |d| d < MIN_STORE_VECTOR);
+        if short(&self.m) || short(&self.n) {
             return None;
         }
         if self.k.as_i64()? as usize > prefer.max_k {
