@@ -37,7 +37,7 @@ const DEC_STATE_HIDDEN: usize = 640;
 const MAX_SYMBOLS_PER_FRAME: usize = 10;
 
 fn argmax(slice: &[f32]) -> Option<usize> {
-    slice.iter().position_max_by_key(|x| FloatOrd(**x))
+    slice.iter().position_max_by_key(|x| FloatOrd(*x))
 }
 
 fn fact_shape(f: &Fact) -> anyhow::Result<Vec<usize>> {

@@ -71,7 +71,7 @@ impl Models {
                 .unwrap();
             (k, v) = (nk, nv);
             let logits = logits.as_slice::<f32>()?;
-            let next = logits.iter().position_max_by_key(|x| FloatOrd(**x)).unwrap();
+            let next = logits.iter().position_max_by_key(|x| FloatOrd(*x)).unwrap();
             if next == EOS || generated.len() >= MAX_TOKENS {
                 break;
             }

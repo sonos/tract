@@ -9,7 +9,7 @@ use tract::prelude::*;
 tract::impl_ndarray_interop!();
 
 fn argmax(slice: &[f32]) -> Option<usize> {
-    slice.iter().position_max_by_key(|x| FloatOrd(**x))
+    slice.iter().position_max_by_key(|x| FloatOrd(*x))
 }
 
 /// One prednet (decoder) step, tolerant of the split-RNNT export shape. t2n>=0.24
