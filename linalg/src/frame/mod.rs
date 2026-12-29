@@ -29,6 +29,7 @@ macro_rules! bin_reference {
 
 #[macro_use]
 pub mod block_quant;
+pub mod dyn_quant;
 #[macro_use]
 pub mod element_wise;
 pub mod element_wise_helper;
