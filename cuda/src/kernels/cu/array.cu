@@ -1,4 +1,5 @@
 #include "common.cuh"
+#include <math_constants.h>
 
 template <typename T>
 static __device__ void pad_constant(
@@ -92,6 +93,26 @@ static __device__ void pad_constant(
       output[idx] = (T_out)input[idx];                                         \
     }                                                                          \
   }
+
+/// Casts an additive mask to a narrower type. A finite number too low for that type becomes its
+/// lowest one: as minus infinity, it would give NaN to a row it fills.
+template <typename T>
+static __device__ void cast_mask(const float *mask, T *output, int len, float lowest) {
+  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  if (idx < len) {
+    const float value = mask[idx];
+    output[idx] = (T)(value < lowest && value > -CUDART_INF_F ? lowest : value);
+  }
+}
+
+extern "C" __global__ void cast_mask_f32_f16(const float *mask, half *output, int32_t len) {
+  cast_mask(mask, output, len, -65504.f);
+}
+
+extern "C" __global__ void cast_mask_f32_bf16(const float *mask, __nv_bfloat16 *output,
+                                              int32_t len) {
+  cast_mask(mask, output, len, -0x1.fep+127f);
+}
 
 /// The two innermost axes of a copy, as one block: `blockDim.x` covers
 /// `blockDim.x / inner` whole rows of `inner` elements, and `blockIdx.x` the

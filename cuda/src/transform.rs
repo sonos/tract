@@ -275,6 +275,15 @@ pub(crate) fn cuda_cast_new(to: DatumType) -> Option<tract_gpu::ops::cast::GpuCa
     )
 }
 
+fn cuda_mask_cast_new(to: DatumType) -> Option<tract_gpu::ops::cast::GpuCast> {
+    tract_gpu::ops::cast::GpuCast::new(
+        to,
+        "CudaMask",
+        kernels::array::cuda_mask_cast_dispatch,
+        kernels::array::Cast::is_supported_dt,
+    )
+}
+
 fn can_convert_to_cuda_gemm(facts: &[TypedFact]) -> bool {
     assert!(facts.len() == 2, "Ggml: Expected 2 inputs for Matmul");
 
@@ -526,7 +535,10 @@ fn convert_sdpa_to_cuda_flash_attn(
     // ----- mask: cast & reshape
     if let Some(mf) = mask_fact {
         let m = m_opt.unwrap();
-        mut_cast(target, &node.name, m, mf.datum_type().unwrap(), attn_dt, ".cast_m")?;
+        if mf.datum_type().unwrap() != attn_dt {
+            let cast = cuda_mask_cast_new(attn_dt).unwrap();
+            *m = target.wire_node(name(&node.name, ".cast_m"), cast, &[*m])?[0];
+        }
         if mf.rank() != 4 {
             let ax = tract_gpu::ops::change_axes::GpuAxisOp::new(AxisOp::Add(1));
             *m = target.wire_node(name(&node.name, ".reshape_m"), ax, &[*m])?[0];
@@ -810,6 +822,37 @@ mod test {
 mod tests {
     use super::*;
     use tract_transformers::ops::dyn_kv_cache::DynKeyValueCache;
+
+    /// The lowest f32 number in a mask is out of reach of the f16 the attention runs in. The rows it
+    /// fills must not give NaN, and the others must ignore the keys it masks.
+    #[test]
+    fn a_finite_mask_value_gives_no_nan() -> TractResult<()> {
+        let (s, d, kept) = (70, 64, 40);
+        let mut model = TypedModel::default();
+        let (mut inputs, mut values) = (tvec!(), tvec!());
+        for (ix, name) in ["q", "k", "v"].into_iter().enumerate() {
+            inputs.push(model.add_source(name, f32::fact([1, 2, s, d]))?);
+            let ramp = (0..2 * s * d).map(|i| ((i * 7 + ix) % 23) as f32 / 8. - 1.4);
+            let ramp = Tensor::from_shape(&[1, 2, s, d], &ramp.collect::<Vec<_>>())?;
+            values.push(ramp.into_tvalue());
+        }
+        inputs.push(model.add_source("mask", f32::fact([1, 1, s, s]))?);
+        let mask = (0..s * s).map(|i| if i / s < kept && i % s < kept { 0. } else { f32::MIN });
+        let mask = Tensor::from_shape(&[1, 1, s, s], &mask.collect::<Vec<_>>())?;
+        values.push(mask.into_tvalue());
+        let scale = Some(tensor0(0.125f32));
+        let op = Sdpa { scale, out_dt: F32, compute_dt: Some(F32), is_causal: false };
+        let output = model.wire_node("attention", op, &inputs)?;
+        model.select_output_outlets(&output)?;
+
+        let expected = model.clone().into_runnable()?.run(values.clone())?;
+        CudaTransform.transform(&mut model)?;
+        assert!(model.nodes.iter().any(|n| n.op_is::<ops::CudaFlashAttention>()), "{model}");
+        let found = model.into_runnable()?.run(values)?;
+        assert!(found[0].try_as_plain_ram()?.as_slice::<f32>()?.iter().all(|x| x.is_finite()));
+        let expected = expected[0].slice(2, 0, kept)?;
+        found[0].slice(2, 0, kept)?.close_enough(&expected, Approximation::Custom(2e-3, 2e-3, 0.))
+    }
 
     fn sdpa_model(head_dim: usize) -> TractResult<(TypedModel, TVec<TValue>)> {
         let (heads, seq) = (4usize, 32usize);

@@ -11,6 +11,7 @@ mod topk;
 
 pub use cast::Cast;
 pub use cast::cuda_cast_dispatch;
+pub use cast::cuda_mask_cast_dispatch;
 pub use copy::Memcpy;
 pub use cumsum::cuda_cumsum_dispatch;
 pub use diag_gather::DiagGather;
@@ -26,6 +27,7 @@ pub use rotate_half::cuda_rotate_half_dispatch;
 
 pub fn all_functions() -> Vec<String> {
     use std::collections::HashSet;
+    use tract_core::internal::Datum;
     use tract_gpu::utils::BroadcastKind;
     let mut functions = HashSet::<String>::new();
 
@@ -36,6 +38,13 @@ pub fn all_functions() -> Vec<String> {
             .into_iter()
             .flat_map(|dt1| crate::kernels::CUDA_DT.into_iter().map(move |dt2| (dt1, dt2)))
             .flat_map(|(dt1, dt2)| Cast.kernel_name(dt1, dt2).into_iter()),
+    );
+
+    functions.extend(
+        crate::kernels::CUDA_DT
+            .into_iter()
+            .flat_map(|dt| cast::mask_cast_kernel_name(f32::datum_type(), dt))
+            .map(String::from),
     );
 
     functions.extend(
