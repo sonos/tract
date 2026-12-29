@@ -13,35 +13,57 @@ use tract_gpu::device::DeviceBuffer;
 use tract_gpu::tensor::{DeviceTensor, OwnedDeviceTensor};
 use tract_gpu::utils::check_strides_validity;
 
+use crate::context::no_capture_on;
 use crate::ops::GgmlQuantQ81Fact;
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct CudaBuffer {
-    pub inner: CudaSlice<u8>,
+    /// `None` once the buffer is being dropped.
+    slice: Option<CudaSlice<u8>>,
+}
+
+impl CudaBuffer {
+    fn new(slice: CudaSlice<u8>) -> CudaBuffer {
+        CudaBuffer { slice: Some(slice) }
+    }
+}
+
+impl Drop for CudaBuffer {
+    fn drop(&mut self) {
+        let _no_capture = no_capture_on(self.stream());
+        self.slice.take();
+    }
+}
+
+impl Clone for CudaBuffer {
+    fn clone(&self) -> CudaBuffer {
+        let _no_capture = no_capture_on(self.stream());
+        CudaBuffer { slice: self.slice.clone() }
+    }
 }
 
 impl DeviceBuffer for CudaBuffer {
     fn ptr(&self) -> *const std::ffi::c_void {
-        crate::with_cuda_stream(|stream| Ok(self.inner.device_ptr(stream).0 as _)).unwrap()
+        crate::with_cuda_stream(|stream| Ok(self.device_ptr(stream).0 as _)).unwrap()
     }
 }
 impl Deref for CudaBuffer {
     type Target = CudaSlice<u8>;
 
     fn deref(&self) -> &Self::Target {
-        &self.inner
+        self.slice.as_ref().expect("a buffer keeps its slice until it is dropped")
     }
 }
 
 impl DerefMut for CudaBuffer {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.inner
+        self.slice.as_mut().expect("a buffer keeps its slice until it is dropped")
     }
 }
 
 impl PartialEq for CudaBuffer {
     fn eq(&self, other: &Self) -> bool {
-        self.ptr() == other.ptr() && self.inner.len() == other.inner.len()
+        self.ptr() == other.ptr() && self.len() == other.len()
     }
 }
 impl Eq for CudaBuffer {}
@@ -135,6 +157,10 @@ pub struct CudaTensor {
 
 impl CudaTensor {
     pub fn from_tensor(tensor: &Tensor) -> TractResult<Self> {
+        crate::with_cuda_stream(|stream| {
+            ensure!(!stream.is_capturing(), "An upload cannot be captured");
+            Ok(())
+        })?;
         if let Some(named) = tensor.storage_as::<NamedStorage>() {
             return Self::from_named(tensor, named);
         }
@@ -148,7 +174,7 @@ impl CudaTensor {
                 let device_data = stream
                     .clone_htod(data)
                     .with_context(|| format!("Data address: {:?}", data.as_ptr()))?;
-                let buffer = Arc::new(CudaBuffer { inner: device_data });
+                let buffer = Arc::new(CudaBuffer::new(device_data));
                 Ok(CudaTensor {
                     buffer,
                     datum_type: tensor.datum_type(),
@@ -163,7 +189,7 @@ impl CudaTensor {
                 let device_data = stream
                     .clone_htod(data)
                     .with_context(|| format!("Data address: {:?}", data.as_ptr()))?;
-                let buffer = Arc::new(CudaBuffer { inner: device_data });
+                let buffer = Arc::new(CudaBuffer::new(device_data));
                 Ok(CudaTensor {
                     buffer,
                     datum_type: tensor.datum_type(),
@@ -189,7 +215,7 @@ impl CudaTensor {
             named.stream_bytes(&mut sink)?;
             ensure!(sink.offset == len, "Weight {:?} streamed short", named.name());
             Ok(CudaTensor {
-                buffer: Arc::new(CudaBuffer { inner: device }),
+                buffer: Arc::new(CudaBuffer::new(device)),
                 datum_type: tensor.datum_type(),
                 shape: tensor.shape().into(),
                 strides: tensor.strides().into(),
@@ -200,8 +226,8 @@ impl CudaTensor {
 
     pub fn uninitialized_dt(shape: &[usize], dt: DatumType) -> TractResult<Self> {
         crate::with_cuda_stream(|stream| unsafe {
-            let device_data = stream.alloc(shape.iter().product::<usize>() * dt.size_of()).unwrap();
-            let buffer = Arc::new(CudaBuffer { inner: device_data });
+            let device_data = stream.alloc(shape.iter().product::<usize>() * dt.size_of())?;
+            let buffer = Arc::new(CudaBuffer::new(device_data));
             Ok(CudaTensor {
                 buffer,
                 datum_type: dt,
@@ -220,7 +246,7 @@ impl CudaTensor {
             ensure!(len % format.block_len() == 0);
             crate::with_cuda_stream(|stream| unsafe {
                 let device_data = stream.alloc(len * format.block_bytes() / format.block_len())?;
-                let buffer = Arc::new(CudaBuffer { inner: device_data });
+                let buffer = Arc::new(CudaBuffer::new(device_data));
                 Ok(CudaTensor {
                     buffer,
                     datum_type: f32::datum_type(),
@@ -234,7 +260,7 @@ impl CudaTensor {
 
             crate::with_cuda_stream(|stream| unsafe {
                 let device_data = stream.alloc(mem_size)?;
-                let buffer = Arc::new(CudaBuffer { inner: device_data });
+                let buffer = Arc::new(CudaBuffer::new(device_data));
                 Ok(CudaTensor {
                     buffer,
                     datum_type: f32::datum_type(),
@@ -305,7 +331,7 @@ impl OwnedDeviceTensor for CudaTensor {
             let t: Tensor = if let Some(of) = &self.exotic_fact {
                 let mut blob =
                     unsafe { Blob::new_for_size_and_align(self.buffer.len(), vector_size()) };
-                stream.memcpy_dtoh(&self.buffer.inner, blob.as_bytes_mut())?;
+                stream.memcpy_dtoh(&**self.buffer, blob.as_bytes_mut())?;
                 stream.synchronize()?;
                 let bqf = if let Some(bqf) = of.downcast_ref::<BlockQuantFact>() {
                     (*bqf).clone()
@@ -322,8 +348,7 @@ impl OwnedDeviceTensor for CudaTensor {
             } else {
                 let mut tensor = unsafe { Tensor::uninitialized_dt(self.datum_type, &self.shape)? };
                 // SAFETY: the device buffer holds valid values of the tensor's datum type.
-                stream
-                    .memcpy_dtoh(&self.buffer.inner, unsafe { tensor.as_bytes_mut_unchecked() })?;
+                stream.memcpy_dtoh(&**self.buffer, unsafe { tensor.as_bytes_mut_unchecked() })?;
                 stream.synchronize()?;
                 tensor
             };
@@ -338,6 +363,11 @@ impl OwnedDeviceTensor for CudaTensor {
 
     fn get_bytes_slice(&self, offset: usize, len: usize) -> Vec<u8> {
         crate::with_cuda_stream(|stream| {
+            // The values of a run whose launches are captured are not there yet, and a tape
+            // refuses an output that is not on the device.
+            if stream.is_capturing() {
+                return Ok(vec![0; len]);
+            }
             let bytes = stream.clone_dtoh(&self.buffer.slice(offset..offset + len)).unwrap();
             stream.synchronize()?;
             Ok(bytes)

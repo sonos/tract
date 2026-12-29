@@ -10,13 +10,17 @@ use tract_gpu::tensor::{DeviceTensor, OwnedDeviceTensor};
 use std::cell::{Cell, RefCell, RefMut};
 use std::mem::MaybeUninit;
 use std::ops::Deref;
-use std::sync::{OnceLock, RwLock};
+use std::sync::{OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak};
 
 use tract_core::internal::*;
 
-use cudarc::driver::{CudaContext, CudaEvent, CudaFunction, CudaModule, CudaSlice, CudaStream};
+use cudarc::driver::sys::{CUgraphInstantiate_flags, CUstreamCaptureMode};
+use cudarc::driver::{
+    CudaContext, CudaEvent, CudaFunction, CudaGraph, CudaModule, CudaSlice, CudaStream,
+};
 
 use crate::kernels::{COMMON_H, LibraryName, cubin_dir};
+use crate::launch_tape::TapeSlot;
 use crate::tensor::{CudaTensor, UploadStaging};
 
 use cudarc::nvrtc::result::{compile_program, destroy_program, get_program_log};
@@ -52,6 +56,24 @@ pub fn with_cuda_stream<R>(f: impl FnOnce(&TractCudaStream) -> TractResult<R>) -
         let stream = TractCudaStream::new()?;
         f(cell.get_or_init(|| stream))
     })
+}
+
+/// Held for writing by a thread that captures the launches of its stream. CUDA would capture what
+/// another thread frees on that stream, and fails the capture when one destroys a cuBLAS handle:
+/// both hold it for reading.
+static CAPTURE: RwLock<()> = RwLock::new(());
+
+fn no_capture() -> RwLockReadGuard<'static, ()> {
+    CAPTURE.read().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Held while allocating or freeing on `stream`, which may be another thread's, so that it does not
+/// capture it.
+pub(crate) fn no_capture_on(stream: &Arc<CudaStream>) -> Option<RwLockReadGuard<'static, ()>> {
+    let is_free_to = CUDA_STREAM.try_with(|cell| {
+        cell.get().is_some_and(|own| own.is_capturing() || Arc::ptr_eq(&own.inner, stream))
+    });
+    (!is_free_to.unwrap_or(false)).then(no_capture)
 }
 
 #[derive(Debug, Clone)]
@@ -337,7 +359,14 @@ impl TractCudaContext {
 
 impl DeviceContext for TractCudaContext {
     fn synchronize(&self) -> TractResult<()> {
-        with_cuda_stream(|stream| stream.synchronize().map_err(|e| e.into()))
+        with_cuda_stream(|stream| {
+            // A stream that captures its launches is only waited for once they are launched.
+            if stream.is_capturing() {
+                return Ok(());
+            }
+            stream.drop_dead_tapes();
+            Ok(stream.synchronize()?)
+        })
     }
 
     fn tensor_to_device(&self, tensor: TValue) -> TractResult<Box<dyn OwnedDeviceTensor>> {
@@ -389,17 +418,73 @@ pub struct GpuProfileEntry {
     pub end: CudaEvent,
 }
 
+/// The capture of a stream, ended even when what it captures fails or panics.
+struct StreamCapture<'a> {
+    stream: &'a TractCudaStream,
+    _alone: RwLockWriteGuard<'static, ()>,
+}
+
+impl<'a> StreamCapture<'a> {
+    fn begin(stream: &'a TractCudaStream) -> TractResult<StreamCapture<'a>> {
+        ensure!(!stream.capturing.get(), "The stream is already capturing its launches");
+        let _alone = CAPTURE.write().unwrap_or_else(PoisonError::into_inner);
+        stream.begin_capture(CUstreamCaptureMode::CU_STREAM_CAPTURE_MODE_THREAD_LOCAL)?;
+        stream.capturing.set(true);
+        Ok(StreamCapture { stream, _alone })
+    }
+
+    fn end(self) -> TractResult<CudaGraph> {
+        self.stop()?.context("Nothing was launched")
+    }
+
+    fn stop(&self) -> TractResult<Option<CudaGraph>> {
+        self.stream.capturing.set(false);
+        // cudarc hands an error met while dropping a buffer to the next call, which it then does
+        // not make: this one has to be.
+        let dropping = self.stream.context().check_err();
+        let graph = self
+            .stream
+            .end_capture(CUgraphInstantiate_flags::CUDA_GRAPH_INSTANTIATE_FLAG_AUTO_FREE_ON_LAUNCH);
+        dropping?;
+        Ok(graph?)
+    }
+}
+
+impl Drop for StreamCapture<'_> {
+    fn drop(&mut self) {
+        if self.stream.is_capturing() {
+            let _ = self.stop();
+            let _ = self.stream.context().check_err();
+        }
+    }
+}
+
 pub struct TractCudaStream {
     inner: Arc<CudaStream>,
-    cublas: CudaBlas,
+    /// `None`, as `cudnn`, once the stream is being dropped.
+    cublas: Option<CudaBlas>,
     cublas_lt: std::cell::OnceCell<CudaBlasLT>,
-    cudnn: Arc<Cudnn>,
+    cudnn: Option<Arc<Cudnn>>,
     /// When Some, kernel launches record start/end events here.
     profile_log: RefCell<Option<Vec<GpuProfileEntry>>>,
     /// The node_id currently being evaluated (set by the profiling harness).
     current_node_id: Cell<usize>,
     cudnn_workspace: RefCell<Option<CudaSlice<u8>>>,
     upload_staging: RefCell<Option<UploadStaging>>,
+    capturing: Cell<bool>,
+    /// What this thread knows of each taped runnable, by the address of its token, which the
+    /// weak reference keeps from being reused.
+    tapes: RefCell<HashMap<usize, (Weak<()>, TapeSlot)>>,
+}
+
+impl Drop for TractCudaStream {
+    fn drop(&mut self) {
+        self.tapes.take();
+        let _no_capture = no_capture();
+        self.cublas_lt.take();
+        self.cublas.take();
+        self.cudnn.take();
+    }
 }
 
 impl TractCudaStream {
@@ -420,14 +505,64 @@ impl TractCudaStream {
 
         Ok(TractCudaStream {
             inner: stream,
-            cublas,
+            cublas: Some(cublas),
             cublas_lt: std::cell::OnceCell::new(),
-            cudnn,
+            cudnn: Some(cudnn),
             profile_log: RefCell::new(None),
             current_node_id: Cell::new(0),
             cudnn_workspace: RefCell::new(None),
             upload_staging: RefCell::new(None),
+            capturing: Cell::new(false),
+            tapes: RefCell::new(HashMap::new()),
         })
+    }
+
+    /// Runs `f`, with its launches made through a graph that makes them again on this stream when
+    /// launched. The graph allocates what `f` allocates at the same addresses, and frees what `f`
+    /// freed, then what it returned when launched again. `f` must neither move values between host
+    /// and device nor touch device memory that may be freed before the graph is dropped.
+    pub(crate) fn capture<R>(
+        &self,
+        f: impl FnOnce() -> TractResult<R>,
+    ) -> TractResult<(R, CudaGraph)> {
+        ensure!(self.context().has_async_alloc(), "Allocations cannot be captured");
+        let run = || {
+            let capture = StreamCapture::begin(self)?;
+            let result = f()?;
+            let graph = capture.end()?;
+            graph.launch()?;
+            Ok((result, graph))
+        };
+        let captured = run();
+        if captured.is_err() {
+            // What `f` returned was never allocated: dropping it left an error for the next call.
+            let _ = self.context().check_err();
+        }
+        captured
+    }
+
+    pub(crate) fn is_capturing(&self) -> bool {
+        self.capturing.get()
+    }
+
+    pub(crate) fn take_tape_slot(&self, token: &Arc<()>) -> Option<TapeSlot> {
+        self.tapes.borrow_mut().remove(&Arc::as_ptr(token).addr()).map(|(_, slot)| slot)
+    }
+
+    pub(crate) fn set_tape_slot(&self, token: &Arc<()>, slot: TapeSlot) {
+        let slot = (Arc::downgrade(token), slot);
+        self.tapes.borrow_mut().insert(Arc::as_ptr(token).addr(), slot);
+    }
+
+    /// Drops the tapes whose runnable is gone.
+    fn drop_dead_tapes(&self) {
+        self.tapes.borrow_mut().retain(|_, (runnable, _)| runnable.strong_count() > 0);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tapes_held(&self) -> usize {
+        let tapes = self.tapes.borrow();
+        tapes.values().filter(|(_, slot)| matches!(slot, TapeSlot::Taped(..))).count()
     }
 
     /// The pinned buffers weights are uploaded through, allocated on first use and kept until
@@ -446,7 +581,7 @@ impl TractCudaStream {
     }
 
     pub fn cublas(&self) -> &CudaBlas {
-        &self.cublas
+        self.cublas.as_ref().expect("a stream keeps its cuBLAS handle until it is dropped")
     }
 
     /// The stream's cuBLASLt handle, with its workspace, created on first use.
@@ -454,12 +589,13 @@ impl TractCudaStream {
         if let Some(lt) = self.cublas_lt.get() {
             return Ok(lt);
         }
+        ensure!(!self.is_capturing(), "The cuBLASLt workspace cannot be allocated in a capture");
         let lt = CudaBlasLT::new(self.inner.clone()).context("CudaBlasLT::new failed")?;
         Ok(self.cublas_lt.get_or_init(|| lt))
     }
 
     pub fn cudnn(&self) -> &Arc<Cudnn> {
-        &self.cudnn
+        self.cudnn.as_ref().expect("a stream keeps its cuDNN handle until it is dropped")
     }
 
     /// Scratch for cuDNN calls, shared by every op on this stream: stream ordering

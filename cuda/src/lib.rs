@@ -1,5 +1,6 @@
 mod context;
 pub mod kernels;
+mod launch_tape;
 pub mod ops;
 mod rewrite_rules;
 mod tensor;
@@ -12,6 +13,7 @@ use tract_core::transform::ModelTransform;
 use tract_gpu::device::DeviceContext;
 pub use transform::CudaTransform;
 
+use crate::launch_tape::{TRACT_CUDA_LAUNCH_TAPE, TapedRunnable};
 use crate::utils::ensure_cuda_runtime_dependencies;
 const GGML_Q_ROW_PADDING: usize = 512;
 
@@ -48,8 +50,12 @@ impl Runtime for CudaRuntime {
         // per-thread streams that later read the constants; drain them now to establish that order.
         context::cuda_context().synchronize()?;
 
-        runnable.register_metrics();
-        Ok(Box::new(Arc::new(runnable)))
+        let plan = Arc::new(runnable);
+        plan.register_metrics();
+        if TRACT_CUDA_LAUNCH_TAPE.get() && TapedRunnable::fits(&plan)? {
+            return Ok(Box::new(TapedRunnable::new(plan)));
+        }
+        Ok(Box::new(plan))
     }
 
     fn check(&self) -> TractResult<()> {
