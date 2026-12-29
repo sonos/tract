@@ -36,9 +36,6 @@ pub fn panel_sum_u8(panel: &[u8], r: usize, k: usize, k4: bool, acc: &mut [i32])
     panel_sum(panel, r, k, k4, acc)
 }
 
-submit_routine!(I8PanelSum, PanelSum, "generic_panel_sum_i8", panel_sum_i8);
-submit_routine!(U8PanelSum, PanelSum, "generic_panel_sum_u8", panel_sum_u8);
-
 #[cfg(test)]
 mod tests {
     use crate::routines::PanelSum;

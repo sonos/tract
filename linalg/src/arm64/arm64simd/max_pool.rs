@@ -1,5 +1,6 @@
 #[cfg(target_arch = "aarch64")]
 use std::arch::aarch64::*;
+#[cfg(target_arch = "aarch64")]
 use tract_data::internal::f16;
 
 /// [`crate::routines::MaxPool2x2ValidF32`] four points to a vector, each row finished point by
@@ -147,11 +148,8 @@ pub unsafe fn max_pool_2x2_planes_f16(
     }
 }
 
-bail_stub!(aarch64; pub unsafe fn max_pool_2x2_valid_f32(*const f32, *mut f32, usize, usize, isize, isize));
-bail_stub!(aarch64; pub unsafe fn max_pool_2x2_planes_f16(*const f16, *mut f16, usize, usize, usize));
-
-submit_routine!(aarch64; MaxPool2x2ValidF32, MaxPool2x2Valid, "arm64simd_max_pool_2x2_valid_f32", max_pool_2x2_valid_f32);
-submit_routine!(aarch64; MaxPool2x2PlanesF16, MaxPool2x2Planes, "arm64simd_max_pool_2x2_planes_f16", max_pool_2x2_planes_f16);
+submit_routine!(aarch64; MAX_POOL_2X2_VALID_F32, "arm64simd_max_pool_2x2_valid_f32", max_pool_2x2_valid_f32);
+submit_routine!(aarch64; MAX_POOL_2X2_PLANES_F16, "arm64simd_max_pool_2x2_planes_f16", max_pool_2x2_planes_f16);
 
 #[cfg(all(test, target_arch = "aarch64"))]
 mod tests {

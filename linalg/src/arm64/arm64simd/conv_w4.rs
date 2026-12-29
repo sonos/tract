@@ -157,11 +157,7 @@ unsafe fn scalar(
     }
 }
 
-bail_stub!(aarch64; pub unsafe fn conv_w4_f32(
-    *const f32, *mut f32, &[f32], &[isize], &[f32; 4], usize, isize, isize
-));
-
-submit_routine!(aarch64; ConvW4F32, ConvW4, "arm64simd_conv_w4_f32", conv_w4_f32);
+submit_routine!(aarch64; CONV_W4_F32, "arm64simd_conv_w4_f32", conv_w4_f32);
 
 #[cfg(all(test, target_arch = "aarch64"))]
 mod tests {

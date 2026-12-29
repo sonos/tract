@@ -1053,9 +1053,9 @@ impl Conv {
         {
             return false;
         }
-        if tract_linalg::routines::conv_w4_f32().is_none()
+        if tract_linalg::routines::CONV_W4_F32.best_here().is_none()
             || (!self.output_channels().is_multiple_of(4)
-                && tract_linalg::routines::depthwise_w_f32().is_none())
+                && tract_linalg::routines::DEPTHWISE_W_F32.best_here().is_none())
         {
             return false;
         }

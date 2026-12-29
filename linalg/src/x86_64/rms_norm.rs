@@ -127,11 +127,7 @@ pub unsafe fn rms_norm_f32(buf: &mut [f32], eps: f32) {
     unsafe { rms_norm_f32_inner(buf, eps) }
 }
 
-bail_stub!(x86_64; pub unsafe fn rms_norm_f32(&mut [f32], f32));
-
-submit_routine!(x86_64; RmsNormF32, RmsNorm, "x86_64_avx512_rms_norm_f32", rms_norm_f32,
-
-    isa(X86_64Avx512f));
+submit_routine!(x86_64; RMS_NORM_F32, "x86_64_avx512_rms_norm_f32", rms_norm_f32, isa(X86_64Avx512f));
 
 #[cfg(all(test, target_arch = "x86_64"))]
 mod tests {

@@ -116,10 +116,6 @@ unsafe fn scalar(
     }
 }
 
-bail_stub!(wasm32; pub unsafe fn depthwise_w_f32(
-    *const f32, *mut f32, &[f32], &[isize], f32, usize, isize
-));
-
 /// Depthwise convolution with the channel as the contiguous dim: `len` output positions of
 /// `channels` channels each. Point `i`, channel `c`, is `bias[c]` plus every
 /// `kernel[tap_indices[t] * k_stride + c] * input[i * in_stride + offsets[t] + c]`.
@@ -214,13 +210,8 @@ pub unsafe fn depthwise_c_f32(
     }
 }
 
-bail_stub!(wasm32; pub unsafe fn depthwise_c_f32(
-    *const f32, *mut f32, *const f32, &[usize], &[isize], *const f32, usize, usize, usize, isize,
-    isize
-));
-
-submit_routine!(wasm32; DepthwiseWF32, DepthwiseW, "wasm_simd128_depthwise_w_f32", depthwise_w_f32);
-submit_routine!(wasm32; DepthwiseCF32, DepthwiseC, "wasm_simd128_depthwise_c_f32", depthwise_c_f32);
+submit_routine!(wasm32; DEPTHWISE_W_F32, "wasm_simd128_depthwise_w_f32", depthwise_w_f32);
+submit_routine!(wasm32; DEPTHWISE_C_F32, "wasm_simd128_depthwise_c_f32", depthwise_c_f32);
 
 #[cfg(all(test, target_arch = "wasm32", target_feature = "simd128"))]
 mod tests {
@@ -288,22 +279,11 @@ mod tests {
     /// back to its scalar walk. Hold the registration down.
     #[test]
     fn registered_as_this_hosts_depthwise_kernel() {
-        let routine = crate::routines::best_for(
-            crate::routines::Func::DepthwiseW,
-            tract_data::prelude::DatumType::F32,
-            &crate::isa::native(),
-        )
-        .expect("a wasm simd128 build has a depthwise kernel");
-        assert_eq!(routine.name(), "wasm_simd128_depthwise_w_f32");
-        assert!(crate::routines::depthwise_w_f32().is_some());
-        let routine = crate::routines::best_for(
-            crate::routines::Func::DepthwiseC,
-            tract_data::prelude::DatumType::F32,
-            &crate::isa::native(),
-        )
-        .expect("a wasm simd128 build has a channel-inner depthwise kernel");
-        assert_eq!(routine.name(), "wasm_simd128_depthwise_c_f32");
-        assert!(crate::routines::depthwise_c_f32().is_some());
+        use crate::routines::AnyKind;
+        let w = &crate::routines::DEPTHWISE_W_F32;
+        assert_eq!(AnyKind::best_here(w), Some("wasm_simd128_depthwise_w_f32"));
+        let c = &crate::routines::DEPTHWISE_C_F32;
+        assert_eq!(AnyKind::best_here(c), Some("wasm_simd128_depthwise_c_f32"));
     }
 
     fn compare_c(

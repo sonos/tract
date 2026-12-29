@@ -2,6 +2,7 @@
 //! accumulating in f16. Loads and stores go through the u16 NEON intrinsics and only the fused
 //! multiply-add is assembly, the f16 NEON intrinsics not being available on stable Rust.
 
+#[cfg(target_arch = "aarch64")]
 use tract_data::half::f16;
 
 /// `acc + a * b`, lane by lane, on eight f16 lanes carried as u16.
@@ -248,12 +249,7 @@ pub unsafe fn depthwise_s2_3x3_f16(
     true
 }
 
-bail_stub!(aarch64; pub unsafe fn depthwise_s2_3x3_f16(
-    *const f16, *mut f16, &[f16], f16, usize, usize, isize
-) -> bool);
-
-submit_routine!(aarch64; DepthwiseS2F16, DepthwiseS2, "arm64fp16_depthwise_s2_3x3_f16", depthwise_s2_3x3_f16,
-    isa(Aarch64Fp16));
+submit_routine!(aarch64; DEPTHWISE_S2_F16, "arm64fp16_depthwise_s2_3x3_f16", depthwise_s2_3x3_f16, isa(Aarch64Fp16));
 
 /// Output columns [`depthwise_rows_f16`] computes per pass.
 #[cfg(target_arch = "aarch64")]
@@ -427,10 +423,6 @@ unsafe fn rows_pass<const R: usize, const KH: usize, const KW: usize>(
     }
 }
 
-bail_stub!(aarch64; pub unsafe fn depthwise_rows_f16(
-    *const f16, *mut f16, &[f16], usize, usize, f16, usize, usize, isize, isize
-) -> bool);
-
 #[cfg(target_arch = "aarch64")]
 #[target_feature(enable = "fp16")]
 #[allow(clippy::too_many_arguments)]
@@ -454,10 +446,6 @@ unsafe fn scalar_w(
         }
     }
 }
-
-bail_stub!(aarch64; pub unsafe fn depthwise_w_f16(
-    *const f16, *mut f16, &[f16], &[isize], f16, usize, isize
-));
 
 /// [`crate::routines::DepthwiseCF16`]: 32 then 8 channels per step, the remaining channels
 /// scalar.
@@ -610,17 +598,9 @@ unsafe fn position(
     }
 }
 
-bail_stub!(aarch64; pub unsafe fn depthwise_c_f16(
-    *const f16, *mut f16, *const f16, &[usize], &[isize], *const f16, usize, usize, usize, isize,
-    isize
-));
-
-submit_routine!(aarch64; DepthwiseWF16, DepthwiseW, "arm64fp16_depthwise_w_f16", depthwise_w_f16,
-    isa(Aarch64Fp16));
-submit_routine!(aarch64; DepthwiseRowsF16, DepthwiseRows, "arm64fp16_depthwise_rows_f16", depthwise_rows_f16,
-    isa(Aarch64Fp16));
-submit_routine!(aarch64; DepthwiseCF16, DepthwiseC, "arm64fp16_depthwise_c_f16", depthwise_c_f16,
-    isa(Aarch64Fp16));
+submit_routine!(aarch64; DEPTHWISE_W_F16, "arm64fp16_depthwise_w_f16", depthwise_w_f16, isa(Aarch64Fp16));
+submit_routine!(aarch64; DEPTHWISE_ROWS_F16, "arm64fp16_depthwise_rows_f16", depthwise_rows_f16, isa(Aarch64Fp16));
+submit_routine!(aarch64; DEPTHWISE_C_F16, "arm64fp16_depthwise_c_f16", depthwise_c_f16, isa(Aarch64Fp16));
 
 #[cfg(all(test, target_arch = "aarch64"))]
 mod tests {

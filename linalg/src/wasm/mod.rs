@@ -32,12 +32,14 @@ mod softmax_rows;
 pub use act::*;
 pub use act_f32::*;
 pub use by_scalar::*;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub use depthwise::*;
 pub use exp::*;
 pub use ln::*;
 pub use mmm_f32_gemm::*;
 pub use mmm_f32_gemv::*;
 pub use mmm_i32::*;
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 pub use softmax_rows::*;
 
 /// Every kernel this tier names must be one written for wasm: its answer is held to the suitable

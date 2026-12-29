@@ -217,9 +217,7 @@ pub unsafe fn softmax_rows_f32(buf: &mut [f32], row_len: usize) {
     }
 }
 
-bail_stub!(wasm32; pub unsafe fn softmax_rows_f32(&mut [f32], usize));
-
-submit_routine!(wasm32; SoftmaxRowsF32, SoftmaxRows, "wasm_simd128_softmax_rows_f32", softmax_rows_f32);
+submit_routine!(wasm32; SOFTMAX_ROWS_F32, "wasm_simd128_softmax_rows_f32", softmax_rows_f32);
 
 #[cfg(all(test, target_arch = "wasm32", target_feature = "simd128"))]
 mod tests {

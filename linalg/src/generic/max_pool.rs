@@ -39,13 +39,6 @@ pub unsafe fn max_pool_2x2_valid_f32(
     }
 }
 
-submit_routine!(
-    MaxPool2x2ValidF32,
-    MaxPool2x2Valid,
-    "generic_max_pool_2x2_valid_f32",
-    max_pool_2x2_valid_f32
-);
-
 #[cfg(test)]
 pub(crate) mod tests {
     /// Checks a [`crate::routines::MaxPool2x2ValidF32`] against the max of every window, on

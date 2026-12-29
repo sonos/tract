@@ -45,19 +45,6 @@ pub fn nearest_upsample_w2_f16(src: &[f16], w: usize, sh: usize, dst: &mut [f16]
     upsample_w2(src, w, sh, dst, double_row)
 }
 
-submit_routine!(
-    NearestUpsampleW2F32,
-    NearestUpsampleW2,
-    "generic_nearest_upsample_w2_f32",
-    nearest_upsample_w2_f32
-);
-submit_routine!(
-    NearestUpsampleW2F16,
-    NearestUpsampleW2,
-    "generic_nearest_upsample_w2_f16",
-    nearest_upsample_w2_f16
-);
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,7 +89,7 @@ mod tests {
             nearest_upsample_w2_f32,
             #[cfg(target_arch = "aarch64")]
             crate::arm64::arm64simd_nearest_upsample_w2_f32,
-            crate::routines::nearest_upsample_w2_f32().unwrap(),
+            crate::routines::NEAREST_UPSAMPLE_W2_F32.best_here(),
         ]
     }
 
@@ -111,7 +98,7 @@ mod tests {
             nearest_upsample_w2_f16,
             #[cfg(target_arch = "aarch64")]
             crate::arm64::arm64simd_nearest_upsample_w2_f16,
-            crate::routines::nearest_upsample_w2_f16().unwrap(),
+            crate::routines::NEAREST_UPSAMPLE_W2_F16.best_here(),
         ]
     }
 

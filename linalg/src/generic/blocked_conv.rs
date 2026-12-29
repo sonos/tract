@@ -180,5 +180,3 @@ fn run_generic(g: &BlockedConvGeometry, x: &[f32], kernel: &[f32], bias: &[f32],
         }
     }
 }
-
-submit_routine!(BlockedConvF32, BlockedConv, "generic_blocked_conv_f32", blocked_conv_f32);

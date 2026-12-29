@@ -1,9 +1,9 @@
 use crate::internal::*;
 use tract_linalg::mmm::{MMMInputValue, PackedMatrixStorage};
 use tract_linalg::pack::PackedI8K4;
+use tract_linalg::routines::PANEL_SUM_I8;
+use tract_linalg::routines::PANEL_SUM_U8;
 use tract_linalg::routines::PanelSum;
-use tract_linalg::routines::panel_sum_i8;
-use tract_linalg::routines::panel_sum_u8;
 use tract_ndarray::prelude::*;
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
@@ -62,8 +62,8 @@ impl QSumB {
                 let output_slice = output_view.as_slice_mut().unwrap();
                 let payload = storage.value_at(&[b, g]);
                 match self.dt.unquantized() {
-                    DatumType::I8 => Self::eval_t(payload, output_slice, panel_sum_i8()?)?,
-                    DatumType::U8 => Self::eval_t(payload, output_slice, panel_sum_u8()?)?,
+                    DatumType::I8 => Self::eval_t(payload, output_slice, PANEL_SUM_I8.best_here())?,
+                    DatumType::U8 => Self::eval_t(payload, output_slice, PANEL_SUM_U8.best_here())?,
                     dt => bail!("Unsupported input type in quantized operation ({:?})", dt),
                 }
             }

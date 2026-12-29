@@ -38,10 +38,7 @@ pub unsafe fn max_pool_2x2_valid_f32(
     }
 }
 
-bail_stub!(x86_64; pub unsafe fn max_pool_2x2_valid_f32(*const f32, *mut f32, usize, usize, isize, isize));
-
-submit_routine!(x86_64; MaxPool2x2ValidF32, MaxPool2x2Valid, "x86_64_avx_max_pool_2x2_valid_f32",
-    max_pool_2x2_valid_f32, isa(X86_64Avx));
+submit_routine!(x86_64; MAX_POOL_2X2_VALID_F32, "x86_64_avx_max_pool_2x2_valid_f32", max_pool_2x2_valid_f32, isa(X86_64Avx));
 
 #[cfg(all(test, target_arch = "x86_64"))]
 mod tests {

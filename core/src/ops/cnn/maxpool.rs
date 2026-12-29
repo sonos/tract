@@ -290,7 +290,7 @@ impl OptMaxPool {
         input: &Tensor,
         geo: &ConcretePoolGeometry,
     ) -> TractResult<Option<Tensor>> {
-        let Some(kernel) = tract_linalg::routines::max_pool_2x2_planes_f16() else {
+        let Some(kernel) = tract_linalg::routines::MAX_POOL_2X2_PLANES_F16.best_here() else {
             return Ok(None);
         };
         let patch = &geo.patch;
@@ -506,7 +506,7 @@ unsafe fn maxpool_2x2_f32(
     let x0 = pl.max(0) as usize;
     let x1 = ((w - 1 + pl).max(0) as usize).min(ow);
     let plane_len = oh * ow;
-    let valid_block = tract_linalg::routines::max_pool_2x2_valid_f32()?;
+    let valid_block = tract_linalg::routines::MAX_POOL_2X2_VALID_F32.best_here();
     let one_plane = |p: isize, plane_out: *mut f32| unsafe {
         let iptr = i_base as *const f32;
         let nn = p / c;

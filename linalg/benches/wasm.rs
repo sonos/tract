@@ -791,12 +791,12 @@ mod bench_ln_exp {
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 mod bench_depthwise {
     //! Microbench: the WASM SIMD depthwise kernel against the scalar walk the op
-    //! runs when `depthwise_w_f32` is absent. Contiguous input (in_stride 1), the
+    //! runs when `DEPTHWISE_W_F32` has no kernel. Contiguous input (in_stride 1), the
     //! only stride this kernel takes, over the tap counts a 3x3 / 5x5 / 7x7
     //! convolution reaches it with.
 
     use std::time::Instant;
-    use tract_linalg::routines::depthwise_w_f32;
+    use tract_linalg::routines::DEPTHWISE_W_F32;
 
     fn scalar_walk(
         input: &[f32],
@@ -816,7 +816,7 @@ mod bench_depthwise {
     }
 
     fn bench(label: &str, taps_n: usize, len: usize, iters: usize) {
-        let Some(ker) = depthwise_w_f32() else {
+        let Some(ker) = DEPTHWISE_W_F32.best_here() else {
             eprintln!("{label}: no depthwise kernel on this host, skipping");
             return;
         };

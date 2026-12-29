@@ -133,12 +133,7 @@ unsafe fn scalar(
     }
 }
 
-bail_stub!(x86_64; pub unsafe fn conv_w4_f32(
-    *const f32, *mut f32, &[f32], &[isize], &[f32; 4], usize, isize, isize
-));
-
-submit_routine!(x86_64; ConvW4F32, ConvW4, "x86_64_fma_conv_w4_f32", conv_w4_f32,
-    isa(X86_64Avx2, X86_64Fma));
+submit_routine!(x86_64; CONV_W4_F32, "x86_64_fma_conv_w4_f32", conv_w4_f32, isa(X86_64Avx2, X86_64Fma));
 
 /// Which elements of each of the up to three vectors [`load16`] reads are loaded for `points`
 /// output points, from 1 to 16, so the last loaded element is the last point's own. Strides
@@ -273,12 +268,7 @@ pub unsafe fn conv_w4_f32_avx512(
     }
 }
 
-bail_stub!(x86_64; pub unsafe fn conv_w4_f32_avx512(
-    *const f32, *mut f32, &[f32], &[isize], &[f32; 4], usize, isize, isize
-));
-
-submit_routine!(x86_64; ConvW4F32, ConvW4, "x86_64_avx512_conv_w4_f32", conv_w4_f32_avx512,
-    isa(X86_64Avx512f));
+submit_routine!(x86_64; CONV_W4_F32, "x86_64_avx512_conv_w4_f32", conv_w4_f32_avx512, isa(X86_64Avx512f));
 
 #[cfg(all(test, target_arch = "x86_64"))]
 mod tests {
