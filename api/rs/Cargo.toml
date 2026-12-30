@@ -156,6 +156,6 @@ unstable-load-read = []
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = { version = "0.3", optional = true }
-wgpu = { workspace = true, optional = true }
+wgpu = { workspace = true, features = ["default"], optional = true }
 wasm-bindgen = { version = "0.2", optional = true }
 web-sys = { version = "0.3", features = ["OffscreenCanvas", "VideoFrame"], optional = true }
