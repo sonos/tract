@@ -1,4 +1,5 @@
 mod act_f16;
+mod add_run;
 mod by_scalar;
 mod conv_w4;
 mod depthwise;
