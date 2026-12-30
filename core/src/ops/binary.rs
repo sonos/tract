@@ -231,7 +231,8 @@ impl TypedOp for TypedBinOp {
             &inputs[0].shape.to_tvec(),
             &inputs[1].shape.to_tvec(),
         ])?);
-        if let (Some(a), Some(b)) = (&inputs[0].uniform_tdim, &inputs[1].uniform_tdim) {
+        let [a, b] = [inputs[0], inputs[1]].map(|it| it.uniform_tdim_broadcast_to(&fact.shape));
+        if let (Some(a), Some(b)) = (&a, &b) {
             fact.uniform_tdim = self.combine_uniform_tdim(a, b);
             // And(a,b) has no TDim kernel; for 0/1 booleans And == Mul
             if fact.uniform_tdim.is_none() && self.0.is::<crate::ops::logic::And>() {
@@ -240,10 +241,7 @@ impl TypedOp for TypedBinOp {
         }
         // Fallback: one side has uniform_tdim, the other is a scalar constant
         if fact.uniform_tdim.is_none() {
-            for (expr, konst_fact, konst_first) in [
-                (inputs[0].uniform_tdim.as_ref(), inputs[1], false),
-                (inputs[1].uniform_tdim.as_ref(), inputs[0], true),
-            ] {
+            for (expr, konst_fact, konst_first) in [(&a, inputs[1], false), (&b, inputs[0], true)] {
                 let Some(a) = expr else { continue };
                 let Some(konst) = konst_fact.konst.as_ref() else { continue };
                 fact.uniform_tdim = self.combine_uniform_tdim_with_konst(a, konst, konst_first);
@@ -265,9 +263,10 @@ impl TypedOp for TypedBinOp {
         if self.0.neutral_element() == Some(1) {
             for (mask_ix, other_ix) in [(0usize, 1usize), (1, 0)] {
                 let fact = model.outlet_fact(node.inputs[mask_ix])?;
-                if let Some(mask_expr) = &fact.uniform_tdim {
+                let output = model.outlet_fact(node.id.into())?;
+                if let Some(mask_expr) = fact.uniform_tdim_broadcast_to(&output.shape) {
                     let mut rois = tvec![None; node.inputs.len()];
-                    rois[other_ix] = Some(mask_expr.clone());
+                    rois[other_ix] = Some(mask_expr);
                     return Ok(Some(rois));
                 }
             }

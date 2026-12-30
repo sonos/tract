@@ -1,5 +1,6 @@
 //! Partial and complete tensor types representations.
 use crate::internal::*;
+use crate::ops::logic::sym_to_coord_axis;
 use downcast_rs::Downcast;
 use std::fmt;
 use tract_data::dyn_eq::DynEq;
@@ -401,6 +402,27 @@ impl TypedFact {
         new.uniform_tdim = None;
         new.region_of_interest = None;
         new
+    }
+
+    /// What `uniform_tdim` says of the elements once they are broadcast to `shape`. `None` too if an
+    /// axis is repeated or not depending on the symbols.
+    pub fn uniform_tdim_broadcast_to(&self, shape: &[TDim]) -> Option<TDim> {
+        let expr = self.uniform_tdim.as_ref()?;
+        let leading = shape.len().checked_sub(self.rank())?;
+        let mut coords = HashMap::new();
+        for sym in expr.symbols() {
+            let Some(axis) = sym_to_coord_axis(&sym) else { continue };
+            let dim = self.shape.get(axis)?;
+            let coord = if dim.is_one() {
+                TDim::Val(0)
+            } else if *dim == shape[leading + axis] {
+                sym.scope()?.coord_sym(leading + axis).into()
+            } else {
+                return None;
+            };
+            coords.insert(sym, coord);
+        }
+        expr.substitute_all(&coords).ok()
     }
 
     pub fn with_exotic_fact<O: Into<Box<dyn ExoticFact>>>(mut self, exotic_fact: O) -> Self {

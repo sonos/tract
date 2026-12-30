@@ -122,7 +122,7 @@ impl TypedOp for MultiBroadcastTo {
         ensure!(inputs.len() == 1);
         let mut fact = inputs[0].datum_type.fact(self.shape.clone());
         fact.uniform.clone_from(&inputs[0].uniform);
-        fact.uniform_tdim = inputs[0].uniform_tdim.clone();
+        fact.uniform_tdim = inputs[0].uniform_tdim_broadcast_to(&self.shape);
         Ok(tvec!(fact))
     }
 
@@ -210,6 +210,45 @@ mod tests {
     use crate::ops::change_axes::{AxisChange, InOut};
     use crate::ops::logic::And;
     use proptest::prelude::*;
+
+    /// Positions along an axis are those along the same one of the output, whatever comes in front of
+    /// it. An axis of one is at its only position everywhere, and one that may be of one, or not, says
+    /// nothing.
+    #[test]
+    fn positions_follow_their_axis() -> TractResult<()> {
+        use crate::ops::logic::Iff;
+        use crate::ops::math::add;
+        let model = TypedModel::default();
+        let (s, t) = (model.sym("S"), model.sym("T"));
+        let [first, second] = [0, 1].map(|axis| model.symbols.coord_sym(axis).to_dim());
+        let positions = |shape: ShapeFact| {
+            let mut fact = i64::fact(shape);
+            fact.uniform_tdim = Some(first.clone() + 3);
+            fact
+        };
+        for (from, to, expected) in [
+            (dims!(s), dims!(s), Some(first.clone() + 3)),
+            (dims!(s), dims!(4, s), Some(second.clone() + 3)),
+            (dims!(1), dims!(4), Some(3.to_dim())),
+            (dims!(s, 1), dims!(s, t), Some(first.clone() + 3)),
+            (dims!(s), dims!(t), None),
+        ] {
+            let input = positions(from.clone());
+            let facts = MultiBroadcastTo::new(to.clone()).output_facts(&[&input])?;
+            assert_eq!(facts[0].uniform_tdim, expected, "{from:?} to {to:?}");
+            if from.rank() == to.rank() && expected.is_some() {
+                let mut zeros = i64::fact(to.clone());
+                zeros.uniform_tdim = Some(0.to_dim());
+                let facts = add().output_facts(&[&input, &zeros])?;
+                assert_eq!(facts[0].uniform_tdim, expected, "{from:?} plus {to:?}");
+                let mut always = bool::fact(to.clone());
+                always.uniform_tdim = Some(1.to_dim());
+                let facts = Iff.output_facts(&[&always, &input, &zeros])?;
+                assert_eq!(facts[0].uniform_tdim, expected, "{from:?} or {to:?}");
+            }
+        }
+        Ok(())
+    }
 
     /// `Broadcast → Move` with the broadcast feeding a SINGLE successor.
     /// Pre-existing path: the swap rewrite kicks in.

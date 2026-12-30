@@ -1,0 +1,13 @@
+version 1.0;
+
+extension tract_registry tract_core;
+extension tract_symbol S;
+
+# Positions along the columns, repeated for each row: the leading axis that the
+# broadcast adds moves the one they count from 0 to 1.
+graph broadcast_position_mask(scores) -> (from_col_3)
+{
+    scores = external<scalar>(shape = [S, S]);
+    pos = tract_core_broadcast(tract_core_range(0, S, step = 1), shape = [S, S]);
+    from_col_3 = select(ge(pos, 3), scores, [[-1000.0]]);
+}
