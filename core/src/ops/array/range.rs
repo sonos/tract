@@ -180,6 +180,19 @@ impl TypedOp for Range {
         }
     }
 
+    fn set_symbols(
+        &self,
+        _source: &TypedModel,
+        node: &TypedNode,
+        target: &mut TypedModel,
+        mapping: &HashMap<OutletId, OutletId>,
+        subs: &HashMap<Symbol, TDim>,
+    ) -> TractResult<TVec<OutletId>> {
+        let op = Range { len: self.len.substitute_all(subs)? };
+        let inputs = node.inputs.iter().map(|i| mapping[i]).collect::<TVec<_>>();
+        target.wire_node(&node.name, op, &inputs)
+    }
+
     as_op!();
 }
 
@@ -238,6 +251,19 @@ mod tests {
         let found = crate::internal::TypedSimplePlan::new(model)?
             .run(tvec!(tensor0(TDim::Val(5)).into_tvalue()))?;
         assert_eq!(*found[0], tensor1(&[0i64, 1, 2, 3, 4]));
+        Ok(())
+    }
+
+    // the length held for a dynamic end follows the symbols it is made of
+    #[test]
+    fn dynamic_end_length_follows_symbols() -> TractResult<()> {
+        let mut model = TypedModel::default();
+        let end = model.add_source("T_dyn", TDim::datum_type().scalar_fact())?;
+        let range = tdims_model(&mut model, end)?;
+        model.select_output_outlets(&range)?;
+        let s = model.symbols.sym("S");
+        let model = model.set_symbols(&HashMap::from([(s.clone(), s.to_dim() + 3)]))?;
+        assert_eq!(model.output_fact(0)?.shape[0], s.to_dim() + 3);
         Ok(())
     }
 }
