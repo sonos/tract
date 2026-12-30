@@ -343,7 +343,7 @@ fn group_norm_apply_{suf}(@builtin(global_invocation_id) gid: vec3<u32>) {{
 /// `(rows, k)` when each group is one packed row. Layer norm on axis 1 of a
 /// `[rows, k]` view is that group norm: `pre == 1`, or a single group.
 fn layer_norm_row(view: &GroupNormView) -> Option<(usize, usize)> {
-    if view.groups == 0 || view.channels % view.groups != 0 {
+    if view.groups == 0 || !view.channels.is_multiple_of(view.groups) {
         return None;
     }
     if view.pre != 1 && view.groups != 1 {
@@ -368,7 +368,7 @@ pub fn wgpu_group_norm_one_dispatch(
         let flat_out = output.reshaped(tvec![rows, k])?;
         return wgpu_layer_norm_dispatch(&flat_in, None, 1, eps, &[], &flat_out);
     }
-    ensure!(view.groups > 0 && view.channels % view.groups == 0);
+    ensure!(view.groups > 0 && view.channels.is_multiple_of(view.groups));
     let cg = view.channels / view.groups;
     let len = view.pre * cg * view.post;
     let rows = view.outer * view.groups;

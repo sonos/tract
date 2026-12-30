@@ -228,6 +228,7 @@ mod tests {
     use super::*;
     use crate::ops::test_utils::arb;
 
+    #[allow(clippy::too_many_arguments)]
     fn run(
         s_len: usize,
         heads: usize,

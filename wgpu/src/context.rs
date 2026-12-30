@@ -1379,7 +1379,7 @@ impl WgpuQueue {
         let period = self.context.queue().get_timestamp_period() as f64;
         let ticks: Vec<u64> = {
             let data = slice.get_mapped_range()?;
-            data.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect()
+            data.as_chunks::<8>().0.iter().map(|c| u64::from_le_bytes(*c)).collect()
         };
         queries.read.unmap();
 

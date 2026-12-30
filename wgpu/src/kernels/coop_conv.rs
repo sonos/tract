@@ -234,6 +234,7 @@ fn epi(acc: {st}, co: u32) -> {t} {{
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn shader(
     dialect: Dialect,
     dt: ShaderDtype,
@@ -508,7 +509,7 @@ pub(crate) fn try_dispatch(
         return Ok(false);
     };
     let Some(tile) = tile(ci, co, h, w) else { return Ok(false) };
-    let lanes = matrix_subgroup(&q.context().subgroup_caps()).unwrap_or(0) as usize;
+    let lanes = matrix_subgroup(q.context().subgroup_caps()).unwrap_or(0) as usize;
     if lanes == 0 {
         return Ok(false);
     }

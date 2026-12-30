@@ -595,7 +595,7 @@ mod tests {
             let y = model.wire_node("pool", op, &[x])?[0];
             model.select_output_outlets(&[y])?;
             let rt = tract_core::runtime::runtime_for_name("wgpu")?.unwrap();
-            Ok(rt.prepare(model)?)
+            rt.prepare(model)
         };
         let avg = make(false)?;
         let maxp = make(true)?;

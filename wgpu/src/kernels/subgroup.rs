@@ -402,7 +402,7 @@ fn probe(@builtin(subgroup_id) sg: u32, @builtin(subgroup_invocation_id) lane: u
     rx.recv().ok()?.ok()?;
     let copied: Vec<u32> = {
         let view = slice.get_mapped_range().ok()?;
-        view.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+        view.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect()
     };
     read.unmap();
     let size = consensus_size(&copied)?;

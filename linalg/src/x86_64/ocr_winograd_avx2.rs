@@ -162,15 +162,16 @@ impl Shape {
                                 }
                             }))
                         });
+                        #[allow(clippy::needless_range_loop)]
                         for c in 0..K {
                             let v = bt::<K>(std::array::from_fn(|r| tile[r][c]));
-                            for r in 0..K {
-                                sc.panel[(r * K + c) * 8 + lane] = v[r];
+                            for (r, vr) in v.into_iter().enumerate() {
+                                sc.panel[(r * K + c) * 8 + lane] = vr;
                             }
                         }
                     }
-                    for (p, src) in sc.panel.chunks_exact(8).enumerate() {
-                        let v = transpose(src.try_into().unwrap());
+                    for (p, src) in sc.panel.as_chunks::<8>().0.iter().enumerate() {
+                        let v = transpose(*src);
                         sc.x[p * self.ci + i..p * self.ci + i + 8].copy_from_slice(&v);
                     }
                 }
@@ -183,16 +184,13 @@ impl Shape {
                         let weights = unsafe {
                             w.as_ptr().add(((p * (self.co / 8) + o / 8) * self.ci + i) * 8)
                         };
-                        for j in 0..8 {
-                            a[j] = _mm256_fmadd_ps(
-                                x,
-                                _mm256_set1_ps(unsafe { *weights.add(j) }),
-                                a[j],
-                            );
+                        for (j, aj) in a.iter_mut().enumerate() {
+                            *aj =
+                                _mm256_fmadd_ps(x, _mm256_set1_ps(unsafe { *weights.add(j) }), *aj);
                         }
                     }
-                    for j in 0..8 {
-                        sc.y[(o + j) * N + p] = a[j];
+                    for (j, aj) in a.into_iter().enumerate() {
+                        sc.y[(o + j) * N + p] = aj;
                     }
                 }
             }
@@ -209,8 +207,8 @@ impl Shape {
                         row_vecs[i][j] = _mm256_add_ps(value, b);
                     }
                 }
-                for i in 0..O {
-                    let rows = transpose(row_vecs[i]);
+                for (i, row) in row_vecs.into_iter().enumerate() {
+                    let rows = transpose(row);
                     for l in 0..active {
                         let (yy, xx) = (ys[l] + i, xs[l]);
                         if yy >= side || xx >= side {

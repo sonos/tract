@@ -2230,9 +2230,9 @@ mod test {
         Ok(())
     }
 
-    fn filled(shape: &[usize], mut f: impl FnMut(usize) -> f32) -> Tensor {
+    fn filled(shape: &[usize], f: impl FnMut(usize) -> f32) -> Tensor {
         let n: usize = shape.iter().product();
-        let data: Vec<f32> = (0..n).map(|i| f(i)).collect();
+        let data: Vec<f32> = (0..n).map(f).collect();
         Tensor::from_shape(shape, &data).unwrap()
     }
 
@@ -2416,6 +2416,7 @@ mod test {
         assert!(!off.enter(|| unpadded_planes_alias(&unknown, plane25, 512)));
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn run_lazy(
         fmt: DataFormat,
         input: &Tensor,

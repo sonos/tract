@@ -152,8 +152,8 @@ impl DimLike for TDim {
         let (mut num_int, mut num) = expand(self);
         let (mut denum_int, mut denum) = expand(other);
         if num == denum {
-            num = vec![];
-            denum = vec![];
+            num.clear();
+            denum.clear();
         }
         for it in denum {
             if let Some(pos) = num.iter().position(|n| n == &it) {

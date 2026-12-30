@@ -133,15 +133,15 @@ fn top4b(
     b_signed: bool,
 ) {
     let widen = |x: u8, signed: bool| if signed { x as i8 as i32 } else { x as i32 };
-    for m in 0..ACE_TILE_DIM {
+    for (m, row) in dst.e.iter_mut().enumerate() {
         let la = lane(a, m);
-        for n in 0..ACE_TILE_DIM {
+        for (n, d) in row.iter_mut().enumerate() {
             let lb = lane(b, n);
             let mut acc = 0i32;
             for k in 0..ACE_K_INT8 {
                 acc += widen(la[k], a_signed) * widen(lb[k], b_signed);
             }
-            dst.e[m][n] = dst.e[m][n].wrapping_add(acc);
+            *d = d.wrapping_add(acc);
         }
     }
 }
@@ -275,15 +275,15 @@ pub fn ace_top4mxf8ps(
         (AceFp8::Hf8, AceFp8::Hf8) => 18,
         _ => 25,
     };
-    for m in 0..ACE_TILE_DIM {
+    for (m, row) in dst.e.iter_mut().enumerate() {
         let la = lane(a, m);
         let sa = bsr.a_scale(imm8, m);
-        for n in 0..ACE_TILE_DIM {
+        for (n, d) in row.iter_mut().enumerate() {
             let lb = lane(b, n);
             let sop: i128 = (0..ACE_K_INT8)
                 .map(|k| fp8_to_fixpoint(la[k], fa) as i128 * fp8_to_fixpoint(lb[k], fb) as i128)
                 .sum();
-            dst.e[m][n] = mx_accumulate(dst.e[m][n], sop, -factor, sa, bsr.b_scale(imm8, n));
+            *d = mx_accumulate(*d, sop, -factor, sa, bsr.b_scale(imm8, n));
         }
     }
 }
@@ -317,8 +317,7 @@ pub fn ace_top_mxfp8_block(
 ) {
     let mut bsr = AceBsr::init();
     bsr.load_group0(a_scale, b_scale);
-    for (za, zb) in a.chunks_exact(ACE_ZMM_BYTES).zip(b.chunks_exact(ACE_ZMM_BYTES)) {
-        let (za, zb) = (za.try_into().unwrap(), zb.try_into().unwrap());
+    for (za, zb) in a.as_chunks::<ACE_ZMM_BYTES>().0.iter().zip(b.as_chunks::<ACE_ZMM_BYTES>().0) {
         ace_top4mxf8ps(dst, za, AceFp8::Hf8, zb, AceFp8::Hf8, &bsr, 0);
     }
 }
@@ -333,8 +332,8 @@ pub fn ace_top_mxint8_block(
 ) {
     let mut bsr = AceBsr::init();
     bsr.load_group0(a_scale, b_scale);
-    for (za, zb) in a.chunks_exact(ACE_ZMM_BYTES).zip(b.chunks_exact(ACE_ZMM_BYTES)) {
-        ace_top4mxbssps(dst, za.try_into().unwrap(), zb.try_into().unwrap(), &bsr, 0);
+    for (za, zb) in a.as_chunks::<ACE_ZMM_BYTES>().0.iter().zip(b.as_chunks::<ACE_ZMM_BYTES>().0) {
+        ace_top4mxbssps(dst, za, zb, &bsr, 0);
     }
 }
 
@@ -457,12 +456,12 @@ mod tests {
         sa[3] = 0xFF;
         let mut t = AceTileF32::zero();
         ace_top_mxint8_block(&mut t, &[64; 512], &sa, &[64; 512], &[127; 16]);
-        for m in 0..16 {
-            for n in 0..16 {
+        for (m, row) in t.e.iter().enumerate() {
+            for v in row {
                 if m == 3 {
-                    assert_eq!(t.e[m][n].to_bits(), ACE_MX_SCALE_NAN);
+                    assert_eq!(v.to_bits(), ACE_MX_SCALE_NAN);
                 } else {
-                    assert_eq!(t.e[m][n], 32.0);
+                    assert_eq!(*v, 32.0);
                 }
             }
         }

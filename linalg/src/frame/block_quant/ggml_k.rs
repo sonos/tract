@@ -244,7 +244,7 @@ fn quant_q4_k(x: &[f32], quant: &mut [u8]) {
     quant.fill(0);
     let mut levels = [0u8; QK_K];
     quant_scales_mins(x, &mut quant[..16], &mut levels, 15, -1.0, 20);
-    for (chunk, qs) in levels.chunks_exact(64).zip(quant[16..].chunks_exact_mut(32)) {
+    for (chunk, qs) in levels.as_chunks::<64>().0.iter().zip(quant[16..].as_chunks_mut::<32>().0) {
         for (i, q) in qs.iter_mut().enumerate() {
             *q = chunk[i] | (chunk[i + 32] << 4);
         }
@@ -256,7 +256,7 @@ fn dequant_q4_k(quant: &[u8], block: &mut [f32]) {
     let min = load_f16(&quant[2..4]);
     let scales = &quant[4..16];
     for (pair, (out, qs)) in
-        block.chunks_exact_mut(64).zip(quant[16..].chunks_exact(32)).enumerate()
+        block.as_chunks_mut::<64>().0.iter_mut().zip(quant[16..].as_chunks::<32>().0).enumerate()
     {
         let (sc1, m1) = scale_min_k4(scales, 2 * pair);
         let (sc2, m2) = scale_min_k4(scales, 2 * pair + 1);
@@ -272,7 +272,9 @@ fn quant_q5_k(x: &[f32], quant: &mut [u8]) {
     let mut levels = [0u8; QK_K];
     quant_scales_mins(x, &mut quant[..16], &mut levels, 31, -0.5, 15);
     let (qh, ql) = quant[16..].split_at_mut(32);
-    for (pair, (chunk, ql)) in levels.chunks_exact(64).zip(ql.chunks_exact_mut(32)).enumerate() {
+    for (pair, (chunk, ql)) in
+        levels.as_chunks::<64>().0.iter().zip(ql.as_chunks_mut::<32>().0).enumerate()
+    {
         for i in 0..32 {
             let (l1, l2) = (chunk[i], chunk[i + 32]);
             qh[i] |= ((l1 >> 4) << (2 * pair)) | ((l2 >> 4) << (2 * pair + 1));
@@ -287,7 +289,7 @@ fn dequant_q5_k(quant: &[u8], block: &mut [f32]) {
     let scales = &quant[4..16];
     let qh = &quant[16..48];
     for (pair, (out, ql)) in
-        block.chunks_exact_mut(64).zip(quant[48..].chunks_exact(32)).enumerate()
+        block.as_chunks_mut::<64>().0.iter_mut().zip(quant[48..].as_chunks::<32>().0).enumerate()
     {
         let (sc1, m1) = scale_min_k4(scales, 2 * pair);
         let (sc2, m2) = scale_min_k4(scales, 2 * pair + 1);
@@ -333,7 +335,7 @@ fn quant_q6_k(x: &[f32], quant: &mut [u8]) {
         }
     }
     let (ql, rest) = quant.split_at_mut(128);
-    for (half, levels) in levels.chunks_exact(128).enumerate() {
+    for (half, levels) in levels.as_chunks::<128>().0.iter().enumerate() {
         let ql = &mut ql[64 * half..][..64];
         let qh = &mut rest[32 * half..][..32];
         for i in 0..32 {
@@ -347,7 +349,7 @@ fn quant_q6_k(x: &[f32], quant: &mut [u8]) {
 
 fn dequant_q6_k(quant: &[u8], block: &mut [f32]) {
     let d = load_f16(&quant[208..210]);
-    for (half, out) in block.chunks_exact_mut(128).enumerate() {
+    for (half, out) in block.as_chunks_mut::<128>().0.iter_mut().enumerate() {
         let ql = &quant[64 * half..][..64];
         let qh = &quant[128 + 32 * half..][..32];
         let sc = &quant[192 + 8 * half..][..8];

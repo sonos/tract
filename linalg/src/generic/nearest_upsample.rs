@@ -3,7 +3,7 @@ use tract_data::internal::f16;
 /// Writes each element of `src` twice in a row into `dst`, over the first
 /// `min(src.len(), dst.len() / 2)` elements of `src`.
 pub fn double_row<T: Copy>(src: &[T], dst: &mut [T]) {
-    for (pair, v) in dst.chunks_exact_mut(2).zip(src) {
+    for (pair, v) in dst.as_chunks_mut::<2>().0.iter_mut().zip(src) {
         pair[0] = *v;
         pair[1] = *v;
     }

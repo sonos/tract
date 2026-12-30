@@ -200,7 +200,7 @@ impl ResourceLoader for SafeTensorsLoader {
         reader: &mut dyn std::io::Read,
         _framework: &Nnef,
     ) -> TractResult<Option<(String, Arc<dyn Resource>)>> {
-        if !path.extension().is_some_and(|e| e == "safetensors") {
+        if path.extension().is_none_or(|e| e != "safetensors") {
             return Ok(None);
         }
         let mut prefix = [0u8; 8];

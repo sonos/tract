@@ -196,6 +196,6 @@ impl OpState for SessionScratch {
 impl TypedOp for Winograd {
     as_op!();
     fn output_facts(&self, _: &[&TypedFact]) -> TractResult<TVec<TypedFact>> {
-        Ok(tvec![f32::fact(&self.output).into()])
+        Ok(tvec![f32::fact(&self.output)])
     }
 }

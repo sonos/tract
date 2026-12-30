@@ -662,7 +662,7 @@ mod tests {
         ] {
             let label = format!("{interp:?} {coord:?} {shape:?} x {scales:?}");
             let mut model = TypedModel::default();
-            let x = model.add_source("x", f32::fact(&shape))?;
+            let x = model.add_source("x", f32::fact(shape))?;
             let s = model.add_const("scales", tensor1(&scales))?;
             let y = model.wire_node(
                 "resize",

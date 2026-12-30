@@ -94,8 +94,7 @@ pub fn eval_device_mem_req_for_nodes(
                     .any(|it| it.op_is::<DeviceSync>() && outputs.iter().any(|o| o.node == it.id))
             });
 
-        !cpu_sync_in_next_nodes
-            && !(options.exclude_outputs && returned)
+        !(cpu_sync_in_next_nodes || options.exclude_outputs && returned)
             && facts.iter().any(|it| {
                 it.as_device_fact()
                     .map(|it| it.is_from_device() && !it.is_state_owned())

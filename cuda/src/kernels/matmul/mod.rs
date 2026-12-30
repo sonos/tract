@@ -903,10 +903,10 @@ mod tests {
             };
 
             // Compare to full precision
-            if act_dt == DatumType::F16 && !(w_dt == DatumType::F16) {
+            if act_dt == DatumType::F16 && w_dt != DatumType::F16 {
                 activs = activs.clone().cast_to_dt(DatumType::F32).unwrap().into_owned();
             }
-            if w_dt == DatumType::F16 && !(act_dt == DatumType::F16) {
+            if w_dt == DatumType::F16 && act_dt != DatumType::F16 {
                 weights = weights.clone().cast_to_dt(DatumType::F32).unwrap().into_owned();
             }
 

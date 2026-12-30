@@ -232,7 +232,6 @@ impl OptSumPool {
                 if !self.fast_contiguous_f32(src, dst, geo)? {
                     return Ok(None);
                 }
-                drop(out_plain);
                 Ok(Some(output))
             }
             DatumType::F16 => {
@@ -322,7 +321,7 @@ impl OptSumPool {
                             let r0 = &ip[(oy * 2) * w..][..w];
                             let r1 = &ip[(oy * 2 + 1) * w..][..w];
                             let orow = &mut op[oy * ow..][..ow];
-                            let pairs = r0.chunks_exact(2).zip(r1.chunks_exact(2));
+                            let pairs = r0.as_chunks::<2>().0.iter().zip(r1.as_chunks::<2>().0);
                             for (o, (a, b)) in orow.iter_mut().zip(pairs) {
                                 *o = (((a[0] + a[1]) + b[0]) + b[1]) * scale;
                             }
@@ -919,6 +918,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn pool_value(
         host: &[f32],
         fmt: DataFormat,

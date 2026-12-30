@@ -88,7 +88,7 @@ impl TractCudaContext {
         // Log device identity so users diagnosing a bad deploy can tell what their code actually
         // found. cudaDeviceProp::name is a C char array; be defensive about odd bytes.
         let name_bytes: Vec<u8> =
-            prop.name.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+            prop.name.iter().take_while(|c| **c != 0).flat_map(|c| c.to_ne_bytes()).collect();
         let device_name = String::from_utf8_lossy(&name_bytes);
         log::info!(
             "tract-cuda: device 0 = {:?}, compute capability {}.{}, {} MiB global mem",
@@ -222,7 +222,7 @@ impl TractCudaContext {
         let buf: Vec<c_char> =
             unsafe { get_program_log(prog).context("nvrtcGetProgramLog failed") }?;
 
-        let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr() as *const u8, buf.len()) };
+        let bytes = unsafe { std::slice::from_raw_parts(buf.as_ptr().cast::<u8>(), buf.len()) };
 
         match CStr::from_bytes_until_nul(bytes) {
             Ok(cstr) => Ok(cstr.to_string_lossy().into_owned()),

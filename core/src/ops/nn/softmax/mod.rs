@@ -897,7 +897,7 @@ mod f16_rows {
                     })
                     .collect();
             let f16_in = Tensor::from_shape(&[rows, len], &values)?.cast_to::<f16>()?.into_owned();
-            let want = softmax(&f16_in.cast_to::<f32>()?.into_owned())?;
+            let want = softmax(&*f16_in.cast_to::<f32>()?)?;
             for threaded in [false, true] {
                 let got = if threaded {
                     tract_linalg::multithread::multithread_tract_scope(pool.clone(), || {

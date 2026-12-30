@@ -389,7 +389,7 @@ impl Framework<pb::ModelProto, InferenceModel> for Onnx {
     fn proto_model_for_path(&self, p: impl AsRef<path::Path>) -> TractResult<pb::ModelProto> {
         let p = p.as_ref();
         let mut file = fs::File::open(p).with_context(|| format!("Opening {p:?}"))?;
-        Ok(self.proto_model_for_read(&mut file)?)
+        self.proto_model_for_read(&mut file)
     }
 
     #[cfg(not(any(target_family = "wasm", target_os = "qnx", target_os = "nto")))]

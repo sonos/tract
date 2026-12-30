@@ -430,7 +430,7 @@ impl OpState for DynamicLazyIm2ColState {
         let op = op.downcast_ref::<DynamicLazyIm2Col>().context("DynamicLazyIm2col state")?;
         op.check_input(&inputs)?;
         let shape = inputs[0].shape();
-        if !self.last.as_ref().is_some_and(|(key, _, _)| key.as_slice() == shape) {
+        if self.last.as_ref().is_none_or(|(key, _, _)| key.as_slice() != shape) {
             let mode = op.mode(shape)?;
             self.last = Some((shape.to_vec(), mode, op.resolve(shape, mode)?));
         }

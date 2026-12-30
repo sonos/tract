@@ -2441,7 +2441,7 @@ mod tests {
         let out = DeviceTensor::uninitialized_dt(DatumType::F32, &[1, m, n])?;
         let t = Transposes { a: true, b: false, c: false };
         let iters = 16u32;
-        crate::with_wgpu_queue(|q| {
+        crate::with_wgpu_queue(|_| {
             for _ in 0..2 {
                 wgpu_matmul_dispatch_impl(t, &[], &a, &b, &[], &out, false, None, None, None)?;
             }

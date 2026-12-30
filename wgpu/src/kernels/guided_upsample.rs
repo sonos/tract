@@ -11,6 +11,7 @@ const WG: [u32; 3] = [8, 8, 1];
 /// 3-channel image, and the clip, in one launch. The fourth map channel
 /// multiplies the per-pixel mean of the image. Sampling tables are the resize
 /// plans (`window` 2 on both axes). Batch is one.
+#[allow(clippy::too_many_arguments)]
 pub fn wgpu_guided_upsample_dispatch(
     src: &DeviceTensor,
     coeff_a: &DeviceTensor,

@@ -2967,6 +2967,7 @@ mod tests {
         use tract_core::ops::cnn::{Conv, KernelFormat, PaddingSpec, PoolSpec};
         use tract_core::ops::nn::DataFormat;
         #[rustfmt::skip]
+        #[allow(clippy::type_complexity)]
         let cases: [(DataFormat, usize, usize, usize, [usize; 2], [usize; 2], [usize; 2], [usize; 2], usize, bool); 16] = [
             // fmt, n, ci, co, hw, kernel, stride, dilation, pad, f16
             (DataFormat::NCHW, 1, 8, 40, [46, 46], [3, 3], [1, 1], [1, 1], 1, false),
@@ -3384,7 +3385,9 @@ mod tests {
             let weight_vals = halves(2, co * ci * 9, 0.05);
             let weights = Tensor::from_shape(&[co, ci, 3, 3], &weight_vals)?.into_device()?;
             let packed_vals: Vec<f16> = weight_vals
-                .chunks_exact(3)
+                .as_chunks::<3>()
+                .0
+                .iter()
                 .flat_map(|row| [row[0], row[1], row[2], f16::ZERO])
                 .collect();
             let packed = Tensor::from_shape(&[co, ci, 3, 4], &packed_vals)?.into_device()?;

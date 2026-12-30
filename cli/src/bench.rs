@@ -47,6 +47,7 @@ pub fn run(
 
     limits.warmup(&params.req_runnable()?, &inputs)?;
 
+    #[cfg(not(target_family = "wasm"))]
     let streams: usize =
         sub_matches.get_one::<String>("streams").map(|s| s.parse()).transpose()?.unwrap_or(1);
     #[cfg(not(target_family = "wasm"))]

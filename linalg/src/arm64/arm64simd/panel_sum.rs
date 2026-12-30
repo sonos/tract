@@ -75,13 +75,13 @@ unsafe fn sum_k4_i8(panel: *const i8, r: usize, k: usize, acc: &mut [i32]) {
             let mut regs = [vdupq_n_s32(0); 16];
             for g in 0..groups {
                 let base = panel.add(g * r * 4);
-                for c in 0..chunks {
+                for (c, reg) in regs[..chunks].iter_mut().enumerate() {
                     let v = vld1q_s8(base.add(c * 16));
-                    regs[c] = vaddq_s32(regs[c], hsum4_i8(v));
+                    *reg = vaddq_s32(*reg, hsum4_i8(v));
                 }
             }
-            for c in 0..chunks {
-                vst1q_s32(acc.as_mut_ptr().add(c * 4), regs[c]);
+            for (c, reg) in regs[..chunks].iter().enumerate() {
+                vst1q_s32(acc.as_mut_ptr().add(c * 4), *reg);
             }
         } else {
             for g in 0..groups {
@@ -97,8 +97,8 @@ unsafe fn sum_k4_i8(panel: *const i8, r: usize, k: usize, acc: &mut [i32]) {
         }
         for ik in (groups * 4)..k {
             let kbase = (ik / 4) * r * 4 + ik % 4;
-            for ir in 0..r {
-                acc[ir] += *panel.add(kbase + ir * 4) as i32;
+            for (ir, a) in acc[..r].iter_mut().enumerate() {
+                *a += *panel.add(kbase + ir * 4) as i32;
             }
         }
     }
@@ -115,13 +115,13 @@ unsafe fn sum_k4_u8(panel: *const u8, r: usize, k: usize, acc: &mut [i32]) {
             let mut regs = [vdupq_n_s32(0); 16];
             for g in 0..groups {
                 let base = panel.add(g * r * 4);
-                for c in 0..chunks {
+                for (c, reg) in regs[..chunks].iter_mut().enumerate() {
                     let v = vld1q_u8(base.add(c * 16));
-                    regs[c] = vaddq_s32(regs[c], hsum4_u8(v));
+                    *reg = vaddq_s32(*reg, hsum4_u8(v));
                 }
             }
-            for c in 0..chunks {
-                vst1q_s32(acc.as_mut_ptr().add(c * 4), regs[c]);
+            for (c, reg) in regs[..chunks].iter().enumerate() {
+                vst1q_s32(acc.as_mut_ptr().add(c * 4), *reg);
             }
         } else {
             for g in 0..groups {
@@ -137,8 +137,8 @@ unsafe fn sum_k4_u8(panel: *const u8, r: usize, k: usize, acc: &mut [i32]) {
         }
         for ik in (groups * 4)..k {
             let kbase = (ik / 4) * r * 4 + ik % 4;
-            for ir in 0..r {
-                acc[ir] += *panel.add(kbase + ir * 4) as i32;
+            for (ir, a) in acc[..r].iter_mut().enumerate() {
+                *a += *panel.add(kbase + ir * 4) as i32;
             }
         }
     }
