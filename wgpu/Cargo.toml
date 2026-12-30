@@ -38,7 +38,12 @@ tract-core.workspace = true
 tract-pulse-opl.workspace = true
 tract-transformers.workspace = true
 tract-gpu.workspace = true
-wgpu.workspace = true
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+wgpu = { workspace = true, features = ["default"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+wgpu = { workspace = true, features = ["std", "vulkan", "wgsl"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 pollster.workspace = true
