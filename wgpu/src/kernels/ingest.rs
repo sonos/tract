@@ -229,7 +229,8 @@ pub fn tensor_from_rgba8(width: u32, height: u32, rgba: &[u8]) -> TractResult<De
     tensor_from_rgba8_normalized(width, height, rgba, Normalization::IDENTITY)
 }
 
-pub(crate) fn tensor_from_rgba8_normalized(
+/// [`tensor_from_rgba8`], with each channel mapped by `normalization`.
+pub fn tensor_from_rgba8_normalized(
     width: u32,
     height: u32,
     rgba: &[u8],
@@ -262,6 +263,32 @@ pub(crate) fn tensor_from_rgba8_normalized(
             wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         );
         dispatch_rgba_to_nchw(q, texture, &group, width, height, &output, normalization)?;
+        Ok(output)
+    })
+}
+
+/// Convert an existing RGBA8 GPU texture on `tract-wgpu`'s device into NCHW f32
+/// `[1, 3, height, width]` with per-channel `(value - mean) / std` normalization.
+pub fn tensor_from_texture(
+    texture: &wgpu::Texture,
+    view: &wgpu::TextureView,
+    width: u32,
+    height: u32,
+    normalization: Normalization,
+) -> TractResult<DeviceTensor> {
+    packed_image_pixels(width, height)?;
+    ensure!(
+        width <= texture.width() && height <= texture.height(),
+        "ingest region {width}x{height} exceeds texture {}x{}",
+        texture.width(),
+        texture.height()
+    );
+    wgpu_context();
+    with_wgpu_queue(|q| {
+        let output = output_tensor(width, height)?;
+        let group =
+            q.context().bind_group_ingest(view, &get_wgpu_buffer(&output).inner, q.uniform())?;
+        dispatch_rgba_to_nchw(q, texture.clone(), &group, width, height, &output, normalization)?;
         Ok(output)
     })
 }
@@ -579,6 +606,50 @@ mod tests {
             ensure!(
                 crate::kernels::ingest::tensor_from_rgba8_normalized(2, 1, &rgba, bad).is_err()
             );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn texture_ingest_applies_normalization() -> TractResult<()> {
+        with_wgpu_queue(|q| {
+            let rgba: [u8; 8] = [255, 0, 51, 255, 0, 255, 204, 255];
+            let texture = q.context().device().create_texture(&wgpu::TextureDescriptor {
+                label: Some("tract-wgpu-ingest-test"),
+                size: wgpu::Extent3d { width: 2, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            q.context().queue().write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &rgba,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(8),
+                    rows_per_image: Some(1),
+                },
+                wgpu::Extent3d { width: 2, height: 1, depth_or_array_layers: 1 },
+            );
+            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+            let normalization =
+                crate::Normalization { mean: [0.5, 0.25, 0.0], std: [0.5, 0.25, 2.0] };
+            let gpu = crate::tensor_from_texture(&texture, &view, 2, 1, normalization)?;
+            q.flush()?;
+            let host = gpu.to_host()?.into_tensor();
+            let expected = Tensor::from_shape(&[1, 3, 1, 2], &[1.0f32, -1.0, -1.0, 3.0, 0.1, 0.4])?;
+            close(&host, &expected)?;
+            ensure!(crate::tensor_from_texture(&texture, &view, 3, 1, normalization).is_err());
+            ensure!(crate::tensor_from_texture(&texture, &view, 0, 1, normalization).is_err());
             Ok(())
         })
     }
