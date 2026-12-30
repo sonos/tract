@@ -6,7 +6,7 @@ use tract_onnx::pb::{AttributeProto, NodeProto};
 #[derive(Debug, Clone)]
 struct Normalizer {
     norm: &'static str,
-    input: Tensor,
+    input: fn(&str) -> Tensor,
     expected: Tensor,
 }
 
@@ -31,7 +31,7 @@ impl Test for Normalizer {
                 }],
                 ..Default::default()
             },
-            vec![("x", self.input.clone())],
+            vec![("x", (self.input)(&runtime.name()))],
             vec![],
             vec![self.expected.clone()],
             runtime,
@@ -46,7 +46,7 @@ pub fn suite() -> TestSuite {
         "signed_max",
         Normalizer {
             norm: "MAX",
-            input: tensor2(&[[-3f32, 2.], [-4., -2.], [-3., 0.]]),
+            input: |_| tensor2(&[[-3f32, 2.], [-4., -2.], [-3., 0.]]),
             expected: tensor2(&[[-1.5f32, 1.], [2., 1.], [-3., 0.]]),
         },
     );
@@ -59,7 +59,14 @@ pub fn suite() -> TestSuite {
             name,
             Normalizer {
                 norm,
-                input: tensor2(&[[3e-15f32, 4e-15], [0., 0.]]),
+                input: |runtime| {
+                    // Keep both the inputs and their squares for L2 in the normal f16 range.
+                    let input = match runtime {
+                        "run_as_f16" | "nnef_f16" => [3. / 256., 4. / 256.],
+                        _ => [3e-15f32, 4e-15],
+                    };
+                    tensor2(&[input, [0., 0.]])
+                },
                 expected: tensor2(&[row, [0., 0.]]),
             },
         );
