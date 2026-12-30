@@ -205,8 +205,10 @@ impl TypedOp for Iff {
         let mut fact = inputs[1].datum_type.fact(shape);
         // Propagate uniform_tdim when condition is provably constant
         fact.uniform_tdim = match inputs[0].uniform_tdim.as_ref().map(|d| d.clone().simplify()) {
-            Some(TDim::Val(0)) => inputs[2].uniform_tdim.clone(), // always false → false branch
-            Some(TDim::Val(_)) => inputs[1].uniform_tdim.clone(), // always true → true branch
+            // always false → false branch
+            Some(TDim::Val(0)) => inputs[2].uniform_tdim_broadcast_to(&fact.shape),
+            // always true → true branch
+            Some(TDim::Val(_)) => inputs[1].uniform_tdim_broadcast_to(&fact.shape),
             _ => None,
         };
         Ok(tvec!(fact))
@@ -221,8 +223,9 @@ impl TypedOp for Iff {
         //   then-branch matters where cond is nonzero → propagate cond
         //   else-branch matters where cond is zero    → propagate cond==0
         let cond_fact = model.outlet_fact(node.inputs[0])?;
-        if let Some(cond_expr) = &cond_fact.uniform_tdim {
-            let cond = cond_expr.clone().simplify();
+        let output = model.outlet_fact(node.id.into())?;
+        if let Some(cond_expr) = cond_fact.uniform_tdim_broadcast_to(&output.shape) {
+            let cond = cond_expr.simplify();
             let not_cond = TDim::Eq(Box::new(cond.clone()), Box::new(TDim::Val(0))).simplify();
             return Ok(Some(tvec![None, Some(cond), Some(not_cond)]));
         }
