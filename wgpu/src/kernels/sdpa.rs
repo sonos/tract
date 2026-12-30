@@ -638,6 +638,7 @@ mod tests {
     fn flash_sdpa_matches_cpu() -> TractResult<()> {
         use tract_transformers::ops::sdpa::Sdpa;
         #[rustfmt::skip]
+        #[allow(clippy::type_complexity)]
         let cases: [(&[usize], usize, usize, usize, usize, bool, Option<f32>, bool, bool, Option<usize>); 16] = [
             // prefix, sq, sk, d, dv, f16, scale, causal, flash, kv_heads
             (&[2, 3], 70, 77, 40, 40, false, None, false, true, None),

@@ -23,9 +23,9 @@ pub fn multi_head_attention(
         node.input.len() >= 3 && !node.input[1].is_empty() && !node.input[2].is_empty(),
         "MultiHeadAttention: requires unpacked query, key and value inputs"
     );
-    for i in 3..node.input.len() {
+    for (i, input) in node.input.iter().enumerate().skip(3) {
         ensure!(
-            i == ATTENTION_BIAS || node.input[i].is_empty(),
+            i == ATTENTION_BIAS || input.is_empty(),
             "MultiHeadAttention: optional input #{i} (bias / mask / past KV) is unsupported"
         );
     }

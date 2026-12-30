@@ -601,7 +601,7 @@ fn check_move_then_chain(
     seed: u64,
 ) -> TractResult<()> {
     let mut model = TypedModel::default();
-    let mut w = model.add_source("x", f32::fact(&shape))?;
+    let mut w = model.add_source("x", f32::fact(shape))?;
     if from != to {
         w = model.wire_node("mv", AxisOp::Move(from, to), &[w])?[0];
     }

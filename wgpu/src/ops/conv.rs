@@ -118,8 +118,12 @@ fn packed_direct_weights(
         return Ok(None);
     }
     let taps = weights.try_as_plain_ram()?.as_slice::<f16>()?;
-    let padded: Vec<f16> =
-        taps.chunks_exact(3).flat_map(|row| [row[0], row[1], row[2], f16::ZERO]).collect();
+    let padded: Vec<f16> = taps
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|row| [row[0], row[1], row[2], f16::ZERO])
+        .collect();
     let shape = [spec.output_channels, *ci, 3, 4];
     ensure!(padded.len() == shape.iter().product::<usize>());
     let host = Const::new(Tensor::from_shape(&shape, &padded)?.into_arc_tensor())?;

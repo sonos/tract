@@ -1232,7 +1232,9 @@ pub struct Assertions {
     pub approximation: Approximation,
     pub allow_missing_outputs: bool,
     pub assert_llm_rbo: Option<f64>,
+    #[cfg(feature = "transformers")]
     pub assert_llm_rbo_p: f64,
+    #[cfg(feature = "transformers")]
     pub assert_llm_rbo_depth: usize,
     pub assert_op_only: Option<Vec<String>>,
 }
@@ -1271,11 +1273,13 @@ impl Assertions {
         };
         let assert_llm_rbo =
             sub.get_one::<String>("assert-llm-rbo").map(|v| v.parse()).transpose()?;
+        #[cfg(feature = "transformers")]
         let assert_llm_rbo_p: f64 = sub
             .get_one::<String>("assert-llm-rbo-p")
             .map(String::as_str)
             .unwrap_or("0.9")
             .parse()?;
+        #[cfg(feature = "transformers")]
         let assert_llm_rbo_depth: usize = sub
             .get_one::<String>("assert-llm-rbo-depth")
             .map(String::as_str)
@@ -1291,7 +1295,9 @@ impl Assertions {
             approximation,
             allow_missing_outputs,
             assert_llm_rbo,
+            #[cfg(feature = "transformers")]
             assert_llm_rbo_p,
+            #[cfg(feature = "transformers")]
             assert_llm_rbo_depth,
             assert_op_only,
         })

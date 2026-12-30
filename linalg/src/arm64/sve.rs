@@ -2,7 +2,6 @@
 // supports SVE intrinsics. The kernel registration + extern live behind it so
 // non-SVE builds never reference the (absent) C symbol.
 #[cfg(tract_sve)]
-#[cfg(tract_sve)]
 use crate::mmm::*;
 #[cfg(tract_sve)]
 use crate::pack::PackedFormat;

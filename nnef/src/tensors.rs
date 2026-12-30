@@ -301,8 +301,8 @@ pub fn write_tensor(w: &mut impl Write, tensor: &Tensor) -> TractResult<()> {
         bail!("Only rank up to 8 are supported");
     }
     header.rank = tensor.rank() as u32;
-    for d in 0..tensor.rank() {
-        header.dims[d] = tensor.shape()[d] as u32;
+    for (hd, &d) in header.dims.iter_mut().zip(tensor.shape()) {
+        *hd = d as u32;
     }
     header.data_size_bytes = (tensor.len() * tensor.datum_type().size_of()) as u32;
     header.bits_per_item = (tensor.datum_type().size_of() * 8) as u32;

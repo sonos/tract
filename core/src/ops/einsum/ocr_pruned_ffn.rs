@@ -192,8 +192,12 @@ fn rewrite(
     }
     let pw1 = keep.iter().flat_map(|&i| w1v[i * IN..][..IN].iter().copied()).collect::<Vec<_>>();
     let pb1 = keep.iter().map(|&i| b1v[i]).collect::<Vec<_>>();
-    let pw2 =
-        w2v.chunks_exact(HIDDEN).flat_map(|row| keep.iter().map(|&i| row[i])).collect::<Vec<_>>();
+    let pw2 = w2v
+        .as_chunks::<HIDDEN>()
+        .0
+        .iter()
+        .flat_map(|row| keep.iter().map(|&i| row[i]))
+        .collect::<Vec<_>>();
 
     let dense = [w1, b1, w2, b2.clone()];
     let compact = [

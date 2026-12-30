@@ -1,8 +1,6 @@
 //! Shared test-data generator for the gated-delta-net / causal-conv1d-update
 //! op tests.
 
-#![cfg(test)]
-
 use tract_nnef::internal::*;
 
 /// Simple deterministic pseudo-random floats in `[-1, 1]`.

@@ -413,6 +413,7 @@ fn mem_available_bytes() -> Option<usize> {
     Some(kib * 1024)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn bench_shape(
     dt: DatumType,
     m: usize,

@@ -135,15 +135,16 @@ pub fn handle(
         let run_params = run_params_from_subcommand(params, sub_matches)?;
         let inputs = get_or_make_inputs(&params.tract_model, &run_params)?;
 
+        #[cfg(not(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "linux",
+            target_os = "windows"
+        )))]
         if matches.get_flag("metal") || matches.get_flag("cuda") {
-            #[cfg(not(any(
-                target_os = "macos",
-                target_os = "ios",
-                target_os = "linux",
-                target_os = "windows"
-            )))]
             bail!("GPU profiling is only supported on window, linux, and osx, ios");
-
+        }
+        if matches.get_flag("metal") || matches.get_flag("cuda") {
             #[cfg(not(any(target_os = "macos", target_os = "ios")))]
             {
                 #[cfg(all(any(target_os = "linux", target_os = "windows"), feature = "cuda"))]

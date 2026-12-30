@@ -305,7 +305,8 @@ impl Expansion for TreeEnsembleClassifier {
         }
         let binary_winners = if self.binary_result_layout && self.class_labels.len() == 2 {
             let leaves = self.ensemble.data.leaves.try_as_plain_ram()?.as_slice::<u32>()?;
-            let nonnegative = leaves.chunks_exact(2).all(|leaf| f32::from_bits(leaf[1]) >= 0.);
+            let nonnegative =
+                leaves.as_chunks::<2>().0.iter().all(|leaf| f32::from_bits(leaf[1]) >= 0.);
             let threshold = if nonnegative { 0.5f32 } else { 0. };
             let threshold =
                 model.add_const(format!("{prefix}.threshold"), rctensor2(&[[threshold]]))?;

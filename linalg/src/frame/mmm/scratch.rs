@@ -440,10 +440,8 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
                     ok = false;
                 }
             }
-            if ok {
-                if let (Some((add_ker_spec, add)), Some((store_ker_spec, store))) = (add, store) {
-                    self.simple = Some(SimpleTile { add_ker_spec, store_ker_spec, add, store });
-                }
+            if ok && let (Some((add_ker_spec, add)), Some((store_ker_spec, store))) = (add, store) {
+                self.simple = Some(SimpleTile { add_ker_spec, store_ker_spec, add, store });
             }
         }
 

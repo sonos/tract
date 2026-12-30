@@ -8,12 +8,12 @@ fn panel_sum<T: Copy + Into<i32>>(panel: &[T], r: usize, k: usize, k4: bool, acc
         let panel = &panel[..r * k.div_ceil(4) * 4];
         let groups = k / 4;
         for group in panel.chunks_exact(r * 4).take(groups) {
-            for (acc, quad) in acc.iter_mut().zip(group.chunks_exact(4)) {
+            for (acc, quad) in acc.iter_mut().zip(group.as_chunks::<4>().0) {
                 *acc += quad.iter().map(|&v| v.into()).sum::<i32>();
             }
         }
         if let Some(group) = panel.chunks_exact(r * 4).nth(groups) {
-            for (acc, quad) in acc.iter_mut().zip(group.chunks_exact(4)) {
+            for (acc, quad) in acc.iter_mut().zip(group.as_chunks::<4>().0) {
                 *acc += quad[..k % 4].iter().map(|&v| v.into()).sum::<i32>();
             }
         }

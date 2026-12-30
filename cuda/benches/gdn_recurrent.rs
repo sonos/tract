@@ -59,7 +59,7 @@ fn make_inputs(b: usize, s_len: usize, heads: usize, width: usize) -> Inputs {
 }
 
 fn cpu_gdn(crit: &mut BenchmarkGroup<WallTime>, label: &str, inputs: &Inputs) {
-    crit.bench_function(&format!("cpu_{label}"), |be| {
+    crit.bench_function(format!("cpu_{label}"), |be| {
         be.iter(|| {
             GatedDeltaNetRecurrent::default()
                 .eval(
@@ -108,7 +108,7 @@ fn cuda_gdn(crit: &mut BenchmarkGroup<WallTime>, label: &str, inputs: &Inputs) {
         };
         run(stream)?; // warmup
 
-        crit.bench_function(&format!("cuda_{label}"), |be| {
+        crit.bench_function(format!("cuda_{label}"), |be| {
             be.iter(|| run(stream).unwrap());
         });
         Ok(())

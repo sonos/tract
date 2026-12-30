@@ -19,18 +19,6 @@ pub fn wgpu_layer_norm_dispatch(
     layer_norm_launch(input, affine, axis, eps, epilogue, output, false)
 }
 
-#[cfg(test)]
-pub(crate) fn layer_norm_dispatch_forced(
-    input: &DeviceTensor,
-    affine: Option<(&DeviceTensor, &DeviceTensor)>,
-    axis: usize,
-    eps: f32,
-    output: &DeviceTensor,
-    force_scalar: bool,
-) -> TractResult<()> {
-    layer_norm_launch(input, affine, axis, eps, &[], output, force_scalar)
-}
-
 fn layer_norm_wide(
     input: &DeviceTensor,
     affine: Option<(&DeviceTensor, &DeviceTensor)>,
