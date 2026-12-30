@@ -52,7 +52,7 @@ impl Cmp {
 impl TryFrom<u8> for Cmp {
     type Error = TractError;
     fn try_from(value: u8) -> Result<Self, Self::Error> {
-        if (1..=5).contains(&value) {
+        if (1..=6).contains(&value) {
             unsafe { Ok(std::mem::transmute::<u8, Cmp>(value)) }
         } else {
             bail!("Invalid value for Cmp: {}", value);
@@ -223,7 +223,8 @@ enum TreeNode {
 pub trait AggregateFn: Default {
     fn aggregate(&mut self, score: f32, total: &mut f32);
 
-    fn post_aggregate(&mut self, _total: &mut f32) {}
+    /// Final step for a class, once all `n_trees` trees are evaluated.
+    fn post_aggregate(&mut self, _total: &mut f32, _n_trees: usize) {}
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -236,39 +237,49 @@ impl AggregateFn for SumFn {
 }
 
 #[derive(Clone, Copy, Default, Debug)]
-pub struct AvgFn {
-    count: usize,
-}
+pub struct AvgFn;
 
 impl AggregateFn for AvgFn {
     fn aggregate(&mut self, score: f32, total: &mut f32) {
         *total += score;
-        self.count += 1;
     }
 
-    fn post_aggregate(&mut self, total: &mut f32) {
-        if self.count > 1 {
-            *total /= self.count as f32;
+    fn post_aggregate(&mut self, total: &mut f32, n_trees: usize) {
+        if n_trees > 1 {
+            *total /= n_trees as f32;
         }
-        self.count = 0;
     }
 }
 
 #[derive(Clone, Copy, Default, Debug)]
-pub struct MaxFn;
+pub struct MaxFn {
+    started: bool,
+}
 
 impl AggregateFn for MaxFn {
     fn aggregate(&mut self, score: f32, total: &mut f32) {
-        *total = total.max(score);
+        *total = if self.started { total.max(score) } else { score };
+        self.started = true;
+    }
+
+    fn post_aggregate(&mut self, _total: &mut f32, _n_trees: usize) {
+        self.started = false;
     }
 }
 
 #[derive(Clone, Copy, Default, Debug)]
-pub struct MinFn;
+pub struct MinFn {
+    started: bool,
+}
 
 impl AggregateFn for MinFn {
     fn aggregate(&mut self, score: f32, total: &mut f32) {
-        *total = total.min(score);
+        *total = if self.started { total.min(score) } else { score };
+        self.started = true;
+    }
+
+    fn post_aggregate(&mut self, _total: &mut f32, _n_trees: usize) {
+        self.started = false;
     }
 }
 
@@ -356,7 +367,7 @@ impl TreeEnsemble {
                 self.data.eval_unchecked(t, input, output, aggs)
             }
             for i in 0..self.n_classes {
-                aggs.get_unchecked_mut(i).post_aggregate(output.uget_mut(i));
+                aggs.get_unchecked_mut(i).post_aggregate(output.uget_mut(i), self.data.trees.len());
             }
         }
     }
@@ -610,6 +621,52 @@ mod tests {
             [-0.147_204_7, -0.147_199_3, 0.281_595_9],
             [-0.147_204_7, -0.147_199_3, 0.281_595_9],
         ])
+    }
+
+    #[test]
+    fn greater_equal_branch() {
+        let data = TreeEnsembleData {
+            trees: rctensor1(&[0u32]),
+            nodes: rctensor2(&[
+                b(0, Cmp::GreaterEqual, 0, 1., 1, 2, false),
+                l(0, 0, 1),
+                l(0, 1, 2),
+            ]),
+            leaves: rctensor2(&[w(0, 10.), w(0, 20.)]),
+        };
+        let ensemble = TreeEnsemble::build(data, 0, 1, Aggregate::Sum).unwrap();
+        let input = arr2(&[[0f32], [1.], [2.]]);
+        let output = ensemble.eval(input.view().into_dyn()).unwrap();
+        assert_eq!(output, arr2(&[[20.], [10.], [10.]]).into_dyn());
+    }
+
+    fn eval_two_leaf_trees(aggregate_fn: Aggregate, votes: [[u32; 2]; 2]) -> Array2<f32> {
+        let data = TreeEnsembleData {
+            trees: rctensor1(&[0u32, 1]),
+            nodes: rctensor2(&[l(0, 0, 1), l(1, 0, 1)]),
+            leaves: rctensor2(&votes),
+        };
+        let ensemble = TreeEnsemble::build(data, 0, 2, aggregate_fn).unwrap();
+        let input = arr2(&[[0f32], [0.]]);
+        ensemble.eval(input.view().into_dyn()).unwrap().into_dimensionality().unwrap()
+    }
+
+    #[test]
+    fn max_of_negative_scores() {
+        let output = eval_two_leaf_trees(Aggregate::Max, [w(0, -3.), w(0, -2.)]);
+        assert_eq!(output, arr2(&[[-2., 0.], [-2., 0.]]));
+    }
+
+    #[test]
+    fn min_of_positive_scores() {
+        let output = eval_two_leaf_trees(Aggregate::Min, [w(0, 2.), w(0, 3.)]);
+        assert_eq!(output, arr2(&[[2., 0.], [2., 0.]]));
+    }
+
+    #[test]
+    fn average_counts_all_trees() {
+        let output = eval_two_leaf_trees(Aggregate::Avg, [w(0, 2.), w(1, 3.)]);
+        assert_eq!(output, arr2(&[[1., 1.5], [1., 1.5]]));
     }
 
     #[test]
