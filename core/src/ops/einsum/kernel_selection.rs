@@ -356,7 +356,8 @@ mod sme_strided_store {
         assert!(!name.starts_with("apple_amx"), "short-K strided-n GEMM selected {name}");
     }
 
-    /// With a long K the AMX arithmetic outweighs its scatter, so AMX stays.
+    /// With a long K the AMX arithmetic outweighs its scatter, so AMX stays. Where the f32 SME
+    /// tile runs, it takes the product: it stores along m without a scatter.
     #[test]
     fn long_k_strided_n_keeps_amx() {
         if !has_amx_tile() {
@@ -365,7 +366,15 @@ mod sme_strided_store {
         let model = optimize_mn(64, 512, 160);
         let mm = model.nodes.iter().find_map(|n| n.op_as::<OptMatMul>()).expect("OptMatMul");
         let name = mm.mmm[0].name();
-        assert!(name.starts_with("apple_amx"), "long-K strided-n GEMM selected {name}");
+        let sme_f32 = tract_linalg::MmmDispatch::native()
+            .runnable()
+            .iter()
+            .any(|k| k.name() == "sme_mmm_f32_32x32");
+        if sme_f32 {
+            assert_eq!(name, "sme_mmm_f32_32x32", "long-K m-contiguous GEMM selected {name}");
+        } else {
+            assert!(name.starts_with("apple_amx"), "long-K strided-n GEMM selected {name}");
+        }
     }
 
     /// m>n keeps the operands in place, unless the kernels would rather store along m and the
