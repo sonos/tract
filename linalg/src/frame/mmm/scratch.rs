@@ -52,12 +52,15 @@ impl TLSScratch {
         unsafe {
             self.blob.ensure_size_and_align(scratch.blob_size, scratch.blob_align);
 
-            for LocDependent { loc, ker_spec, .. } in &scratch.loc_dependent {
+            for LocDependent { loc, ker_spec, buffer_a, buffer_b, .. } in &scratch.loc_dependent {
                 #[allow(clippy::single_match)]
                 if matches!(scratch.ker_specs[*ker_spec], FusedKerSpec::AddMatMul { .. }) {
                     let scratch = &mut *(self.blob.as_ptr().add(*loc) as *mut AddMatMulTemp);
                     scratch.panel_a_id = usize::MAX;
                     scratch.panel_b_id = usize::MAX;
+                    for buffers in [buffer_a, buffer_b].into_iter().flatten() {
+                        buffers.clear(self.blob.as_mut_ptr());
+                    }
                 };
             }
         }
@@ -85,13 +88,14 @@ pub struct ScratchSpaceImpl<TI: LADatum> {
     pub(super) panel_bytes: PanelBytes,
     /// Whether the last `AddMatMul` whose operands differ in eagerness has an eager `a`.
     pub(super) prefer_col_outer: bool,
-    /// Whether an `AddMatMul` takes `a` through a [`super::PanelExtractInput`]. The
-    /// tile walk keeps only the last extracted A panel, so such a product walks
-    /// row-outer and unblocked: each A panel is extracted once per rectangle, at
-    /// the cost of re-streaming B per A panel.
+    /// Whether an `AddMatMul` takes `a` through a [`super::PanelExtractInput`]. Such a
+    /// product walks row-outer and unblocked: each A panel is extracted once per
+    /// rectangle, at the cost of re-streaming B per A panel.
     pub(super) extracts_a: bool,
-    /// Whether an operand of an `AddMatMul` is packed or extracted panel by panel during the walk.
-    pub(super) packs_on_demand: bool,
+    /// How many panels of `a` stay packed at a time, `usize::MAX` if all do.
+    pub(super) kept_a: usize,
+    /// The same for `b`.
+    pub(super) kept_b: usize,
     /// One eager product plus one store: their per-tile specs are written directly.
     simple: Option<SimpleTile>,
     border_direct: bool,
@@ -104,9 +108,9 @@ pub struct ScratchSpaceImpl<TI: LADatum> {
 /// an AVX-512 Xeon a 1024x1024 product gains 26% at k = 256, a 384x256 one loses 7% at k = 384.
 const MAX_K_ALONG_C: usize = 256;
 
-/// The same for an A packed on demand: only its last panel is kept, so this walk packs one for
-/// every tile. A 3136x64x256 product still gains a third, a 784x128x512 one loses 13%.
-const MAX_K_ALONG_C_REPACKING_A: usize = 64;
+/// The same for an A packed on demand: a panel is in L1 once packed, and this walk reads all those
+/// of the block before it comes back to it.
+const MAX_K_ALONG_C_PACKING_A: usize = 64;
 
 /// Bytes a kernel reads for a panel of each operand of a product.
 #[derive(Debug, Default, Clone, Copy)]
@@ -161,8 +165,8 @@ struct LocDependent {
     // offset for the location dependent structure
     loc: usize,
     // offset of its associated dynamic-size buffers
-    buffer_a: Option<usize>,
-    buffer_b: Option<usize>,
+    buffer_a: Option<PanelBuffers>,
+    buffer_b: Option<PanelBuffers>,
     // eager packed operands: panel pointers are plain base + panel * stride
     eager: Option<EagerPanels>,
     // direct store: tile pointer is base + tile strides
@@ -178,6 +182,87 @@ struct AddMatMulTemp {
     panel_a_id: usize,
     ptr_b: *const u8,
     panel_b_id: usize,
+}
+
+/// Room in the scratch for the last panels of an operand packed on demand.
+#[derive(Debug, Clone, Copy)]
+struct PanelBuffers {
+    /// Offset of the [`KeptPanel`]s, one per buffer.
+    kept: usize,
+    /// Offset of the first buffer.
+    panels: usize,
+    stride: usize,
+    count: usize,
+}
+
+#[derive(Debug)]
+struct KeptPanel {
+    id: usize,
+    ptr: *const u8,
+}
+
+impl PanelBuffers {
+    /// As many buffers as an L2 block takes, for an operand of `panels` panels.
+    fn reserve(
+        layout: std::alloc::Layout,
+        panels: usize,
+        offset: &mut usize,
+        align: &mut usize,
+    ) -> PanelBuffers {
+        let count = super::panels_in_l2(layout.size()).min(panels).max(1);
+        *align = align.lcm(&layout.align()).lcm(&std::mem::align_of::<KeptPanel>());
+        let kept = Integer::next_multiple_of(offset, &std::mem::align_of::<KeptPanel>());
+        let panels = Integer::next_multiple_of(
+            &(kept + count * std::mem::size_of::<KeptPanel>()),
+            &layout.align(),
+        );
+        let stride = Integer::next_multiple_of(&layout.size(), &layout.align());
+        *offset = panels + count * stride;
+        PanelBuffers { kept, panels, stride, count }
+    }
+
+    unsafe fn clear(&self, blob: *mut u8) {
+        unsafe {
+            for ix in 0..self.count {
+                (blob.add(self.kept) as *mut KeptPanel)
+                    .add(ix)
+                    .write(KeptPanel { id: usize::MAX, ptr: std::ptr::null() });
+            }
+        }
+    }
+
+    /// Panel `i` of `input`, packed unless its buffer still has it.
+    unsafe fn panel(
+        &self,
+        blob: *mut u8,
+        input: &dyn MMMInputValue,
+        i: usize,
+    ) -> TractResult<*const u8> {
+        unsafe {
+            let ix = i % self.count;
+            let kept = &mut *(blob.add(self.kept) as *mut KeptPanel).add(ix);
+            if kept.id != i {
+                kept.id = usize::MAX;
+                kept.ptr = input.panel_bytes(i, Some(blob.add(self.panels + ix * self.stride)))?;
+                kept.id = i;
+            }
+            Ok(kept.ptr)
+        }
+    }
+}
+
+/// Panel `i` of `input`, from its buffers if it is packed on demand.
+#[inline]
+unsafe fn panel(
+    input: &dyn MMMInputValue,
+    i: usize,
+    buffers: &Option<PanelBuffers>,
+    blob: *mut u8,
+) -> TractResult<*const u8> {
+    match buffers {
+        Some(buffers) => unsafe { buffers.panel(blob, input, i) },
+        None => input.panel_bytes(i, None),
+    }
 }
 
 /// True when this border tile can store its live rows straight into C.
@@ -243,7 +328,8 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
         self.panel_bytes = PanelBytes::default();
         self.prefer_col_outer = false;
         self.extracts_a = false;
-        self.packs_on_demand = false;
+        self.kept_a = usize::MAX;
+        self.kept_b = usize::MAX;
         self.simple = None;
         self.border_direct = false;
         #[cfg(target_arch = "x86_64")]
@@ -325,11 +411,11 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
                     let row_major = ker.stores_row_major_tile()
                         && store.col_byte_stride == store.item_size as isize;
                     // Walk C along its contiguous axis: across it, every tile lands on other pages.
-                    let repacks_a = specs.iter().any(|spec| {
+                    let packs_a = specs.iter().any(|spec| {
                         matches!(spec, FS::AddMatMul { a, .. }
                             if a.scratch_panel_buffer_layout().is_some())
                     });
-                    let max_k = if repacks_a { MAX_K_ALONG_C_REPACKING_A } else { MAX_K_ALONG_C };
+                    let max_k = if packs_a { MAX_K_ALONG_C_PACKING_A } else { MAX_K_ALONG_C };
                     if store.row_byte_stride == store.item_size as isize && self.matmul_k <= max_k {
                         self.prefer_col_outer = true;
                     }
@@ -363,10 +449,10 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
                         self.prefer_col_outer = col;
                     }
                     let a_buffer = a.scratch_panel_buffer_layout();
-                    self.extracts_a |= a_buffer.is_some()
+                    let extracts_a = a_buffer.is_some()
                         && a.downcast_ref::<super::PanelExtractInput>().is_some();
+                    self.extracts_a |= extracts_a;
                     let b_buffer = b.scratch_panel_buffer_layout();
-                    self.packs_on_demand |= a_buffer.is_some() || b_buffer.is_some();
                     ensure!(
                         k == b.k() && (k == 0 || (a.mn() >= m && b.mn() >= n)),
                         "AddMatMul operands do not fit a {m}x{n} product: a is {}x{k}, b is {}x{}",
@@ -396,17 +482,22 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
                     let mut ld = ld(ix, self.ker_specs.len(), offset);
                     ld.eager = eager;
                     offset += std::mem::size_of::<AddMatMulTemp>();
-                    if let Some(tmp) = a_buffer {
-                        align = tmp.align().lcm(&align);
-                        offset = Integer::next_multiple_of(&offset, &tmp.align());
-                        ld.buffer_a = Some(offset);
-                        offset += tmp.size();
-                    }
-                    if let Some(tmp) = b_buffer {
-                        align = tmp.align().lcm(&align);
-                        offset = Integer::next_multiple_of(&offset, &tmp.align());
-                        ld.buffer_b = Some(offset);
-                        offset += tmp.size();
+                    // The walk comes back to no extracted panel, nor to those of an operand if the
+                    // other one has a single panel.
+                    let (a_panels, b_panels) = (m.divceil(ker.mr()), n.divceil(ker.nr()));
+                    let a_once = extracts_a || b_panels == 1;
+                    for (layout, panels, once, buffer, kept) in [
+                        (a_buffer, a_panels, a_once, &mut ld.buffer_a, &mut self.kept_a),
+                        (b_buffer, b_panels, a_panels == 1, &mut ld.buffer_b, &mut self.kept_b),
+                    ] {
+                        let Some(layout) = layout else { continue };
+                        let panels = if once { 1 } else { panels };
+                        let buffers =
+                            PanelBuffers::reserve(layout, panels, &mut offset, &mut align);
+                        if buffers.count < panels {
+                            *kept = buffers.count.min(*kept);
+                        }
+                        *buffer = Some(buffers);
                     }
                     self.loc_dependent.push(ld);
                     FusedKerSpec::AddMatMul {
@@ -602,17 +693,11 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
                             .as_mut()
                             .unwrap();
                         if scratch.panel_a_id != down {
-                            scratch.ptr_a = a.panel_bytes(
-                                down,
-                                buffer_a.map(|o| tls.blob.as_mut_ptr().add(o)),
-                            )?;
+                            scratch.ptr_a = panel(&**a, down, buffer_a, tls.blob.as_mut_ptr())?;
                             scratch.panel_a_id = down;
                         }
                         if scratch.panel_b_id != right {
-                            scratch.ptr_b = b.panel_bytes(
-                                right,
-                                buffer_b.map(|o| tls.blob.as_mut_ptr().add(o)),
-                            )?;
+                            scratch.ptr_b = panel(&**b, right, buffer_b, tls.blob.as_mut_ptr())?;
                             scratch.panel_b_id = right;
                         }
                         FKS::AddMatMul {
@@ -836,17 +921,11 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
                     FS::AddMatMul { a, b, packing } => {
                         let scratch = (loc as *mut AddMatMulTemp).as_mut().unwrap();
                         if scratch.panel_a_id != down {
-                            scratch.ptr_a = a.panel_bytes(
-                                down,
-                                buffer_a.map(|o| tls.blob.as_mut_ptr().add(o)),
-                            )?;
+                            scratch.ptr_a = panel(&**a, down, buffer_a, tls.blob.as_mut_ptr())?;
                             scratch.panel_a_id = down;
                         }
                         if scratch.panel_b_id != right {
-                            scratch.ptr_b = b.panel_bytes(
-                                right,
-                                buffer_b.map(|o| tls.blob.as_mut_ptr().add(o)),
-                            )?;
+                            scratch.ptr_b = panel(&**b, right, buffer_b, tls.blob.as_mut_ptr())?;
                             scratch.panel_b_id = right;
                         }
                         let packing = if direct { *packing | (m_remnant << 8) } else { *packing };
@@ -895,21 +974,30 @@ mod tests {
     use super::*;
     use crate::frame::mmm::{self, AsInputValue};
     use crate::lazy_pack::LazyPackedInput;
+    use crate::mmm::MMMInputFormat;
     use crate::pack::PackedFormat;
+
+    /// `tensor`, of shape `[k, mn]`, packed ahead or on demand.
+    fn input(
+        format: &dyn MMMInputFormat,
+        tensor: &Tensor,
+        on_demand: bool,
+    ) -> TractResult<Box<dyn MMMInputValue>> {
+        if !on_demand {
+            return format.prepare_one(tensor, 0, 1);
+        }
+        let format = format.downcast_ref::<PackedFormat>().unwrap();
+        let tensor = std::sync::Arc::new(tensor.clone());
+        Ok(Box::new(LazyPackedInput::new(format, tensor, 0, 0, 1)?.unwrap()))
+    }
 
     /// Whether the walk goes along a C contiguous along m, for an A packed ahead or on demand.
     fn walks_along_m(k: usize, on_demand: bool) -> TractResult<bool> {
         let ker = &*crate::generic::mmm::generic_f32_4x4;
         let (m, n) = (8, 8);
         let (pack_a, pack_b) = &ker.packings()[0];
-        let a = Tensor::zero::<f32>(&[k, m])?;
-        let b = pack_b.prepare_one(&Tensor::zero::<f32>(&[k, n])?, 0, 1)?;
-        let a: Box<dyn MMMInputValue> = if on_demand {
-            let format = pack_a.downcast_ref::<PackedFormat>().unwrap();
-            Box::new(LazyPackedInput::new(format, std::sync::Arc::new(a), 0, 0, 1)?.unwrap())
-        } else {
-            pack_a.prepare_one(&a, 0, 1)?
-        };
+        let a = input(&**pack_a, &Tensor::zero::<f32>(&[k, m])?, on_demand)?;
+        let b = input(&**pack_b, &Tensor::zero::<f32>(&[k, n])?, false)?;
         let mut c = Tensor::zero::<f32>(&[n, m])?;
         let store =
             unsafe { mmm::MatMatMul::c_view(ker, Some(1), Some(0)).wrap(&mut c.view_mut()) };
@@ -928,9 +1016,81 @@ mod tests {
 
     #[test]
     fn only_a_shallow_product_walks_along_c() -> TractResult<()> {
-        for (max_k, on_demand) in [(MAX_K_ALONG_C, false), (MAX_K_ALONG_C_REPACKING_A, true)] {
+        for (max_k, on_demand) in [(MAX_K_ALONG_C, false), (MAX_K_ALONG_C_PACKING_A, true)] {
             assert!(walks_along_m(max_k, on_demand)?);
             assert!(!walks_along_m(max_k + 1, on_demand)?);
+        }
+        Ok(())
+    }
+
+    fn ramp(k: usize, mn: usize) -> TractResult<Tensor> {
+        Tensor::from_shape(&[k, mn], &(0..k * mn).map(|x| (x % 251) as f32).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn panels_of_a_block_stay_packed() -> TractResult<()> {
+        let ker = &*crate::generic::mmm::generic_f32_4x4;
+        let format = &*ker.packings()[0].0;
+        let (k, panels) = (3, 3 * mmm::BLK_MAX);
+        let tensor = ramp(k, panels * format.r())?;
+        let (ahead, on_demand) = (input(format, &tensor, false)?, input(format, &tensor, true)?);
+        let layout = on_demand.scratch_panel_buffer_layout().unwrap();
+        let (mut size, mut align) = (0, 1);
+        let buffers = PanelBuffers::reserve(layout, panels, &mut size, &mut align);
+        assert!(buffers.count < panels);
+        let bytes = k * format.r() * f32::datum_type().size_of();
+        unsafe {
+            let mut blob = Blob::new_for_size_and_align(size, align);
+            buffers.clear(blob.as_mut_ptr());
+            for block in (0..panels).collect::<Vec<_>>().chunks(buffers.count) {
+                let packed = block
+                    .iter()
+                    .map(|&i| buffers.panel(blob.as_mut_ptr(), &*on_demand, i))
+                    .collect::<TractResult<Vec<_>>>()?;
+                for (&i, packed) in block.iter().zip(packed) {
+                    let expected = std::slice::from_raw_parts(ahead.panel_bytes(i, None)?, bytes);
+                    assert_eq!(std::slice::from_raw_parts(packed, bytes), expected, "panel {i}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn check_product_packed_on_demand(m: usize, n: usize) -> TractResult<()> {
+        let ker = &*crate::generic::mmm::generic_f32_4x4;
+        let k = 5;
+        let (pack_a, pack_b) = &ker.packings()[0];
+        let (a, b) = (ramp(k, m)?, ramp(k, n)?);
+        let product = |a_on_demand: bool, b_on_demand: bool| -> TractResult<Tensor> {
+            let a = input(&**pack_a, &a, a_on_demand)?;
+            let b = input(&**pack_b, &b, b_on_demand)?;
+            let mut c = Tensor::zero::<f32>(&[n, m])?;
+            unsafe {
+                let store = mmm::MatMatMul::c_view(ker, Some(1), Some(0)).wrap(&mut c.view_mut());
+                let ops = [
+                    FusedSpec::AddMatMul {
+                        a: AsInputValue::Borrowed(&*a),
+                        b: AsInputValue::Borrowed(&*b),
+                        packing: 0,
+                    },
+                    FusedSpec::Store(store),
+                ];
+                mmm::MatMatMul::run(ker, m, n, &ops)?;
+            }
+            Ok(c)
+        };
+        let expected = product(false, false)?;
+        assert_eq!(product(true, false)?, expected);
+        assert_eq!(product(false, true)?, expected);
+        assert_eq!(product(true, true)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn operands_packed_on_demand_give_the_same_product() -> TractResult<()> {
+        let (m, n) = (4 * 3 * mmm::BLK_MAX - 1, 4 * 2 * mmm::BLK_MAX + 1);
+        for (m, n) in [(m, n), (3, n), (m, 2)] {
+            check_product_packed_on_demand(m, n)?;
         }
         Ok(())
     }
