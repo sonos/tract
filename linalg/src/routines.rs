@@ -1201,6 +1201,63 @@ pub fn depthwise_rows<T: Datum>() -> Option<DepthwiseRows<T>> {
     }
 }
 
+/// Geometry of one channel plane of a 2D depthwise convolution with unit dilation: an `h` x `w`
+/// input, a `kh` x `kw` kernel, the strides and the top and left padding, and the `oh` x `ow`
+/// output.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DepthwisePlane {
+    pub h: usize,
+    pub w: usize,
+    pub kh: usize,
+    pub kw: usize,
+    pub stride_h: usize,
+    pub stride_w: usize,
+    pub pad_top: usize,
+    pub pad_left: usize,
+    pub oh: usize,
+    pub ow: usize,
+}
+
+impl DepthwisePlane {
+    /// The widest kernel [`DEPTHWISE_PLANE_F32`] takes.
+    pub const MAX_KW: usize = 32;
+
+    /// Whether the geometry lies in [`DEPTHWISE_PLANE_F32`]'s domain: strides of 1 or 2, a
+    /// kernel at most [`Self::MAX_KW`] wide, and no empty plane. Every kernel of the kind takes
+    /// every geometry this accepts.
+    pub fn supported(&self) -> bool {
+        (1..=2).contains(&self.stride_h)
+            && (1..=2).contains(&self.stride_w)
+            && self.kw >= 1
+            && self.kw <= Self::MAX_KW
+            && self.kh >= 1
+            && self.h > 0
+            && self.w > 0
+            && self.oh > 0
+            && self.ow > 0
+    }
+}
+
+/// One channel plane of a 2D depthwise convolution: `output[oy, ox]` is the bias plus, for every
+/// tap whose input point lies inside the plane, in row-major tap order,
+/// `input[oy * stride_h + ky - pad_top, ox * stride_w + kx - pad_left] * taps[ky * kw + kx]`,
+/// one multiply and one add per tap, no FMA. Taps falling in the padding are skipped rather than
+/// multiplied by zero, so every output is bit-identical to the depthwise op's zone walk, which
+/// applies the same rule.
+///
+/// # Safety
+/// `input` must be readable for `h * w` points, `output` writable for `oh * ow`, `taps` must hold
+/// `kh * kw` values and the geometry must be [`DepthwisePlane::supported`].
+pub type DepthwisePlaneF32 = unsafe fn(*const f32, *mut f32, &[f32], f32, &DepthwisePlane);
+
+declare_routine! {
+    /// Depthwise convolution of a whole contiguous f32 plane, [`DepthwisePlane`] its problem.
+    /// Optional: its caller keeps the zone walk for the layouts and geometries no plane kernel
+    /// takes.
+    pub DEPTHWISE_PLANE_F32: F32, "depthwise_plane", family "depthwise", DepthwisePlaneF32,
+        optional
+}
+
 /// A 3x3 stride-2 depthwise convolution of a zero-padded f16 plane, `rows` output rows
 /// of `width` points at stride 2 in an input `in_stride` apart, returning `false` having
 /// written nothing for a width under 32 or any other tap count than nine.
