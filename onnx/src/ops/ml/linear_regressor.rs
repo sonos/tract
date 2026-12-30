@@ -83,7 +83,7 @@ impl Expansion for LinearRegressor {
 
         s.equals(&outputs[0].datum_type, DatumType::F32)?;
         s.equals(&outputs[0].rank, 2)?;
-        s.equals(&outputs[0].shape[0], &inputs[0].shape[0])?;
+        super::linear_batch_size(s, &inputs[0], &outputs[0])?;
         s.equals(&outputs[0].shape[1], self.targets.to_dim())?;
         Ok(())
     }
