@@ -6,8 +6,8 @@ use tract_core::ops::array::GatherNd;
 /// Coordinates an index row may hold: the gathered axes a backend kernel walks.
 pub const MAX_COORDS: usize = 4;
 
-/// Gathers the slices of `data` that rows of f32 `indices` point at, after `batch_dims` axes
-/// both share. Negative coordinates wrap.
+/// Gathers the slices of `data` that rows of `indices` point at, after `batch_dims` axes both
+/// share. Negative coordinates wrap.
 pub type DispatchGatherNdFn = fn(
     batch_dims: usize,
     data: &DeviceTensor,
@@ -15,8 +15,8 @@ pub type DispatchGatherNdFn = fn(
     output: &DeviceTensor,
 ) -> TractResult<()>;
 
-/// [`GatherNd`] on the device, reading its indices as f32. `float_gather_nd_indices` produces
-/// such indices from the integer coordinates a deformable convolution computes.
+/// [`GatherNd`] on the device. `float_gather_nd_indices` produces indices in f32 from the integer
+/// coordinates a deformable convolution computes.
 #[derive(Clone, new)]
 pub struct GpuGatherNd {
     pub batch_dims: usize,
@@ -25,9 +25,10 @@ pub struct GpuGatherNd {
 }
 
 impl GpuGatherNd {
-    /// Whether a backend translates a `GatherNd` with these input facts.
-    pub fn is_supported(facts: &[&TypedFact]) -> bool {
-        facts[1].datum_type == f32::datum_type()
+    /// Whether a backend whose kernels read indices of these types translates a `GatherNd` with
+    /// these input facts.
+    pub fn is_supported(facts: &[&TypedFact], indices: &[DatumType]) -> bool {
+        indices.contains(&facts[1].datum_type)
             && facts[1]
                 .shape
                 .last()
