@@ -1,5 +1,6 @@
 use tract_data::half::f16;
 
+mod add_run;
 mod by_scalar;
 mod depthwise;
 mod gelu;

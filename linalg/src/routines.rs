@@ -1217,6 +1217,146 @@ declare_routine! {
         optional
 }
 
+/// `output[i] += input[i]` for every `i < len`, each sum rounded once to `T`.
+///
+/// # Safety
+/// Both runs must be valid for `len` points and must not overlap.
+pub type AddContiguous<T> = unsafe fn(*mut T, *const T, usize);
+
+/// `output[2 * i] += input[i]` for every `i < len`, each sum rounded once to `T`.
+///
+/// # Safety
+/// The output must be valid for `len` points at stride 2 and the input for `len` contiguous
+/// points, not overlapping. A kernel may read the output points between the run's own and write
+/// them back unchanged, so nothing else may write that span meanwhile.
+pub type AddStride2<T> = unsafe fn(*mut T, *const T, usize);
+
+/// `output[i * output_stride] += input[i * input_stride]` for every `i < len`, each sum rounded
+/// once to `T`.
+///
+/// # Safety
+/// Both runs must be valid for `len` points at their strides, and must not overlap.
+pub type AddStrided<T> = unsafe fn(*mut T, isize, *const T, isize, usize);
+
+declare_routine! {
+    /// The strided add over contiguous runs.
+    pub ADD_CONTIGUOUS_F32: F32, "add_contiguous", family "add", AddContiguous<f32>,
+        generic("generic_add_contiguous", crate::generic::add_run::add_contiguous::<f32>)
+}
+
+declare_routine! {
+    /// The strided add over contiguous runs.
+    pub ADD_CONTIGUOUS_F16: F16, "add_contiguous", family "add", AddContiguous<f16>,
+        generic("generic_add_contiguous", crate::generic::add_run::add_contiguous::<f16>)
+}
+
+declare_routine! {
+    /// The strided add over contiguous runs.
+    pub ADD_CONTIGUOUS_F64: F64, "add_contiguous", family "add", AddContiguous<f64>,
+        generic("generic_add_contiguous", crate::generic::add_run::add_contiguous::<f64>)
+}
+
+declare_routine! {
+    /// The strided add over an output at stride 2 over a contiguous input.
+    pub ADD_STRIDE2_F32: F32, "add_stride2", family "add", AddStride2<f32>,
+        generic("generic_add_stride2", crate::generic::add_run::add_stride2::<f32>)
+}
+
+declare_routine! {
+    /// The strided add over an output at stride 2 over a contiguous input.
+    pub ADD_STRIDE2_F16: F16, "add_stride2", family "add", AddStride2<f16>,
+        generic("generic_add_stride2", crate::generic::add_run::add_stride2::<f16>)
+}
+
+declare_routine! {
+    /// The strided add over an output at stride 2 over a contiguous input.
+    pub ADD_STRIDE2_F64: F64, "add_stride2", family "add", AddStride2<f64>,
+        generic("generic_add_stride2", crate::generic::add_run::add_stride2::<f64>)
+}
+
+declare_routine! {
+    /// The strided add over any strides.
+    pub ADD_STRIDED_F32: F32, "add_strided", family "add", AddStrided<f32>,
+        generic("generic_add_strided", crate::generic::add_run::add_strided::<f32>)
+}
+
+declare_routine! {
+    /// The strided add over any strides.
+    pub ADD_STRIDED_F16: F16, "add_strided", family "add", AddStrided<f16>,
+        generic("generic_add_strided", crate::generic::add_run::add_strided::<f16>)
+}
+
+declare_routine! {
+    /// The strided add over any strides.
+    pub ADD_STRIDED_F64: F64, "add_strided", family "add", AddStrided<f64>,
+        generic("generic_add_strided", crate::generic::add_run::add_strided::<f64>)
+}
+
+/// The strided add a call site runs, its variant chosen once by [`add_run`] from the strides
+/// the site uses.
+pub enum AddRun<T: 'static> {
+    Contiguous(AddContiguous<T>),
+    Stride2(AddStride2<T>),
+    Strided(AddStrided<T>, isize, isize),
+}
+
+impl<T> Clone for AddRun<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for AddRun<T> {}
+
+impl<T> AddRun<T> {
+    /// `output[i * output_stride] += input[i * input_stride]` for every `i < len`, at the
+    /// strides the run was chosen for.
+    ///
+    /// # Safety
+    /// As the variant's contract.
+    #[inline]
+    pub unsafe fn run(&self, output: *mut T, input: *const T, len: usize) {
+        unsafe {
+            match *self {
+                AddRun::Contiguous(k) => k(output, input, len),
+                AddRun::Stride2(k) => k(output, input, len),
+                AddRun::Strided(k, os, is) => k(output, os, input, is, len),
+            }
+        }
+    }
+}
+
+/// The strided add this host runs for `T` at the given strides, for every float type.
+pub fn add_run<T: Datum>(output_stride: isize, input_stride: isize) -> Option<AddRun<T>> {
+    macro_rules! pick {
+        ($t:ty, $contiguous:ident, $stride2:ident, $strided:ident) => {
+            // SAFETY: `T` is `$t`, so the casts only rename the types the pointers already have.
+            unsafe {
+                Some(match (output_stride, input_stride) {
+                    (1, 1) => AddRun::Contiguous(std::mem::transmute::<
+                        AddContiguous<$t>,
+                        AddContiguous<T>,
+                    >($contiguous.best_here())),
+                    (2, 1) => AddRun::Stride2(
+                        std::mem::transmute::<AddStride2<$t>, AddStride2<T>>($stride2.best_here()),
+                    ),
+                    (os, is) => AddRun::Strided(
+                        std::mem::transmute::<AddStrided<$t>, AddStrided<T>>($strided.best_here()),
+                        os,
+                        is,
+                    ),
+                })
+            }
+        };
+    }
+    match T::datum_type() {
+        DatumType::F32 => pick!(f32, ADD_CONTIGUOUS_F32, ADD_STRIDE2_F32, ADD_STRIDED_F32),
+        DatumType::F16 => pick!(f16, ADD_CONTIGUOUS_F16, ADD_STRIDE2_F16, ADD_STRIDED_F16),
+        DatumType::F64 => pick!(f64, ADD_CONTIGUOUS_F64, ADD_STRIDE2_F64, ADD_STRIDED_F64),
+        _ => None,
+    }
+}
+
 /// File a kernel of a declared kind: the kind static, the kernel's name, the function, under the
 /// leading architecture ident every kernel-declaration macro takes. A build that does not compile
 /// the architecture files the name and requirements alone, so the function need not exist there.
