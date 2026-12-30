@@ -422,9 +422,7 @@ fn inner_tier_pays(panels: usize, panel_bytes: usize, l2_bytes: usize) -> bool {
 /// derived** (not a hard-coded constant), so it is correct across hardware.
 ///
 /// The panels of A and those of B fill a third of L2 each, so that wide panels of one operand do
-/// not limit the reuse of the other one. With `packs_on_demand`, only the last panel is kept, and
-/// each return to another one packs it again: the edges are then equal, and both operands share
-/// one third.
+/// not limit the reuse of the other one.
 ///
 /// `l2_share` is how many rectangles concurrently share this L2, so each walker
 /// may only assume its slice of it — like [`outer_block_edge`]'s `llc_share`, but
@@ -439,7 +437,6 @@ fn inner_block_edges(
     n_panels: usize,
     col_outer: bool,
     l2_share: usize,
-    packs_on_demand: bool,
 ) -> (usize, usize) {
     let (panels, bytes) = if col_outer { (m_panels, panel.a) } else { (n_panels, panel.b) };
     let share = l2_share.max(1);
@@ -447,16 +444,17 @@ fn inner_block_edges(
     if !inner_tier_pays(panels, bytes, l2) {
         return (usize::MAX, usize::MAX);
     }
-    if packs_on_demand {
-        let edge = block_edge_for(l2_block_budget_bytes() / share, panel, BLK_MAX);
-        return (edge, edge);
-    }
     block_edges_for(l2 / 3, panel, BLK_MAX)
 }
 
 /// As many panels of each operand as fit `budget` bytes, from one to `cap`.
 fn block_edges_for(budget: usize, panel: PanelBytes, cap: usize) -> (usize, usize) {
     ((budget / panel.a.max(1)).clamp(1, cap), (budget / panel.b.max(1)).clamp(1, cap))
+}
+
+/// Panels of `bytes` each that an L2 block may take, were they alone in it.
+fn panels_in_l2(bytes: usize) -> usize {
+    (l2_block_budget_bytes() / bytes.max(1)).clamp(1, BLK_MAX)
 }
 
 /// Panels of the swept operand in an L1 block.
@@ -606,30 +604,27 @@ unsafe fn run_blocked<K: MatMatMulKer>(
             ((usize::MAX, usize::MAX), usize::MAX, usize::MAX, false)
         } else {
             let l2_share = llc_share.min(crate::cache::cache_info().l2_sharers_or_one());
-            let blk = inner_block_edges(
-                panel,
-                m_panels,
-                n_panels,
-                col_outer,
-                l2_share,
-                scratch.packs_on_demand,
-            );
+            let blk = inner_block_edges(panel, m_panels, n_panels, col_outer, l2_share);
+            let blk = (blk.0.min(scratch.kept_a), blk.1.min(scratch.kept_b));
             let blk_outer = outer_block_edge(panel, m_panels, n_panels, llc_share);
-            let blk_l1 = if scratch.packs_on_demand {
-                usize::MAX
-            } else {
-                let cache = crate::cache::cache_info();
-                let (l1, l2) = (cache.l1_data, cache.l2 / l2_share);
-                let (a, b) = ((m_panels.min(blk.0), panel.a), (n_panels.min(blk.1), panel.b));
-                let (held, swept) = if col_outer { (b, a) } else { (a, b) };
-                l1_block_edge(held, swept, l1, l2)
-            };
+            let cache = crate::cache::cache_info();
+            let (l1, l2) = (cache.l1_data, cache.l2 / l2_share);
+            let (a, b) = ((m_panels.min(blk.0), panel.a), (n_panels.min(blk.1), panel.b));
+            let (held, swept) = if col_outer { (b, a) } else { (a, b) };
+            let blk_l1 = l1_block_edge(held, swept, l1, l2);
             (blk, blk_outer, blk_l1, col_outer)
         };
         scratch.run_in_tls_scope(|scratch, tls| {
-            for_each_blocked_tile(m, n, blk, blk_outer, blk_l1, col_outer, |ia, ib| {
-                scratch.run_one_tile(ker, non_linear, tls, ia, ib)
-            })
+            let mut tile = |ia, ib| scratch.run_one_tile(ker, non_linear, tls, ia, ib);
+            // The outer loop of the blocks is on B: exchange the operands to keep the panels of A.
+            if scratch.kept_a < usize::MAX && scratch.kept_b == usize::MAX {
+                let blk = (blk.1, blk.0);
+                for_each_blocked_tile(n, m, blk, blk_outer, blk_l1, !col_outer, |ib, ia| {
+                    tile(ia, ib)
+                })
+            } else {
+                for_each_blocked_tile(m, n, blk, blk_outer, blk_l1, col_outer, tile)
+            }
         })
     }
 }
@@ -991,6 +986,24 @@ mod blocked_walk_tests {
         v
     }
 
+    /// A walk that keeps the last panels of B, as many as an edge of its blocks, packs each once.
+    #[test]
+    fn packs_the_panels_of_a_block_once() {
+        let (kept, n) = (5, 23);
+        for col_outer in [false, true] {
+            for blk_m in [3, usize::MAX] {
+                let (mut buffers, mut packed) = (vec![usize::MAX; kept], 0);
+                let blk = (blk_m, kept);
+                for (_, ib) in collect(0..40, 3..3 + n, blk, usize::MAX, 2, col_outer) {
+                    if std::mem::replace(&mut buffers[ib % kept], ib) != ib {
+                        packed += 1;
+                    }
+                }
+                assert_eq!(packed, n);
+            }
+        }
+    }
+
     /// Every tile of the rectangle is visited exactly once, for both inner orders
     /// and a range of (blk, blk_outer) — single-tier (outer = MAX), two-tier, and
     /// degenerate edges. Coverage being a permutation is what makes the walk
@@ -1103,17 +1116,6 @@ mod blocked_walk_tests {
         assert_eq!(block_edges_for(budget, PanelBytes { a: 131_072, b: 49_152 }, 16), (2, 7));
         assert_eq!(block_edges_for(budget, PanelBytes { a: 2 * budget, b: 1024 }, 16), (1, 16));
         assert_eq!(block_edges_for(budget, PanelBytes::default(), 16), (16, 16));
-    }
-
-    #[test]
-    fn edges_are_equal_when_a_panel_is_packed_on_demand() {
-        for (a, b) in [(1024, 1024), (16_384, 98_304), (262_144, 512)] {
-            for col_outer in [false, true] {
-                let panel = PanelBytes { a, b };
-                let (m, n) = inner_block_edges(panel, 1 << 20, 1 << 20, col_outer, 1, true);
-                assert_eq!(m, n, "{panel:?}");
-            }
-        }
     }
 
     /// Inner blocking engages only when the operand the walk re-streams — A for a
