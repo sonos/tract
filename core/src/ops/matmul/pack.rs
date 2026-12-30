@@ -76,7 +76,7 @@ impl EvalOp for OptMatMulPack {
     }
 
     fn drop_session(&self, session: SessionId, _node_id: usize) {
-        KEPT_PACKS.with_borrow_mut(|kept| kept.drop_session(session));
+        let _ = KEPT_PACKS.try_with(|kept| kept.borrow_mut().drop_session(session));
     }
 }
 
@@ -515,9 +515,8 @@ mod tests {
     const K: usize = 8;
     const N: usize = 6;
 
-    /// A grouped vector-matrix product against constant weights, cut at the
-    /// pack of its activation: one packed value per group, every turn.
-    fn activation_pack() -> TractResult<(Arc<TypedSimplePlan>, OptMatMulPack)> {
+    /// A grouped vector-matrix product against constant weights.
+    fn grouped_product() -> TractResult<TypedModel> {
         let mut model = TypedModel::default();
         let x = model.add_source("x", f32::fact([G, 1, K]))?;
         let w: Vec<f32> = (0..G * K * N).map(|i| (i % 7) as f32 - 3.0).collect();
@@ -528,7 +527,13 @@ mod tests {
             &[x, w],
         )?;
         model.select_output_outlets(&y)?;
-        let mut model = model.into_optimized()?;
+        model.into_optimized()
+    }
+
+    /// The [`grouped_product`], cut at the pack of its activation: one packed value per group,
+    /// every turn.
+    fn activation_pack() -> TractResult<(Arc<TypedSimplePlan>, OptMatMulPack)> {
+        let mut model = grouped_product()?;
         let pack = model
             .nodes()
             .iter()
@@ -610,6 +615,25 @@ mod tests {
         assert_eq!(kept_packs(), 0);
         assert!(KEPT_PACKS.with_borrow(|kept| kept.sessions.is_empty()));
         Ok(())
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn state_is_dropped_as_its_thread_ends() -> TractResult<()> {
+        thread_local! {
+            static STATE: std::cell::RefCell<Option<TypedSimpleState>> =
+                const { std::cell::RefCell::new(None) };
+        }
+        let plan = grouped_product()?.into_runnable()?;
+        let thread = std::thread::spawn(move || -> TractResult<()> {
+            // Used before the product runs, so dropped after what the product keeps.
+            STATE.set(None);
+            let mut state = plan.spawn()?;
+            state.run(tvec!(input(0)?))?;
+            STATE.set(Some(state));
+            Ok(())
+        });
+        thread.join().unwrap()
     }
 
     #[test]
