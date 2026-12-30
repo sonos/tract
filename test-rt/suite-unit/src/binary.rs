@@ -260,6 +260,51 @@ fn long_rows<T: SupportedElement>(op: BinOps, lhs: &[usize], rhs: &[usize]) -> B
     BinaryOpProblem { op, lhs: values(lhs), rhs: values(rhs) }
 }
 
+/// An input multiplied by itself, or raised to a constant 2.
+#[derive(Debug, Clone)]
+struct SquareProblem<T: SupportedElement> {
+    op: BinOps,
+    input: ArrayD<T>,
+}
+
+impl<T: SupportedElement> Test for SquareProblem<T> {
+    fn run_with_approx(
+        &self,
+        id: &str,
+        runtime: &dyn Runtime,
+        approx: Approximation,
+    ) -> TestResult {
+        let input = self.input.clone().into_tensor();
+        let mut model = TypedModel::default();
+        let x = model.add_source("x", TypedFact::shape_and_dt_of(&input))?;
+        let other = if self.op == BinOps::Pow {
+            let two = tensor0(T::from_u8(2).unwrap()).broadcast_into_rank(input.rank())?;
+            model.add_const("two", two)?
+        } else {
+            x
+        };
+        let output = model.wire_node("square", to_tract_op(self.op), &[x, other])?;
+        model.select_output_outlets(&output)?;
+        let mut model = model.into_decluttered()?;
+        model.properties.insert("tract-rt-test.id".to_string(), rctensor0(id.to_string()));
+        let output = runtime.prepare(model)?.run(tvec![input.into_tvalue()])?.remove(0);
+        let expected = self.input.mapv(|x| x * x);
+        if T::datum_type().is_float() {
+            return output.close_enough(&expected.into_tensor(), approx);
+        }
+        // `close_enough` compares in f32.
+        let found = output.to_plain_array_view::<T>()?;
+        ensure!(found == expected, "{found} != {expected}");
+        Ok(())
+    }
+}
+
+fn square<T: SupportedElement>(op: BinOps) -> SquareProblem<T> {
+    let input =
+        ArrayD::from_shape_fn([2, 3].as_slice(), |ix| T::from_usize(ix[0] + ix[1]).unwrap());
+    SquareProblem { op, input }
+}
+
 pub fn suite() -> TractResult<TestSuite> {
     let mut suite = TestSuite::default();
 
@@ -279,6 +324,13 @@ pub fn suite() -> TractResult<TestSuite> {
         "long_rows_add_outer_broadcast",
         long_rows::<f16>(BinOps::Add, &[3, 9001], &[1, 9001]),
     );
+    suite.add("mul_by_itself_f32", square::<f32>(BinOps::Mul));
+    suite.add("mul_by_itself_i64", square::<i64>(BinOps::Mul));
+    suite.add("mul_by_itself_u8", square::<u8>(BinOps::Mul));
+    let no_f32_has_its_square = ArrayD::from_elem([1].as_slice(), 4097i32);
+    suite.add("mul_by_itself_i32", SquareProblem { op: BinOps::Mul, input: no_f32_has_its_square });
+    suite.add("pow_2_f32", square::<f32>(BinOps::Pow));
+    suite.add("pow_2_i64", square::<i64>(BinOps::Pow));
 
     Ok(suite)
 }

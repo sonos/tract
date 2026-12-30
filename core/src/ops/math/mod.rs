@@ -370,12 +370,17 @@ bin_to_super_type!(shift_right, ShiftRight,
                    is_commutative: false,
                    [i8, i16, i32, i64, u8, u16, u32, u64] => |c, a, b| *c = *a >> *b);
 
+/// Whether `Square` and `Sqrt` have a kernel for these numbers.
+fn has_square(dt: DatumType) -> bool {
+    matches!(dt, DatumType::F16 | DatumType::F32 | DatumType::F64)
+}
+
 fn declutter_mul(
     _op: &Mul,
     model: &TypedModel,
     node: &TypedNode,
 ) -> TractResult<Option<TypedModelPatch>> {
-    if node.inputs[0] == node.inputs[1] && !node.outputs[0].fact.datum_type.is_quantized() {
+    if node.inputs[0] == node.inputs[1] && has_square(node.outputs[0].fact.datum_type) {
         return Ok(Some(TypedModelPatch::replace_single_op(
             model,
             node,
@@ -564,7 +569,9 @@ fn declutter_pow(
     if let Some(b) = &b.uniform {
         let b = b.cast_to_scalar::<f32>()?;
         let dt = model.outlet_fact(node.inputs[0])?.datum_type;
-        let unary: Option<Box<dyn TypedOp>> = if b == 2.0 {
+        let unary: Option<Box<dyn TypedOp>> = if !has_square(dt) && !dt.is_quantized() {
+            None
+        } else if b == 2.0 {
             Some(Box::new(square()))
         } else if b == 0.5 {
             Some(Box::new(sqrt()))
