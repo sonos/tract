@@ -149,7 +149,10 @@ fn with_override<R>(name: &str, f: impl FnOnce(Option<&String>) -> R) -> R {
 }
 
 fn scoped_value<T: KnobValue>(name: &str) -> Option<T> {
-    SCOPE.with_borrow(|s| s.as_ref().and_then(|s| s.0.get(name)).and_then(|v| T::parse_knob(v)))
+    SCOPE
+        .try_with(|s| s.borrow().as_ref()?.0.get(name).and_then(|v| T::parse_knob(v)))
+        .ok()
+        .flatten()
 }
 
 fn global_value<T: KnobValue>(
@@ -581,6 +584,7 @@ mod tests {
     declare_knob!(global TRACT_TEST_KNOB_FOR_TESTS, usize, 7, "Test global knob, set by a test scope.");
     declare_knob!(global TRACT_TEST_KNOB_CACHED, usize, 7, "Test global knob, set while cached.");
     declare_knob!(prepare TRACT_TEST_KNOB_SCOPE_CACHED, usize, 7, "Test prepare knob, cached first.");
+    declare_knob!(global TRACT_TEST_KNOB_THREAD_END, usize, 7, "Test global knob, read as a thread ends.");
 
     #[test]
     fn scope_applies_inside_enter_only() {
@@ -721,5 +725,25 @@ mod tests {
         assert_eq!(bool::parse_knob("1"), Some(true));
         assert_eq!(bool::parse_knob("Off"), Some(false));
         assert_eq!(bool::parse_knob("maybe"), None);
+    }
+
+    #[test]
+    fn knob_is_read_as_a_thread_ends() {
+        struct ReadOnDrop(std::sync::mpsc::Sender<usize>);
+        impl Drop for ReadOnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.send(TRACT_TEST_KNOB_THREAD_END.get());
+            }
+        }
+        thread_local! {
+            static BEFORE_SCOPE: RefCell<Option<ReadOnDrop>> = const { RefCell::new(None) };
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            BEFORE_SCOPE.set(Some(ReadOnDrop(sender)));
+            KnobScope::current()
+        });
+        thread.join().unwrap();
+        assert_eq!(receiver.recv(), Ok(7));
     }
 }
