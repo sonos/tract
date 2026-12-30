@@ -123,38 +123,9 @@ unsafe fn scalar(
     }
 }
 
-/// Geometry of one channel plane of a 2D depthwise convolution with unit dilation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DepthwisePlane {
-    pub h: usize,
-    pub w: usize,
-    pub kh: usize,
-    pub kw: usize,
-    pub stride_h: usize,
-    pub stride_w: usize,
-    pub pad_top: usize,
-    pub pad_left: usize,
-    pub oh: usize,
-    pub ow: usize,
-}
+use crate::routines::DepthwisePlane;
 
 impl DepthwisePlane {
-    /// The widest kernel [`depthwise_plane_f32`] takes.
-    pub const MAX_KW: usize = 32;
-
-    /// Whether [`depthwise_plane_f32`] takes this geometry.
-    pub fn supported(&self) -> bool {
-        (1..=2).contains(&self.stride_h)
-            && (1..=2).contains(&self.stride_w)
-            && self.kw >= 1
-            && self.kw <= Self::MAX_KW
-            && self.kh >= 1
-            && self.h > 0
-            && self.w > 0
-            && self.oh > 0
-            && self.ow > 0
-    }
-
     /// The first and past-the-last 8-wide output vectors of a row whose lanes all read inside
     /// the row for every tap, the overread of a stride-2 load included.
     #[cfg(target_arch = "x86_64")]
@@ -173,17 +144,10 @@ impl DepthwisePlane {
     }
 }
 
-/// One channel plane of a 2D depthwise convolution with unit dilation and strides of 1 or 2:
-/// `output[oy, ox]` is the bias plus, for every tap whose input point lies inside the plane, in
-/// row-major tap order, `input[oy * stride_h + ky - pad_top, ox * stride_w + kx - pad_left] *
-/// taps[ky * kw + kx]`, one multiply and one add per tap, no FMA. Taps falling in the padding
-/// are skipped rather than multiplied by zero, so every output is bit-identical to the
-/// zone walk of the depthwise op, which applies the same rule.
+/// [`DEPTHWISE_PLANE_F32`](crate::routines::DEPTHWISE_PLANE_F32) on AVX.
 ///
 /// # Safety
-/// `input` must be readable for `h * w` points, `output` writable for `oh * ow`, `taps` must
-/// hold `kh * kw` values, the geometry must be [`DepthwisePlane::supported`] and the CPU must
-/// support AVX.
+/// As [`DepthwisePlaneF32`](crate::routines::DepthwisePlaneF32), and the CPU must support AVX.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx")]
 pub unsafe fn depthwise_plane_f32(
@@ -461,6 +425,7 @@ unsafe fn plane_masked<const R: usize, const S: usize>(
 }
 
 submit_routine!(x86_64; DEPTHWISE_W_F32, "x86_64_avx_depthwise_w_f32", depthwise_w_f32, isa(X86_64Avx));
+submit_routine!(x86_64; DEPTHWISE_PLANE_F32, "x86_64_avx_depthwise_plane_f32", depthwise_plane_f32, isa(X86_64Avx));
 
 #[cfg(all(test, target_arch = "x86_64"))]
 mod tests {

@@ -5,6 +5,9 @@ use crate::ops::cnn::pools::PoolGeometry;
 use crate::ops::nn::DataShape;
 use crate::ops::nn::SymDataShape;
 use num_traits::Zero;
+use tract_linalg::routines::DEPTHWISE_PLANE_F32;
+use tract_linalg::routines::DepthwisePlane;
+use tract_linalg::routines::DepthwisePlaneF32;
 
 /// Largest zone `process_zone_any` hands to the vectorised kernel; 9x9 is 81 taps and 11x11
 /// is 121. The taps live in stack arrays of this size, two per call.
@@ -14,7 +17,7 @@ crate::declare_knob!(
     global TRACT_DISABLE_DEPTHWISE_PLANE,
     bool,
     false,
-    "Disable the x86 whole-plane f32 depthwise kernel, falling back to the zone walk."
+    "Disable the whole-plane f32 depthwise kernel, falling back to the zone walk."
 );
 
 /// Depthwise convolution: one kernel per channel, as many output channels as input ones. The
@@ -167,29 +170,27 @@ impl Resolved<'_> {
         &self,
         inputs: TVec<TValue>,
     ) -> TractResult<TVec<TValue>> {
-        #[cfg(target_arch = "x86_64")]
         if T::datum_type() == f32::datum_type()
-            && let Some(plane) = self.x86_plane_geometry()
+            && let Some((kernel, plane)) = self.plane_kernel()
         {
-            return self.eval_planes_f32(inputs, plane);
+            return self.eval_planes_f32(inputs, kernel, plane);
         }
         unsafe { eval_t_generic::<T>(self, inputs, |a, b| a + b, |a, b| a * b) }
     }
 
-    /// The plane geometry when every (n, c) plane of input and output is contiguous and the
-    /// x86 plane kernel takes the convolution: 2D, NCHW-like, unit dilation, strides of 1 or 2.
-    #[cfg(target_arch = "x86_64")]
-    fn x86_plane_geometry(&self) -> Option<tract_linalg::x86_64::depthwise::DepthwisePlane> {
-        use tract_linalg::x86_64::depthwise::DepthwisePlane;
+    /// The plane kernel and its geometry when this host has one, every (n, c) plane of input and
+    /// output is contiguous and the geometry is in the kernel's domain: 2D, NCHW-like, unit
+    /// dilation, strides of 1 or 2.
+    fn plane_kernel(&self) -> Option<(DepthwisePlaneF32, DepthwisePlane)> {
         let (i, o, spec) = (self.input_shape, self.output_shape, &self.patch.spec);
         if TRACT_DISABLE_DEPTHWISE_PLANE.get()
             || i.fmt.c_is_last()
             || i.hw_rank() != 2
             || spec.dilations.iter().any(|&d| d != 1)
-            || !std::is_x86_feature_detected!("avx")
         {
             return None;
         }
+        let kernel = DEPTHWISE_PLANE_F32.best_here()?;
         let (h, w, oh, ow) = (i.hw_dims()[0], i.hw_dims()[1], o.hw_dims()[0], o.hw_dims()[1]);
         if *i.w_stride() != 1
             || *i.h_stride() != w
@@ -212,14 +213,14 @@ impl Resolved<'_> {
             oh,
             ow,
         };
-        plane.supported().then_some(plane)
+        plane.supported().then_some((kernel, plane))
     }
 
-    #[cfg(target_arch = "x86_64")]
     fn eval_planes_f32(
         &self,
         inputs: TVec<TValue>,
-        plane: tract_linalg::x86_64::depthwise::DepthwisePlane,
+        kernel_fn: DepthwisePlaneF32,
+        plane: DepthwisePlane,
     ) -> TractResult<TVec<TValue>> {
         let (img, kernel, bias) = args_3!(inputs);
         let c = *self.input_shape.c();
@@ -244,17 +245,8 @@ impl Resolved<'_> {
                     let ci = p % c;
                     let input = &img[p * in_plane..][..in_plane];
                     let ker = &kernel[ci * k_stride..][..taps];
-                    // SAFETY: the slices cover the plane geometry, which `supported` accepts,
-                    // and AVX was detected when the geometry was built.
-                    unsafe {
-                        tract_linalg::x86_64::depthwise::depthwise_plane_f32(
-                            input.as_ptr(),
-                            out.as_mut_ptr(),
-                            ker,
-                            bias[ci],
-                            &plane,
-                        )
-                    };
+                    // SAFETY: the slices cover the plane geometry, which `supported` accepts.
+                    unsafe { kernel_fn(input.as_ptr(), out.as_mut_ptr(), ker, bias[ci], &plane) };
                 }
                 Ok(())
             },
