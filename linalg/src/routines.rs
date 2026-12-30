@@ -1142,6 +1142,15 @@ pub fn depthwise_c<T: Datum>() -> Option<DepthwiseC<T>> {
     }
 }
 
+/// Whether the CPU optimizer plans CNN layouts by minimum cut, flipping depthwise convolutions
+/// and the ops around them to NHWC where the cut says so, rather than keeping the layout the
+/// model declares. A [`DEPTHWISE_C_F32`] kernel is necessary but not sufficient: the answer is
+/// yes only on the architectures where the channel-inner kernel pays for the transposes the cut
+/// brings, aarch64.
+pub fn plans_cnn_layout() -> bool {
+    cfg!(target_arch = "aarch64") && DEPTHWISE_C_F32.best_here().is_some()
+}
+
 /// A 3x3 or 5x5 stride-1 depthwise kernel over a zero-padded plane, several output rows at a
 /// time: input, output, taps in row-major order, kernel height and width, bias, output width,
 /// output rows, input row stride, output row stride. Returns `false`, having written nothing, for

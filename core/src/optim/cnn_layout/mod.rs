@@ -2,8 +2,8 @@
 //! channel-last, with or without the batch axis), by the minimum cut of [`mincut`].
 //!
 //! Declutter leaves convolutions in the layout the model declares. [`TypedModel::optimize`] first calls [`plan`] on the
-//! decluttered model with [`CnnLayout::Mincut`] when the CPU has an NHWC depthwise kernel, [`CnnLayout::Keep`] otherwise;
-//! before lowering, the CUDA, Metal and wgpu transforms call [`plan_with`] with [`CnnLayout::Mincut`] and their own
+//! decluttered model with [`CnnLayout::Mincut`] when [`tract_linalg::routines::plans_cnn_layout`], [`CnnLayout::Keep`]
+//! otherwise; before lowering, the CUDA, Metal and wgpu transforms call [`plan_with`] with [`CnnLayout::Mincut`] and their own
 //! [`mincut::LayoutCosts`]. The layouts themselves do not depend on the host.
 //! [`TRACT_CNN_LAYOUT`] overrides the layout every caller asks for.
 
@@ -18,7 +18,7 @@ crate::declare_knob!(
     Option<CnnLayout>,
     None,
     "CNN layout the layout planner applies on every backend, overriding the one it is asked for: keep, nhwc, nchw \
-     or mincut. Unset, the CPU uses mincut (keep without an NHWC depthwise kernel), CUDA, Metal and wgpu mincut. Only \
+     or mincut. Unset, the CPU uses mincut where linalg plans CNN layouts (keep elsewhere), CUDA, Metal and wgpu mincut. Only \
      mincut applies the convolutions a runtime pins to NHWC. Read when the model is optimized or lowered to a GPU."
 );
 
