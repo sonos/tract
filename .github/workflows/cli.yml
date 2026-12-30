@@ -939,14 +939,10 @@ jobs:
       - *late-skip-scripts
       - *late-skip
       - *late-skip-marker
-      # The bench reads ci/benches.toml only. The sidekicks share a slow uplink: a full checkout
-      # (13 MB pack) took 4 to 18 min there and ran out of retries on HTTP/2 stream resets.
-      # A sparse checkout fetches the trees and the blobs of ci/ and the root files, ~300 KB.
       - if: steps.late-skip.outputs.skip != 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.ref }}
-          sparse-checkout: ci
           persist-credentials: false
       - if: steps.late-skip.outputs.skip != 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -1616,11 +1612,9 @@ jobs:
             runner: dinghy-sidekick-a9
             dinghy_target: dinghy-a9
     steps:
-      # Sparse for the sidekicks' slow uplink, see bench-dinghy: hwbench reads no repo file.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare.outputs.ref }}
-          sparse-checkout: ci
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
