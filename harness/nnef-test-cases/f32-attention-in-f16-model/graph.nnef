@@ -1,0 +1,19 @@
+version 1.0;
+
+extension tract_registry tract_core;
+extension tract_registry tract_transformers;
+extension tract_symbol S;
+
+# An f16 model computing its attention in f32: the heads are split and turned between an upcast and
+# the attention, and put together again before a downcast.
+graph network( q, k, v ) -> ( output )
+{
+    q = tract_core_external(shape = [2, S, 256], datum_type = 'f16');
+    k = tract_core_external(shape = [2, S, 256], datum_type = 'f16');
+    v = tract_core_external(shape = [2, S, 256], datum_type = 'f16');
+    q_heads = transpose(reshape(tract_core_cast(q, to = 'f32'), axis_start = 2, axis_count = 1, shape = [4, 64]), axes = [0, 2, 1, 3]);
+    k_heads = transpose(reshape(tract_core_cast(k, to = 'f32'), axis_start = 2, axis_count = 1, shape = [4, 64]), axes = [0, 2, 1, 3]);
+    v_heads = transpose(reshape(tract_core_cast(v, to = 'f32'), axis_start = 2, axis_count = 1, shape = [4, 64]), axes = [0, 2, 1, 3]);
+    heads = tract_transformers_sdpa(q_heads, k_heads, v_heads, scale = 0.125, datum_type = 'f32', acc_datum_type = 'f32', is_causal = true);
+    output = tract_core_cast(reshape(transpose(heads, axes = [0, 2, 1, 3]), axis_start = 2, axis_count = 2, shape = [256]), to = 'f16');
+}
