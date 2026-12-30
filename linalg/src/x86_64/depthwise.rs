@@ -123,6 +123,130 @@ unsafe fn scalar(
     }
 }
 
+/// [`DEPTHWISE_C_F32`](crate::routines::DEPTHWISE_C_F32) on AVX: `len` output positions of
+/// `channels` contiguous channels each.
+///
+/// The arithmetic is core's channel-inner loop's, in the same order: the bias, then one multiply
+/// and one add per tap. It uses no FMA, so every output is bit-identical to that loop.
+///
+/// # Safety
+/// As [`DepthwiseCF32`](crate::routines::DepthwiseCF32), and the CPU must support AVX.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+#[allow(clippy::too_many_arguments)]
+pub unsafe fn depthwise_c_f32(
+    input: *const f32,
+    output: *mut f32,
+    kernel: *const f32,
+    tap_indices: &[usize],
+    offsets: &[isize],
+    bias: *const f32,
+    channels: usize,
+    k_stride: usize,
+    len: usize,
+    in_stride: isize,
+    out_stride: isize,
+) {
+    unsafe {
+        use std::arch::x86_64::*;
+        let mut i = 0usize;
+        while i + C_POSITIONS <= len {
+            let iptr = input.offset(i as isize * in_stride);
+            let optr = output.offset(i as isize * out_stride);
+            let mut c = 0usize;
+            while c + 16 <= channels {
+                let b = [_mm256_loadu_ps(bias.add(c)), _mm256_loadu_ps(bias.add(c + 8))];
+                let mut acc = [b; C_POSITIONS];
+                for (&kix, &off) in tap_indices.iter().zip(offsets) {
+                    let kt = kernel.add(kix * k_stride + c);
+                    let (k0, k1) = (_mm256_loadu_ps(kt), _mm256_loadu_ps(kt.add(8)));
+                    let xt = iptr.offset(off).add(c);
+                    for (p, a) in acc.iter_mut().enumerate() {
+                        let x = xt.offset(p as isize * in_stride);
+                        a[0] = _mm256_add_ps(a[0], _mm256_mul_ps(k0, _mm256_loadu_ps(x)));
+                        a[1] = _mm256_add_ps(a[1], _mm256_mul_ps(k1, _mm256_loadu_ps(x.add(8))));
+                    }
+                }
+                for (p, a) in acc.iter().enumerate() {
+                    let o = optr.offset(p as isize * out_stride).add(c);
+                    _mm256_storeu_ps(o, a[0]);
+                    _mm256_storeu_ps(o.add(8), a[1]);
+                }
+                c += 16;
+            }
+            while c + 8 <= channels {
+                let mut acc = [_mm256_loadu_ps(bias.add(c)); C_POSITIONS];
+                for (&kix, &off) in tap_indices.iter().zip(offsets) {
+                    let k = _mm256_loadu_ps(kernel.add(kix * k_stride + c));
+                    let xt = iptr.offset(off).add(c);
+                    for (p, a) in acc.iter_mut().enumerate() {
+                        let x = _mm256_loadu_ps(xt.offset(p as isize * in_stride));
+                        *a = _mm256_add_ps(*a, _mm256_mul_ps(k, x));
+                    }
+                }
+                for (p, a) in acc.iter().enumerate() {
+                    _mm256_storeu_ps(optr.offset(p as isize * out_stride).add(c), *a);
+                }
+                c += 8;
+            }
+            for p in 0..C_POSITIONS as isize {
+                let (iptr, optr) = (iptr.offset(p * in_stride), optr.offset(p * out_stride));
+                c_position(iptr, optr, kernel, tap_indices, offsets, bias, channels, k_stride, c);
+            }
+            i += C_POSITIONS;
+        }
+        for i in i..len {
+            let iptr = input.offset(i as isize * in_stride);
+            let optr = output.offset(i as isize * out_stride);
+            c_position(iptr, optr, kernel, tap_indices, offsets, bias, channels, k_stride, 0);
+        }
+    }
+}
+
+/// Output positions [`depthwise_c_f32`] computes together, so one tap's kernel vectors serve all
+/// of them.
+#[cfg(target_arch = "x86_64")]
+const C_POSITIONS: usize = 4;
+
+/// One output position of [`depthwise_c_f32`], channels `from..channels`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn c_position(
+    iptr: *const f32,
+    optr: *mut f32,
+    kernel: *const f32,
+    tap_indices: &[usize],
+    offsets: &[isize],
+    bias: *const f32,
+    channels: usize,
+    k_stride: usize,
+    from: usize,
+) {
+    unsafe {
+        use std::arch::x86_64::*;
+        let mut c = from;
+        while c + 8 <= channels {
+            let mut acc = _mm256_loadu_ps(bias.add(c));
+            for (&kix, &off) in tap_indices.iter().zip(offsets) {
+                let k = _mm256_loadu_ps(kernel.add(kix * k_stride + c));
+                let x = _mm256_loadu_ps(iptr.offset(off).add(c));
+                acc = _mm256_add_ps(acc, _mm256_mul_ps(k, x));
+            }
+            _mm256_storeu_ps(optr.add(c), acc);
+            c += 8;
+        }
+        while c < channels {
+            let mut sum = *bias.add(c);
+            for (&kix, &off) in tap_indices.iter().zip(offsets) {
+                sum += *kernel.add(kix * k_stride + c) * *iptr.offset(off).add(c);
+            }
+            *optr.add(c) = sum;
+            c += 1;
+        }
+    }
+}
+
 use crate::routines::DepthwisePlane;
 
 impl DepthwisePlane {
@@ -443,6 +567,7 @@ unsafe fn plane_masked<const R: usize, const S: usize>(
 
 submit_routine!(x86_64; DEPTHWISE_W_F32, "x86_64_avx_depthwise_w_f32", depthwise_w_f32, isa(X86_64Avx));
 submit_routine!(x86_64; DEPTHWISE_PLANE_F32, "x86_64_avx_depthwise_plane_f32", depthwise_plane_f32, isa(X86_64Avx));
+submit_routine!(x86_64; DEPTHWISE_C_F32, "x86_64_avx_depthwise_c_f32", depthwise_c_f32, isa(X86_64Avx));
 
 #[cfg(all(test, target_arch = "x86_64"))]
 mod tests {
@@ -588,6 +713,93 @@ mod tests {
                 compare(taps, len, 1);
                 compare(taps, len, 2);
                 compare(taps, len, 3);
+            }
+        }
+    }
+
+    fn compare_c(
+        taps: usize,
+        channels: usize,
+        block: std::ops::Range<usize>,
+        len: usize,
+        s: isize,
+    ) {
+        if !std::is_x86_feature_detected!("avx") {
+            return;
+        }
+        let kernel: Vec<f32> = (0..taps * channels).map(|i| (i as f32 * 0.7).sin()).collect();
+        let tap_indices: Vec<usize> = (0..taps).rev().collect();
+        let offsets: Vec<isize> =
+            (0..taps as isize).map(|t| (t - taps as isize / 2) * channels as isize).collect();
+        let bias: Vec<f32> = (0..channels).map(|i| i as f32 * 0.05 - 0.1).collect();
+        let in_stride = channels as isize * s;
+        let out_stride = channels as isize;
+        let center = (taps / 2) * channels;
+        let input: Vec<f32> =
+            (0..center + (len - 1) * in_stride as usize + (taps - taps / 2) * channels)
+                .map(|i| (i as f32 * 0.11).cos())
+                .collect();
+        let out_len = (len - 1) * out_stride as usize + channels;
+        let mut want = vec![0f32; out_len];
+        for i in 0..len {
+            for c in 0..channels {
+                let mut sum = bias[c];
+                for (t, &kix) in tap_indices.iter().enumerate() {
+                    sum += kernel[kix * channels + c]
+                        * input
+                            [(center as isize + i as isize * in_stride + offsets[t]) as usize + c];
+                }
+                want[i * out_stride as usize + c] = sum;
+            }
+        }
+        let mut got = want.clone();
+        for i in 0..len {
+            got[i * out_stride as usize..][block.clone()].fill(f32::NAN);
+        }
+        unsafe {
+            depthwise_c_f32(
+                input.as_ptr().add(center + block.start),
+                got.as_mut_ptr().add(block.start),
+                kernel.as_ptr().add(block.start),
+                &tap_indices,
+                &offsets,
+                bias.as_ptr().add(block.start),
+                block.len(),
+                channels,
+                len,
+                in_stride,
+                out_stride,
+            )
+        };
+        for (i, (g, w)) in got.iter().zip(&want).enumerate() {
+            assert_eq!(
+                g.to_bits(),
+                w.to_bits(),
+                "taps={taps} ch={channels} len={len} s={s} at {i}: got {g}, want {w}"
+            );
+        }
+    }
+
+    #[test]
+    fn depthwise_c_matches_reference_bit_for_bit() {
+        for taps in [1usize, 2, 3, 4, 5, 9, 25] {
+            for channels in [1usize, 3, 7, 8, 9, 15, 16, 17, 24, 31, 32, 33, 64] {
+                for len in [1usize, 3, 4, 5, 8, 11] {
+                    for s in [1isize, 2, 3] {
+                        compare_c(taps, channels, 0..channels, len, s);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn depthwise_c_block_matches_reference_bit_for_bit() {
+        for taps in [1usize, 3, 9] {
+            for block in [0..16, 16..32, 16..48, 32..64, 5..27, 63..64] {
+                for len in [1usize, 5] {
+                    compare_c(taps, 64, block.clone(), len, 1);
+                }
             }
         }
     }
