@@ -154,6 +154,6 @@ impl EvalOp for CudaConv {
     }
 
     fn drop_session(&self, session: SessionId, node_id: usize) {
-        CUDA_CONV_SCRATCH.with_borrow_mut(|cache| cache.remove(&(session, node_id)));
+        let _ = CUDA_CONV_SCRATCH.try_with(|cache| cache.borrow_mut().remove(&(session, node_id)));
     }
 }

@@ -194,7 +194,8 @@ pub trait EvalOp {
 
     /// Release whatever the op manages for `session`, called for every node as a
     /// state is dropped. Ops keeping scratch keyed by `(session, node_id)` must
-    /// implement it, or that scratch outlives the session that made it.
+    /// implement it, or that scratch outlives the session that made it. The state
+    /// may be dropped as its thread ends, when thread-local scratch may be gone.
     #[allow(unused_variables)]
     fn drop_session(&self, session: SessionId, node_id: usize) {}
 }

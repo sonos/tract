@@ -513,13 +513,14 @@ impl EvalOp for OptMatMul {
     }
 
     fn drop_session(&self, session: SessionId, _node_id: usize) {
-        let scratch = MMM_SCRATCH.with_borrow_mut(|per_session| {
+        let scratch = MMM_SCRATCH.try_with(|per_session| {
+            let mut per_session = per_session.borrow_mut();
             let ix = per_session.iter().position(|s| s.0 == session)?;
             Some(per_session.swap_remove(ix).1)
         });
-        if let Some(mut scratch) = scratch {
+        if let Ok(Some(mut scratch)) = scratch {
             scratch.stores.clear();
-            SPARE_SCRATCH.set(Some(scratch));
+            let _ = SPARE_SCRATCH.try_with(|spare| spare.replace(Some(scratch)));
         }
     }
 }
