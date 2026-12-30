@@ -1077,6 +1077,46 @@ fn a_move_into_a_convolution_matches_cpu() -> TractResult<()> {
     Ok(())
 }
 
+/// The convolution's bias is reshaped on the device while the model is prepared.
+#[test]
+fn a_model_prepared_here_runs_on_another_thread() -> TractResult<()> {
+    use tract_core::ops::cnn::{Conv, KernelFormat, PaddingSpec, PoolSpec};
+    use tract_core::ops::nn::DataFormat;
+    crate::context::wgpu_context();
+    let mut model = TypedModel::default();
+    let x = model.add_source("x", f32::fact([1, 2, 2, 2]))?;
+    let k = model.add_const("k", Tensor::from_shape(&[2, 2, 2, 2], &fill(1, 16))?)?;
+    let b = model.add_const("b", tensor1(&[10f32, 20.]))?;
+    let conv = Conv {
+        pool_spec: PoolSpec {
+            data_format: DataFormat::NCHW,
+            kernel_shape: tvec![2, 2],
+            padding: PaddingSpec::Valid,
+            dilations: None,
+            strides: None,
+            input_channels: 2,
+            output_channels: 2,
+        },
+        kernel_fmt: KernelFormat::OIHW,
+        group: 1,
+        compute_dt: None,
+        out_dt: f32::datum_type(),
+        quantized: false,
+    };
+    let y = model.wire_node("conv", conv, &[x, k, b])?[0];
+    model.select_output_outlets(&[y])?;
+    let cpu = Arc::new(SimplePlan::new(model.clone())?);
+    let rt = tract_core::runtime::runtime_for_name("wgpu")?.context("no wgpu runtime")?;
+    let gpu = rt.prepare(model)?;
+    let input = Tensor::from_shape(&[1, 2, 2, 2], &fill(3, 8))?;
+    let got = std::thread::scope(|scope| -> TractResult<Tensor> {
+        let run = || Ok(gpu.run(tvec!(input.clone().into()))?.remove(0).into_tensor());
+        scope.spawn(run).join().unwrap()
+    })?;
+    let expected = cpu.run(tvec!(input.into()))?.remove(0).into_tensor();
+    got.close_enough(&expected, Approximation::Approximate)
+}
+
 /// Last-axis softmax rows, short and longer than a workgroup, with a masked entry per row.
 #[test]
 fn softmax_rows_match_cpu() -> TractResult<()> {

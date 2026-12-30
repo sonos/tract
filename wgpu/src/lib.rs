@@ -158,6 +158,12 @@ impl Runtime for WgpuRuntime {
             memory::WgpuTurnHandler::for_plan(&runnable, options.memory_sizing_hints.as_ref())?;
         runnable = runnable.with_turn_handler(handler);
 
+        // Constants computed above must reach the device before another thread's queue reads them.
+        with_wgpu_queue(|q| {
+            q.submit_before_copy();
+            Ok(())
+        })?;
+
         let plan = Arc::new(runnable);
         plan.register_metrics();
         if launch_tape::TRACT_WGPU_LAUNCH_TAPE.get() && TapedRunnable::fits(&plan)? {
