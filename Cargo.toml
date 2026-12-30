@@ -263,12 +263,10 @@ tract = { version = "0.23.13-pre", path = 'api/rs', default-features = false, fe
   "transformers",
 ] }
 tract-api = { version = "0.23.13-pre", path = 'api' }
-tract-cli = { version = "0.23.13-pre", path = 'cli' }
 tract-core = { version = "0.23.13-pre", path = 'core' }
 tract-cuda = { version = "0.23.13-pre", path = 'cuda', default-features = false }
 tract-data = { version = "0.23.13-pre", path = 'data' }
 tract-extra = { version = "0.23.13-pre", path = 'extra', default-features = false }
-tract-ffi = { version = "0.23.13-pre" }
 tract-gpu = { version = "0.23.13-pre", path = 'gpu' }
 tract-hir = { version = "0.23.13-pre", path = 'hir' }
 tract-libcli = { version = "0.23.13-pre", path = 'libcli', default-features = false }
@@ -278,7 +276,6 @@ tract-nnef = { version = "0.23.13-pre", path = 'nnef', default-features = false 
 tract-nnef-resources = { version = "0.23.13-pre", path = 'nnef/nnef-resources' }
 tract-onnx = { version = "0.23.13-pre", path = 'onnx', default-features = false }
 tract-onnx-opl = { version = "0.23.13-pre", path = 'onnx-opl' }
-tract-proxy = { version = "0.23.13-pre" }
 tract-proxy-sys = { version = "0.23.13-pre", path = 'api/proxy/sys' }
 tract-pulse = { version = "0.23.13-pre", path = 'pulse' }
 tract-pulse-opl = { version = "0.23.13-pre", path = 'pulse-opl' }

@@ -5,7 +5,7 @@ authors = ["Mathieu Poumeyrol <kali@zoy.org>"]
 license = "MIT OR Apache-2.0"
 edition = "2024"
 
-[dependencies]
+[dev-dependencies]
 lazy_static.workspace = true
 tract-core.workspace = true
 tract-nnef.workspace = true

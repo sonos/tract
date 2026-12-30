@@ -5,10 +5,8 @@ edition = "2024"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
-[dependencies]
-tract-core.workspace = true
-
 [dev-dependencies]
+tract-core.workspace = true
 suite-unit = { path = "../suite-unit" }
 
 [build-dependencies]

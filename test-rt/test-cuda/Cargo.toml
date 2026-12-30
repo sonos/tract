@@ -8,7 +8,6 @@ edition = "2024"
 [dependencies]
 
 [build-dependencies]
-home.workspace = true
 lazy_static.workspace = true
 regex.workspace = true
 infra = { path = "../infra" }
@@ -16,12 +15,10 @@ tract-core.workspace = true
 suite-onnx = { path = "../suite-onnx" }
 suite-unit = { path = "../suite-unit" }
 suite-pulse = { path = "../suite-pulse" }
-tract-gpu.workspace = true
 tract-onnx-opl.workspace = true
 pastey.workspace = true
 
 [dev-dependencies]
-home.workspace = true
 regex.workspace = true
 lazy_static.workspace = true
 log.workspace = true

@@ -31,7 +31,6 @@ smallvec.workspace = true
 tract-nnef.workspace = true
 tract-hir.workspace = true
 tract-onnx-opl.workspace = true
-tract-extra.workspace = true
 tract-transformers = { workspace = true, optional = true }
 
 # memmap2 calls madvise(); QNX has posix_madvise() instead, so model files are

@@ -24,7 +24,7 @@ nom-language.workspace = true
 serde_json.workspace = true
 tar.workspace = true
 flate2 = { workspace = true, optional = true }
-simd-adler32.workspace = true
+simd-adler32 = { workspace = true, optional = true }
 walkdir.workspace = true
 erased-serde.workspace = true
 serde.workspace = true
@@ -40,7 +40,7 @@ default = ["flate2"]
 # nested ones on the way out. Enabled by default; consumers that only load
 # uncompressed NNEF drop flate2 and miniz_oxide with
 # `default-features = false`.
-flate2 = ["dep:flate2"]
+flate2 = ["dep:flate2", "dep:simd-adler32"]
 # Templating graph.nnef through minijinja. Experimental, unsupported, and it
 # links the template engine in.
 unstable-jinja = ["dep:minijinja"]

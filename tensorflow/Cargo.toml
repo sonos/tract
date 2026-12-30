@@ -23,11 +23,10 @@ log.workspace = true
 prost.workspace = true
 prost-types.workspace = true
 tract-hir.workspace = true
-tract-pulse.workspace = true
 
 # memmap2 calls madvise(); QNX has posix_madvise() instead, so frozen graphs
 # are read rather than mapped there. See RazrFalcon/memmap2-rs#182.
-[target.'cfg(not(any(target_os = "qnx", target_os = "nto")))'.dependencies]
+[target.'cfg(all(any(windows, unix), not(target_os = "emscripten"), not(any(target_os = "qnx", target_os = "nto"))))'.dependencies]
 memmap2.workspace = true
 
 # [build-dependencies]

@@ -6,7 +6,6 @@ edition = "2024"
 [dependencies]
 
 [build-dependencies]
-home.workspace = true
 lazy_static.workspace = true
 regex.workspace = true
 infra = { path = "../infra" }
@@ -18,7 +17,6 @@ tract-onnx-opl.workspace = true
 pastey.workspace = true
 
 [dev-dependencies]
-home.workspace = true
 regex.workspace = true
 lazy_static.workspace = true
 log.workspace = true

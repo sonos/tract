@@ -15,7 +15,6 @@ include = [ "/Cargo.toml", "/LICENSE*", "/src/**/*.rs" ]
 [dependencies]
 anyhow.workspace = true
 boow.workspace = true
-home.workspace = true
 tract-api.workspace = true
 tract-proxy-sys.workspace = true
 
