@@ -7,6 +7,7 @@ mod celu;
 mod conv_transpose;
 mod convolution;
 mod global_lp_pool;
+mod normalizer;
 mod scaler;
 mod selu;
 mod slice;
@@ -20,6 +21,7 @@ pub fn suite() -> TestSuite {
         .with("convolution", convolution::suite())
         .with("global_lp_pool", global_lp_pool::suite())
         .with("celu", celu::suite())
+        .with("normalizer", normalizer::suite())
         .with("scaler", scaler::suite())
         .with("selu", selu::suite())
         .with("slice", slice::suite())

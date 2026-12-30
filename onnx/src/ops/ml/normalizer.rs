@@ -1,6 +1,8 @@
 use crate::model::{OnnxOpRegister, ParsingContext};
 use crate::pb::NodeProto;
-use tract_core::ops::math::{abs, div, max, mul, rsqrt, square};
+use tract_core::ops::binary::TypedBinOp;
+use tract_core::ops::logic::{Iff, comp_eq};
+use tract_core::ops::math::{abs, div, mul, rsqrt, square};
 use tract_core::ops::nn::{Reduce, Reducer};
 use tract_hir::internal::*;
 use tract_hir::ops::logic::wire_with_rank_broadcast;
@@ -79,59 +81,41 @@ impl Expansion for Normalizer {
             )?[0];
         }
 
-        let eps = model.add_const(format!("{prefix}.eps"), rctensor0(1e-12f32))?;
-
-        let y = match self.kind {
-            NormKind::Max => {
-                let ax = model.wire_node(format!("{prefix}.abs"), abs(), &[x])?;
-                let d0 = model.wire_node(
-                    format!("{prefix}.max"),
-                    Reduce::new(tvec![axis], Reducer::Max),
-                    &ax,
-                )?[0];
-                let d = wire_with_rank_broadcast(
-                    format!("{prefix}.clamp_max"),
-                    model,
-                    max(),
-                    &[d0, eps],
-                )?[0];
-                wire_with_rank_broadcast(format!("{prefix}.div_max"), model, div(), &[x, d])?[0]
-            }
+        let (values, reducer) = match self.kind {
+            NormKind::Max => (x, Reducer::Max),
             NormKind::L1 => {
-                let ax = model.wire_node(format!("{prefix}.abs"), abs(), &[x])?;
-                let d0 = model.wire_node(
-                    format!("{prefix}.sum_abs"),
-                    Reduce::new(tvec![axis], Reducer::Sum),
-                    &ax,
-                )?[0];
-                let d = wire_with_rank_broadcast(
-                    format!("{prefix}.clamp_l1"),
-                    model,
-                    max(),
-                    &[d0, eps],
-                )?[0];
-                wire_with_rank_broadcast(format!("{prefix}.div_sum"), model, div(), &[x, d])?[0]
+                (model.wire_node(format!("{prefix}.abs"), abs(), &[x])?[0], Reducer::Sum)
             }
             NormKind::L2 => {
-                let x2 = model.wire_node(format!("{prefix}.square"), square(), &[x])?;
-                let ss0 = model.wire_node(
-                    format!("{prefix}.sum_sq"),
-                    Reduce::new(tvec![axis], Reducer::Sum),
-                    &x2,
-                )?[0];
-                let ss = wire_with_rank_broadcast(
-                    format!("{prefix}.clamp_l2"),
-                    model,
-                    max(),
-                    &[ss0, eps],
-                )?[0];
-                let inv = model.wire_node(format!("{prefix}.rsqrt"), rsqrt(), &[ss])?[0];
-                wire_with_rank_broadcast(format!("{prefix}.mul_invnorm"), model, mul(), &[x, inv])?
-                    [0]
+                (model.wire_node(format!("{prefix}.square"), square(), &[x])?[0], Reducer::Sum)
             }
         };
+        let norm = model.wire_node(
+            format!("{prefix}.reduce"),
+            Reduce::new(tvec![axis], reducer),
+            &[values],
+        )?[0];
 
-        Ok(tvec!(y))
+        let zero = model.add_const(format!("{prefix}.zero"), rctensor0(0f32))?;
+        let one = model.add_const(format!("{prefix}.one"), rctensor0(1f32))?;
+        let is_zero = wire_with_rank_broadcast(
+            format!("{prefix}.is_zero"),
+            model,
+            TypedBinOp(comp_eq(), None),
+            &[norm, zero],
+        )?[0];
+        let divisor = wire_with_rank_broadcast(
+            format!("{prefix}.safe_norm"),
+            model,
+            Iff,
+            &[is_zero, one, norm],
+        )?[0];
+        if self.kind == NormKind::L2 {
+            let inv = model.wire_node(format!("{prefix}.rsqrt"), rsqrt(), &[divisor])?[0];
+            model.wire_node(prefix, mul(), &[x, inv])
+        } else {
+            model.wire_node(prefix, div(), &[x, divisor])
+        }
     }
 
     fn nboutputs(&self) -> TractResult<usize> {
