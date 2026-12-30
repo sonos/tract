@@ -144,6 +144,23 @@ impl DepthwisePlane {
     }
 }
 
+// Why the plane kind has an x86 implementation only (measured 2026-12-30, single thread, LTO).
+//
+// x86 has no DEPTHWISE_C kernel, so the CNN layout planner keeps NCHW and this kernel is what f32
+// depthwise runs; the alternative is PaddedPlanes over depthwise_w_f32 (no rows kernel on x86).
+// Against it, on a Ryzen 9950X3D: 1.5-3.1x faster on small planes (14x14, 28x28), 1.1-3.1x at
+// stride 2, 2-2.6x for 5x5..9x9 kernels on small planes, neutral on large stride-1 planes, but
+// 13-25 % slower on mid-size 3x3 stride-1 planes at 144 channels (widths 40-72 except 60, which
+// includes MobileNetV2's 56x56x144 layer).
+//
+// No NEON port: aarch64 has DEPTHWISE_C, the min-cut layout planner moves depthwise to NHWC
+// (ONNX MobileNetV2 runs all 17 depthwise layers channel-last on a Cortex-A76, no transpose), so
+// an NCHW plane kernel would not run. The NCHW planes left there (112x112x32 stride 1) already
+// run at 9-12 GMAC/s on PaddedPlanes and the rows kernel. The aarch64 depthwise headroom is in
+// the NHWC kernel instead: its stride-2 layers run at about half the stride-1 rate. wasm gets
+// PaddedPlanes through its depthwise_w; armv7 and riscv64 have no depthwise kernel at all, and
+// depthwise_w would serve them first.
+
 /// [`DEPTHWISE_PLANE_F32`](crate::routines::DEPTHWISE_PLANE_F32) on AVX.
 ///
 /// # Safety
