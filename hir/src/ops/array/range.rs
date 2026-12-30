@@ -37,6 +37,16 @@ impl Expansion for Range {
         s.equals(&inputs[2].rank, 0)?;
         s.equals(&outputs[0].rank, 1)?;
         s.given_3(&inputs[0].value, &inputs[1].value, &inputs[2].value, move |s, v0, v1, v2| {
+            if [&v0, &v1, &v2].iter().all(|v| v.datum_type().is_float()) {
+                // TDim and i64 would drop the fraction of the bounds and of the step.
+                let start = v0.cast_to_scalar::<f64>()?;
+                let limit = v1.cast_to_scalar::<f64>()?;
+                let step = v2.cast_to_scalar::<f64>()?;
+                ensure!(step != 0.0, "Range with a zero delta");
+                let len = ((limit - start) / step).ceil().max(0.0);
+                ensure!(len < i64::MAX as f64, "Range is too long");
+                return s.equals(&outputs[0].shape[0], (len as i64).to_dim());
+            }
             let start = v0.cast_to::<TDim>()?.try_as_plain_ram()?.to_scalar::<TDim>()?.clone();
             let limit = v1.cast_to::<TDim>()?.try_as_plain_ram()?.to_scalar::<TDim>()?.clone();
             let step = *v2.cast_to::<i64>()?.try_as_plain_ram()?.to_scalar::<i64>()?;
@@ -62,9 +72,12 @@ impl Expansion for Range {
         // then yields the *same* symbol instead of a fresh one, so downstream
         // volume checks match exactly.
         let limit = model.outlet_fact(inputs[1])?.uniform_tdim.clone();
-        let start = scalar_tdim(model.outlet_fact(inputs[0])?);
-        let step = scalar_tdim(model.outlet_fact(inputs[2])?);
-        let len = match (limit, start, step.and_then(|s| s.as_i64())) {
+        // A fractional step has no TDim length. With a whole step, rounding a fractional
+        // start away from the limit does not change the number of elements.
+        let step = scalar_tdim(model.outlet_fact(inputs[2])?, |v| v).and_then(|s| s.as_i64());
+        let round = if step.is_some_and(|s| s < 0) { f64::ceil } else { f64::floor };
+        let start = scalar_tdim(model.outlet_fact(inputs[0])?, round);
+        let len = match (limit, start, step) {
             (Some(limit), Some(start), Some(step)) => range_len(start, limit, step),
             _ => None,
         }
@@ -123,6 +136,27 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn fractional_step_constant_range() -> TractResult<()> {
+        for (start, limit, step, expected) in [
+            (0f32, 2f32, 0.5f32, vec![0f32, 0.5, 1.0, 1.5]),
+            (1.0, 0.0, -0.25, vec![1.0, 0.75, 0.5, 0.25]),
+            (0.0, 5.0, 1.5, vec![0.0, 1.5, 3.0, 4.5]),
+            (0.5, 3.0, 1.0, vec![0.5, 1.5, 2.5]),
+            (2.0, 0.0, 0.5, vec![]),
+        ] {
+            let mut model = InferenceModel::default();
+            let start = model.add_const("start", tensor0(start))?;
+            let limit = model.add_const("limit", tensor0(limit))?;
+            let step = model.add_const("step", tensor0(step))?;
+            let range = model.wire_node("range", expand(Range), &[start, limit, step])?;
+            model.select_output_outlets(&range)?;
+            let found = model.into_optimized()?.into_runnable()?.run(tvec!())?;
+            assert_eq!(*found[0], tensor1(&expected));
+        }
+        Ok(())
+    }
+
     // Range(T-1, -1, -1), as streaming zipformer encoders build relative positions.
     #[test]
     fn negative_step_symbolic_start() -> TractResult<()> {
@@ -143,6 +177,47 @@ mod tests {
 mod uniform_tdim_tests {
     use super::*;
     use crate::infer::InferenceModelExt;
+
+    // Shape -> Gather -> Cast(to=f32) as the limit, as torch.arange(0, x.shape[0], 1.5) exports.
+    #[test]
+    fn fractional_start_or_step_with_symbolic_limit() -> TractResult<()> {
+        for (start, step, expected) in [
+            (0f32, 1f32, 7),
+            (0.0, 1.5, 5),
+            (0.0, 2.5, 3),
+            (-0.5, 1.0, 8),
+            (0.5, 1.0, 7),
+            (0.5, 2.0, 4),
+            (10.5, -1.0, 4),
+            (10.5, -1.5, 3),
+        ] {
+            let mut model = InferenceModel::default();
+            let len = model.symbols.sym("S");
+            let x = model.add_source("x", f32::fact([len.to_dim()]).into())?;
+            let shape = expand(crate::ops::array::Shape::new(DatumType::TDim));
+            let shape = model.wire_node("shape", shape, &[x])?;
+            let zero = model.add_const("zero", tensor0(0i64))?;
+            let gather = expand(crate::ops::array::Gather::new(0));
+            let limit = model.wire_node("limit", gather, &[shape[0], zero])?;
+            let cast = tract_core::ops::cast::cast(f32::datum_type());
+            let limit = model.wire_node("limit_f32", cast, &limit)?;
+            let start_f = model.add_const("start", tensor0(start))?;
+            let step_f = model.add_const("step", tensor0(step))?;
+            let range = model.wire_node("range", expand(Range), &[start_f, limit[0], step_f])?;
+            model.select_output_outlets(&range)?;
+
+            // The length in the fact is either right for every S or a symbol of its own.
+            let typed = model.into_typed()?;
+            let dim = typed.output_fact(0)?.shape[0].clone();
+            if let Ok(found) = dim.eval_to_i64(&SymbolValues::default().with(&len, 7)) {
+                assert_eq!(found, expected, "start {start}, step {step}");
+            }
+            let plan = tract_core::plan::SimplePlan::new(typed.into_optimized()?)?;
+            let found = plan.run(tvec!(tensor1(&[0f32; 7]).into_tvalue()))?;
+            assert_eq!(found[0].len() as i64, expected, "start {start}, step {step}");
+        }
+        Ok(())
+    }
 
     // The MMS shape chain: one data-dependent Range, its length re-derived
     // through Shape -> Gather -> Cast(to=f32) as the limit of a second Range.
@@ -217,9 +292,15 @@ fn range_len(start: TDim, limit: TDim, step: i64) -> Option<TDim> {
     Some(if let Ok(v) = len.to_i64() { v.max(0).into() } else { len })
 }
 
-fn scalar_tdim(fact: &TypedFact) -> Option<TDim> {
+/// Value of a constant scalar, after `round` for a float. `None` if that is not a whole number.
+fn scalar_tdim(fact: &TypedFact, round: fn(f64) -> f64) -> Option<TDim> {
     for t in [fact.uniform.as_deref(), fact.konst.as_deref()].into_iter().flatten() {
         if t.volume() == 1 {
+            if t.datum_type().is_float() {
+                let v = round(t.cast_to_scalar::<f64>().ok()?);
+                return (v.fract() == 0.0 && v.abs() < i64::MAX as f64)
+                    .then(|| (v as i64).to_dim());
+            }
             if t.datum_type() == TDim::datum_type() {
                 return Some(t.try_as_plain_ram().ok()?.to_scalar::<TDim>().ok()?.clone());
             } else if let Ok(d) = t.cast_to::<TDim>() {
