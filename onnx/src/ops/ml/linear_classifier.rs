@@ -140,8 +140,8 @@ impl Expansion for LinearClassifier {
 
         s.equals(&outputs[0].rank, 1)?;
         s.equals(&outputs[1].rank, 2)?;
-        s.equals(&outputs[0].shape[0], &inputs[0].shape[0])?;
-        s.equals(&outputs[1].shape[0], &inputs[0].shape[0])?;
+        super::linear_batch_size(s, &inputs[0], &outputs[0])?;
+        s.equals(&outputs[1].shape[0], &outputs[0].shape[0])?;
         // Scores second dim depends on layout
         if self.binary_result_layout {
             s.equals(&outputs[1].shape[1], 2.to_dim())?;
