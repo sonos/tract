@@ -27,7 +27,10 @@ do
     crate=$(tomato get package.name $path/Cargo.toml)
     echo $crate
     tomato set package.version $VERSION $path/Cargo.toml > /dev/null
-    tomato set workspace.dependencies.$crate.version $VERSION Cargo.toml
+    if grep -q "^$crate = " Cargo.toml
+    then
+        tomato set workspace.dependencies.$crate.version $VERSION Cargo.toml
+    fi
 done
 
 # tomato edits the manifests only; sync Cargo.lock to the bumped workspace

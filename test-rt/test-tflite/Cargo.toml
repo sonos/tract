@@ -6,7 +6,6 @@ edition = "2024"
 [dependencies]
 
 [build-dependencies]
-home.workspace = true
 lazy_static.workspace = true
 regex.workspace = true
 infra = { path = "../infra" }
@@ -15,7 +14,6 @@ suite-onnx = { path = "../suite-onnx" }
 suite-unit = { path = "../suite-unit" }
 
 [dev-dependencies]
-home.workspace = true
 regex.workspace = true
 lazy_static.workspace = true
 log.workspace = true
@@ -26,3 +24,7 @@ tract-onnx-opl.workspace = true
 infra = { path = "../infra" }
 suite-onnx = { path = "../suite-onnx" }
 suite-unit = { path = "../suite-unit" }
+
+# Pins the version tflitec pulls in at build time through bindgen and which.
+[target.'cfg(false)'.dev-dependencies]
+home.workspace = true
