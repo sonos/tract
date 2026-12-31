@@ -17,6 +17,16 @@ Tract stream, call `Run::enqueue_wait` or `Run::into_inputs` there. External que
 can start with `run.completion().command_buffer(queue)` to insert a GPU dependency.
 Keep external backing owners alive until their consuming command buffer completes.
 
+## Pipeline warmup
+
+`Runnable::compile_metal_pipelines(inputs)` compiles the pipelines reached for
+these input shapes without encoding GPU dispatches. Prepare a stateless direct
+plan with device outputs first. Explicit recurrent inputs are supported; hidden
+operator state is rejected. Warmup drains earlier work on the calling thread,
+uses a disposable state, and returns no dry-run outputs. Errors and unwinding
+restore ordinary dispatch. Warmup does not initialize recurrent inputs, compile
+unvisited shape-dependent paths, or populate a state's retained arena.
+
 ## Texture ingest
 
 The Rust `unstable-metal` facade exposes `metal::tensor_from_texture` for

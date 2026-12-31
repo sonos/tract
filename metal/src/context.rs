@@ -10,7 +10,7 @@ use tract_gpu::device::{DeviceBuffer, DeviceContext};
 use tract_gpu::tensor::{DeviceTensor, OwnedDeviceTensor};
 
 use std::alloc::Layout;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
@@ -346,6 +346,7 @@ struct OpenCommandBuffer {
 #[derive(Debug)]
 pub struct MetalStream {
     context: MetalContext,
+    compiling: Cell<bool>,
     command_queue: CommandQueue,
     open: RefCell<OpenCommandBuffer>,
     committed_command_buffers: RefCell<VecDeque<InFlightBuffer>>,
@@ -386,6 +387,7 @@ impl MetalStream {
         let command_queue = context.device.new_command_queue();
         Ok(Self {
             context,
+            compiling: Cell::new(false),
             command_queue,
             open: RefCell::new(OpenCommandBuffer::default()),
             committed_command_buffers: RefCell::new(VecDeque::new()),
@@ -395,6 +397,24 @@ impl MetalStream {
             max_in_flight: crate::tuning::TRACT_METAL_MAX_IN_FLIGHT.get().max(1),
             profile: RefCell::new(None),
         })
+    }
+
+    /// Compile pipelines reached by `run` without encoding its compute callbacks.
+    /// Drains earlier work first; discards dry-run buffers on success, error or unwind.
+    /// Only stateless GPU plans are valid: dry-run outputs are undefined and must be discarded.
+    pub fn compile_pipelines(&self, run: impl FnOnce() -> TractResult<()>) -> TractResult<()> {
+        ensure!(!self.compiling.get(), "Metal pipeline compilation is already active");
+        self.wait_until_completed()?;
+        self.compiling.set(true);
+        struct Reset<'a>(&'a MetalStream);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                *self.0.open.borrow_mut() = OpenCommandBuffer::default();
+                self.0.compiling.set(false);
+            }
+        }
+        let _reset = Reset(self);
+        run()
     }
 
     /// Time every dispatch from here on, each against the node that asked for
@@ -478,7 +498,11 @@ impl MetalStream {
                 // Keep Rust's owned reference without leaving temporary
                 // ownership in the caller's (possibly absent) autorelease pool.
                 objc::rc::autoreleasepool(|| {
-                    TCommandBuffer::new(self.command_queue.new_command_buffer().to_owned(), profile)
+                    TCommandBuffer::new(
+                        self.command_queue.new_command_buffer().to_owned(),
+                        profile,
+                        self.compiling.get(),
+                    )
                 })
             })
             .to_owned();
@@ -1031,5 +1055,54 @@ mod initialization_tests {
         let stream = MetalStream::try_new()?;
         assert_eq!(context.device().registry_id(), stream.context.device().registry_id());
         stream.wait_until_completed()
+    }
+}
+
+#[cfg(test)]
+mod compilation_tests {
+    use super::*;
+    use tract_gpu::tensor::DeviceTensor;
+
+    #[test]
+    fn compilation_skips_dispatch_and_restores_stream_after_error_and_unwind() -> TractResult<()> {
+        try_metal_context()?;
+        let input = DeviceTensor::from_shape(&[1], &[42.0f32])?;
+        let output = DeviceTensor::from_shape(&[1], &[7.0f32])?;
+        let copy = || {
+            with_metal_stream(|current| {
+                crate::kernels::array::metal_copy_nd_dispatch(
+                    &input,
+                    0,
+                    &[1],
+                    &output,
+                    0,
+                    &[1],
+                    &[1],
+                )?;
+                assert_eq!(current.command_buffer().dispatch_count(), 0);
+                Ok(())
+            })
+        };
+        with_metal_stream(|current| {
+            current.compile_pipelines(copy)?;
+            assert!(current.compile_pipelines(|| anyhow::bail!("warmup test error")).is_err());
+            assert!(!current.compiling.get());
+            let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = current.compile_pipelines(|| panic!("warmup test unwind"));
+            }));
+            assert!(panicked.is_err());
+            assert!(!current.compiling.get());
+            assert!(current.open.borrow().buffer.is_none());
+            current.compile_pipelines(|| {
+                assert!(current.compile_pipelines(|| Ok(())).is_err());
+                Ok(())
+            })?;
+            Ok(())
+        })?;
+        assert_eq!(output.to_host()?.as_ref(), &tensor1(&[7.0f32]));
+        crate::kernels::array::metal_copy_nd_dispatch(&input, 0, &[1], &output, 0, &[1], &[1])?;
+        with_metal_stream(|current| current.wait_until_completed())?;
+        assert_eq!(output.to_host()?.as_ref(), &tensor1(&[42.0f32]));
+        Ok(())
     }
 }

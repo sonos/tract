@@ -112,6 +112,22 @@ fn checked_inputs(inputs: impl IntoInputs<Tensor>) -> Result<Vec<Tensor>> {
 }
 
 impl Runnable {
+    /// Compile pipelines for these input shapes without dispatching GPU work or returning outputs.
+    /// Requires a stateless direct Metal plan prepared with device outputs; explicit recurrent
+    /// inputs are supported. Drains earlier work on this thread and uses a fresh disposable state.
+    pub fn compile_metal_pipelines(&self, inputs: impl IntoInputs<Tensor>) -> Result<()> {
+        check_runnable(&*self.0)?;
+        let plan = self.0.typed_plan().context("Metal warmup requires a typed plan")?;
+        ensure!(
+            plan.spawn()?.op_states.iter().all(Option::is_none),
+            "Metal pipeline warmup requires a stateless plan"
+        );
+        let inputs = checked_inputs(inputs)?;
+        tract_metal::with_metal_stream(|stream| {
+            stream.compile_pipelines(|| self.run(inputs).map(drop))
+        })
+    }
+
     /// Run a direct Metal plan prepared with device outputs on the calling thread.
     /// Submit without awaiting the current work. Worker-pool and autobatch wrappers are unsupported.
     pub fn run_metal(&self, inputs: impl IntoInputs<Tensor>) -> Result<Run> {
@@ -151,6 +167,18 @@ mod tests {
 
     fn input(value: f32) -> Result<Tensor> {
         Tensor::from_slice(&[1, 1, 2, 2], &[value; 4])
+    }
+
+    #[test]
+    fn pipeline_warmup_discards_outputs_and_leaves_runs_usable_after_errors() -> Result<()> {
+        let runnable = prepared()?;
+        runnable.compile_metal_pipelines([input(1.0)?, input(0.0)?])?;
+        assert!(runnable.compile_metal_pipelines([input(1.0)?]).is_err());
+        let mut state = runnable.spawn_state()?;
+        assert_eq!(state.run_metal([input(1.0)?, input(0.0)?])?.to_host()?[1], input(2.0)?);
+        let legacy = crate::runtime_for_name("metal")?.prepare(fixture("metal-device-outputs")?)?;
+        assert!(legacy.compile_metal_pipelines([input(1.0)?, input(0.0)?]).is_err());
+        Ok(())
     }
 
     #[test]
