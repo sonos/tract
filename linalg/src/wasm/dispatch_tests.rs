@@ -344,3 +344,74 @@ mod fastenhancer_gate {
         assert_eq!(pick(64, 64, None), "wasm_f32_8x8");
     }
 }
+
+#[test]
+fn i8_gemv_matches_generic_with_tails_and_fused_ops() -> TractResult<()> {
+    use crate::BinOp;
+    use crate::mmm::RoundingPolicy;
+
+    let simd = pick("wasm_i32_4x1");
+    let generic = pick("generic_i32_4x1");
+    let mut seed = 0x12345678u32;
+    let mut next = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (seed >> 24) as i8
+    };
+    for m in [1, 3, 4, 5, 17, 33] {
+        for k in [1, 2, 3, 4, 5, 7, 16, 17, 65, 257] {
+            let a = Tensor::from_shape(&[m, k], &(0..m * k).map(|_| next()).collect::<Vec<_>>())?;
+            let b = Tensor::from_shape(&[k, 1], &(0..k).map(|_| next()).collect::<Vec<_>>())?;
+            let r = tensor1(&(0..m).map(|i| i as i32 - 23).collect::<Vec<_>>());
+            let c = tensor1(&[-19i32]);
+            let run = |kernel: &dyn crate::mmm::MatMatMul, fused: bool| -> TractResult<Tensor> {
+                let (pa, pb) = &kernel.packings()[1];
+                let pa = pa.prepare_one(&a, 1, 0)?;
+                let pb = pb.prepare_one(&b, 0, 1)?;
+                let mut output = Tensor::zero::<i32>(&[m, 1])?;
+                let mut specs = vec![FusedSpec::AddMatMul {
+                    a: AsInputValue::Borrowed(&*pa),
+                    b: AsInputValue::Borrowed(&*pb),
+                    packing: 1,
+                }];
+                if fused {
+                    specs.push(FusedSpec::AddRowColProducts(&r, &c));
+                    specs.push(FusedSpec::BinPerRow(r.view(), BinOp::Add));
+                    specs.push(FusedSpec::RoundingShiftRight(3, RoundingPolicy::Even));
+                }
+                unsafe {
+                    specs.push(FusedSpec::Store(
+                        kernel.c_view(Some(0), Some(1)).wrap(&mut output.view_mut()),
+                    ));
+                    kernel.run(m, 1, &specs)?;
+                }
+                Ok(output)
+            };
+            for fused in [false, true] {
+                assert_eq!(
+                    run(&*simd, fused)?,
+                    run(&*generic, fused)?,
+                    "m={m} k={k} fused={fused}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn int8_dispatch_prefers_gemv_for_single_column() {
+    let ops = crate::MmmDispatch::native();
+    use tract_data::prelude::DatumType;
+    for m in [1, 5, 384, 1536] {
+        for k in [3, 384, 1536] {
+            assert_eq!(
+                ops.preferred_kernel(DatumType::I32, Some(m), Some(k), Some(1)).unwrap().name(),
+                "wasm_i32_4x1"
+            );
+            assert_eq!(
+                ops.preferred_kernel(DatumType::I32, Some(m), Some(k), Some(2)).unwrap().name(),
+                "wasm_i32_4x4"
+            );
+        }
+    }
+}
