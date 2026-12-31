@@ -34,6 +34,30 @@ the consumer thread before using it. Order external texture producers before
 ingest; retain CVPixelBuffer/IOSurface or other external backing owners until the
 consuming completion, including when the native texture handle is dropped.
 
+## Mask texture export
+
+`metal::Run::write_mask(index, texture, layout)` inserts the producer's GPU
+dependency on the calling thread, queues export, and returns an export completion.
+The selected owned output must be a dense f16/f32, batch-one, single-channel
+NCHW or NHWC mask. The caller supplies an equally sized shader-writable
+`R8Unorm` or `RGBA8Unorm` texture on `metal::device()`. Values clamp to [0, 1];
+RGBA repeats the mask in RGB and sets alpha to one. No resize is implicit.
+
+Use the export completion's `command_buffer(queue)` to order an external GPU
+consumer. Retain external texture backing owners until that consumer completes.
+A successful GPU wait does not replace checking the producer completion for errors.
+`Run::write_mask` works across threads without a host wait. Older submissions may
+still apply the stream's bounded in-flight backpressure.
+
+The public-facade example accepts a static NCHW f32 RGB-to-mask NNEF model, runs
+sixteen texture-backed frames, hands off to an external queue, and compares the
+final quantized texture with a CPU reference after explicit completion:
+
+```sh
+cargo run -p tract --example metal_texture_mask --no-default-features \
+  --features unstable-metal,flate2 -- model.nnef.tgz
+```
+
 ## Coverage checks
 
 Metal permits CPU fallback by default. To reject prepared graphs that pass device

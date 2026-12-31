@@ -5,6 +5,7 @@ pub mod bin_ops;
 pub mod causal_conv1d_update;
 pub mod conv;
 pub mod element_wise;
+pub mod export;
 pub mod fft;
 pub mod gdn_recurrent;
 pub mod ingest;

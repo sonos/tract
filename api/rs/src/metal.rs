@@ -105,3 +105,6 @@ mod tests {
 
 #[cfg(test)]
 mod texture_tests;
+
+#[cfg(test)]
+mod mask_tests;

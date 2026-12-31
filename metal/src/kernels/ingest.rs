@@ -6,7 +6,7 @@ use metal::{
 use tract_core::internal::*;
 use tract_gpu::tensor::DeviceTensor;
 
-/// Physical order of the batch-one RGB tensor produced by image ingest.
+/// Physical channel order of a batch-one image tensor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TensorLayout {
     Nchw,

@@ -47,6 +47,22 @@ impl Run {
         Ok(self.outputs)
     }
 
+    /// Export one owned single-channel f16/f32 output to an R8Unorm or RGBA8Unorm texture.
+    /// Inserts the producer's GPU dependency on this thread, queues export, and returns its completion.
+    /// Texture dimensions must match; values clamp to [0,1], with RGB repeated and opaque RGBA alpha.
+    /// Retain external backing owners until completion. Use its command buffer for external queues.
+    pub fn write_mask(
+        &self,
+        output_index: usize,
+        texture: &super::native::TextureRef,
+        layout: super::TensorLayout,
+    ) -> Result<Completion> {
+        let mask = self.outputs.get(output_index).context("Mask output index out of range")?;
+        self.enqueue_wait()?;
+        tract_metal::tensor_to_texture(mask.0.to_device_tensor()?, texture, layout)?;
+        submit()
+    }
+
     /// Wait for the producer and return host-readable outputs. Device outputs remain owned and valid.
     pub fn to_host(&self) -> Result<Vec<Tensor>> {
         self.completion.wait()?;

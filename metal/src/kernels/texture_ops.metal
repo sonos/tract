@@ -43,3 +43,16 @@ INGEST_TEXTURE(texture_ingest_f16, half)
 INGEST_TEXTURE(texture_ingest_f32, float)
 INGEST_RGBA8(rgba8_ingest_f16, half)
 INGEST_RGBA8(rgba8_ingest_f32, float)
+
+#define EXPORT_MASK(NAME, T) \
+kernel void NAME(device const T *mask [[buffer(0)]], \
+                 texture2d<float, access::write> image [[texture(0)]], \
+                 constant uint2 &geometry [[buffer(1)]], \
+                 uint i [[thread_position_in_grid]]) { \
+    if (i >= geometry.x * geometry.y) return; \
+    float value = clamp(float(mask[i]), 0.0f, 1.0f); \
+    image.write(float4(value, value, value, 1.0f), uint2(i % geometry.x, i / geometry.x)); \
+}
+
+EXPORT_MASK(mask_export_f16, half)
+EXPORT_MASK(mask_export_f32, float)

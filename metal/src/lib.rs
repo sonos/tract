@@ -120,3 +120,5 @@ pub fn is_metal_tensor(tensor: &tract_gpu::tensor::DeviceTensor) -> bool {
 pub use crate::kernels::ingest::{
     Normalization, TensorLayout, tensor_from_rgba8_normalized, tensor_from_texture,
 };
+
+pub use crate::kernels::export::tensor_to_texture;
