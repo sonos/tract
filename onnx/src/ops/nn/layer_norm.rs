@@ -1,4 +1,4 @@
-use crate::model::{ParsingContext, optional_outputs};
+use crate::model::{ParsingContext, optional_inputs, optional_outputs};
 use crate::pb::NodeProto;
 use tract_core::ops::cast::cast;
 use tract_core::ops::math::{add, div, mul, rsqrt, square, sub};
@@ -13,7 +13,7 @@ pub fn layer_norm(
     let axis = node.get_attr_opt("axis")?.unwrap_or(-1);
     let epsilon = node.get_attr_opt("epsilon")?.unwrap_or(1e-5);
     let datum_type = node.get_attr_opt("stash_type")?.unwrap_or(DatumType::F32);
-    let have_bias = node.input.len() == 3;
+    let have_bias = optional_inputs(node).nth(2).flatten().is_some();
     let mut optional_outputs = optional_outputs(node).skip(1);
     let mean_output = optional_outputs.next().unwrap();
     let invstddev_output = optional_outputs.next().unwrap();

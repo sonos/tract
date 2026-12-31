@@ -1,4 +1,4 @@
-use crate::model::ParsingContext;
+use crate::model::{ParsingContext, optional_inputs};
 use crate::pb::NodeProto;
 use tract_hir::internal::*;
 
@@ -11,7 +11,7 @@ pub(crate) fn reduce(
     if (ctx.onnx_operator_set_version >= 13 && "ReduceSum" == node.op_type)
         || ctx.onnx_operator_set_version >= 18
     {
-        let have_axis_input = node.input.len() == 2;
+        let have_axis_input = optional_inputs(node).nth(1).flatten().is_some();
         let keep_dims = node.get_attr_opt("keepdims")?.unwrap_or(1i64) == 1;
         let noop_with_empty_axes = node.get_attr_opt("noop_with_empty_axes")?.unwrap_or(0i64) == 1;
         Ok((
