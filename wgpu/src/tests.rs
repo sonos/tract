@@ -841,6 +841,78 @@ fn f16_keeps_f32_intermediates() -> TractResult<()> {
     f16_vs_f32(sum_model, long, Approximation::Custom(0.5, 2e-3, 0.0)).context("sum")
 }
 
+/// Each queue owns its uniform ring, but bind groups are cached by the context.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn bind_group_cache_distinguishes_uniform_rings() -> TractResult<()> {
+    use crate::context::{UNIFORM_ALIGN, wgpu_context};
+    use crate::kernels::shaders::LayoutKind;
+
+    let ctx = wgpu_context();
+    let input = ctx.wrap_storage(ctx.create_empty_storage(4));
+    let output = ctx.wrap_storage(ctx.create_empty_storage(4));
+    let uniform = || {
+        ctx.device().create_buffer(&wgpu::BufferDescriptor {
+            label: Some("bind-group-cache-regression-uniform"),
+            size: UNIFORM_ALIGN,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    };
+    let ring_a = uniform();
+    let ring_b = uniform();
+    let a = ctx.bind_group(LayoutKind::Unary, &[&input, &output], &ring_a)?;
+    // Cloning a handle must still identify the same underlying GPU buffer.
+    let a_again = ctx.bind_group(LayoutKind::Unary, &[&input, &output], &ring_a.clone())?;
+    let b = ctx.bind_group(LayoutKind::Unary, &[&input, &output], &ring_b)?;
+    assert!(Arc::ptr_eq(&a, &a_again));
+
+    let module = ctx.device().create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("bind-group-cache-regression"),
+        source: wgpu::ShaderSource::Wgsl(
+            "
+            @group(0) @binding(0) var<storage, read> x: array<u32>;
+            @group(0) @binding(1) var<storage, read_write> y: array<u32>;
+            @group(0) @binding(2) var<uniform> u: vec4<u32>;
+            @compute @workgroup_size(1)
+            fn main() { y[0] = x[0] + u.x; }
+            "
+            .into(),
+        ),
+    });
+    let (_, layout) = ctx.layout(LayoutKind::Unary)?;
+    let pipeline = ctx.device().create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("bind-group-cache-regression"),
+        layout: Some(&layout),
+        module: &module,
+        entry_point: Some("main"),
+        compilation_options: wgpu::PipelineCompilationOptions::default(),
+        cache: None,
+    });
+    ctx.queue().write_buffer(&input.inner, 0, &5u32.to_le_bytes());
+    ctx.queue().write_buffer(&ring_a, 0, &11u32.to_le_bytes());
+    ctx.queue().write_buffer(&ring_b, 0, &29u32.to_le_bytes());
+
+    let dispatch = |group: &wgpu::BindGroup| -> TractResult<u32> {
+        let mut encoder =
+            ctx.device().create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, group, &[0]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        ctx.queue().submit([encoder.finish()]);
+        let bytes = pollster::block_on(ctx.download_async(&output.inner, 0, 4))?;
+        Ok(u32::from_le_bytes(bytes.try_into().unwrap()))
+    };
+    assert_eq!(dispatch(&a)?, 16);
+    assert_eq!(dispatch(&b)?, 34, "a second uniform ring must not read the first ring");
+    assert_eq!(dispatch(&a_again)?, 16);
+    assert!(!Arc::ptr_eq(&a, &b));
+    Ok(())
+}
+
 /// A bind group keeps the buffers it binds alive, so once a tensor is dropped the groups that
 /// bound it must leave the cache rather than hold its memory until the cache fills.
 #[test]
