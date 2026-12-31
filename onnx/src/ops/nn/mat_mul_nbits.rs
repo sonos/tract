@@ -177,36 +177,6 @@ impl Expansion for MatMulNBits {
             );
         }
 
-        // Unpack row-major weight codes and per-block zero points.
-        let mut q_logical = vec![0u8; n * k];
-        let mut zeros = vec![0f32; n * n_blocks];
-        for col in 0..n {
-            for blk in 0..n_blocks {
-                zeros[col * n_blocks + blk] = match zp {
-                    Some(zp) => {
-                        let byte = zp[col * zp_blob + blk / per_byte];
-                        ((byte >> (bits * (blk % per_byte))) & mask) as f32
-                    }
-                    None => default_zero,
-                };
-                let row = col * n_blocks * blob + blk * blob;
-                for i in 0..block_size {
-                    let kk = blk * block_size + i;
-                    if kk >= k {
-                        break;
-                    }
-                    let byte = b[row + i / per_byte];
-                    q_logical[col * k + kk] = (byte >> (bits * (i % per_byte))) & mask;
-                }
-            }
-        }
-        // Y = A @ W^T, contracting K. Computed in f32, then cast to the input dtype.
-        let dt = model.outlet_fact(inputs[0])?.datum_type;
-        let rank = model.outlet_fact(inputs[0])?.rank();
-        let a =
-            model.wire_node(format!("{prefix}.cast_a"), cast(f32::datum_type()), &[inputs[0]])?[0];
-        let lead: String = "abcdefgh".chars().take(rank - 1).collect();
-
         let can_pack = block_size.is_multiple_of(32)
             && k.is_multiple_of(32)
             && match bits {
@@ -218,6 +188,48 @@ impl Expansion for MatMulNBits {
                 }
                 _ => unreachable!(),
             };
+        // For Q4_0 with complete 32-value blocks, the ONNX bytes already contain
+        // consecutive low-nibble-first weight codes. Do not expand the whole table
+        // to one byte per value just to pack the same codes back into nibbles.
+        let compact_q4 = can_pack && bits == 4;
+        // Preserve the previous treatment of extra trailing weight bytes (ignored).
+        let packed_q4 = if compact_q4 {
+            Some(b.get(..n * n_blocks * blob).context("MatMulNBits: unexpected weight size")?)
+        } else {
+            None
+        };
+        // Unpack only the weight layouts that need logical codes, and all zero points.
+        let mut q_logical = if compact_q4 { vec![] } else { vec![0u8; n * k] };
+        let mut zeros = vec![0f32; n * n_blocks];
+        for col in 0..n {
+            for blk in 0..n_blocks {
+                zeros[col * n_blocks + blk] = match zp {
+                    Some(zp) => {
+                        let byte = zp[col * zp_blob + blk / per_byte];
+                        ((byte >> (bits * (blk % per_byte))) & mask) as f32
+                    }
+                    None => default_zero,
+                };
+                if !compact_q4 {
+                    let row = col * n_blocks * blob + blk * blob;
+                    for i in 0..block_size {
+                        let kk = blk * block_size + i;
+                        if kk >= k {
+                            break;
+                        }
+                        let byte = b[row + i / per_byte];
+                        q_logical[col * k + kk] = (byte >> (bits * (i % per_byte))) & mask;
+                    }
+                }
+            }
+        }
+        // Y = A @ W^T, contracting K. Computed in f32, then cast to the input dtype.
+        let dt = model.outlet_fact(inputs[0])?.datum_type;
+        let rank = model.outlet_fact(inputs[0])?.rank();
+        let a =
+            model.wire_node(format!("{prefix}.cast_a"), cast(f32::datum_type()), &[inputs[0]])?[0];
+        let lead: String = "abcdefgh".chars().take(rank - 1).collect();
+
         let y = if can_pack {
             // A wider quantization block repeats its scale across the packed 32-value blocks.
             let per_32: Vec<f32> = if block_size == 32 {
@@ -227,7 +239,10 @@ impl Expansion for MatMulNBits {
             };
             let (bq, weights): (Box<dyn BlockQuant>, _) = match bits {
                 2 => (Box::new(Q2_0_T), Q2_0_T.pack_prequantized(&q_logical, &per_32, n, k)?),
-                4 => (Box::new(Q4_0), Q4_0.pack_prequantized(&q_logical, &per_32, n, k)?),
+                4 => (
+                    Box::new(Q4_0),
+                    Q4_0.pack_prequantized_nibbles(packed_q4.unwrap(), &per_32, n, k)?,
+                ),
                 8 => (Box::new(Q8_0), Q8_0.pack_prequantized(&q_logical, &per_32, n, k)?),
                 _ => unreachable!(),
             };
@@ -343,6 +358,154 @@ mod tests {
             *b = (ix % 251) as u8;
         }
         Ok(t)
+    }
+
+    /// Compare the compact ONNX import with the previous logical-nibble expansion,
+    /// including odd numbers of blocks, asymmetric zero points, and f32 scales that
+    /// round to the existing Q4_0 f16 scale representation.
+    #[test]
+    fn compact_q4_import_matches_logical_nibbles() -> TractResult<()> {
+        for (n, k) in [(1usize, 32usize), (3, 64), (5, 96), (7, 512)] {
+            let n_blocks = k / 32;
+            let weight = packed_weight(n, n_blocks, 16)?;
+            let plain = weight.try_as_plain_ram()?;
+            let bytes = plain.as_slice::<u8>()?;
+            let logical: Vec<u8> = bytes.iter().flat_map(|b| [b & 15, b >> 4]).collect();
+            let scales: Vec<f32> = (0..n * n_blocks).map(|i| (i as f32 + 1.) * 0.12345).collect();
+            let legacy = Q4_0.pack_prequantized(&logical, &scales, n, k)?;
+
+            for asymmetric in [false, true] {
+                let mut model = TypedModel::default();
+                let a = model.add_source("a", f32::fact([k, k]))?;
+                let b = model.add_const("b", weight.clone())?;
+                let s = model.add_const("scales", Tensor::from_shape(&[n * n_blocks], &scales)?)?;
+                let mut inputs = tvec!(a, b, s);
+                let zero_points: Vec<u8> = (0..n * n_blocks)
+                    .map(|i| if asymmetric { (i % 16) as u8 } else { 8 })
+                    .collect();
+                if asymmetric {
+                    let zp_blob = n_blocks.div_ceil(2);
+                    let mut packed_zp = vec![0u8; n * zp_blob];
+                    for col in 0..n {
+                        for blk in 0..n_blocks {
+                            packed_zp[col * zp_blob + blk / 2] |=
+                                zero_points[col * n_blocks + blk] << (4 * (blk % 2));
+                        }
+                    }
+                    inputs.push(model.add_const(
+                        "zero_points",
+                        Tensor::from_shape(&[n, zp_blob], &packed_zp)?,
+                    )?);
+                }
+                let op = MatMulNBits {
+                    k,
+                    n,
+                    bits: 4,
+                    block_size: 32,
+                    zp_input: asymmetric.then_some(3),
+                    bias_input: None,
+                };
+                let y = op.wire("mmnb", &mut model, &inputs)?;
+                let w = model.node_by_name("mmnb.weight_bq")?;
+                let fact = model.outlet_fact(w.id.into())?;
+                let quantized =
+                    fact.konst.as_ref().unwrap().try_storage_as::<BlockQuantStorage>()?;
+                assert_eq!(quantized.value().as_bytes(), legacy.as_bytes());
+
+                if asymmetric {
+                    let offsets = model.node_by_name("mmnb.zp_offsets")?;
+                    let fact = model.outlet_fact(offsets.id.into())?;
+                    let offsets = fact.konst.as_ref().unwrap().try_as_plain_ram()?;
+                    let expected: Vec<f32> = zero_points
+                        .iter()
+                        .zip(&scales)
+                        .map(|(&z, &s)| (8. - z as f32) * f16::from_f32(s).to_f32())
+                        .collect();
+                    assert_eq!(offsets.as_slice::<f32>()?, expected);
+                } else {
+                    assert!(model.node_by_name("mmnb.zp_offsets").is_err());
+                }
+
+                // Probe every logical weight using an identity activation.
+                // Products of a small integer and the rounded f16 scale are exact f32.
+                let mut identity = vec![0f32; k * k];
+                for i in 0..k {
+                    identity[i * k + i] = 1.;
+                }
+                model.select_output_outlets(&y)?;
+                let inputs = tvec!(Tensor::from_shape(&[k, k], &identity)?.into());
+                let out = model.into_optimized()?.into_runnable()?.run(inputs)?;
+                let actual_plain = out[0].try_as_plain_ram()?;
+                let actual = actual_plain.as_slice::<f32>()?;
+                for row in 0..k {
+                    for col in 0..n {
+                        let block = col * n_blocks + row / 32;
+                        let expected = (logical[col * k + row] as f32 - zero_points[block] as f32)
+                            * f16::from_f32(scales[block]).to_f32();
+                        assert_eq!(actual[row * n + col], expected, "row {row}, col {col}");
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn compact_q4_import_keeps_dense_fallback() -> TractResult<()> {
+        // Neither incomplete K blocks nor wider quantization blocks can use Q4_0.
+        for (k, block_size) in [(33usize, 32usize), (64, 64)] {
+            let n = 3;
+            let n_blocks = k.div_ceil(block_size);
+            let blob = block_size / 2;
+            let weight = packed_weight(n, n_blocks, blob)?;
+            let plain = weight.try_as_plain_ram()?;
+            let bytes = plain.as_slice::<u8>()?;
+            let scales: Vec<f32> = (0..n * n_blocks).map(|i| 0.12345 * (i as f32 + 1.)).collect();
+            let op = MatMulNBits { k, n, bits: 4, block_size, zp_input: None, bias_input: None };
+            let mut model = TypedModel::default();
+            let a = model.add_source("a", f32::fact([1, k]))?;
+            let b = model.add_const("b", weight.clone())?;
+            let s = model.add_const("scales", Tensor::from_shape(&[n * n_blocks], &scales)?)?;
+            op.wire("mmnb", &mut model, &[a, b, s])?;
+            assert!(model.node_by_name("mmnb.weight_bq").is_err());
+            let dense = model.node_by_name("mmnb.weight")?;
+            let fact = model.outlet_fact(dense.id.into())?;
+            let dense = fact.konst.as_ref().unwrap().try_as_plain_ram()?;
+            let actual = dense.as_slice::<f32>()?;
+            for col in 0..n {
+                for row in 0..k {
+                    let block = col * n_blocks + row / block_size;
+                    let pos = row % block_size;
+                    let q = (bytes[block * blob + pos / 2] >> (4 * (pos % 2))) & 15;
+                    assert_eq!(
+                        actual[col * k + row].to_bits(),
+                        ((q as f32 - 8.) * scales[block]).to_bits()
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn compact_q4_import_weight_length() -> TractResult<()> {
+        let (n, k) = (2usize, 32usize);
+        let op = MatMulNBits { k, n, bits: 4, block_size: 32, zp_input: None, bias_input: None };
+        let run = |length: usize| -> TractResult<Vec<u8>> {
+            let mut model = TypedModel::default();
+            let a = model.add_source("a", f32::fact([1, k]))?;
+            let bytes: Vec<u8> = (0..length).map(|i| i as u8).collect();
+            let b = model.add_const("b", Tensor::from_shape(&[length], &bytes)?)?;
+            let s = model.add_const("scales", Tensor::from_shape(&[n], &[0.1f32, 0.75])?)?;
+            op.wire("mmnb", &mut model, &[a, b, s])?;
+            let w = model.node_by_name("mmnb.weight_bq")?;
+            let fact = model.outlet_fact(w.id.into())?;
+            let storage = fact.konst.as_ref().unwrap().try_storage_as::<BlockQuantStorage>()?;
+            Ok(storage.value().as_bytes().to_vec())
+        };
+        assert_eq!(run(n * k / 2)?, run(n * k / 2 + 7)?);
+        assert!(run(n * k / 2 - 1).is_err());
+        Ok(())
     }
 
     /// The weight reaches `wire` through a constant expression instead of an initializer, as
