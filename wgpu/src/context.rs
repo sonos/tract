@@ -232,6 +232,7 @@ struct WgpuContextInner {
     device: wgpu::Device,
     queue: wgpu::Queue,
     shader_f16: bool,
+    apple_m1_pro: bool,
     subgroup_caps: crate::kernels::subgroup::SubgroupCaps,
     modules: RwLock<HashMap<ModuleKey, wgpu::ShaderModule>>,
     pipelines: RwLock<HashMap<PipelineKey, (Arc<Pipeline>, u32)>>,
@@ -374,7 +375,8 @@ impl WgpuContext {
     }
 
     async fn create_device()
-    -> TractResult<(wgpu::Device, wgpu::Queue, bool, crate::kernels::subgroup::SubgroupCaps)> {
+    -> TractResult<(wgpu::Device, wgpu::Queue, bool, bool, crate::kernels::subgroup::SubgroupCaps)>
+    {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
@@ -387,6 +389,8 @@ impl WgpuContext {
             .map_err(|e| anyhow!("No wgpu adapter: {e}"))?;
 
         let info = adapter.get_info();
+        // Keep the native default to the Apple device actually benchmarked.
+        let apple_m1_pro = info.backend == wgpu::Backend::Metal && info.name == "Apple M1 Pro";
         log::info!(
             "tract-wgpu: adapter {:?} ({:?}) backend={:?}",
             info.name,
@@ -477,13 +481,14 @@ impl WgpuContext {
             caps.fixed_size = size;
         }
         log::info!("tract-wgpu: subgroup caps {caps:?}");
-        Ok((device, queue, shader_f16, caps))
+        Ok((device, queue, shader_f16, apple_m1_pro, caps))
     }
 
     fn from_device(
         device: wgpu::Device,
         queue: wgpu::Queue,
         shader_f16: bool,
+        apple_m1_pro: bool,
         subgroup_caps: crate::kernels::subgroup::SubgroupCaps,
     ) -> TractResult<Self> {
         let ctxt = Self {
@@ -491,6 +496,7 @@ impl WgpuContext {
                 device,
                 queue,
                 shader_f16,
+                apple_m1_pro,
                 subgroup_caps,
                 modules: RwLock::new(HashMap::new()),
                 pipelines: RwLock::new(HashMap::new()),
@@ -516,14 +522,19 @@ impl WgpuContext {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let (device, queue, shader_f16, caps) = pollster::block_on(Self::create_device())?;
-            Self::from_device(device, queue, shader_f16, caps)
+            let (device, queue, shader_f16, apple_m1_pro, caps) =
+                pollster::block_on(Self::create_device())?;
+            Self::from_device(device, queue, shader_f16, apple_m1_pro, caps)
         }
     }
 
     pub async fn new_async() -> TractResult<Self> {
-        let (device, queue, shader_f16, caps) = Self::create_device().await?;
-        Self::from_device(device, queue, shader_f16, caps)
+        let (device, queue, shader_f16, apple_m1_pro, caps) = Self::create_device().await?;
+        Self::from_device(device, queue, shader_f16, apple_m1_pro, caps)
+    }
+
+    pub(crate) fn apple_m1_pro(&self) -> bool {
+        self.inner.apple_m1_pro
     }
 
     pub fn device(&self) -> &wgpu::Device {
