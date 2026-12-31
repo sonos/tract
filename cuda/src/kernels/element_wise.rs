@@ -62,6 +62,7 @@ pub fn is_supported(mini_op: &dyn ElementWiseMiniOp, dt: DatumType) -> bool {
         && match name.as_str() {
             "bitnot" => dt.is_integer() || dt.is::<bool>(),
             "not" => dt.is::<bool>(),
+            "neg" | "abs" | "sign" if dt.is::<i64>() => true,
             _ => matches!(dt, DatumType::F32 | DatumType::F16 | DatumType::BF16),
         }
 }
@@ -209,10 +210,13 @@ mod tests {
 
     #[test]
     fn test_element_wise_segments() -> TractResult<()> {
-        let ops: [(&dyn ElementWiseMiniOp, DatumType); 6] = [
+        let ops: [(&dyn ElementWiseMiniOp, DatumType); 9] = [
             (&math::Neg {}, f32::datum_type()),
             (&math::Neg {}, f16::datum_type()),
             (&math::Neg {}, bf16::datum_type()),
+            (&math::Neg {}, i64::datum_type()),
+            (&math::Abs {}, i64::datum_type()),
+            (&math::Sign {}, i64::datum_type()),
             (&tract_core::ops::logic::BitNot {}, i64::datum_type()),
             (&tract_core::ops::logic::BitNot {}, u8::datum_type()),
             (&tract_core::ops::logic::Not {}, bool::datum_type()),
@@ -221,7 +225,7 @@ mod tests {
             for (op, dt) in ops {
                 let around_a_block = THREADS_PER_BLOCK * 16 / dt.size_of();
                 for len in [1, 2, 15, 16, 17, around_a_block - 1, around_a_block + 1] {
-                    let values: Vec<i64> = (0..len as i64).map(|i| i % 100).collect();
+                    let values: Vec<i64> = (0..len as i64).map(|i| i % 100 - 50).collect();
                     let input = tensor1(&values).cast_to_dt(dt)?.into_owned();
                     let device_input = input.clone().into_device()?;
                     let mut expected = input;

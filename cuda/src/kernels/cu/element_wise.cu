@@ -123,6 +123,10 @@ static __device__ __forceinline__ __half op_hard_swish(__half x) {
     return __hmul(x, t);
 }
 
+static __device__ __forceinline__ int64_t op_neg_i64(int64_t x) { return -x; }
+static __device__ __forceinline__ int64_t op_abs_i64(int64_t x) { return x < 0 ? -x : x; }
+static __device__ __forceinline__ int64_t op_sign_i64(int64_t x) { return (x > 0) - (x < 0); }
+
 template <typename T> static __device__ __forceinline__ T op_bitnot(T x) { return ~x; }
 
 /* dst = op(x) over packed tensors of k elements. With `vectorized`, x and dst are 16-byte
@@ -189,6 +193,10 @@ DEFINE_OP_FOR_ALL_TYPES(element_wise_silu, op_silu)
 DEFINE_OP_FOR_ALL_TYPES(element_wise_geluexact, op_gelu_exact)
 DEFINE_OP_FOR_ALL_TYPES(element_wise_sign, op_sign)
 DEFINE_OP_FOR_ALL_TYPES(element_wise_hardswish, op_hard_swish)
+
+DEFINE_UNARY_KERNEL(element_wise_neg, i64, int64_t, op_neg_i64)
+DEFINE_UNARY_KERNEL(element_wise_abs, i64, int64_t, op_abs_i64)
+DEFINE_UNARY_KERNEL(element_wise_sign, i64, int64_t, op_sign_i64)
 
 DEFINE_UNARY_KERNEL(element_wise_bitnot, u8, uint8_t, op_bitnot);
 DEFINE_UNARY_KERNEL(element_wise_bitnot, u16, uint16_t, op_bitnot);
