@@ -248,9 +248,64 @@ fn gemv_n_v4_applies(
         && element_offset(output, 0).is_multiple_of(4)
 }
 
-/// Restrict the experiment to the shape measured on Metal.
+/// Measured odd-M range: K=24 and N=96/144 both waste a 64×16 tile.
 fn xl_tile_applies(prefix: usize, m: usize, k: usize, n: usize) -> bool {
-    (prefix, m, k, n) == (1, 15105, 24, 144)
+    prefix == 1 && (4095..=16385).contains(&m) && m % 2 == 1 && k == 24 && matches!(n, 96 | 144)
+}
+
+/// On Chrome, the F32 transposed path was near-neutral; keep the stock tile.
+/// Native M1 Pro tests won for both storage types and both packed layouts.
+fn narrow_tile_auto(
+    native_m1_pro: bool,
+    browser_metal3: bool,
+    dt: ShaderDtype,
+    m: usize,
+    transposed: bool,
+) -> bool {
+    native_m1_pro || browser_metal3 && (!transposed || (dt == ShaderDtype::F16 && m >= 8193))
+}
+
+/// The measured paths had dense storage and all three transpose bits equal.
+/// Restrict automatic dispatch to those layouts and zero element offsets.
+fn narrow_tile_layout(
+    a: &DeviceTensor,
+    b: &DeviceTensor,
+    o: &DeviceTensor,
+    t: Transposes,
+    m: usize,
+    k: usize,
+    n: usize,
+) -> bool {
+    let packed = |tensor: &DeviceTensor, cols: usize| {
+        let s = tensor.strides();
+        s.len() >= 2
+            && s[s.len() - 1] == 1
+            && s[s.len() - 2] == cols as isize
+            && element_offset(tensor, 0) == 0
+    };
+    if t.a && t.b && t.c {
+        packed(a, m) && packed(b, k) && packed(o, m)
+    } else if !t.a && !t.b && !t.c {
+        packed(a, k) && packed(b, n) && packed(o, n)
+    } else {
+        false
+    }
+}
+
+fn apple_webgpu_metal3(_device: &wgpu::Device) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    if apple_webgpu(_device)
+        && let Some(raw) = _device.as_webgpu()
+        && let Ok(info) =
+            js_sys::Reflect::get(raw.as_ref(), &wasm_bindgen::JsValue::from_str("adapterInfo"))
+    {
+        return js_sys::Reflect::get(&info, &wasm_bindgen::JsValue::from_str("architecture"))
+            .ok()
+            .and_then(|v| v.as_string())
+            .as_deref()
+            == Some("metal-3");
+    }
+    false
 }
 
 /// Whether the tiled kernel should serve this product: `m`, `n` and `k` are at
@@ -490,7 +545,16 @@ fn wgpu_matmul_dispatch_impl(
         let tile_m = tile_rows(m);
         let narrow = tiled
             && xl_tile_applies(prefix, m, k, n)
-            && crate::kernels::TRACT_WGPU_ENABLE_XL_TILE.get();
+            && narrow_tile_layout(a, b, output, t, m, k, n)
+            && crate::kernels::TRACT_WGPU_ENABLE_XL_TILE.get().unwrap_or_else(|| {
+                narrow_tile_auto(
+                    q.context().apple_m1_pro(),
+                    apple_webgpu_metal3(q.context().device()),
+                    dt,
+                    m,
+                    t.a,
+                )
+            });
         let tile_n = if narrow { 48 } else { MATMUL_TILE };
         let tile_k = if narrow { 8 } else { MATMUL_TILE_K };
         let tiled_label = if narrow { "matmul_tiled_48x8" } else { "matmul_tiled" };
@@ -2157,11 +2221,24 @@ mod tests {
         use tract_gpu::tensor::{DeviceTensor, IntoDevice};
 
         assert!(xl_tile_applies(1, 15105, 24, 144));
+        assert!(xl_tile_applies(1, 4097, 24, 96));
+        assert!(xl_tile_applies(1, 16385, 24, 144));
+        assert!(!xl_tile_applies(1, 4093, 24, 96));
+        assert!(!xl_tile_applies(1, 16387, 24, 96));
+        assert!(!xl_tile_applies(1, 8193, 24, 192));
+        assert!(!xl_tile_applies(1, 8193, 16, 96));
+        assert!(!xl_tile_applies(1, 8193, 32, 96));
+        assert!(super::narrow_tile_auto(true, false, super::ShaderDtype::F32, 4095, true));
+        assert!(!super::narrow_tile_auto(false, false, super::ShaderDtype::F16, 15105, false));
+        assert!(super::narrow_tile_auto(false, true, super::ShaderDtype::F32, 4095, false));
+        assert!(!super::narrow_tile_auto(false, true, super::ShaderDtype::F32, 15105, true));
+        assert!(!super::narrow_tile_auto(false, true, super::ShaderDtype::F16, 4095, true));
+        assert!(super::narrow_tile_auto(false, true, super::ShaderDtype::F16, 8193, true));
         assert!(!xl_tile_applies(1, 15360, 24, 144));
         assert!(!xl_tile_applies(1, 2457, 16, 96));
         assert!(!xl_tile_applies(1, 920, 160, 960));
         assert!(!xl_tile_applies(2, 15105, 24, 144));
-        let (m, k, n) = (15105usize, 24usize, 144usize);
+        let k = 24usize;
         struct Reset;
         impl Drop for Reset {
             fn drop(&mut self) {
@@ -2169,48 +2246,66 @@ mod tests {
             }
         }
         let _reset = Reset;
-        crate::context::wgpu_context();
-        for dt in [DatumType::F32, DatumType::F16] {
-            let make = |shape: &[usize], seed: u64| -> TractResult<DeviceTensor> {
-                Tensor::from_shape(shape, &fill(seed, shape.iter().product()))?
-                    .cast_to_dt(dt)?
-                    .into_owned()
-                    .into_device()
-            };
-            let a = make(&[k, m], 1)?;
-            let b = make(&[n, k], 2)?;
-            let bias = make(&[n], 3)?;
-            let epilogue = [ChainStep::Binary { op: "add".into(), rhs: 1, swapped: false }];
-            let t = Transposes { a: true, b: true, c: true };
-            let normal = DeviceTensor::uninitialized_dt(dt, &[n, m])?;
-            let narrow = DeviceTensor::uninitialized_dt(dt, &[n, m])?;
-            set_str("TRACT_WGPU_ENABLE_XL_TILE", "false");
-            wgpu_matmul_dispatch(t, &epilogue, &a, &b, &[&bias], &normal, false)?;
-            set_str("TRACT_WGPU_ENABLE_XL_TILE", "true");
-            let (_, profile) = crate::with_wgpu_queue(|q| {
-                q.profile(|| wgpu_matmul_dispatch(t, &epilogue, &a, &b, &[&bias], &narrow, false))
-            })?;
-            if !profile.is_empty() {
-                ensure!(profile.iter().any(|(label, _)| *label == "matmul_tiled_48x8"));
-            }
-            let old = normal.to_host()?;
-            let new = narrow.to_host()?;
-            let old = old.try_as_plain_ram()?;
-            let new = new.try_as_plain_ram()?;
-            if dt == DatumType::F32 {
-                assert!(
-                    old.as_slice::<f32>()?
-                        .iter()
-                        .zip(new.as_slice::<f32>()?)
-                        .all(|(a, b)| a.to_bits() == b.to_bits())
-                );
-            } else {
-                assert!(
-                    old.as_slice::<f16>()?
-                        .iter()
-                        .zip(new.as_slice::<f16>()?)
-                        .all(|(a, b)| a.to_bits() == b.to_bits())
-                );
+        let context = crate::context::wgpu_context();
+        for (m, n, tr) in [(15105usize, 144usize, true), (4097, 96, false)] {
+            for dt in [DatumType::F32, DatumType::F16] {
+                let make = |shape: &[usize], seed: u64| -> TractResult<DeviceTensor> {
+                    Tensor::from_shape(shape, &fill(seed, shape.iter().product()))?
+                        .cast_to_dt(dt)?
+                        .into_owned()
+                        .into_device()
+                };
+                let a = make(&if tr { [k, m] } else { [m, k] }, 1)?;
+                let b = make(&if tr { [n, k] } else { [k, n] }, 2)?;
+                let bias = make(&[n], 3)?;
+                let epilogue = [ChainStep::Binary { op: "add".into(), rhs: 1, swapped: false }];
+                let t = Transposes { a: tr, b: tr, c: tr };
+                let shape = if tr { [n, m] } else { [m, n] };
+                let normal = DeviceTensor::uninitialized_dt(dt, &shape)?;
+                let narrow = DeviceTensor::uninitialized_dt(dt, &shape)?;
+                set_str("TRACT_WGPU_ENABLE_XL_TILE", "false");
+                wgpu_matmul_dispatch(t, &epilogue, &a, &b, &[&bias], &normal, false)?;
+                set_str("TRACT_WGPU_ENABLE_XL_TILE", "true");
+                let (_, profile) = crate::with_wgpu_queue(|q| {
+                    q.profile(|| {
+                        wgpu_matmul_dispatch(t, &epilogue, &a, &b, &[&bias], &narrow, false)
+                    })
+                })?;
+                if !profile.is_empty() {
+                    ensure!(profile.iter().any(|(label, _)| *label == "matmul_tiled_48x8"));
+                }
+                clear_str("TRACT_WGPU_ENABLE_XL_TILE");
+                if context.apple_m1_pro() {
+                    let (_, auto_profile) = crate::with_wgpu_queue(|q| {
+                        q.profile(|| {
+                            wgpu_matmul_dispatch(t, &epilogue, &a, &b, &[&bias], &narrow, false)
+                        })
+                    })?;
+                    if !auto_profile.is_empty() {
+                        ensure!(
+                            auto_profile.iter().any(|(label, _)| *label == "matmul_tiled_48x8")
+                        );
+                    }
+                }
+                let old = normal.to_host()?;
+                let new = narrow.to_host()?;
+                let old = old.try_as_plain_ram()?;
+                let new = new.try_as_plain_ram()?;
+                if dt == DatumType::F32 {
+                    assert!(
+                        old.as_slice::<f32>()?
+                            .iter()
+                            .zip(new.as_slice::<f32>()?)
+                            .all(|(a, b)| a.to_bits() == b.to_bits())
+                    );
+                } else {
+                    assert!(
+                        old.as_slice::<f16>()?
+                            .iter()
+                            .zip(new.as_slice::<f16>()?)
+                            .all(|(a, b)| a.to_bits() == b.to_bits())
+                    );
+                }
             }
         }
         Ok(())

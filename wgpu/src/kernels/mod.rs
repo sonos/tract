@@ -154,7 +154,7 @@ tract_core::declare_knob!(
 
 tract_core::declare_knob!(
     global TRACT_WGPU_ENABLE_XL_TILE,
-    bool,
-    false,
-    "Experimentally enable the 48-column, 8-reduction tiled matmul for the measured Longpipe XL shape."
+    Option<bool>,
+    None,
+    "Override the narrow 48-column, 8-reduction tiled matmul selector for the measured odd-shape range. By default select on the benchmarked native Apple M1 Pro and supported Apple Metal-3 WebGPU layouts; false disables, true opts in on other adapters."
 );
