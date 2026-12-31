@@ -1,0 +1,16 @@
+version 1.0;
+
+extension tract_registry tract_core;
+extension tract_symbol S;
+
+# The relative positions of an attention: `positions` are the same for the two
+# batches and the two heads of `data`, and are broadcast before the gather. They
+# mix negative indices in.
+graph gather_elements_broadcast_indices(data, positions) -> (output)
+{
+    data = external<scalar>(shape = [2, 2, S, 5]);
+    positions = external<integer>(shape = [1, 1, S, 4]);
+
+    indices = tract_core_broadcast(positions, shape = [2, 2, S, 4]);
+    output = tract_core_gather_elements(data, indices, axis = 3);
+}
