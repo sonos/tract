@@ -1,0 +1,16 @@
+version 1.0;
+
+extension tract_registry tract_core;
+
+# `last` gathers along the last axis, as relative positions do, with indices
+# shorter than data on the middle axis. `middle` gathers along the middle axis
+# with indices shorter on the outer one. Both mix negative indices in.
+graph gather_elements_device(data, last_indices, middle_indices) -> (last, middle)
+{
+    data = external<scalar>(shape = [2, 3, 5]);
+    last_indices = external<integer>(shape = [2, 2, 4]);
+    middle_indices = external<integer>(shape = [1, 2, 5]);
+
+    last = tract_core_gather_elements(data, last_indices, axis = 2);
+    middle = tract_core_gather_elements(data, middle_indices, axis = 1);
+}
