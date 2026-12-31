@@ -9,6 +9,8 @@ cases = {
     "trail": ((3, 2, 4, 8), (3, 1, 8, 5), np.float32),
     "mixed": ((1, 8, 1, 1, 2, 64), (1, 8, 1, 2, 64, 6), np.float32),
     "half": ((2, 3, 4, 8), (1, 3, 8, 5), np.float16),
+    "crossed": ((2, 1, 12, 8), (1, 5, 8, 3), np.float32),
+    "computed": ((2, 4, 12, 8), (2, 1, 8, 3), np.float16),
 }
 io = {}
 for name, (sa, sb, dt) in cases.items():
