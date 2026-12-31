@@ -23,6 +23,8 @@ pub(crate) struct TLSScratch {
     ker_specs_16: Vec<FusedKerSpec<f16>>,
     ker_specs_32: Vec<FusedKerSpec<f32>>,
     ker_specs_64: Vec<FusedKerSpec<f64>>,
+    /// How many buffers the walk needs for the panels of `a` and of `b` packed on demand.
+    pub(super) in_use: (usize, usize),
 }
 
 impl TLSScratch {
@@ -231,15 +233,16 @@ impl PanelBuffers {
         }
     }
 
-    /// Panel `i` of `input`, packed unless its buffer still has it.
+    /// Panel `i` of `input`, packed unless one of the first `in_use` buffers still has it.
     unsafe fn panel(
         &self,
         blob: *mut u8,
         input: &dyn MMMInputValue,
         i: usize,
+        in_use: usize,
     ) -> TractResult<*const u8> {
         unsafe {
-            let ix = i % self.count;
+            let ix = i % self.count.min(in_use);
             let kept = &mut *(blob.add(self.kept) as *mut KeptPanel).add(ix);
             if kept.id != i {
                 kept.id = usize::MAX;
@@ -258,9 +261,10 @@ unsafe fn panel(
     i: usize,
     buffers: &Option<PanelBuffers>,
     blob: *mut u8,
+    in_use: usize,
 ) -> TractResult<*const u8> {
     match buffers {
-        Some(buffers) => unsafe { buffers.panel(blob, input, i) },
+        Some(buffers) => unsafe { buffers.panel(blob, input, i, in_use) },
         None => input.panel_bytes(i, None),
     }
 }
@@ -566,6 +570,7 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
     {
         TLS.with_borrow_mut(|tls| {
             tls.sync(self);
+            tls.in_use = (usize::MAX, usize::MAX);
             #[cfg(target_arch = "x86_64")]
             let _mxcsr = self.native_x86_64.then(crate::x86_64::KernelMxcsr::enter);
             f(self, tls)
@@ -693,11 +698,13 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
                             .as_mut()
                             .unwrap();
                         if scratch.panel_a_id != down {
-                            scratch.ptr_a = panel(&**a, down, buffer_a, tls.blob.as_mut_ptr())?;
+                            scratch.ptr_a =
+                                panel(&**a, down, buffer_a, tls.blob.as_mut_ptr(), tls.in_use.0)?;
                             scratch.panel_a_id = down;
                         }
                         if scratch.panel_b_id != right {
-                            scratch.ptr_b = panel(&**b, right, buffer_b, tls.blob.as_mut_ptr())?;
+                            scratch.ptr_b =
+                                panel(&**b, right, buffer_b, tls.blob.as_mut_ptr(), tls.in_use.1)?;
                             scratch.panel_b_id = right;
                         }
                         FKS::AddMatMul {
@@ -921,11 +928,13 @@ impl<TI: LADatum> ScratchSpaceImpl<TI> {
                     FS::AddMatMul { a, b, packing } => {
                         let scratch = (loc as *mut AddMatMulTemp).as_mut().unwrap();
                         if scratch.panel_a_id != down {
-                            scratch.ptr_a = panel(&**a, down, buffer_a, tls.blob.as_mut_ptr())?;
+                            scratch.ptr_a =
+                                panel(&**a, down, buffer_a, tls.blob.as_mut_ptr(), tls.in_use.0)?;
                             scratch.panel_a_id = down;
                         }
                         if scratch.panel_b_id != right {
-                            scratch.ptr_b = panel(&**b, right, buffer_b, tls.blob.as_mut_ptr())?;
+                            scratch.ptr_b =
+                                panel(&**b, right, buffer_b, tls.blob.as_mut_ptr(), tls.in_use.1)?;
                             scratch.panel_b_id = right;
                         }
                         let packing = if direct { *packing | (m_remnant << 8) } else { *packing };
@@ -1045,7 +1054,7 @@ mod tests {
             for block in (0..panels).collect::<Vec<_>>().chunks(buffers.count) {
                 let packed = block
                     .iter()
-                    .map(|&i| buffers.panel(blob.as_mut_ptr(), &*on_demand, i))
+                    .map(|&i| buffers.panel(blob.as_mut_ptr(), &*on_demand, i, usize::MAX))
                     .collect::<TractResult<Vec<_>>>()?;
                 for (&i, packed) in block.iter().zip(packed) {
                     let expected = std::slice::from_raw_parts(ahead.panel_bytes(i, None)?, bytes);

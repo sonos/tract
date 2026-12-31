@@ -457,6 +457,24 @@ fn panels_in_l2(bytes: usize) -> usize {
     (l2_block_budget_bytes() / bytes.max(1)).clamp(1, BLK_MAX)
 }
 
+/// Panels of an operand the walk goes through before it comes back to the first: that many buffers
+/// serve an operand packed on demand, and more would only spread its panels over the caches.
+/// `blk` is the edge of its blocks; `other` is the panels of the other operand, and `other_blk` the
+/// edge of theirs.
+fn panels_in_use(outer: bool, blk: usize, other: usize, other_blk: usize, blk_l1: usize) -> usize {
+    if other <= 1 {
+        1
+    } else if other > other_blk {
+        blk
+    } else if !outer {
+        blk.min(blk_l1)
+    } else if other > blk_l1 {
+        blk
+    } else {
+        1
+    }
+}
+
 /// Panels of the swept operand in an L1 block.
 const BLK_L1: usize = 4;
 
@@ -605,7 +623,10 @@ unsafe fn run_blocked<K: MatMatMulKer>(
         } else {
             let l2_share = llc_share.min(crate::cache::cache_info().l2_sharers_or_one());
             let blk = inner_block_edges(panel, m_panels, n_panels, col_outer, l2_share);
-            let blk = (blk.0.min(scratch.kept_a), blk.1.min(scratch.kept_b));
+            // The buffers were counted for a whole L2.
+            let kept =
+                |kept: usize| if kept == usize::MAX { kept } else { (kept / l2_share).max(1) };
+            let blk = (blk.0.min(kept(scratch.kept_a)), blk.1.min(kept(scratch.kept_b)));
             let blk_outer = outer_block_edge(panel, m_panels, n_panels, llc_share);
             let cache = crate::cache::cache_info();
             let (l1, l2) = (cache.l1_data, cache.l2 / l2_share);
@@ -615,6 +636,10 @@ unsafe fn run_blocked<K: MatMatMulKer>(
             (blk, blk_outer, blk_l1, col_outer)
         };
         scratch.run_in_tls_scope(|scratch, tls| {
+            tls.in_use = (
+                panels_in_use(!col_outer, blk.0, n_panels, blk.1, blk_l1),
+                panels_in_use(col_outer, blk.1, m_panels, blk.0, blk_l1),
+            );
             let mut tile = |ia, ib| scratch.run_one_tile(ker, non_linear, tls, ia, ib);
             // The outer loop of the blocks is on B: exchange the operands to keep the panels of A.
             if scratch.kept_a < usize::MAX && scratch.kept_b == usize::MAX {
@@ -986,22 +1011,29 @@ mod blocked_walk_tests {
         v
     }
 
-    /// A walk that keeps the last panels of B, as many as an edge of its blocks, packs each once.
+    /// A walk that keeps the last panels of B, up to an edge of its blocks, packs each once, and
+    /// needs no more buffers than [`panels_in_use`].
     #[test]
     fn packs_the_panels_of_a_block_once() {
-        let (kept, n) = (5, 23);
+        let (kept, m, n) = (5, 40, 23);
         for col_outer in [false, true] {
             for blk_m in [3, usize::MAX] {
-                let (mut buffers, mut packed) = (vec![usize::MAX; kept], 0);
-                let blk = (blk_m, kept);
-                for (_, ib) in collect(0..40, 3..3 + n, blk, usize::MAX, 2, col_outer) {
-                    if std::mem::replace(&mut buffers[ib % kept], ib) != ib {
-                        packed += 1;
+                for blk_l1 in [2, usize::MAX] {
+                    let in_use = panels_in_use(col_outer, kept, m, blk_m, blk_l1);
+                    let (mut buffers, mut packed) = (vec![usize::MAX; in_use], 0);
+                    let blk = (blk_m, kept);
+                    for (_, ib) in collect(0..m, 3..3 + n, blk, usize::MAX, blk_l1, col_outer) {
+                        if std::mem::replace(&mut buffers[ib % in_use], ib) != ib {
+                            packed += 1;
+                        }
                     }
+                    assert_eq!(packed, n, "{col_outer} {blk_m} {blk_l1}");
                 }
-                assert_eq!(packed, n);
             }
         }
+        assert_eq!(panels_in_use(true, kept, m, usize::MAX, usize::MAX), 1);
+        assert_eq!(panels_in_use(false, kept, m, usize::MAX, 2), 2);
+        assert_eq!(panels_in_use(false, kept, 1, usize::MAX, usize::MAX), 1);
     }
 
     /// Every tile of the rectangle is visited exactly once, for both inner orders
