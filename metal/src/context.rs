@@ -332,6 +332,7 @@ impl DeviceContext for MetalContext {
 struct InFlightBuffer {
     buffer: TCommandBuffer,
     retained: Vec<DeviceTensor>,
+    dependencies: Vec<metal::CommandBuffer>,
 }
 
 /// State accumulated for the next command buffer submission.
@@ -339,6 +340,7 @@ struct InFlightBuffer {
 struct OpenCommandBuffer {
     buffer: Option<TCommandBuffer>,
     retained: Vec<DeviceTensor>,
+    dependencies: Vec<metal::CommandBuffer>,
 }
 
 #[derive(Debug)]
@@ -490,7 +492,7 @@ impl MetalStream {
         log::trace!("completed Metal command buffer {tag}: {names:?}");
     }
 
-    fn record_command_error(&self, buffer: &TCommandBuffer) {
+    fn record_command_error(&self, buffer: &metal::CommandBufferRef) {
         if buffer.status() == metal::MTLCommandBufferStatus::Error {
             self.command_error.borrow_mut().get_or_insert_with(|| {
                 format!("Metal command buffer failed on the GPU: {}", command_buffer_error(buffer))
@@ -538,14 +540,72 @@ impl MetalStream {
             let oldest = committed.pop_front().unwrap();
             oldest.buffer.wait_until_completed();
             self.record_command_error(&oldest.buffer);
+            for dependency in &oldest.dependencies {
+                dependency.wait_until_completed();
+                self.record_command_error(dependency);
+            }
             Self::log_completed_kernels("segment", &oldest.buffer.trace.borrow().kernel_names);
 
             drop(oldest.retained);
         }
         command_buffer.commit();
         let open = std::mem::take(&mut *self.open.borrow_mut());
-        committed.push_back(InFlightBuffer { buffer: command_buffer, retained: open.retained });
+        committed.push_back(InFlightBuffer {
+            buffer: command_buffer,
+            retained: open.retained,
+            dependencies: open.dependencies,
+        });
         self.check_command_error()
+    }
+
+    /// Submit an ordered completion marker without waiting for this work on the host.
+    /// Submission may wait for older buffers to satisfy the stream's in-flight limit.
+    pub fn submit(&self) -> TractResult<crate::MetalCompletion> {
+        self.check_command_error()?;
+        let event = self.context.device.new_shared_event();
+        let buffer = self.command_buffer();
+        buffer.end_encoding();
+        buffer.encode_signal_event(&event, 1);
+        let failure_event = event.clone();
+        let handler = block::ConcreteBlock::new(move |buffer: &metal::CommandBufferRef| {
+            if buffer.status() == metal::MTLCommandBufferStatus::Error {
+                failure_event.set_signaled_value(1);
+            }
+        })
+        .copy();
+        buffer.add_completed_handler(&handler);
+        self.commit_current()?;
+        use metal::foreign_types::ForeignType;
+        let mut buffers = Vec::new();
+        for entry in self.committed_command_buffers.borrow().iter() {
+            buffers.extend(entry.dependencies.iter().cloned());
+            buffers.push(std::ops::Deref::deref(&entry.buffer).clone());
+        }
+        let mut seen = std::collections::HashSet::new();
+        buffers.retain(|buffer| seen.insert(buffer.as_ptr() as usize));
+        Ok(crate::MetalCompletion { buffers, event, device_id: self.context.device.registry_id() })
+    }
+
+    /// Order later commands on this stream after a submission from the same device.
+    /// This inserts a GPU wait and does not wait for the producer on the host.
+    pub fn wait_for(&self, completion: &crate::MetalCompletion) -> TractResult<()> {
+        ensure!(
+            self.context.device.registry_id() == completion.device_id,
+            "Metal completion uses another device"
+        );
+        if !completion.is_complete()? {
+            let buffer = self.command_buffer();
+            buffer.end_encoding();
+            completion.encode_wait(&buffer);
+            self.open.borrow_mut().dependencies.extend(
+                completion
+                    .buffers
+                    .iter()
+                    .filter(|buffer| buffer.status() != metal::MTLCommandBufferStatus::Completed)
+                    .cloned(),
+            );
+        }
+        Ok(())
     }
 
     /// Wait for all submitted work, then report and clear the recorded GPU failure.
@@ -558,6 +618,10 @@ impl MetalStream {
         }
         for entry in drained {
             self.record_command_error(&entry.buffer);
+            for dependency in &entry.dependencies {
+                dependency.wait_until_completed();
+                self.record_command_error(dependency);
+            }
             Self::log_completed_kernels("segment-tail", &entry.buffer.trace.borrow().kernel_names);
         }
         *self.open.borrow_mut() = OpenCommandBuffer::default();
@@ -635,7 +699,7 @@ impl DeviceBuffer for MetalBuffer {
 // The objc msg_send!/sel! macros expand to a cargo-clippy cfg check that older
 // toolchains report at the call site; the allow covers it.
 #[allow(unexpected_cfgs)]
-fn command_buffer_error(command_buffer: &metal::CommandBufferRef) -> String {
+pub(crate) fn command_buffer_error(command_buffer: &metal::CommandBufferRef) -> String {
     use metal::foreign_types::ForeignTypeRef;
     use objc::runtime::Object;
     use objc::{msg_send, sel, sel_impl};
