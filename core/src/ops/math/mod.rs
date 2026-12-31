@@ -371,7 +371,7 @@ bin_to_super_type!(shift_right, ShiftRight,
 
 /// Whether `Square` and `Sqrt` have a kernel for these numbers.
 fn has_square(dt: DatumType) -> bool {
-    matches!(dt, DatumType::F16 | DatumType::F32 | DatumType::F64)
+    matches!(dt, DatumType::F16 | DatumType::BF16 | DatumType::F32 | DatumType::F64)
 }
 
 fn declutter_mul(
