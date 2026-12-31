@@ -4,6 +4,7 @@ use crate::ops::binary::TypedBinOp;
 use crate::ops::cast::Cast;
 use crate::ops::change_axes::AxisOp;
 use crate::ops::element_wise::ElementWiseOp;
+use crate::ops::identity::Identity;
 use crate::ops::konst::Const;
 use crate::ops::math::{Add, Max, Min, Mul, Neg, Sub};
 use ndarray::*;
@@ -392,7 +393,8 @@ fn is_the_same_in_i64(node: &TypedNode) -> bool {
     } else if let Some(op) = node.op_as::<ElementWiseOp>() {
         op.1.is_none() && op.0.is::<Neg>()
     } else {
-        node.op_is::<AxisOp>()
+        node.op_is::<Identity>()
+            || node.op_is::<AxisOp>()
             || node.op_is::<MultiBroadcastTo>()
             || node.op_is::<Slice>()
             || node.op_is::<TypedConcat>()
@@ -497,7 +499,8 @@ mod tests {
         let buckets = model.add_source("buckets", f32::fact(dims!(s, s)))?;
         let tdim = model.wire_node("cast", Cast::new(TDim::datum_type()), &[buckets])?;
         let ids = model.wire_node("heads", AxisOp::Add(0), &tdim)?[0];
-        let opposite = model.wire_node("neg", neg(), &[ids])?[0];
+        let same = model.wire_node("identity", Identity, &[ids])?;
+        let opposite = model.wire_node("neg", neg(), &same)?[0];
         let konst = |model: &mut TypedModel, name: &str, v: i64| {
             model.add_const(name, tensor3(&[[[v.to_dim()]]]))
         };
