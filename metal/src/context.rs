@@ -15,7 +15,7 @@ use std::ffi::c_void;
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use anyhow::{Context, anyhow};
 use metal::{
@@ -31,11 +31,11 @@ thread_local! {
 }
 
 pub fn with_metal_stream<R>(f: impl FnOnce(&MetalStream) -> TractResult<R>) -> TractResult<R> {
-    metal_context(); // ensures context is initialized
+    try_metal_context()?;
     METAL_STREAM.with(|cell| {
         let needs_init = cell.borrow().is_none();
         if needs_init {
-            let stream = MetalStream::new();
+            let stream = MetalStream::try_new()?;
             *cell.borrow_mut() = Some(stream);
         }
         let borrow = cell.borrow();
@@ -43,16 +43,25 @@ pub fn with_metal_stream<R>(f: impl FnOnce(&MetalStream) -> TractResult<R>) -> T
     })
 }
 
-pub fn metal_context() -> MetalContext {
+/// Return the shared context, reporting device, compilation, or context-registration errors.
+/// Failed initialization can be retried. A successful context is shared across threads.
+pub fn try_metal_context() -> TractResult<MetalContext> {
     static INSTANCE: OnceLock<MetalContext> = OnceLock::new();
-    INSTANCE
-        .get_or_init(|| {
-            let ctxt = MetalContext::new().expect("Could not create Metal context");
-            tract_gpu::device::set_context(Box::new(ctxt.clone()))
-                .expect("Could not set Metal context");
-            ctxt
-        })
-        .clone()
+    static INITIALIZING: Mutex<()> = Mutex::new(());
+    if let Some(context) = INSTANCE.get() {
+        return Ok(context.clone());
+    }
+    let _initializing = INITIALIZING.lock().map_err(|e| anyhow!("{e}"))?;
+    if let Some(context) = INSTANCE.get() {
+        return Ok(context.clone());
+    }
+    let context = MetalContext::new()?;
+    tract_gpu::device::set_context(Box::new(context.clone()))?;
+    Ok(INSTANCE.get_or_init(|| context).clone())
+}
+
+pub fn metal_context() -> MetalContext {
+    try_metal_context().expect("Could not initialize Metal context")
 }
 
 /// Whether the system Metal device compiles `bfloat` (MSL 3.1, macOS 14 / iOS 17 and later).
@@ -89,6 +98,12 @@ impl MetalContext {
         };
         ctxt.preload_pipelines()?;
         Ok(ctxt)
+    }
+
+    /// The device used by this context's buffers, pipelines, and streams.
+    /// External textures must belong to this device; queue ordering remains the caller's responsibility.
+    pub fn device(&self) -> &metal::DeviceRef {
+        &self.device
     }
 
     pub fn preload_pipelines(&self) -> TractResult<()> {
@@ -360,9 +375,14 @@ impl Default for MetalStream {
 
 impl MetalStream {
     pub fn new() -> Self {
-        let context = metal_context();
+        Self::try_new().expect("Could not initialize Metal stream")
+    }
+
+    /// Create a stream on the shared context, reporting initialization errors.
+    pub fn try_new() -> TractResult<Self> {
+        let context = try_metal_context()?;
         let command_queue = context.device.new_command_queue();
-        Self {
+        Ok(Self {
             context,
             command_queue,
             open: RefCell::new(OpenCommandBuffer::default()),
@@ -372,7 +392,7 @@ impl MetalStream {
             commit_every_n_dispatches: crate::tuning::TRACT_METAL_COMMIT_EVERY_N_DISPATCHES.get(),
             max_in_flight: crate::tuning::TRACT_METAL_MAX_IN_FLIGHT.get().max(1),
             profile: RefCell::new(None),
-        }
+        })
     }
 
     /// Time every dispatch from here on, each against the node that asked for
@@ -888,5 +908,64 @@ mod submission_tests {
         }
         stream.wait_until_completed()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod initialization_tests {
+    use super::*;
+
+    #[test]
+    fn context_is_shared_across_threads() -> TractResult<()> {
+        let first = try_metal_context()?;
+        let workers = (0..4).map(|_| std::thread::spawn(try_metal_context)).collect::<Vec<_>>();
+        for worker in workers {
+            let other = worker.join().expect("context initialization thread panicked")?;
+            assert!(Arc::ptr_eq(&first.cache_pipelines, &other.cache_pipelines));
+            assert_eq!(first.device().registry_id(), other.device().registry_id());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn conflicting_registration_returns_error() -> TractResult<()> {
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "context::initialization_tests::conflicting_registration_in_fresh_process",
+                "--ignored",
+            ])
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "run by conflicting_registration_returns_error in a fresh process"]
+    fn conflicting_registration_in_fresh_process() -> TractResult<()> {
+        tract_gpu::device::set_context(Box::new(MetalContext::new()?))?;
+        for _ in 0..2 {
+            let error = try_metal_context().unwrap_err();
+            assert!(error.to_string().contains("Context is already set"), "{error:#}");
+        }
+        let error = crate::MetalRuntime.check().unwrap_err();
+        assert!(error.to_string().contains("Context is already set"), "{error:#}");
+        let fallback = tract_core::runtime::runtime_for_name("gpu-or-cpu")?
+            .context("CPU fallback runtime must be registered")?;
+        assert_eq!(fallback.name(), "cpu");
+        Ok(())
+    }
+
+    #[test]
+    fn fallible_stream_uses_shared_device() -> TractResult<()> {
+        let context = try_metal_context()?;
+        let stream = MetalStream::try_new()?;
+        assert_eq!(context.device().registry_id(), stream.context.device().registry_id());
+        stream.wait_until_completed()
     }
 }

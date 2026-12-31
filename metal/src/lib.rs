@@ -19,7 +19,9 @@ use crate::func_constants::{ConstantValues, Value};
 use crate::kernels::LibraryName;
 pub use crate::kernels::matmul::MetalGemmImplKind;
 
-pub use crate::context::{MetalContext, MetalStream, metal_supports_bf16, with_metal_stream};
+pub use crate::context::{
+    MetalContext, MetalStream, metal_supports_bf16, try_metal_context, with_metal_stream,
+};
 pub use crate::profile::MetalProfile;
 pub use crate::transform::MetalTransform;
 
@@ -53,7 +55,7 @@ impl Runtime for MetalRuntime {
     }
 
     fn check(&self) -> TractResult<()> {
-        Ok(())
+        try_metal_context().map(|_| ())
     }
 }
 
