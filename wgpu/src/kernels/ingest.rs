@@ -267,16 +267,33 @@ pub fn tensor_from_rgba8_normalized(
     })
 }
 
-/// Convert an existing RGBA8 GPU texture on `tract-wgpu`'s device into NCHW f32
-/// `[1, 3, height, width]` with per-channel `(value - mean) / std` normalization.
+/// Convert the upper-left `width` by `height` region of mip level 0 of an
+/// existing, single-layer `Rgba8Unorm` 2D texture on `tract-wgpu`'s device
+/// into NCHW f32 `[1, 3, height, width]` with per-channel `(value - mean) / std`
+/// normalization. The texture must be single-sampled and permit `TEXTURE_BINDING`.
+/// No upload or copy of the texture is performed.
+///
+/// The view is created here rather than supplied by callers: wgpu's portable
+/// `TextureView` API exposes the parent texture, but not its selected mip,
+/// layer, format or swizzle. A caller-supplied view could therefore disagree
+/// with the texture dimensions and normalization semantics checked here.
 pub fn tensor_from_texture(
     texture: &wgpu::Texture,
-    view: &wgpu::TextureView,
     width: u32,
     height: u32,
     normalization: Normalization,
 ) -> TractResult<DeviceTensor> {
-    packed_image_pixels(width, height)?;
+    let pixels = packed_image_pixels(width, height)?;
+    ensure!(
+        texture.dimension() == wgpu::TextureDimension::D2 && texture.depth_or_array_layers() == 1,
+        "ingest needs a single-layer 2D texture"
+    );
+    ensure!(texture.sample_count() == 1, "ingest needs a single-sampled texture");
+    ensure!(texture.format() == wgpu::TextureFormat::Rgba8Unorm, "ingest needs Rgba8Unorm");
+    ensure!(
+        texture.usage().contains(wgpu::TextureUsages::TEXTURE_BINDING),
+        "ingest needs a texture with TEXTURE_BINDING usage"
+    );
     ensure!(
         width <= texture.width() && height <= texture.height(),
         "ingest region {width}x{height} exceeds texture {}x{}",
@@ -285,9 +302,22 @@ pub fn tensor_from_texture(
     );
     wgpu_context();
     with_wgpu_queue(|q| {
+        let limits = q.context().device().limits();
+        let max_bytes = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
+        ensure!(u64::from(pixels) * 12 <= max_bytes, "ingest output exceeds device buffer limit");
+        let view = texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(wgpu::TextureFormat::Rgba8Unorm),
+            dimension: Some(wgpu::TextureViewDimension::D2),
+            usage: Some(wgpu::TextureUsages::TEXTURE_BINDING),
+            base_mip_level: 0,
+            mip_level_count: Some(1),
+            base_array_layer: 0,
+            array_layer_count: Some(1),
+            ..Default::default()
+        });
         let output = output_tensor(width, height)?;
         let group =
-            q.context().bind_group_ingest(view, &get_wgpu_buffer(&output).inner, q.uniform())?;
+            q.context().bind_group_ingest(&view, &get_wgpu_buffer(&output).inner, q.uniform())?;
         dispatch_rgba_to_nchw(q, texture.clone(), &group, width, height, &output, normalization)?;
         Ok(output)
     })
@@ -640,16 +670,129 @@ mod tests {
                 },
                 wgpu::Extent3d { width: 2, height: 1, depth_or_array_layers: 1 },
             );
-            let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
             let normalization =
                 crate::Normalization { mean: [0.5, 0.25, 0.0], std: [0.5, 0.25, 2.0] };
-            let gpu = crate::tensor_from_texture(&texture, &view, 2, 1, normalization)?;
+            let gpu = crate::tensor_from_texture(&texture, 2, 1, normalization)?;
             q.flush()?;
             let host = gpu.to_host()?.into_tensor();
             let expected = Tensor::from_shape(&[1, 3, 1, 2], &[1.0f32, -1.0, -1.0, 3.0, 0.1, 0.4])?;
             close(&host, &expected)?;
-            ensure!(crate::tensor_from_texture(&texture, &view, 3, 1, normalization).is_err());
-            ensure!(crate::tensor_from_texture(&texture, &view, 0, 1, normalization).is_err());
+            ensure!(crate::tensor_from_texture(&texture, 3, 1, normalization).is_err());
+            ensure!(crate::tensor_from_texture(&texture, 0, 1, normalization).is_err());
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn texture_ingest_base_level_crop_and_repeated_frames() -> TractResult<()> {
+        with_wgpu_queue(|q| {
+            let texture = q.context().device().create_texture(&wgpu::TextureDescriptor {
+                label: Some("tract-wgpu-ingest-mip-test"),
+                size: wgpu::Extent3d { width: 4, height: 2, depth_or_array_layers: 1 },
+                mip_level_count: 2,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
+                texture_binding_view_dimension: None,
+            });
+            let write = |mip_level, width, height, rgba: &[u8]| {
+                q.context().queue().write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &texture,
+                        mip_level,
+                        origin: wgpu::Origin3d::ZERO,
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    rgba,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(width * 4),
+                        rows_per_image: Some(height),
+                    },
+                    wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                );
+            };
+            // Mip 1 intentionally has different colors and a smaller extent.
+            write(1, 2, 1, &[0, 0, 255, 255, 0, 0, 255, 255]);
+            for color in [[255u8, 0, 0, 255], [0, 255, 0, 255]] {
+                // Nonuniform texels outside the upper-left crop catch row-stride mistakes.
+                let mut pixels = [0u8; 32];
+                for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+                    pixel.copy_from_slice(if i % 4 < 2 { &color } else { &[255, 255, 255, 255] });
+                }
+                write(0, 4, 2, &pixels);
+                let tensor =
+                    crate::tensor_from_texture(&texture, 2, 2, crate::Normalization::IDENTITY)?;
+                q.flush()?;
+                let host = tensor.to_host()?.into_tensor();
+                let expected: Vec<f32> =
+                    color[..3].iter().flat_map(|c| [f32::from(*c) / 255.; 4]).collect();
+                ensure!(host.shape() == &[1, 3, 2, 2]);
+                ensure!(host.try_as_plain_ram()?.as_slice::<f32>()? == expected.as_slice());
+            }
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn texture_ingest_rejects_incompatible_textures() -> TractResult<()> {
+        with_wgpu_queue(|q| {
+            let base = wgpu::TextureDescriptor {
+                label: Some("tract-wgpu-ingest-invalid-test"),
+                size: wgpu::Extent3d { width: 2, height: 2, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            };
+            let reject = |desc: wgpu::TextureDescriptor<'_>, expected: &str| -> TractResult<()> {
+                let texture = q.context().device().create_texture(&desc);
+                let result =
+                    crate::tensor_from_texture(&texture, 2, 2, crate::Normalization::IDENTITY);
+                let err = result.err().context("incompatible texture accepted")?;
+                ensure!(err.to_string().contains(expected), "unexpected ingest error: {err:#}");
+                Ok(())
+            };
+            reject(
+                wgpu::TextureDescriptor {
+                    format: wgpu::TextureFormat::Rgba8UnormSrgb,
+                    ..base.clone()
+                },
+                "Rgba8Unorm",
+            )?;
+            reject(
+                wgpu::TextureDescriptor { format: wgpu::TextureFormat::Rgba8Uint, ..base.clone() },
+                "Rgba8Unorm",
+            )?;
+            reject(
+                wgpu::TextureDescriptor { usage: wgpu::TextureUsages::COPY_DST, ..base.clone() },
+                "TEXTURE_BINDING",
+            )?;
+            reject(
+                wgpu::TextureDescriptor {
+                    sample_count: 4,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING
+                        | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    ..base.clone()
+                },
+                "single-sampled",
+            )?;
+            reject(
+                wgpu::TextureDescriptor { dimension: wgpu::TextureDimension::D3, ..base.clone() },
+                "single-layer 2D",
+            )?;
+            reject(
+                wgpu::TextureDescriptor {
+                    size: wgpu::Extent3d { depth_or_array_layers: 2, ..base.size },
+                    ..base
+                },
+                "single-layer 2D",
+            )?;
             Ok(())
         })
     }
