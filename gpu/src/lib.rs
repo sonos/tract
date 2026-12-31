@@ -1,3 +1,4 @@
+pub mod coverage;
 pub mod device;
 pub mod fact;
 pub mod memory;

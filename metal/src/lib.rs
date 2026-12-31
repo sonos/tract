@@ -1,6 +1,7 @@
 mod command_buffer;
 mod completion;
 mod context;
+mod coverage;
 mod encoder;
 mod func_constants;
 pub mod kernels;
@@ -24,6 +25,7 @@ pub use crate::completion::MetalCompletion;
 pub use crate::context::{
     MetalContext, MetalStream, metal_supports_bf16, try_metal_context, with_metal_stream,
 };
+pub use crate::coverage::{UncoveredOp, ensure_metal_coverage, mid_graph_readbacks, uncovered_ops};
 pub use crate::profile::MetalProfile;
 pub use crate::transform::MetalTransform;
 
@@ -42,6 +44,9 @@ impl Runtime for MetalRuntime {
     ) -> TractResult<Box<dyn Runnable>> {
         MetalTransform::default().transform(&mut model)?;
         model = model.into_optimized()?;
+        if coverage::TRACT_METAL_DISALLOW_MID_GRAPH_READBACKS.get() {
+            ensure_metal_coverage(&model)?;
+        }
 
         let options = RunOptions { skip_order_opt_ram: true, ..options.clone() };
         let mut runnable = TypedSimplePlan::build(model, &options)?;
