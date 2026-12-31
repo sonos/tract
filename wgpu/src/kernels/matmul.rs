@@ -15,7 +15,7 @@ use crate::kernels::shaders::{
     rpad8_strides, unary_ops_wgsl,
 };
 use crate::kernels::tiled_gemm::{
-    MATMUL_TILE, TILED_THREADS, tile_rows, tiled_gemm_core_vec4, tiled_gemm_tiles,
+    MATMUL_TILE, MATMUL_TILE_K, tile_rows, tiled_gemm_core_vec4_geometry, tiled_gemm_tiles_geometry,
 };
 use crate::utils::{element_offset, get_wgpu_buffer};
 use crate::with_wgpu_queue;
@@ -246,6 +246,11 @@ fn gemv_n_v4_applies(
         && m.is_multiple_of(4)
         && element_offset(a, 0).is_multiple_of(4)
         && element_offset(output, 0).is_multiple_of(4)
+}
+
+/// Restrict the experiment to the shape measured on Metal.
+fn xl_tile_applies(prefix: usize, m: usize, k: usize, n: usize) -> bool {
+    (prefix, m, k, n) == (1, 15105, 24, 144)
 }
 
 /// Whether the tiled kernel should serve this product: `m`, `n` and `k` are at
@@ -483,6 +488,12 @@ fn wgpu_matmul_dispatch_impl(
         let gemv_n_name = if gemv_n_v4 { "matmul_gemv_n_v4" } else { "matmul_gemv_n" };
         let tiled = tiled_applies(prefix, m, k, n);
         let tile_m = tile_rows(m);
+        let narrow = tiled
+            && xl_tile_applies(prefix, m, k, n)
+            && crate::kernels::TRACT_WGPU_ENABLE_XL_TILE.get();
+        let tile_n = if narrow { 48 } else { MATMUL_TILE };
+        let tile_k = if narrow { 8 } else { MATMUL_TILE_K };
+        let tiled_label = if narrow { "matmul_tiled_48x8" } else { "matmul_tiled" };
         let kc_shape = if gemv_kc { (m, gemv_kc_lanes(k)) } else { (0, 0) };
         let pipeline = if gemv {
             q.context().chain_pipeline(
@@ -513,10 +524,10 @@ fn wgpu_matmul_dispatch_impl(
             )?
         } else if tiled {
             q.context().chain_pipeline(
-                ("matmul_tiled", tile_m, dt, epilogue, extras.len()),
+                ("matmul_tiled", tile_m, tile_n, tile_k, dt, epilogue, extras.len()),
                 LayoutKind::Chain(5 + extras.len() as u8),
                 EntryPoint::typed("matmul_tiled", dt),
-                || matmul_tiled_module(dt, epilogue, extras.len(), tile_m),
+                || matmul_tiled_module_geometry(dt, epilogue, extras.len(), tile_m, tile_n, tile_k),
             )?
         } else if epilogue.is_empty() {
             q.context().pipeline(PipelineKey {
@@ -599,8 +610,8 @@ fn wgpu_matmul_dispatch_impl(
                 &tiled_buffers,
                 q.uniform(),
             )?;
-            let grid = [n.div_ceil(MATMUL_TILE) as u32, m.div_ceil(tile_m) as u32, prefix as u32];
-            return q.dispatch_grid("matmul_tiled", &pipeline, &tiled_bg, dyn_off, grid);
+            let grid = [n.div_ceil(tile_n) as u32, m.div_ceil(tile_m) as u32, prefix as u32];
+            return q.dispatch_grid(tiled_label, &pipeline, &tiled_bg, dyn_off, grid);
         }
         q.dispatch("matmul", &pipeline, &bg, dyn_off, (prefix * m * n) as u64)
     })
@@ -1318,6 +1329,17 @@ pub fn matmul_tiled_module(
     extras: usize,
     tile_m: usize,
 ) -> String {
+    matmul_tiled_module_geometry(dt, epilogue, extras, tile_m, MATMUL_TILE, MATMUL_TILE_K)
+}
+
+fn matmul_tiled_module_geometry(
+    dt: ShaderDtype,
+    epilogue: &[ChainStep],
+    extras: usize,
+    tile_m: usize,
+    tile: usize,
+    tile_k: usize,
+) -> String {
     let t = dt.wgsl();
     let suf = dt.suffix();
     let out_binding = 4 + extras;
@@ -1333,7 +1355,6 @@ pub fn matmul_tiled_module(
         format!("{}{}", unary_ops_wgsl(t), binary_ops_wgsl(t))
     };
     let epilogue = epilogue_body_at(epilogue, "col", "oe");
-    let tile = MATMUL_TILE;
     let mut s = preamble(dt);
     s.push_str(&format!(
         r#"
@@ -1420,9 +1441,9 @@ fn matmul_tiled_{suf}(@builtin(local_invocation_index) lid: u32, @builtin(workgr
     let interior = row0 + {tile_m}u <= params.m && col0 + {tile}u <= params.n;
 {core}}}
 "#,
-        tiles = tiled_gemm_tiles(t, tile_m),
-        threads = TILED_THREADS,
-        core = tiled_gemm_core_vec4(
+        tiles = tiled_gemm_tiles_geometry(t, tile_m, tile, tile_k),
+        threads = tile / 4 * 8,
+        core = tiled_gemm_core_vec4_geometry(
             t,
             "a_col_s == 1u",
             "b_col_s == 1u",
@@ -1436,6 +1457,8 @@ fn matmul_tiled_{suf}(@builtin(local_invocation_index) lid: u32, @builtin(workgr
                 "b_col_s == 1u && (b_i & 3u) == 0u && (b_row_s & 3u) == 0u",
                 "b_row_s == 1u && (b_i & 3u) == 0u && (b_col_s & 3u) == 0u",
             ],
+            tile,
+            tile_k,
         ),
     ));
     s
@@ -2122,6 +2145,75 @@ mod tests {
     fn matmul_residual_matches_cpu() -> TractResult<()> {
         matmul_residual(6, 5, 7, false)?;
         matmul_residual(8, 8, 16, true)
+    }
+
+    /// The measured narrow tile is opt-in and must preserve all output bits,
+    /// including the ordinary tiled epilogue, without affecting other shapes.
+    #[test]
+    fn xl_tiled_geometry_matches_baseline() -> TractResult<()> {
+        use super::{Transposes, wgpu_matmul_dispatch, xl_tile_applies};
+        use crate::kernels::shaders::ChainStep;
+        use tract_core::prelude::tract_data::knobs::{clear_str, set_str};
+        use tract_gpu::tensor::{DeviceTensor, IntoDevice};
+
+        assert!(xl_tile_applies(1, 15105, 24, 144));
+        assert!(!xl_tile_applies(1, 15360, 24, 144));
+        assert!(!xl_tile_applies(1, 2457, 16, 96));
+        assert!(!xl_tile_applies(1, 920, 160, 960));
+        assert!(!xl_tile_applies(2, 15105, 24, 144));
+        let (m, k, n) = (15105usize, 24usize, 144usize);
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                clear_str("TRACT_WGPU_ENABLE_XL_TILE");
+            }
+        }
+        let _reset = Reset;
+        crate::context::wgpu_context();
+        for dt in [DatumType::F32, DatumType::F16] {
+            let make = |shape: &[usize], seed: u64| -> TractResult<DeviceTensor> {
+                Tensor::from_shape(shape, &fill(seed, shape.iter().product()))?
+                    .cast_to_dt(dt)?
+                    .into_owned()
+                    .into_device()
+            };
+            let a = make(&[k, m], 1)?;
+            let b = make(&[n, k], 2)?;
+            let bias = make(&[n], 3)?;
+            let epilogue = [ChainStep::Binary { op: "add".into(), rhs: 1, swapped: false }];
+            let t = Transposes { a: true, b: true, c: true };
+            let normal = DeviceTensor::uninitialized_dt(dt, &[n, m])?;
+            let narrow = DeviceTensor::uninitialized_dt(dt, &[n, m])?;
+            set_str("TRACT_WGPU_ENABLE_XL_TILE", "false");
+            wgpu_matmul_dispatch(t, &epilogue, &a, &b, &[&bias], &normal, false)?;
+            set_str("TRACT_WGPU_ENABLE_XL_TILE", "true");
+            let (_, profile) = crate::with_wgpu_queue(|q| {
+                q.profile(|| wgpu_matmul_dispatch(t, &epilogue, &a, &b, &[&bias], &narrow, false))
+            })?;
+            if !profile.is_empty() {
+                ensure!(profile.iter().any(|(label, _)| *label == "matmul_tiled_48x8"));
+            }
+            let old = normal.to_host()?;
+            let new = narrow.to_host()?;
+            let old = old.try_as_plain_ram()?;
+            let new = new.try_as_plain_ram()?;
+            if dt == DatumType::F32 {
+                assert!(
+                    old.as_slice::<f32>()?
+                        .iter()
+                        .zip(new.as_slice::<f32>()?)
+                        .all(|(a, b)| a.to_bits() == b.to_bits())
+                );
+            } else {
+                assert!(
+                    old.as_slice::<f16>()?
+                        .iter()
+                        .zip(new.as_slice::<f16>()?)
+                        .all(|(a, b)| a.to_bits() == b.to_bits())
+                );
+            }
+        }
+        Ok(())
     }
 
     /// Products the tiled matmul takes: every dimension off the tile size, each

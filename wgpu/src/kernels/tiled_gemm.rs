@@ -171,11 +171,39 @@ pub(crate) fn tiled_gemm_core_vec4(
     accumulator: &str,
     flags: [&str; 4],
 ) -> String {
-    let tile = MATMUL_TILE;
-    let tk = MATMUL_TILE_K;
+    tiled_gemm_core_vec4_geometry(
+        t,
+        a_k_fast,
+        b_n_fast,
+        store_args,
+        k_prologue,
+        tile_m,
+        accumulator,
+        flags,
+        MATMUL_TILE,
+        MATMUL_TILE_K,
+    )
+}
+
+/// Same arithmetic and row ownership as the standard core, with a different
+/// N/K geometry. Eight rows of threads still each own four columns.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn tiled_gemm_core_vec4_geometry(
+    t: &str,
+    a_k_fast: &str,
+    b_n_fast: &str,
+    store_args: &str,
+    k_prologue: &str,
+    tile_m: usize,
+    accumulator: &str,
+    flags: [&str; 4],
+    tile: usize,
+    tk: usize,
+) -> String {
+    debug_assert!(tile % 4 == 0 && tk % 4 == 0 && tile_m % 8 == 0);
     let tk4 = tk / 4;
     let tile4 = tile / 4;
-    let threads = TILED_THREADS;
+    let threads = tile / TILED_COLS * 8;
     let tn = TILED_COLS;
     let cols_threads = tile / tn;
     let tm = tile_m / (threads / cols_threads);
@@ -319,8 +347,10 @@ pub(crate) fn tiled_gemm_core_vec4(
 
 /// The workgroup tiles [`tiled_gemm_core`] stages its operands in.
 pub(crate) fn tiled_gemm_tiles(t: &str, tile_m: usize) -> String {
-    let tile = MATMUL_TILE;
-    let tk = MATMUL_TILE_K;
+    tiled_gemm_tiles_geometry(t, tile_m, MATMUL_TILE, MATMUL_TILE_K)
+}
+
+pub(crate) fn tiled_gemm_tiles_geometry(t: &str, tile_m: usize, tile: usize, tk: usize) -> String {
     format!(
         "var<workgroup> a_tile: array<vec4<{t}>, {}>;\nvar<workgroup> b_tile: array<vec4<{t}>, {}>;\n",
         tile_m * tk / 4,
