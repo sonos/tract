@@ -8,9 +8,6 @@ pub struct Flatten {
 
 impl Flatten {
     pub fn compute_shape<D: DimLike>(&self, shape: &[D]) -> TractResult<[D; 2]> {
-        if shape.iter().filter(|d| d.to_usize().is_err()).count() > 1 {
-            bail!("Can not compute a shape with square of symbols")
-        }
         let axis = if self.axis == shape.len() as i64 {
             shape.len()
         } else {
@@ -47,10 +44,14 @@ impl Expansion for Flatten {
         let input_shape = model.outlet_fact(inputs[0])?.shape.to_tvec();
         let output_shape = self.compute_shape(&input_shape)?;
         let mut wire = tvec!(inputs[0]);
-        for (ix, op) in
-            tract_core::ops::change_axes::to_axis_ops_with_tf_rules(&input_shape, &output_shape)?
-                .into_iter()
-                .enumerate()
+        // Both products are literal dimensions. A zero never means to copy an input axis.
+        for (ix, op) in tract_core::ops::change_axes::to_axis_ops_with_onnx_rules(
+            &input_shape,
+            &output_shape,
+            true,
+        )?
+        .into_iter()
+        .enumerate()
         {
             wire = model.wire_node(format!("{prefix}.{ix}"), op, &wire)?;
         }

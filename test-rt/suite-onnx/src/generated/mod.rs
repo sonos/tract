@@ -7,6 +7,7 @@ mod attention;
 mod celu;
 mod conv_transpose;
 mod convolution;
+mod flatten;
 mod global_lp_pool;
 mod normalizer;
 mod optional_inputs;
@@ -22,6 +23,7 @@ pub fn suite() -> TestSuite {
         .with("attention", attention::suite())
         .with("conv_transpose", conv_transpose::suite())
         .with("convolution", convolution::suite())
+        .with("flatten", flatten::suite())
         .with("global_lp_pool", global_lp_pool::suite())
         .with("celu", celu::suite())
         .with("normalizer", normalizer::suite())
