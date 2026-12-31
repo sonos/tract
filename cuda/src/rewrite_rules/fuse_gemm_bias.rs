@@ -11,7 +11,8 @@ use crate::ops::CudaGgmlGemm;
 /// Search pattern => GEMM(A, W) [-> axis ops] + BIAS, an f16 or bf16 GEMM whose output reaches the
 /// Add only through axis ops, BIAS a const of `n` elements along the axis the GEMM's last axis
 /// lands on. Rewrites to GEMM(A, W, BIAS), which adds the bias in the GEMM's epilogue, followed
-/// by the same axis ops.
+/// by the same axis ops. The contracted axis must be known not to be empty: there is no product to
+/// add the bias to then.
 ///
 /// Runs right after translation, before the axis-op fusions wrap the GEMM and the Add.
 pub fn fuse_gemm_bias(
@@ -46,6 +47,8 @@ pub fn fuse_gemm_bias(
         let f = f.as_device_fact().map(|d| &**d).unwrap_or(f);
         rule_ensure!(matches!(f.datum_type, DatumType::F16 | DatumType::BF16) && f.is_plain());
     }
+    let activs = fact(gemm.inputs[0])?;
+    rule_ensure!(activs.shape[activs.rank() - 1].prove_strict_positive());
     let gemm_out = fact(gemm.id.into())?;
     let (x_fact, bias_fact, out_fact) = (fact(x)?, fact(bias)?, fact(node.id.into())?);
     let dt = gemm_out.datum_type;

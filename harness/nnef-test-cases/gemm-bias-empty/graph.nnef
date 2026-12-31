@@ -1,0 +1,12 @@
+version 1.0;
+
+extension tract_registry tract_core;
+extension tract_symbol K;
+
+# A matmul over an axis which is empty at run time, followed by a bias: the output is the bias.
+graph network(a, b) -> (out)
+{
+    a = tract_core_external(shape = [2, 5, K], datum_type = 'f16');
+    b = tract_core_external(shape = [2, 4, K], datum_type = 'f16');
+    out = matmul(a, b, transposeB = true) + [[[1.0, 2.0, 3.0, 4.0]]];
+}
