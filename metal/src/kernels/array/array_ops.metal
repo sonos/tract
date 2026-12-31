@@ -364,6 +364,49 @@ typedef decltype(gather_nd<float>) gather_nd_t;
         "array_ops::gather_nd_" #tname)]] [[kernel]] gather_nd_t               \
         gather_nd<type>;
 
+// GatherElements: output element i, at coordinates c of the output, copies the
+// element of data at c, but for the gathered axis, where it is at the index found
+// at c in indices. That axis has a data stride of 0 here: axis_stride carries it.
+// Negative indices wrap; an index still outside the axis yields 0.
+//
+// params layout: [len, axis_len, axis_stride, dims[6], data_strides[6],
+//                 index_strides[6]], dims being the output shape padded with ones
+//                 in front.
+template <typename T>
+[[kernel]] void gather_elements(device const void *data_b [[buffer(0)]],
+                                device const long *indices [[buffer(1)]],
+                                device void *output_b [[buffer(2)]],
+                                constant const long *params [[buffer(3)]],
+                                uint tpig [[thread_position_in_grid]]) {
+    const long i = (long)tpig;
+    if (i >= params[0])
+        return;
+    device const T *data = (device const T *)data_b;
+    device T *output = (device T *)output_b;
+    long rest = i;
+    long src = 0;
+    long idx = 0;
+    for (int ax = 5; ax >= 0; ax--) {
+        const long dim = params[3 + ax];
+        const long coord = rest % dim;
+        rest /= dim;
+        src += coord * params[9 + ax];
+        idx += coord * params[15 + ax];
+    }
+    const long axis_len = params[1];
+    long k = indices[idx];
+    if (k < 0)
+        k += axis_len;
+    output[i] = (k < 0 || k >= axis_len) ? T(0) : data[src + k * params[2]];
+}
+
+typedef decltype(gather_elements<float>) gather_elements_t;
+
+#define INSTANTIATE_GATHER_ELEMENTS(tname, type)                               \
+    template [[host_name(                                                      \
+        "array_ops::gather_elements_" #tname)]] [[kernel]] gather_elements_t   \
+        gather_elements<type>;
+
 // Resample one axis against a host-built plan: every output index owns a window
 // of `window` input indices (already clamped) and their weights, so nearest,
 // linear, cubic and their antialiased variants all run through this kernel.
@@ -467,6 +510,7 @@ INSTANTIATE_ROTATE_HALF_OP(bf16, bfloat)
 INSTANTIATE_DIAG_GATHER(bf16, bfloat)
 INSTANTIATE_GATHER(bf16, bfloat)
 INSTANTIATE_GATHER_ND(bf16, bfloat)
+INSTANTIATE_GATHER_ELEMENTS(bf16, bfloat)
 #endif
 
 // Rotate half: only float types
@@ -486,6 +530,11 @@ INSTANTIATE_GATHER(i64, int64_t)
 INSTANTIATE_GATHER_ND(f32, float)
 INSTANTIATE_GATHER_ND(f16, half)
 INSTANTIATE_GATHER_ND(i64, int64_t)
+
+// GatherElements: f32, f16 and i64 (indices are int64).
+INSTANTIATE_GATHER_ELEMENTS(f32, float)
+INSTANTIATE_GATHER_ELEMENTS(f16, half)
+INSTANTIATE_GATHER_ELEMENTS(i64, int64_t)
 
 // Axis resample: f32 and f16 only (plan indices are int32, weights f32).
 INSTANTIATE_RESIZE_AXIS(f32, float)

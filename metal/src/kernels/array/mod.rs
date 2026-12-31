@@ -4,6 +4,7 @@ mod cumsum;
 mod diag_gather;
 mod dispatch;
 mod gather;
+mod gather_elements;
 mod gather_nd;
 mod resize;
 mod rotate_half;
@@ -18,6 +19,7 @@ pub use diag_gather::metal_diag_gather_dispatch;
 pub use dispatch::metal_copy_nd_dispatch;
 pub use gather::Gather;
 pub use gather::metal_gather_dispatch;
+pub use gather_elements::metal_gather_elements_dispatch;
 pub use gather_nd::metal_gather_nd_dispatch;
 pub use resize::ResizeAxis;
 pub use resize::metal_resize;
@@ -63,6 +65,12 @@ pub fn all_functions() -> Vec<String> {
         tract_gpu::tensor::DeviceTensor::SUPPORTED_DT
             .into_iter()
             .flat_map(|dt| gather_nd::kernel_name(dt).ok()),
+    );
+
+    functions.extend(
+        tract_gpu::tensor::DeviceTensor::SUPPORTED_DT
+            .into_iter()
+            .flat_map(|dt| gather_elements::kernel_name(dt).ok()),
     );
 
     functions.extend(
