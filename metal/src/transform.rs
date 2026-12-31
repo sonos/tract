@@ -4,7 +4,7 @@ use std::fmt::Debug;
 use std::str::FromStr;
 use std::sync::OnceLock;
 
-use crate::context::metal_context;
+use crate::context::try_metal_context;
 use crate::context::with_metal_stream;
 use crate::kernels::matmul::{
     GemmKernel, GgmlGemm, MetalGemmImplKind, MfaGemm, MlxGemm, MppGemm, ggml_quant_of_fact,
@@ -249,7 +249,7 @@ impl MetalTransform {
         stop_at_phase: usize,
     ) -> TractResult<()> {
         // Init Metal Context if not done previously
-        metal_context();
+        try_metal_context()?;
         Rewriter::default()
             .with_rule_for("rewrite_conv_1d_for_nhwc", rewrite_rules::rewrite_conv_1d_for_nhwc)
             .rewrite(&(), model)?;
