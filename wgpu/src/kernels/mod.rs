@@ -151,3 +151,10 @@ tract_core::declare_knob!(
     "Leave an RVM refiner tail as separate bilinear resizes and elementwise dispatches. Read \
      while the model is prepared."
 );
+
+tract_core::declare_knob!(
+    global TRACT_WGPU_ENABLE_XL_TILE,
+    bool,
+    false,
+    "Experimentally enable the 48-column, 8-reduction tiled matmul for the measured Longpipe XL shape."
+);
