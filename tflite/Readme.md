@@ -35,7 +35,7 @@ So the modelBuffer(the model read from a flatbuffer file) has a few components (
 
 ### Subgraphs
 
-Right now, I'm testing with a specific model under test data, so this might not generalize to other models. If you open the model in [netron](netron.app), you'll find 3 separate graphs: main, sequential/net/while_cond, and sequential/net/while_body.
+Right now, I'm testing with a specific model under test data, so this might not generalize to other models. If you open the model in [netron](https://netron.app), you'll find 3 separate graphs: main, sequential/net/while_cond, and sequential/net/while_body.
 
 In the main graph, node 10 is just listed as while, but it's actually composed of the other subgraphs.
 
