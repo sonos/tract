@@ -75,7 +75,13 @@ impl Expansion for Range {
         // A fractional step has no TDim length. With a whole step, rounding a fractional
         // start away from the limit does not change the number of elements.
         let step = scalar_tdim(model.outlet_fact(inputs[2])?, |v| v).and_then(|s| s.as_i64());
-        let round = if step.is_some_and(|s| s < 0) { f64::ceil } else { f64::floor };
+        // Core Range subtracts in f64, where a start just short of the next whole number can
+        // round up to it (7 - -1e-20 == 7): the length of such a Range gets its own symbol.
+        let round: fn(f64) -> f64 = if step.is_some_and(|s| s < 0) {
+            |v| if v.fract() != 0.0 && v - v.floor() < 1e-6 { f64::NAN } else { v.ceil() }
+        } else {
+            |v| if v.fract() != 0.0 && v.ceil() - v < 1e-6 { f64::NAN } else { v.floor() }
+        };
         let start = scalar_tdim(model.outlet_fact(inputs[0])?, round);
         let len = match (limit, start, step) {
             (Some(limit), Some(start), Some(step)) => range_len(start, limit, step),
@@ -186,6 +192,7 @@ mod uniform_tdim_tests {
             (0.0, 1.5, 5),
             (0.0, 2.5, 3),
             (-0.5, 1.0, 8),
+            (-1e-20, 1.0, 7),
             (0.5, 1.0, 7),
             (0.5, 2.0, 4),
             (10.5, -1.0, 4),
