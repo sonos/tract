@@ -15,7 +15,7 @@ pub struct Run {
 }
 
 impl Run {
-    fn finish(outputs: Vec<Tensor>) -> Result<Self> {
+    pub(super) fn finish(outputs: Vec<Tensor>) -> Result<Self> {
         for tensor in &outputs {
             let device = tensor.0.to_device_tensor()?;
             ensure!(
@@ -73,7 +73,7 @@ impl Run {
     }
 }
 
-fn check_runnable(runnable: &dyn tract_core::runtime::Runnable) -> Result<()> {
+pub(super) fn check_runnable(runnable: &dyn tract_core::runtime::Runnable) -> Result<()> {
     ensure!(
         runnable.is::<std::sync::Arc<tract_core::internal::TypedSimplePlan>>(),
         "Asynchronous Metal execution requires a direct plan on the calling thread"
@@ -98,7 +98,7 @@ fn check_runnable(runnable: &dyn tract_core::runtime::Runnable) -> Result<()> {
     Ok(())
 }
 
-fn checked_inputs(inputs: impl IntoInputs<Tensor>) -> Result<Vec<Tensor>> {
+pub(super) fn checked_inputs(inputs: impl IntoInputs<Tensor>) -> Result<Vec<Tensor>> {
     let inputs = inputs.into_inputs()?;
     for tensor in &inputs {
         let device = tensor.0.as_device_tensor().or_else(|| {

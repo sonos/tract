@@ -431,6 +431,30 @@ impl MetalStream {
         self.profile.borrow().is_some()
     }
 
+    /// Profile a scoped run, draining earlier work and waiting before resolving GPU counters.
+    /// The prior unprofiled state is restored on error and unwind; nested profiling is rejected.
+    pub fn profile_run<R>(
+        &self,
+        run: impl FnOnce() -> TractResult<R>,
+    ) -> TractResult<(R, Vec<(usize, std::time::Duration)>)> {
+        ensure!(!self.is_profiling(), "Metal profiling is already active");
+        ensure!(!self.compiling.get(), "Cannot profile pipeline compilation");
+        self.wait_until_completed()?;
+        self.enable_profiling()?;
+        struct Reset<'a>(&'a MetalStream);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.profile.borrow_mut().take();
+            }
+        }
+        let _reset = Reset(self);
+        let result = run();
+        let waited = self.wait_until_completed();
+        let value = result?;
+        waited?;
+        Ok((value, self.drain_profile()?))
+    }
+
     /// Which node the dispatches that follow belong to.
     pub fn set_current_node(&self, node_id: usize) {
         if let Some(handle) = self.profile.borrow().as_ref() {

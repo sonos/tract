@@ -27,6 +27,31 @@ uses a disposable state, and returns no dry-run outputs. Errors and unwinding
 restore ordinary dispatch. Warmup does not initialize recurrent inputs, compile
 unvisited shape-dependent paths, or populate a state's retained arena.
 
+## Profiling
+
+`Runnable::profile_metal(inputs)` runs a direct device-output plan with a fresh
+state, waits for it, and returns its owned outputs plus per-node CPU evaluation
+and GPU timestamp durations. It restores ordinary execution after errors and
+unwinding. The GPU counters bracket separate compute passes per dispatch;
+this instrumentation changes scheduling and is not a normal latency measurement.
+A device without stage-boundary counters returns an error.
+
+The `metal_profile` public-facade example reports separate warmed, uninstrumented
+encode and completion latency distributions, then takes one instrumented node
+profile. It accepts static f16/f32 models, keeps device outputs and a state's
+arena, and feeds `rNi` inputs from matching `rNo` outputs. Initial image upload
+and ingest are outside the measured model run. A completion wait ends each
+iteration, so the latency distribution is serialized, not throughput.
+
+```sh
+cargo run --release -p tract --example metal_profile --no-default-features \
+  --features unstable-metal,flate2 -- model.nnef.tgz 50
+```
+
+An optional third argument is a JSON map of prepare knobs. RVM must first be
+specialized to its image size and constant downsample ratio; use the CLI's
+`--constantize`, `--set`, and `--pass set-declutter dump --nnef` for that step.
+
 ## Texture ingest
 
 The Rust `unstable-metal` facade exposes `metal::tensor_from_texture` for

@@ -5,6 +5,9 @@ use anyhow::Result;
 
 pub use tract_metal::{Normalization, TensorLayout};
 
+mod profile;
+pub use profile::{NodeProfile, Profile};
+
 mod run;
 pub use run::Run;
 

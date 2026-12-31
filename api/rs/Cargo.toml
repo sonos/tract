@@ -167,3 +167,7 @@ web-sys = { version = "0.3", features = ["OffscreenCanvas", "VideoFrame"], optio
 [[example]]
 name = "metal_texture_mask"
 required-features = ["unstable-metal"]
+
+[[example]]
+name = "metal_profile"
+required-features = ["unstable-metal"]
