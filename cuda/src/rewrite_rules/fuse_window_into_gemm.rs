@@ -44,6 +44,8 @@ pub fn fuse_window_into_gemm(
     };
     rule_ensure!(!window_axis_ops.is_empty());
     rule_ensure!(gemm.op_is::<CudaGgmlGemm>());
+    // The matvec kernel adds no bias.
+    rule_if!(gemm.inputs.len() == 2);
     rule_ensure!(gemm.inputs[1] == window_wire.into());
 
     let window = model.node_input_facts(gemm.id)?[1].clone();
