@@ -119,7 +119,7 @@ section 4 exists, it names only what exists today:
 
 > ## Numerical precision
 > Speed first, within the precision the model declares; a few rules dodge known
-> footguns. Details: [`doc/precision-policy.md`](doc/precision-policy.md), to read
+> footguns. Details: [`doc/precision-policy.md`](precision-policy.md), to read
 > before changing a kernel's arithmetic or a lowering. f64 is out of scope.
 > - Every op has a compute type, declared or inferred: `compute_dt` on linear and
 >   attention ops (unspecified: `default_compute_dt` infers it at lowering), at
