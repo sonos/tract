@@ -1,6 +1,6 @@
 use std::str;
 
-use crate::model::ParsingContext;
+use crate::model::{ParsingContext, optional_inputs};
 use crate::pb::NodeProto;
 use tract_core::ops::cnn::KernelFormat;
 use tract_core::ops::cnn::deconv::adjustments;
@@ -27,7 +27,7 @@ pub fn conv_transpose(
             adjustments,
             output_shape,
             group,
-            node.input.len() == 3,
+            optional_inputs(node).nth(2).flatten().is_some(),
         )),
         vec![],
     ))

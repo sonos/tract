@@ -1,4 +1,4 @@
-use crate::model::{OnnxOpRegister, ParsingContext};
+use crate::model::{OnnxOpRegister, ParsingContext, optional_inputs};
 use crate::pb::NodeProto;
 use tract_core::ops::cast::cast;
 use tract_hir::internal::*;
@@ -17,7 +17,7 @@ fn quantize_linear(
     node: &NodeProto,
 ) -> TractResult<(Box<dyn InferenceOp>, Vec<String>)> {
     let axis = quantization_axis(node)?;
-    let op = QuantizeLinear::new((node.input.len() == 3).then_some(2), axis);
+    let op = QuantizeLinear::new(optional_inputs(node).nth(2).flatten(), axis);
     Ok((expand(op), vec![]))
 }
 
@@ -26,7 +26,7 @@ fn dequantize_linear(
     node: &NodeProto,
 ) -> TractResult<(Box<dyn InferenceOp>, Vec<String>)> {
     let axis = quantization_axis(node)?;
-    let op = DequantizeLinear::new((node.input.len() == 3).then_some(2), axis);
+    let op = DequantizeLinear::new(optional_inputs(node).nth(2).flatten(), axis);
     Ok((expand(op), vec![]))
 }
 

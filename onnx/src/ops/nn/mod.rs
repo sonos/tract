@@ -3,7 +3,7 @@ use tract_hir::ops;
 
 use tract_hir::ops::{cnn, nn};
 
-use crate::model::{OnnxOpRegister, ParsingContext};
+use crate::model::{OnnxOpRegister, ParsingContext, optional_inputs};
 use crate::pb::NodeProto;
 use crate::pb_helpers::OptionExt;
 
@@ -216,9 +216,7 @@ pub fn conv(
     node: &NodeProto,
 ) -> TractResult<(Box<dyn InferenceOp>, Vec<String>)> {
     let mut op = common_conv(node)?;
-    if node.input.len() == 3 {
-        op = op.bias_input(2);
-    }
+    op.bias_input = optional_inputs(node).nth(2).flatten();
     Ok((expand(op), vec![]))
 }
 
@@ -227,7 +225,7 @@ pub fn conv_integer(
     node: &NodeProto,
 ) -> TractResult<(Box<dyn InferenceOp>, Vec<String>)> {
     let mut op = common_conv(node)?;
-    let mut options = crate::model::optional_inputs(node).skip(2);
+    let mut options = optional_inputs(node).skip(2);
     if let Some(i) = options.next().unwrap() {
         op = op.x_zero_point_input(i);
     }
@@ -250,9 +248,7 @@ pub fn conv_qlinear(
     op.k_zero_point_input = Some(5);
     op.y_scale_input = Some(6);
     op.y_zero_point_input = Some(7);
-    if node.input.len() == 9 {
-        op.bias_input = Some(8);
-    }
+    op.bias_input = optional_inputs(node).nth(8).flatten();
     Ok((expand(op), vec![]))
 }
 

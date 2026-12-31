@@ -1,7 +1,7 @@
 use tract_hir::internal::*;
 use tract_hir::ops::array;
 
-use crate::model::ParsingContext;
+use crate::model::{ParsingContext, optional_inputs};
 use crate::pb::*;
 
 pub fn split(
@@ -9,7 +9,7 @@ pub fn split(
     node: &NodeProto,
 ) -> TractResult<(Box<dyn InferenceOp>, Vec<String>)> {
     let axis = node.get_attr_opt("axis")?.unwrap_or(0);
-    if ctx.onnx_operator_set_version < 13 || node.input.len() == 1 {
+    if ctx.onnx_operator_set_version < 13 || optional_inputs(node).nth(1).flatten().is_none() {
         let split = node.get_attr_opt_vec("split")?;
         Ok((expand(array::Split::new(axis, node.output.len(), split)), vec![]))
     } else {

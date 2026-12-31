@@ -23,7 +23,7 @@ fn dft(ctx: &ParsingContext, node: &NodeProto) -> TractResult<(Box<dyn Inference
     if ctx.onnx_operator_set_version < 20 {
         let axis = node.get_attr_opt("axis")?.unwrap_or(1);
         Ok((
-            expand(Dft17 { axis, inverse, onesided, has_length_input: node.input.len() == 2 }),
+            expand(Dft17 { axis, inverse, onesided, has_length_input: length_input.is_some() }),
             vec![],
         ))
     } else {
