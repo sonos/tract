@@ -7,6 +7,8 @@ mod func_constants;
 pub mod kernels;
 pub mod ops;
 mod profile;
+mod recording;
+pub use recording::RecordedLaunches;
 mod rewrite_rules;
 mod tensor;
 mod tests;

@@ -347,6 +347,7 @@ struct OpenCommandBuffer {
 pub struct MetalStream {
     context: MetalContext,
     compiling: Cell<bool>,
+    pub(crate) recorder: Rc<crate::recording::Recorder>,
     command_queue: CommandQueue,
     open: RefCell<OpenCommandBuffer>,
     committed_command_buffers: RefCell<VecDeque<InFlightBuffer>>,
@@ -388,6 +389,7 @@ impl MetalStream {
         Ok(Self {
             context,
             compiling: Cell::new(false),
+            recorder: Rc::new(crate::recording::Recorder::default()),
             command_queue,
             open: RefCell::new(OpenCommandBuffer::default()),
             committed_command_buffers: RefCell::new(VecDeque::new()),
@@ -399,11 +401,51 @@ impl MetalStream {
         })
     }
 
+    /// Capture supported compute bindings and launches, retaining their resources.
+    /// Returns no recording on native escapes; the ordinary run still executes.
+    pub fn record_launches<R>(
+        &self,
+        run: impl FnOnce() -> TractResult<R>,
+    ) -> TractResult<(R, Option<crate::recording::RecordedLaunches>)> {
+        ensure!(
+            !self.compiling.get() && !self.is_profiling() && !self.recorder.active(),
+            "Cannot record during compilation, profiling or recording"
+        );
+        self.command_buffer().end_encoding();
+        self.recorder.start()?;
+        struct Reset<'a>(&'a crate::recording::Recorder);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.finish();
+            }
+        }
+        let _reset = Reset(&self.recorder);
+        let result = run();
+        self.command_buffer().end_encoding();
+        let recording = self.recorder.finish();
+        Ok((result?, recording))
+    }
+
+    /// Replay a captured turn into one compute pass; input/output isolation is the caller's responsibility.
+    /// Recording, compilation and profiling must be inactive. Submission remains explicit.
+    pub fn replay_launches(
+        &self,
+        launches: &crate::recording::RecordedLaunches,
+    ) -> TractResult<()> {
+        ensure!(
+            !self.compiling.get() && !self.is_profiling() && !self.recorder.active(),
+            "Cannot replay during compilation, profiling or recording"
+        );
+        launches.replay(self);
+        Ok(())
+    }
+
     /// Compile pipelines reached by `run` without encoding its compute callbacks.
     /// Drains earlier work first; discards dry-run buffers on success, error or unwind.
     /// Only stateless GPU plans are valid: dry-run outputs are undefined and must be discarded.
     pub fn compile_pipelines(&self, run: impl FnOnce() -> TractResult<()>) -> TractResult<()> {
         ensure!(!self.compiling.get(), "Metal pipeline compilation is already active");
+        ensure!(!self.recorder.active(), "Cannot compile during launch recording");
         self.wait_until_completed()?;
         self.compiling.set(true);
         struct Reset<'a>(&'a MetalStream);
@@ -506,6 +548,7 @@ impl MetalStream {
     /// Return the current buffer, submitting it first if its launch count reached the limit.
     /// Submission happens at acquisition boundaries; an existing handle can encode more launches.
     pub fn command_buffer(&self) -> TCommandBuffer {
+        let _internal = self.recorder.internal();
         let should_commit =
             self.commit_every_n_dispatches > 0
                 && self.open.borrow().buffer.as_ref().is_some_and(|buffer| {
@@ -526,6 +569,7 @@ impl MetalStream {
                         self.command_queue.new_command_buffer().to_owned(),
                         profile,
                         self.compiling.get(),
+                        self.recorder.clone(),
                     )
                 })
             })
@@ -562,6 +606,7 @@ impl MetalStream {
     /// that buffer completes. GPU failures remain visible until `wait_until_completed`
     /// drains the stream and reports them.
     pub fn commit_current(&self) -> TractResult<()> {
+        let _internal = self.recorder.internal();
         let Some(command_buffer) = self.open.borrow().buffer.clone() else {
             return self.check_command_error();
         };
@@ -609,6 +654,7 @@ impl MetalStream {
     /// Submit an ordered completion marker without waiting for this work on the host.
     /// Submission may wait for older buffers to satisfy the stream's in-flight limit.
     pub fn submit(&self) -> TractResult<crate::MetalCompletion> {
+        self.recorder.refuse();
         self.check_command_error()?;
         let event = self.context.device.new_shared_event();
         let buffer = self.command_buffer();
@@ -637,6 +683,7 @@ impl MetalStream {
     /// Order later commands on this stream after a submission from the same device.
     /// This inserts a GPU wait and does not wait for the producer on the host.
     pub fn wait_for(&self, completion: &crate::MetalCompletion) -> TractResult<()> {
+        self.recorder.refuse();
         ensure!(
             self.context.device.registry_id() == completion.device_id,
             "Metal completion uses another device"
@@ -659,6 +706,7 @@ impl MetalStream {
     /// Wait for all submitted work, then report and clear the recorded GPU failure.
     /// A subsequent run starts without the previous run's error.
     pub fn wait_until_completed(&self) -> TractResult<()> {
+        self.recorder.refuse();
         let submitted = self.commit_current();
         let drained = std::mem::take(&mut *self.committed_command_buffers.borrow_mut());
         if let Some(newest) = drained.back() {

@@ -36,3 +36,18 @@ RVM was specialized with the CLI: bind `src` to `[1,3,720,1280]` f32, recurrent 
 Measured binary SHA-256: `b4daf22ba4b5b01184cb6a351be54fad0637f882cfb07dd779c92fa3a02d5eb1`.
 
 These results use deterministic input pixels and are a performance baseline, not a moving-video accuracy test or a controlled wgpu comparison.
+
+## Inactive recording comparison
+
+The capture infrastructure was compared with the saved pre-recorder binary, with recording inactive in both. Three paired batches of 50 turns per case, alternating process order on the middle batch. Values are medians of batch medians. These differences are not a speedup or a guarantee of zero overhead.
+
+| Model | Encode before / after (ms) | Latency before / after (ms) | Latency change |
+|---|---:|---:|---:|
+| mediapipe_selfie_landscape | 0.537 / 0.526 | 2.754 / 2.815 | +2.2% |
+| mediapipe_selfie_256 | 0.525 / 0.513 | 3.413 / 3.527 | +3.3% |
+| pp_humanseg_v2 | 0.897 / 0.952 | 5.355 / 5.475 | +2.2% |
+| modnet_webcam | 1.246 / 1.176 | 40.026 / 39.317 | -1.8% |
+| rvm-720p-r0.4 | 1.434 / 1.512 | 39.762 / 41.267 | +3.8% |
+| rvm-720p-r0.25 | 1.329 / 1.353 | 22.906 / 23.308 | +1.8% |
+
+Kernel arithmetic and dispatch parameters are unchanged when capture is inactive. The measured latency differences range from −1.8% to +3.8%; the new recording checks have not demonstrated a steady-state gain. Capture is plumbing for opt-in replay, whose before/after measurement is a separate step.
