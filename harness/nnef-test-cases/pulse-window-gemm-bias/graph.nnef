@@ -1,0 +1,33 @@
+version 1.0;
+
+extension tract_registry tract_core;
+extension tract_registry tract_transformers;
+extension tract_symbol T;
+extension tract_assert T>=0;
+
+# Sliding-window causal attention in f16, its output followed by a bias. Pulsed, the product with
+# the values reads a window of the past and has a bias to add: a backend that fuses both into the
+# product must keep both.
+
+graph network(a, b, c) -> (output)
+{
+    a = tract_core_external(shape = [T, 4], datum_type = 'f16');
+    b = tract_core_external(shape = [T, 4], datum_type = 'f16');
+    c = tract_core_external(shape = [T, 4], datum_type = 'f16');
+
+    scores = tract_core_einsum([a, b], expr = "id,jd->ij", acc = "f16");
+
+    pos  = tract_core_range(0, tract_core_shape_of(a)[0], step = 1);
+    row  = unsqueeze(pos, axes = [1]);
+    col  = unsqueeze(pos, axes = [0]);
+    diff = row - col;
+
+    past   = ge(diff, 0);
+    recent = lt(diff, 5);
+    window = and(past, recent);
+
+    attn = tract_transformers_scaled_masked_softmax(scores, window, scale = 0.5, post_softmax_mask = false);
+
+    values = tract_core_einsum([attn, c], expr = "ij,jd->id", acc = "f16");
+    output = values + [[1.5, -2.0, 0.75, 3.0]];
+}
