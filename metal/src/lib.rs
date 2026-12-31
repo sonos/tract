@@ -116,3 +116,7 @@ register_runtime!(MetalRuntime = MetalRuntime);
 pub fn is_metal_tensor(tensor: &tract_gpu::tensor::DeviceTensor) -> bool {
     tensor.device_buffer().downcast_ref::<context::MetalBuffer>().is_some()
 }
+
+pub use crate::kernels::ingest::{
+    Normalization, TensorLayout, tensor_from_rgba8_normalized, tensor_from_texture,
+};

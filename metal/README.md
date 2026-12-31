@@ -17,6 +17,23 @@ Tract stream, call `Run::enqueue_wait` or `Run::into_inputs` there. External que
 can start with `run.completion().command_buffer(queue)` to insert a GPU dependency.
 Keep external backing owners alive until their consuming command buffer completes.
 
+## Texture ingest
+
+The Rust `unstable-metal` facade exposes `metal::tensor_from_texture` for
+non-sRGB `RGBA8Unorm` and `BGRA8Unorm` 2D textures created on `metal::device()`.
+It queues one GPU pass producing owned RGB storage in NCHW or NHWC order,
+with batch one and f16 or f32 elements. Alpha is ignored. Normalization is
+`(rgb / 255 - mean) / std`, computed in f32 before casting to the chosen type.
+The input size is preserved; there is no implicit resize or color-space transform.
+
+`metal::tensor_from_rgba8_normalized` accepts tightly packed CPU RGBA8 bytes,
+uploads them once, and uses the same GPU normalization without a CPU float tensor.
+Both functions queue work on the calling thread. Pass the resulting tensor to
+`run_metal` on that thread, or call `metal::submit` and enqueue its completion on
+the consumer thread before using it. Order external texture producers before
+ingest; retain CVPixelBuffer/IOSurface or other external backing owners until the
+consuming completion, including when the native texture handle is dropped.
+
 ## Coverage checks
 
 Metal permits CPU fallback by default. To reject prepared graphs that pass device

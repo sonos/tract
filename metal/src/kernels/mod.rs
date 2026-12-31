@@ -7,6 +7,7 @@ pub mod conv;
 pub mod element_wise;
 pub mod fft;
 pub mod gdn_recurrent;
+pub mod ingest;
 pub mod matmul;
 pub mod moe;
 pub mod nn;
@@ -74,6 +75,7 @@ pub enum LibraryName {
     MoeOps,
     Winograd,
     RingMatVec,
+    TextureOps,
 }
 
 impl LibraryName {
@@ -99,6 +101,7 @@ impl LibraryName {
             Self::MoeOps => LibraryContent::Source(MOE_OPS),
             Self::Winograd => LibraryContent::Source(WINOGRAD),
             Self::RingMatVec => LibraryContent::Source(RING_MATVEC),
+            Self::TextureOps => LibraryContent::Source(include_str!("texture_ops.metal")),
         }
     }
 }
