@@ -3,6 +3,9 @@
 pub use ::metal as native;
 use anyhow::Result;
 
+mod run;
+pub use run::Run;
+
 /// Completion of commands submitted on the calling thread's Metal stream.
 /// Clones may be moved to another thread or used to order another GPU queue.
 #[derive(Debug, Clone)]
@@ -40,6 +43,11 @@ pub fn device() -> Result<native::Device> {
 /// The current work is not awaited; older buffers may apply bounded in-flight backpressure.
 pub fn submit() -> Result<Completion> {
     tract_metal::with_metal_stream(|stream| stream.submit().map(Completion))
+}
+
+/// Wait for this thread's queued Metal work and report and clear its recorded GPU failure.
+pub fn synchronize() -> Result<()> {
+    tract_metal::with_metal_stream(|stream| stream.wait_until_completed())
 }
 
 #[cfg(test)]

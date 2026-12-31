@@ -372,6 +372,44 @@ fn try_make_metal_op(
     Ok(None)
 }
 
+tract_core::declare_knob!(
+    prepare TRACT_METAL_KEEP_OUTPUTS_ON_DEVICE,
+    bool,
+    false,
+    "Keep plain Metal model outputs in owned GPU storage without host synchronization."
+);
+
+fn metal_model_outputs(
+    source: &TypedModel,
+    node: &TypedNode,
+    target: &mut TypedModel,
+    outlets: TVec<OutletId>,
+) -> TractResult<TVec<OutletId>> {
+    if !TRACT_METAL_KEEP_OUTPUTS_ON_DEVICE.get() {
+        return sync_model_outputs_if_required(source, node, target, outlets);
+    }
+    outlets
+        .into_iter()
+        .enumerate()
+        .map(|(slot, outlet)| {
+            if source.outputs.contains(&OutletId::new(node.id, slot)) {
+                let fact = target.outlet_fact(outlet)?.to_device_fact()?;
+                let op = tract_gpu::owned_output::DeviceOwnedOutput {
+                    backend_name: "Metal",
+                    force_copy: fact.is_state_owned(),
+                };
+                Ok(target.wire_node(
+                    format!("{}.device-output-{slot}", node.name),
+                    op,
+                    &[outlet],
+                )?[0])
+            } else {
+                Ok(outlet)
+            }
+        })
+        .collect()
+}
+
 impl Translate<TypedFact, Box<dyn TypedOp>, TypedFact, Box<dyn TypedOp>> for MetalTransform {
     fn translate_node(
         &self,
@@ -395,7 +433,7 @@ impl Translate<TypedFact, Box<dyn TypedOp>, TypedFact, Box<dyn TypedOp>> for Met
                     op,
                     self.gemm_impl,
                 )?;
-                return sync_model_outputs_if_required(source, node, target, outlet_ids);
+                return metal_model_outputs(source, node, target, outlet_ids);
             }
         }
         if let Some(conv) = node.op_as::<Conv>()
@@ -406,7 +444,7 @@ impl Translate<TypedFact, Box<dyn TypedOp>, TypedFact, Box<dyn TypedOp>> for Met
                 sync_inputs_if_required(target, node, mapping, DeviceSyncKind::ToDevice)?;
             let outlet_ids =
                 ops::conv::wire_metal_conv(source, node, target, &device_inputs, conv)?;
-            return sync_model_outputs_if_required(source, node, target, outlet_ids);
+            return metal_model_outputs(source, node, target, outlet_ids);
         }
         if let Some(op) = node.op_as::<GroupNorm>()
             && kernels::nn::group_norm::is_supported_dt(input_facts[0].datum_type)
@@ -427,7 +465,7 @@ impl Translate<TypedFact, Box<dyn TypedOp>, TypedFact, Box<dyn TypedOp>> for Met
             };
             let outlet_ids =
                 wire_gpu_group_norm(target, &node.name, device_inputs[0], stats, apply)?;
-            return sync_model_outputs_if_required(source, node, target, outlet_ids);
+            return metal_model_outputs(source, node, target, outlet_ids);
         }
         if let Some(op) = node.op_as::<Deconv>()
             && GpuDeconv::is_supported_layout(op, &input_facts)
@@ -445,7 +483,7 @@ impl Translate<TypedFact, Box<dyn TypedOp>, TypedFact, Box<dyn TypedOp>> for Met
             )));
             let outlet_ids =
                 wire_gpu_deconv(source, node, target, &device_inputs, deconv, bias_add)?;
-            return sync_model_outputs_if_required(source, node, target, outlet_ids);
+            return metal_model_outputs(source, node, target, outlet_ids);
         }
         // Resize bakes its plan, so it keeps only the data input: the scales /
         // sizes input it drops is a TDim const with no device equivalent.
@@ -459,7 +497,7 @@ impl Translate<TypedFact, Box<dyn TypedOp>, TypedFact, Box<dyn TypedOp>> for Met
                 )?[0];
             }
             let outlet_ids = target.wire_node(node.name.clone(), gpu_op, &[input])?;
-            return sync_model_outputs_if_required(source, node, target, outlet_ids);
+            return metal_model_outputs(source, node, target, outlet_ids);
         }
         // Const: inline conversion, not a GPU op
         if let Some(op) = node.op_as::<Const>()
@@ -469,7 +507,7 @@ impl Translate<TypedFact, Box<dyn TypedOp>, TypedFact, Box<dyn TypedOp>> for Met
                 sync_inputs_if_required(target, node, mapping, DeviceSyncKind::ToDevice)?;
             let outlet_ids =
                 target.wire_node(node.name.clone(), convert_const(op)?, &device_inputs)?;
-            return sync_model_outputs_if_required(source, node, target, outlet_ids);
+            return metal_model_outputs(source, node, target, outlet_ids);
         }
 
         // Single-op translation.  See the matching CUDA path for rationale:
@@ -506,7 +544,7 @@ impl Translate<TypedFact, Box<dyn TypedOp>, TypedFact, Box<dyn TypedOp>> for Met
             let device_inputs =
                 sync_inputs_if_required(target, node, mapping, DeviceSyncKind::ToDevice)?;
             let outlet_ids = target.wire_node(node.name.clone(), gpu_op, &device_inputs)?;
-            sync_model_outputs_if_required(source, node, target, outlet_ids)
+            metal_model_outputs(source, node, target, outlet_ids)
         } else {
             let cpu_inputs =
                 sync_inputs_if_required(target, node, mapping, DeviceSyncKind::ToHost)?;
