@@ -41,6 +41,7 @@ use tract_gpu::ops::group_norm::{
 };
 use tract_gpu::ops::nan_replace::GpuNanReplace;
 use tract_gpu::rewrite_rules::float_gather_indices::float_gather_nd_indices;
+use tract_gpu::rewrite_rules::gather_elements::read_indices_before_broadcast;
 use tract_gpu::rewrite_rules::layer_norm::{
     fuse_layer_norm_affine, fuse_layer_norm_residual, remove_layer_norm_cast,
 };
@@ -191,6 +192,7 @@ impl CudaTransform {
             .with_rule_for("fuse_gemm_bias", rewrite_rules::fuse_gemm_bias)
             .with_rule_for("fuse_silu_mul", rewrite_rules::fuse_silu_mul)
             .with_rule_for("fold_apply_rope_casts", rewrite_rules::fold_apply_rope_casts)
+            .with_rule_for("read_indices_before_broadcast", read_indices_before_broadcast)
             .rewrite(&(), model)?;
         // After elementwise fusion: only residual adds that stayed standalone
         // dispatches are worth absorbing into their norm consumer.

@@ -7,6 +7,7 @@ use tract_core::ops::array::GatherElements;
 use tract_core::tract_data::itertools::izip;
 use tract_gpu::ops::gather_elements::{GpuGatherElements, MAX_RANK};
 use tract_gpu::tensor::DeviceTensor;
+use tract_gpu::utils::compute_broadcast_strides;
 
 pub fn is_supported_dt(dt: DatumType) -> bool {
     matches!(dt, DatumType::F32 | DatumType::F16 | DatumType::BF16 | DatumType::I64)
@@ -28,7 +29,13 @@ fn dispatch_eval(
     ensure!(axis < rank && rank <= MAX_RANK);
     ensure!(indices.datum_type() == i64::datum_type());
     ensure!(output.datum_type() == data.datum_type());
-    ensure!(indices.rank() == rank && output.shape() == indices.shape());
+    ensure!(indices.rank() == rank && output.rank() == rank);
+    ensure!(
+        izip!(indices.shape(), output.shape()).all(|(from, to)| from == to || *from == 1),
+        "GatherElements indices {:?} do not broadcast to {:?}",
+        indices.shape(),
+        output.shape()
+    );
     ensure!(
         (0..rank).all(|ax| ax == axis || output.shape()[ax] <= data.shape()[ax]),
         "GatherElements indices {:?} reach out of data {:?} off axis {axis}",
@@ -36,7 +43,7 @@ fn dispatch_eval(
         data.shape()
     );
     let data_strides = data.strides();
-    let index_strides = indices.strides();
+    let index_strides: TVec<isize> = compute_broadcast_strides(indices.shape(), indices.strides())?;
     // The coordinates of the outer axes cost a division each: merge those that both inputs have
     // contiguous.
     let mut dims: TVec<usize> = tvec!();
