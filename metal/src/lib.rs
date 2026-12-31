@@ -1,4 +1,5 @@
 mod command_buffer;
+mod completion;
 mod context;
 mod encoder;
 mod func_constants;
@@ -19,6 +20,7 @@ use crate::func_constants::{ConstantValues, Value};
 use crate::kernels::LibraryName;
 pub use crate::kernels::matmul::MetalGemmImplKind;
 
+pub use crate::completion::MetalCompletion;
 pub use crate::context::{
     MetalContext, MetalStream, metal_supports_bf16, try_metal_context, with_metal_stream,
 };
