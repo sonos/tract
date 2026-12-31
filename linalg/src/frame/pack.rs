@@ -24,19 +24,13 @@ fn packing_has_enough_work(panels: usize, bytes: usize, threads: usize) -> bool 
 fn should_parallel_pack(panels: usize, bytes: usize, elements: usize) -> bool {
     #[cfg(feature = "multithread-mm")]
     {
-        use crate::multithread::{Executor, current_tract_executor};
-
         if panels < 2
             || bytes < 2 * PACKING_MIN_CHUNK_BYTES
             || elements < crate::multithread::current_threading_element_threshold()
         {
             return false;
         }
-        let threads = match current_tract_executor() {
-            Executor::MultiThread(pool) => pool.current_num_threads(),
-            Executor::RayonGlobal => rayon::current_num_threads(),
-            Executor::SingleThread => 1,
-        };
+        let threads = crate::multithread::current_executor_threads();
         packing_has_enough_work(panels, bytes, threads)
     }
     #[cfg(not(feature = "multithread-mm"))]

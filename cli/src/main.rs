@@ -237,6 +237,7 @@ fn main() -> TractResult<()> {
 
 
         .arg(arg!(--"threads" [THREADS] "Setup a thread pool for computing. 0 will guess the number of physical cores"))
+        .arg(arg!(--"spin-pool" "With --threads, run on a spin pool whose calling thread takes part, instead of rayon"))
         .arg(arg!(--"threading-threshold" [ELEMENTS] "Element-count below which row-parallel ops (softmax, norm, elementwise) run inline. 0 always threads"))
 
         .arg(arg!(-O --optimize "Optimize before running"))
@@ -966,7 +967,7 @@ fn handle(matches: clap::ArgMatches, probe: Option<&Probe>) -> TractResult<()> {
         Some(("hwbench", m)) => return hwbench::handle(m),
         Some(("cost-model", m)) => return cost_model::handle(m),
         #[cfg(feature = "bench-suite")]
-        Some(("bench-suite", m)) => return bench_suite::handle(m),
+        Some(("bench-suite", m)) => return bench_suite::handle(m, matches.get_flag("spin-pool")),
         #[cfg(feature = "bench-suite")]
         Some(("bench-append", m)) => return bench_append::handle(m),
         #[cfg(feature = "bench-suite")]
@@ -1107,7 +1108,12 @@ fn handle(matches: clap::ArgMatches, probe: Option<&Probe>) -> TractResult<()> {
     if let Some(threads) = matches.get_one::<String>("threads") {
         let threads: usize = threads.parse()?;
         let threads = if threads == 0 { num_cpus::get_physical() } else { threads };
-        multithread::set_default_executor(multithread::Executor::multithread(threads));
+        let executor = if matches.get_flag("spin-pool") {
+            multithread::Executor::spin(threads)
+        } else {
+            multithread::Executor::multithread(threads)
+        };
+        multithread::set_default_executor(executor);
     }
     #[cfg(not(feature = "multithread-mm"))]
     if matches.get_one::<String>("threads").is_some() {

@@ -300,8 +300,15 @@ const WASM_MODELS: &str = "/models";
 /// would skew evaltime, so coreutils `timeout` bounds it from outside, with the same 124
 /// exit.
 enum Child {
-    Native(PathBuf),
-    Wasm { module: PathBuf, models: PathBuf },
+    /// `spin_pool` runs the threaded variants on the spin pool instead of rayon.
+    Native {
+        exe: PathBuf,
+        spin_pool: bool,
+    },
+    Wasm {
+        module: PathBuf,
+        models: PathBuf,
+    },
 }
 
 impl Child {
@@ -311,7 +318,7 @@ impl Child {
 
     fn command(&self) -> Command {
         match self {
-            Child::Native(exe) => Command::new(exe),
+            Child::Native { exe, .. } => Command::new(exe),
             Child::Wasm { module, models } => {
                 let mut cmd = Command::new("timeout");
                 cmd.args(["180", "wasmtime", "run", "--dir"]);
@@ -330,7 +337,7 @@ pub(crate) fn command() -> clap::Command {
     )
 }
 
-pub fn handle(matches: &clap::ArgMatches) -> TractResult<()> {
+pub fn handle(matches: &clap::ArgMatches, spin_pool: bool) -> TractResult<()> {
     let params = BenchSuiteParams::from_arg_matches(matches)?;
     let manifest_path = params.manifest.as_deref().unwrap_or("benches.toml");
     let manifest: Manifest = toml::from_str(
@@ -371,7 +378,7 @@ pub fn handle(matches: &clap::ArgMatches) -> TractResult<()> {
             ensure!(!no_cache, "--wasm reads models from the cache, not from --no-cache");
             Child::Wasm { module: PathBuf::from(module), models: cache_dir.clone() }
         }
-        None => Child::Native(std::env::current_exe()?),
+        None => Child::Native { exe: std::env::current_exe()?, spin_pool },
     };
     let model_source = if child.is_wasm() {
         ModelSource::WasmPreopen
@@ -744,6 +751,9 @@ fn run_one(
     }
     if let Some(n) = threads {
         cmd.args(["--threads", &n.to_string()]);
+        if matches!(child, Child::Native { spin_pool: true, .. }) {
+            cmd.arg("--spin-pool");
+        }
     }
     cmd.arg("--emit-jsonl");
     if bench.kind == Kind::Llm {
