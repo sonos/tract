@@ -334,13 +334,14 @@ impl std::hash::Hasher for Fnv1a {
 
 /// Identity of a bind group. Buffer ids are stable for pooled slots, so a
 /// graph that allocates in the same order reuses last frame's groups. The
-/// uniform ring is the same buffer for every dispatch on this queue, so it
-/// is not part of the key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// cache is shared by all queues on this context, but each queue has its own
+/// uniform ring. A dynamic offset only selects a window within that ring.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct BindGroupKey {
     layout: LayoutKind,
     n: u8,
     buffers: [u64; 8],
+    uniform: wgpu::Buffer,
 }
 
 impl std::fmt::Debug for WgpuContext {
@@ -700,7 +701,12 @@ impl WgpuContext {
         for (i, b) in buffers.iter().enumerate() {
             ids[i] = b.id;
         }
-        let key = BindGroupKey { layout: kind, n: buffers.len() as u8, buffers: ids };
+        let key = BindGroupKey {
+            layout: kind,
+            n: buffers.len() as u8,
+            buffers: ids,
+            uniform: uniform.clone(),
+        };
         {
             let cache = self.inner.bind_groups.lock().map_err(|e| anyhow!("{e}"))?;
             if let Some((bg, id)) = cache.get(&key) {
