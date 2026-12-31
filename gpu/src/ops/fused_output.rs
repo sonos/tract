@@ -25,11 +25,20 @@ use super::change_axes::GpuAxisOp;
 pub trait FusedOutputLayout {
     fn out_axis_ops(&self) -> &[GpuAxisOp];
     fn with_out_axis_ops(&self, ops: TVec<GpuAxisOp>) -> Box<dyn TypedOp>;
+
+    /// Whether the op copies runs of its innermost axis, and would lose more than it saves by
+    /// writing them scattered.
+    fn writes_runs(&self) -> bool {
+        true
+    }
 }
 
-/// The copy-based ops that honour an output chain.
+/// The ops that honour an output chain.
 pub fn as_fused_output(op: &dyn TypedOp) -> Option<&dyn FusedOutputLayout> {
     if let Some(op) = op.downcast_ref::<super::pulse::GpuDelay>() {
+        return Some(op);
+    }
+    if let Some(op) = op.downcast_ref::<super::gather_elements::GpuGatherElements>() {
         return Some(op);
     }
     None
@@ -225,7 +234,7 @@ pub fn fuse_output_axis_op(
         .as_device_fact()
         .map(|f| f.shape.rank())
         .unwrap_or_else(|| model.node_output_facts(producer.id).unwrap()[0].rank());
-    rule_ensure!(keeps_runs(rank, &chain));
+    rule_ensure!(!fused.writes_runs() || keeps_runs(rank, &chain));
 
     let mut patch = TypedModelPatch::default();
     let inputs = patch.taps(model, &producer.inputs)?;
