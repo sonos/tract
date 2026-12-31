@@ -182,6 +182,22 @@ mod tests {
     }
 
     #[test]
+    fn output_axis_fusion_preserves_the_owned_boundary() -> Result<()> {
+        let runnable = crate::runtime_for_name("metal")?.prepare_with_options(
+            fixture("metal-device-output-reshape")?,
+            RunOptions::new()
+                .knob("TRACT_METAL_KEEP_OUTPUTS_ON_DEVICE", "true")
+                .knob("TRACT_GPU_RETAIN_ARENA", "true"),
+        )?;
+        let first = runnable.run_metal([input(1.0)?])?;
+        for _ in 0..8 {
+            runnable.run_metal([input(3.0)?])?;
+        }
+        assert_eq!(first.to_host()?[0], Tensor::from_slice(&[1, 1, 4], &[2.0f32; 4])?);
+        Ok(())
+    }
+
+    #[test]
     fn retained_recurrent_outputs_survive_later_turns_without_materialization() -> Result<()> {
         let runnable = prepared()?;
         let mut state = runnable.spawn_state()?;
