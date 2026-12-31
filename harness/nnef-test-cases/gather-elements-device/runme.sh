@@ -13,6 +13,7 @@ for rt in ${TRACT_RUNTIMES:--O}
 do
     case "$rt" in
         --cuda) backend=Cuda;;
+        --metal) backend=Metal;;
         --runtime=wgpu) backend=Wgpu;;
         *) $TRACT_RUN --nnef-tract-core . $rt $INPUTS run $CHECK; continue;;
     esac
