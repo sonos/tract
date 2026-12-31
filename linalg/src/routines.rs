@@ -821,8 +821,7 @@ pub fn rms_norm_f32() -> impl Fn(&mut [f32], f32) + Copy + Send + Sync {
     move |row: &mut [f32], eps| unsafe { run(row, eps) }
 }
 
-/// Softmax in place over each `row_len` row of a row-major buffer, `row_len` a non-zero
-/// multiple of 4: per row, the row max, `exp(x - max)` summed, then a multiply by `1 / sum`,
+/// Softmax in place over each `row_len` row of a row-major buffer, `row_len` non-zero: per row, the row max, `exp(x - max)` summed, then a multiply by `1 / sum`,
 /// with the same arithmetic and summation order as the per-row [`REDUCE_MAX_F32`],
 /// [`SOFTMAX2_F32`] and [`MUL_BY_SCALAR_F32`] kernels of the same host.
 pub type SoftmaxRowsF32 = unsafe fn(&mut [f32], usize);
@@ -836,11 +835,11 @@ declare_routine! {
 /// The whole-buffer row softmax this host runs, `None` where none is written: the softmax op
 /// keeps its per-row kernels for the machines without one.
 ///
-/// Panics unless `row_len` is a non-zero multiple of 4.
+/// Panics if `row_len` is zero.
 pub fn softmax_rows_f32() -> Option<impl Fn(&mut [f32], usize) + Copy + Send + Sync> {
     let run = SOFTMAX_ROWS_F32.best_here()?;
     Some(move |buf: &mut [f32], row_len: usize| {
-        assert!(row_len > 0 && row_len.is_multiple_of(4), "softmax rows of {row_len}");
+        assert!(row_len > 0, "softmax rows of {row_len}");
         // SAFETY: the registry only hands out kernels whose instruction set this host offers,
         // and the row length is checked above.
         unsafe { run(buf, row_len) }
