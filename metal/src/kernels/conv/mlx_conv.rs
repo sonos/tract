@@ -371,14 +371,14 @@ pub fn mlx_conv_dispatchable(op: &Conv, input: &DeviceTensor, weights: &DeviceTe
 }
 
 /// Whether the ported depthwise kernel can take this convolution: one channel
-/// per group in and out, kernel up to 7×7, stride up to 2, channels a multiple
-/// of 16 — mlx's own gate, plus NHWC and a contiguous `OHWI` kernel.
+/// per group in and out, kernel up to 7×7, stride up to 2, and a channel count
+/// the kernel's 8-wide threadgroup covers exactly. Activations are NHWC.
 pub fn mlx_depthwise_eligible(op: &Conv, in_facts: &[&TypedFact]) -> bool {
     if op.quantized || op.group < 2 {
         return false;
     }
     let (c, o) = (op.pool_spec.input_channels, op.pool_spec.output_channels);
-    if c != o || op.group != c || !c.is_multiple_of(16) {
+    if c != o || op.group != c || !c.is_multiple_of(8) {
         return false;
     }
     if !is_metal_float(in_facts[0].datum_type) || in_facts[0].datum_type != in_facts[1].datum_type {
@@ -406,7 +406,7 @@ pub fn mlx_depthwise_dispatchable(op: &Conv, input: &DeviceTensor, weights: &Dev
     !op.quantized
         && op.group == c
         && op.pool_spec.output_channels == c
-        && c.is_multiple_of(16)
+        && c.is_multiple_of(8)
         && op.kernel_fmt == KernelFormat::OIHW
         && is_metal_float(input.datum_type())
         && input.datum_type() == weights.datum_type()
