@@ -185,12 +185,12 @@ impl Op for ApplyRope {
     op_as_typed_op!();
 }
 
-/// Whether `tensor`'s strides are the ones its shape implies, so a flat read walks its items in
-/// the order the shape gives them. `IntoShape` can hand down any other.
+/// Whether `tensor`'s items lie where a flat read expects them, in the order its shape gives. An
+/// axis of one is never walked, so its own stride is free. `IntoShape` can hand down any other.
 fn is_naturally_strided(tensor: &Tensor) -> bool {
     let mut expected = 1;
     for (&dim, &stride) in tensor.shape().iter().zip(tensor.strides()).rev() {
-        if stride != expected {
+        if dim != 1 && stride != expected {
             return false;
         }
         expected *= dim as isize;
@@ -499,6 +499,20 @@ mod tests {
         assert!(rotate_rows(&flat, &rotated, &flat)?.is_none());
         assert!(rotate_rows(&flat, &flat, &rotated)?.is_none());
         assert!(rotate_rows(&flat, &flat, &flat)?.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn a_length_one_axis_keeps_the_single_pass() -> TractResult<()> {
+        let values: Vec<f32> = (0..16).map(|i| i as f32 / 16. - 0.5).collect();
+        let flat = Tensor::from_shape(&[2, 1, 8], &values)?;
+        let mut odd = flat.clone();
+        unsafe { odd.set_geometry_unchecked(&[2, 1, 8], &[8, 99, 1]) };
+        let rotated = |x: &Tensor| -> TractResult<Vec<f32>> {
+            let out = rotate_rows(x, &flat, &flat)?.context("Has a single pass")?;
+            Ok(out.try_as_plain_ram()?.as_slice::<f32>()?.to_vec())
+        };
+        assert_eq!(rotated(&flat)?, rotated(&odd)?);
         Ok(())
     }
 
