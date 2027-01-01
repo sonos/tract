@@ -1642,4 +1642,5 @@ jobs:
         run: |
           chmod +x tract-cli/tract
           CARGO_PKG_NAME=tract cargo-dinghy -d "$DINGHY_TARGET" runner \
-            ./tract-cli/tract -- hwbench --no-cache --no-memory --assert --tolerance 20 </dev/null
+            ./tract-cli/tract -- hwbench --no-cache --no-memory --assert --tolerance 20 \
+              --cpu-governor '${TRACT_BENCH_CPU_GOVERNOR}' </dev/null
