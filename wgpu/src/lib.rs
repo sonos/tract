@@ -60,7 +60,8 @@ pub use crate::context::{
 pub use crate::coverage::{UncoveredOp, ensure_wgpu_coverage, mid_graph_readbacks, uncovered_ops};
 pub use crate::jspi::{hybrid_fallback_available, jspi_in_browser};
 pub use crate::kernels::ingest::{
-    Normalization, tensor_from_nv12, tensor_from_rgb565, tensor_from_rgba8, tensor_to_texture,
+    Normalization, tensor_from_nv12, tensor_from_rgb565, tensor_from_rgba8,
+    tensor_from_rgba8_normalized, tensor_from_texture, tensor_to_texture,
 };
 #[cfg(target_arch = "wasm32")]
 pub use crate::kernels::ingest::{

@@ -1398,3 +1398,36 @@ fn compile_pipelines_leaves_the_launch_tape_alone() -> TractResult<()> {
     ensure!(held == [0, 1, 1], "tapes held: {held:?}");
     Ok(())
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn keep_outputs_on_device_skips_host_sync() -> TractResult<()> {
+    use tract_core::knobs::KnobScope;
+    crate::context::wgpu_context();
+    let mut model = TypedModel::default();
+    let x = model.add_source("x", f32::fact([2, 4]))?;
+    let two = model.add_const("two", tensor2(&[[2.0f32]]))?;
+    let y = model.wire_node("mul", mul(), &[x, two])?[0];
+    model.select_output_outlets(&[y])?;
+
+    let rt = tract_core::runtime::runtime_for_name("wgpu")?.context("no wgpu runtime")?;
+    let input =
+        Tensor::from_shape(&[2, 4], &(0..8).map(|i| i as f32).collect::<Vec<_>>())?.into_tvalue();
+    let expected = Tensor::from_shape(&[2, 4], &(0..8).map(|i| i as f32 * 2.0).collect::<Vec<_>>())?;
+
+    let host_plan = rt.prepare(model.clone())?;
+    let host_out = host_plan.run(tvec!(input.clone()))?;
+    ensure!(
+        host_out[0].as_device_tensor().is_none(),
+        "default native prepare should sync outputs to host"
+    );
+    close(&host_out[0], &expected)?;
+
+    let device_plan = KnobScope::new([("TRACT_WGPU_KEEP_OUTPUTS_ON_DEVICE", "true")])?
+        .enter(|| rt.prepare(model))?;
+    let dev_out = device_plan.run(tvec!(input))?;
+    let dev = dev_out[0]
+        .as_device_tensor()
+        .context("TRACT_WGPU_KEEP_OUTPUTS_ON_DEVICE=true should keep output on device")?;
+    close(&dev.to_host()?.into_tensor(), &expected)
+}

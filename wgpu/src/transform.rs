@@ -401,8 +401,18 @@ impl Translate<TypedFact, Box<dyn TypedOp>, TypedFact, Box<dyn TypedOp>> for Wgp
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+tract_core::declare_knob!(
+    prepare TRACT_WGPU_KEEP_OUTPUTS_ON_DEVICE,
+    bool,
+    false,
+    "Keep model outputs on the GPU device on native instead of inserting DeviceSyncToHost."
+);
+
 /// On wasm, `PollType::Wait` cannot complete a readback. Leave outputs on the
 /// GPU; the caller awaits [`crate::to_host_async`] once after `run()`.
+/// On native, callers that consume GPU outputs directly (e.g. a shared `wgpu`
+/// compositor) can set `TRACT_WGPU_KEEP_OUTPUTS_ON_DEVICE=true`.
 fn maybe_sync_outputs(
     src: &TypedModel,
     node: &TypedNode,
@@ -416,6 +426,9 @@ fn maybe_sync_outputs(
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
+        if TRACT_WGPU_KEEP_OUTPUTS_ON_DEVICE.get() {
+            return Ok(outlet_ids);
+        }
         sync_model_outputs_if_required(src, node, target, outlet_ids)
     }
 }
