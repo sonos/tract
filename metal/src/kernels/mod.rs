@@ -8,6 +8,7 @@ pub mod element_wise;
 pub mod export;
 pub mod fft;
 pub mod gdn_recurrent;
+pub mod guided_upsample;
 pub mod ingest;
 pub mod matmul;
 pub mod moe;
@@ -47,6 +48,7 @@ const GDN_RECURRENT: &str = include_str!("gdn_recurrent.metal");
 const MOE_OPS: &str = include_str!("moe.metal");
 const WINOGRAD: &str = include_str!("conv/winograd.metal");
 const RING_MATVEC: &str = include_str!("matmul/ring/ring_matvec.metal");
+const GUIDED_UPSAMPLE: &str = include_str!("guided_upsample.metal");
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LibraryContent<'a> {
@@ -77,6 +79,7 @@ pub enum LibraryName {
     Winograd,
     RingMatVec,
     TextureOps,
+    GuidedUpsample,
 }
 
 impl LibraryName {
@@ -103,6 +106,7 @@ impl LibraryName {
             Self::Winograd => LibraryContent::Source(WINOGRAD),
             Self::RingMatVec => LibraryContent::Source(RING_MATVEC),
             Self::TextureOps => LibraryContent::Source(include_str!("texture_ops.metal")),
+            Self::GuidedUpsample => LibraryContent::Source(GUIDED_UPSAMPLE),
         }
     }
 }
