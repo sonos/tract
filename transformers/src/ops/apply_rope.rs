@@ -472,4 +472,39 @@ mod tests {
         assert!(rotate_rows(&x, &noise(2, &[2, 1])?, &noise(3, &[2, 1])?)?.is_none());
         Ok(())
     }
+
+    #[test]
+    fn f16_rounds_once_at_the_overflow_boundary() -> TractResult<()> {
+        // Given an f16 row whose second rotated item is exactly 65522: above 65504, the largest
+        // finite f16, and past 65520, from which rounding goes to infinity.
+        let dt = f16::datum_type();
+        let tensor = |values: [f32; 2]| tensor1(&values).cast_to_dt(dt).map(|t| t.into_owned());
+        let x = tensor([46176., 46496.])?;
+        let cos = tensor([0.70703125; 2])?;
+        let sin = tensor([0.70703125; 2])?;
+        let second = |t: &Tensor| -> TractResult<f32> {
+            Ok(t.cast_to::<f32>()?.try_as_plain_ram()?.as_slice::<f32>()?[1])
+        };
+
+        // When it goes through the four operators, which round each product to f16 first.
+        let half =
+            RotateHalf.eval(&EvalContext::out_of_plan(), tvec!(x.clone().into_tvalue()))?.remove(0);
+        let a = Mul.eval(x.clone().into_tvalue(), cos.clone().into_tvalue(), dt)?;
+        let b = Mul.eval(half, sin.clone().into_tvalue(), dt)?;
+
+        // Then both products round down, and their sum is the largest finite f16.
+        assert_eq!((second(&a)?, second(&b)?), (32864., 32640.));
+        assert_eq!(second(&Add.eval(a.into(), b.into(), dt)?)?, 65504.);
+
+        // When it goes through the single pass, which rounds the exact value only once.
+        let exact = 46496f64 * 0.70703125 + 46176f64 * 0.70703125;
+        assert_eq!(exact, 65522.);
+        assert_eq!(f16::from_f64(exact), f16::INFINITY);
+
+        let got = rotate_rows(&x, &cos, &sin)?.context("Has a single pass")?;
+
+        // Then the result is infinity, the f16 nearest to that exact value.
+        assert_eq!(second(&got)?, f32::INFINITY);
+        Ok(())
+    }
 }
