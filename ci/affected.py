@@ -276,6 +276,7 @@ def legs():
         ("cortex-a55", "aarch64-unknown-linux-gnu"),
         ("cortex-a53", "aarch64-unknown-linux-gnu"),
         ("cortex-a76-raspi5", "aarch64-unknown-linux-gnu"),
+        ("cortex-a53-raspi3", "aarch64-unknown-linux-gnu"),
         ("cortex-a7", "armv7-unknown-linux-gnueabihf"),
         ("cortex-a9", "armv7-unknown-linux-gnueabihf"),
         ("beaglev-ahead", "riscv64gc-unknown-linux-musl"),
