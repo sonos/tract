@@ -15,7 +15,7 @@ use std::ffi::c_void;
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use std::rc::Rc;
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use anyhow::{Context, anyhow};
 use metal::{
@@ -31,11 +31,11 @@ thread_local! {
 }
 
 pub fn with_metal_stream<R>(f: impl FnOnce(&MetalStream) -> TractResult<R>) -> TractResult<R> {
-    metal_context(); // ensures context is initialized
+    try_metal_context()?;
     METAL_STREAM.with(|cell| {
         let needs_init = cell.borrow().is_none();
         if needs_init {
-            let stream = MetalStream::new();
+            let stream = MetalStream::try_new()?;
             *cell.borrow_mut() = Some(stream);
         }
         let borrow = cell.borrow();
@@ -43,16 +43,25 @@ pub fn with_metal_stream<R>(f: impl FnOnce(&MetalStream) -> TractResult<R>) -> T
     })
 }
 
-pub fn metal_context() -> MetalContext {
+/// Return the shared context, reporting device, compilation, or context-registration errors.
+/// Failed initialization can be retried. A successful context is shared across threads.
+pub fn try_metal_context() -> TractResult<MetalContext> {
     static INSTANCE: OnceLock<MetalContext> = OnceLock::new();
-    INSTANCE
-        .get_or_init(|| {
-            let ctxt = MetalContext::new().expect("Could not create Metal context");
-            tract_gpu::device::set_context(Box::new(ctxt.clone()))
-                .expect("Could not set Metal context");
-            ctxt
-        })
-        .clone()
+    static INITIALIZING: Mutex<()> = Mutex::new(());
+    if let Some(context) = INSTANCE.get() {
+        return Ok(context.clone());
+    }
+    let _initializing = INITIALIZING.lock().map_err(|e| anyhow!("{e}"))?;
+    if let Some(context) = INSTANCE.get() {
+        return Ok(context.clone());
+    }
+    let context = MetalContext::new()?;
+    tract_gpu::device::set_context(Box::new(context.clone()))?;
+    Ok(INSTANCE.get_or_init(|| context).clone())
+}
+
+pub fn metal_context() -> MetalContext {
+    try_metal_context().expect("Could not initialize Metal context")
 }
 
 /// Whether the system Metal device compiles `bfloat` (MSL 3.1, macOS 14 / iOS 17 and later).
@@ -89,6 +98,12 @@ impl MetalContext {
         };
         ctxt.preload_pipelines()?;
         Ok(ctxt)
+    }
+
+    /// The device used by this context's buffers, pipelines, and streams.
+    /// External textures must belong to this device; queue ordering remains the caller's responsibility.
+    pub fn device(&self) -> &metal::DeviceRef {
+        &self.device
     }
 
     pub fn preload_pipelines(&self) -> TractResult<()> {
@@ -317,6 +332,7 @@ impl DeviceContext for MetalContext {
 struct InFlightBuffer {
     buffer: TCommandBuffer,
     retained: Vec<DeviceTensor>,
+    dependencies: Vec<metal::CommandBuffer>,
 }
 
 /// State accumulated for the next command buffer submission.
@@ -324,6 +340,7 @@ struct InFlightBuffer {
 struct OpenCommandBuffer {
     buffer: Option<TCommandBuffer>,
     retained: Vec<DeviceTensor>,
+    dependencies: Vec<metal::CommandBuffer>,
 }
 
 #[derive(Debug)]
@@ -360,9 +377,14 @@ impl Default for MetalStream {
 
 impl MetalStream {
     pub fn new() -> Self {
-        let context = metal_context();
+        Self::try_new().expect("Could not initialize Metal stream")
+    }
+
+    /// Create a stream on the shared context, reporting initialization errors.
+    pub fn try_new() -> TractResult<Self> {
+        let context = try_metal_context()?;
         let command_queue = context.device.new_command_queue();
-        Self {
+        Ok(Self {
             context,
             command_queue,
             open: RefCell::new(OpenCommandBuffer::default()),
@@ -372,7 +394,7 @@ impl MetalStream {
             commit_every_n_dispatches: crate::tuning::TRACT_METAL_COMMIT_EVERY_N_DISPATCHES.get(),
             max_in_flight: crate::tuning::TRACT_METAL_MAX_IN_FLIGHT.get().max(1),
             profile: RefCell::new(None),
-        }
+        })
     }
 
     /// Time every dispatch from here on, each against the node that asked for
@@ -470,7 +492,7 @@ impl MetalStream {
         log::trace!("completed Metal command buffer {tag}: {names:?}");
     }
 
-    fn record_command_error(&self, buffer: &TCommandBuffer) {
+    fn record_command_error(&self, buffer: &metal::CommandBufferRef) {
         if buffer.status() == metal::MTLCommandBufferStatus::Error {
             self.command_error.borrow_mut().get_or_insert_with(|| {
                 format!("Metal command buffer failed on the GPU: {}", command_buffer_error(buffer))
@@ -518,14 +540,72 @@ impl MetalStream {
             let oldest = committed.pop_front().unwrap();
             oldest.buffer.wait_until_completed();
             self.record_command_error(&oldest.buffer);
+            for dependency in &oldest.dependencies {
+                dependency.wait_until_completed();
+                self.record_command_error(dependency);
+            }
             Self::log_completed_kernels("segment", &oldest.buffer.trace.borrow().kernel_names);
 
             drop(oldest.retained);
         }
         command_buffer.commit();
         let open = std::mem::take(&mut *self.open.borrow_mut());
-        committed.push_back(InFlightBuffer { buffer: command_buffer, retained: open.retained });
+        committed.push_back(InFlightBuffer {
+            buffer: command_buffer,
+            retained: open.retained,
+            dependencies: open.dependencies,
+        });
         self.check_command_error()
+    }
+
+    /// Submit an ordered completion marker without waiting for this work on the host.
+    /// Submission may wait for older buffers to satisfy the stream's in-flight limit.
+    pub fn submit(&self) -> TractResult<crate::MetalCompletion> {
+        self.check_command_error()?;
+        let event = self.context.device.new_shared_event();
+        let buffer = self.command_buffer();
+        buffer.end_encoding();
+        buffer.encode_signal_event(&event, 1);
+        let failure_event = event.clone();
+        let handler = block::ConcreteBlock::new(move |buffer: &metal::CommandBufferRef| {
+            if buffer.status() == metal::MTLCommandBufferStatus::Error {
+                failure_event.set_signaled_value(1);
+            }
+        })
+        .copy();
+        buffer.add_completed_handler(&handler);
+        self.commit_current()?;
+        use metal::foreign_types::ForeignType;
+        let mut buffers = Vec::new();
+        for entry in self.committed_command_buffers.borrow().iter() {
+            buffers.extend(entry.dependencies.iter().cloned());
+            buffers.push(std::ops::Deref::deref(&entry.buffer).clone());
+        }
+        let mut seen = std::collections::HashSet::new();
+        buffers.retain(|buffer| seen.insert(buffer.as_ptr() as usize));
+        Ok(crate::MetalCompletion { buffers, event, device_id: self.context.device.registry_id() })
+    }
+
+    /// Order later commands on this stream after a submission from the same device.
+    /// This inserts a GPU wait and does not wait for the producer on the host.
+    pub fn wait_for(&self, completion: &crate::MetalCompletion) -> TractResult<()> {
+        ensure!(
+            self.context.device.registry_id() == completion.device_id,
+            "Metal completion uses another device"
+        );
+        if !completion.is_complete()? {
+            let buffer = self.command_buffer();
+            buffer.end_encoding();
+            completion.encode_wait(&buffer);
+            self.open.borrow_mut().dependencies.extend(
+                completion
+                    .buffers
+                    .iter()
+                    .filter(|buffer| buffer.status() != metal::MTLCommandBufferStatus::Completed)
+                    .cloned(),
+            );
+        }
+        Ok(())
     }
 
     /// Wait for all submitted work, then report and clear the recorded GPU failure.
@@ -538,6 +618,10 @@ impl MetalStream {
         }
         for entry in drained {
             self.record_command_error(&entry.buffer);
+            for dependency in &entry.dependencies {
+                dependency.wait_until_completed();
+                self.record_command_error(dependency);
+            }
             Self::log_completed_kernels("segment-tail", &entry.buffer.trace.borrow().kernel_names);
         }
         *self.open.borrow_mut() = OpenCommandBuffer::default();
@@ -615,7 +699,7 @@ impl DeviceBuffer for MetalBuffer {
 // The objc msg_send!/sel! macros expand to a cargo-clippy cfg check that older
 // toolchains report at the call site; the allow covers it.
 #[allow(unexpected_cfgs)]
-fn command_buffer_error(command_buffer: &metal::CommandBufferRef) -> String {
+pub(crate) fn command_buffer_error(command_buffer: &metal::CommandBufferRef) -> String {
     use metal::foreign_types::ForeignTypeRef;
     use objc::runtime::Object;
     use objc::{msg_send, sel, sel_impl};
@@ -888,5 +972,64 @@ mod submission_tests {
         }
         stream.wait_until_completed()?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod initialization_tests {
+    use super::*;
+
+    #[test]
+    fn context_is_shared_across_threads() -> TractResult<()> {
+        let first = try_metal_context()?;
+        let workers = (0..4).map(|_| std::thread::spawn(try_metal_context)).collect::<Vec<_>>();
+        for worker in workers {
+            let other = worker.join().expect("context initialization thread panicked")?;
+            assert!(Arc::ptr_eq(&first.cache_pipelines, &other.cache_pipelines));
+            assert_eq!(first.device().registry_id(), other.device().registry_id());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn conflicting_registration_returns_error() -> TractResult<()> {
+        let output = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "context::initialization_tests::conflicting_registration_in_fresh_process",
+                "--ignored",
+            ])
+            .output()?;
+        ensure!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "run by conflicting_registration_returns_error in a fresh process"]
+    fn conflicting_registration_in_fresh_process() -> TractResult<()> {
+        tract_gpu::device::set_context(Box::new(MetalContext::new()?))?;
+        for _ in 0..2 {
+            let error = try_metal_context().unwrap_err();
+            assert!(error.to_string().contains("Context is already set"), "{error:#}");
+        }
+        let error = crate::MetalRuntime.check().unwrap_err();
+        assert!(error.to_string().contains("Context is already set"), "{error:#}");
+        let fallback = tract_core::runtime::runtime_for_name("gpu-or-cpu")?
+            .context("CPU fallback runtime must be registered")?;
+        assert_eq!(fallback.name(), "cpu");
+        Ok(())
+    }
+
+    #[test]
+    fn fallible_stream_uses_shared_device() -> TractResult<()> {
+        let context = try_metal_context()?;
+        let stream = MetalStream::try_new()?;
+        assert_eq!(context.device().registry_id(), stream.context.device().registry_id());
+        stream.wait_until_completed()
     }
 }

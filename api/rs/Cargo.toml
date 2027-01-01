@@ -34,6 +34,7 @@ tract-gpu = { workspace = true, optional = true }
 serde_json.workspace = true
 
 [target.'cfg(any(target_vendor = "apple"))'.dependencies]
+metal = { workspace = true, optional = true }
 tract-metal = { workspace = true, optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
@@ -105,6 +106,9 @@ wgpu = ["dep:tract-wgpu", "dep:tract-gpu", "dep:wgpu", "dep:wasm-bindgen", "dep:
 # `Tensor::to_host_async().await` downloads an output left on the GPU. Both work
 # natively too. Unstable: the shape of this API may change.
 unstable-wgpu-async = ["wgpu"]
+
+# Native Metal device, GPU completion and texture interop. Unstable API.
+unstable-metal = ["metal", "dep:metal", "dep:tract-gpu"]
 
 # Marker feature implicitly enabled by every cuda-XXXXX selector below.
 # Gates the `extern crate tract_cuda` that registers the CUDA runtime.
