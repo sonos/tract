@@ -13,6 +13,7 @@ mod scaler;
 mod selu;
 mod slice;
 mod swish;
+mod topk;
 mod trilu;
 
 pub fn suite() -> TestSuite {
@@ -28,6 +29,7 @@ pub fn suite() -> TestSuite {
         .with("selu", selu::suite())
         .with("slice", slice::suite())
         .with("swish", swish::suite())
+        .with("topk", topk::suite())
         .with("trilu", trilu::suite())
 }
 
