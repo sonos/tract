@@ -41,7 +41,9 @@ encode and completion latency distributions, then takes one instrumented node
 profile. It accepts static f16/f32 models, keeps device outputs and a state's
 arena, and feeds `rNi` inputs from matching `rNo` outputs. Initial image upload
 and ingest are outside the measured model run. A completion wait ends each
-iteration, so the latency distribution is serialized, not throughput.
+iteration, so the latency distribution is serialized. A separate bounded batch
+queues turns without waiting for each current turn and reports completed masks
+per second. Both measurements exclude initial image ingest and texture export.
 
 ```sh
 cargo run --release -p tract --example metal_profile --no-default-features \
@@ -51,6 +53,32 @@ cargo run --release -p tract --example metal_profile --no-default-features \
 An optional third argument is a JSON map of prepare knobs. RVM must first be
 specialized to its image size and constant downsample ratio; use the CLI's
 `--constantize`, `--set`, and `--pass set-declutter dump --nnef` for that step.
+
+## Launch tape
+
+Prepare with `TRACT_METAL_LAUNCH_TAPE=true` and device outputs to enable capture
+for a stateless f16/f32 plan. The first run is ordinary, the second consecutive
+run on the same input shapes records, and later runs replay the captured compute
+commands in one pass instead of evaluating the graph. Inputs are copied into
+private GPU storage and returned outputs into fresh GPU storage; caller-owned
+inputs and older outputs are not overwritten. Explicit recurrent inputs remain
+ordinary input tensors and must be fed back in the model's input order.
+
+A tape belongs to one runnable and calling thread. Changing input shapes replaces
+it; dead runnable entries are reaped on later tape access or stream drop. Hidden
+operator state is not wrapped. Explicit symbol/seating changes use ordinary state
+execution. Unsupported native encoder access refuses capture and keeps normal
+execution. Warmup and scoped profiling bypass capture and replay. A tape retains
+input, output and intermediate storage per active runnable per thread, so memory
+use increases; a long-idle thread can retain a dead runnable's tape until its next
+access. `metal::launch_tape_stats()` reports successful captures/replays and capture
+refusals on the current thread. A fallback run is not evidence of replay speed.
+
+```sh
+cargo run --release -p tract --example metal_profile --no-default-features \
+  --features unstable-metal,flate2 -- model.nnef.tgz 50 \
+  '{"TRACT_METAL_LAUNCH_TAPE":"true"}'
+```
 
 ## Texture ingest
 

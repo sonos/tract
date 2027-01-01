@@ -348,6 +348,8 @@ pub struct MetalStream {
     context: MetalContext,
     compiling: Cell<bool>,
     pub(crate) recorder: Rc<crate::recording::Recorder>,
+    tape_slots: RefCell<HashMap<usize, (std::sync::Weak<()>, crate::launch_tape::TapeSlot)>>,
+    pub(crate) tape_stats: Cell<crate::launch_tape::LaunchTapeStats>,
     command_queue: CommandQueue,
     open: RefCell<OpenCommandBuffer>,
     committed_command_buffers: RefCell<VecDeque<InFlightBuffer>>,
@@ -390,6 +392,8 @@ impl MetalStream {
             context,
             compiling: Cell::new(false),
             recorder: Rc::new(crate::recording::Recorder::default()),
+            tape_slots: RefCell::new(HashMap::new()),
+            tape_stats: Cell::new(Default::default()),
             command_queue,
             open: RefCell::new(OpenCommandBuffer::default()),
             committed_command_buffers: RefCell::new(VecDeque::new()),
@@ -399,6 +403,22 @@ impl MetalStream {
             max_in_flight: crate::tuning::TRACT_METAL_MAX_IN_FLIGHT.get().max(1),
             profile: RefCell::new(None),
         })
+    }
+
+    pub(crate) fn compiling(&self) -> bool {
+        self.compiling.get()
+    }
+
+    pub(crate) fn take_tape_slot(&self, token: &Arc<()>) -> Option<crate::launch_tape::TapeSlot> {
+        let mut slots = self.tape_slots.borrow_mut();
+        slots.retain(|_, (token, _)| token.strong_count() > 0);
+        slots.remove(&(Arc::as_ptr(token) as usize)).map(|(_, slot)| slot)
+    }
+
+    pub(crate) fn set_tape_slot(&self, token: &Arc<()>, slot: crate::launch_tape::TapeSlot) {
+        self.tape_slots
+            .borrow_mut()
+            .insert(Arc::as_ptr(token) as usize, (Arc::downgrade(token), slot));
     }
 
     /// Capture supported compute bindings and launches, retaining their resources.

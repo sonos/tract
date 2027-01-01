@@ -111,3 +111,13 @@ mod texture_tests;
 
 #[cfg(test)]
 mod mask_tests;
+
+pub use tract_metal::LaunchTapeStats;
+
+/// Recording and successful replay counts for the calling thread's stream.
+pub fn launch_tape_stats() -> Result<LaunchTapeStats> {
+    tract_metal::launch_tape_stats()
+}
+
+#[cfg(test)]
+mod tape_tests;

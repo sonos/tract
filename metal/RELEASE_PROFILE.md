@@ -51,3 +51,20 @@ The capture infrastructure was compared with the saved pre-recorder binary, with
 | rvm-720p-r0.25 | 1.329 / 1.353 | 22.906 / 23.308 | +1.8% |
 
 Kernel arithmetic and dispatch parameters are unchanged when capture is inactive. The measured latency differences range from −1.8% to +3.8%; the new recording checks have not demonstrated a steady-state gain. Capture is plumbing for opt-in replay, whose before/after measurement is a separate step.
+
+## Opt-in launch tape comparison
+
+Three paired process batches per case, 50 serialized latency samples and a separate 50-turn queued throughput batch. Five ordinary warmup turns precede measurement. Process order is reversed for the middle batch. Values below are medians of batch medians; throughput is the median of measured completed batches, not the reciprocal of latency. Ingest, texture export and compositing are excluded.
+
+| Model | Encode off / on (ms) | Latency off / on (ms) | Latency improvement | Masks/s off / on |
+|---|---:|---:|---:|---:|
+| mediapipe_selfie_landscape | 0.528 / 0.155 | 2.890 / 2.420 | 16.3% | 526.9 / 522.7 |
+| mediapipe_selfie_256 | 0.575 / 0.168 | 3.576 / 3.055 | 14.6% | 385.0 / 374.1 |
+| pp_humanseg_v2 | 0.902 / 0.191 | 5.474 / 4.612 | 15.7% | 243.4 / 249.7 |
+| modnet_webcam | 1.305 / 0.330 | 39.832 / 37.118 | 6.8% | 27.6 / 27.5 |
+| rvm-720p-r0.4 | 1.454 / 0.430 | 39.518 / 38.927 | 1.5% | 27.4 / 26.7 |
+| rvm-720p-r0.25 | 1.365 / 0.435 | 23.264 / 21.727 | 6.6% | 49.9 / 50.1 |
+
+Tape reduced serialized latency and host encoding, but queued throughput stayed approximately flat (small gains or regressions by model). It remains opt-in. These results do not establish superiority over wgpu, nor do they meet the RVM roadmap latency targets.
+
+Each real model case also passed eight verification frames with exact host-visible tensor equality between taped and ordinary Metal execution. RVM verification feeds all four recurrent outputs back on both paths. Eighteen facade tests cover f16/f32 layouts, shape replacement, per-thread isolation, retained recurrent outputs, warmup/profile bypass, and replay returning while its GPU producer is blocked. Ten MLX GEMM/GEMV tests passed after changing scalar uniform bindings to typed snapshots.

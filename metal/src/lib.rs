@@ -5,6 +5,7 @@ mod coverage;
 mod encoder;
 mod func_constants;
 pub mod kernels;
+mod launch_tape;
 pub mod ops;
 mod profile;
 mod recording;
@@ -104,7 +105,14 @@ impl Runtime for MetalRuntime {
         }
 
         runnable.register_metrics();
-        Ok(Box::new(Arc::new(runnable)))
+        let plan = Arc::new(runnable);
+        if keep_outputs
+            && launch_tape::TRACT_METAL_LAUNCH_TAPE.get()
+            && launch_tape::TapedRunnable::fits(&plan)?
+        {
+            return Ok(Box::new(launch_tape::TapedRunnable::new(plan)));
+        }
+        Ok(Box::new(plan))
     }
 
     fn check(&self) -> TractResult<()> {
@@ -124,3 +132,15 @@ pub use crate::kernels::ingest::{
 };
 
 pub use crate::kernels::export::tensor_to_texture;
+
+pub use launch_tape::LaunchTapeStats;
+
+/// Whether a runnable is the calling-thread Metal tape wrapper, without accepting pooled wrappers.
+pub fn is_taped_runnable(runnable: &dyn Runnable) -> bool {
+    runnable.is::<launch_tape::TapedRunnable>()
+}
+
+/// Recording and successful replay counts for the calling thread's Metal stream.
+pub fn launch_tape_stats() -> TractResult<LaunchTapeStats> {
+    with_metal_stream(|s| Ok(s.tape_stats.get()))
+}

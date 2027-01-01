@@ -75,8 +75,9 @@ impl Run {
 
 pub(super) fn check_runnable(runnable: &dyn tract_core::runtime::Runnable) -> Result<()> {
     ensure!(
-        runnable.is::<std::sync::Arc<tract_core::internal::TypedSimplePlan>>(),
-        "Asynchronous Metal execution requires a direct plan on the calling thread"
+        runnable.is::<std::sync::Arc<tract_core::internal::TypedSimplePlan>>()
+            || tract_metal::is_taped_runnable(runnable),
+        "Asynchronous Metal execution requires a direct or taped plan on the calling thread"
     );
     let model =
         runnable.typed_model().context("Metal asynchronous execution requires a typed model")?;

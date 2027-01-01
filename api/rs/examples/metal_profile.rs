@@ -20,12 +20,16 @@ fn main() -> anyhow::Result<()> {
     ensure!((5..=10000).contains(&iterations), "Use 5 to 10000 iterations");
     let knobs: BTreeMap<String, String> =
         serde_json::from_str(&args.next().unwrap_or_else(|| "{}".into()))?;
+    let verify = args.next();
+    ensure!(verify.as_deref().is_none_or(|a| a == "--verify"), "Expected --verify after knob JSON");
+    let verify = verify.is_some();
     let mut nnef = tract::nnef()?;
     nnef.enable_onnx()?;
     nnef.enable_tract_extra()?;
     let start = Instant::now();
     let model = nnef.load(&path)?;
     let load_ms = start.elapsed().as_secs_f64() * 1e3;
+    let verification_model = verify.then(|| model.clone());
     let output_names = (0..model.output_count()?)
         .map(|i| model.output_name(i))
         .collect::<anyhow::Result<Vec<_>>>()?;
@@ -93,6 +97,7 @@ fn main() -> anyhow::Result<()> {
     let start = Instant::now();
     runnable.compile_metal_pipelines(inputs.clone())?;
     let warmup_ms = start.elapsed().as_secs_f64() * 1e3;
+    let verification_inputs = verify.then(|| inputs.clone());
     let mut state = runnable.spawn_state()?;
     let mut encode = Vec::new();
     let mut latency = Vec::new();
@@ -109,7 +114,40 @@ fn main() -> anyhow::Result<()> {
             inputs[*input] = run.outputs()[*output].clone();
         }
     }
+    let throughput_start = Instant::now();
+    let mut tail = None;
+    for _ in 0..iterations {
+        let run = state.run_metal(inputs.clone())?;
+        for (input, output) in &recurrent {
+            inputs[*input] = run.outputs()[*output].clone();
+        }
+        tail = Some(run);
+    }
+    tail.context("Throughput batch produced no result")?.completion().wait()?;
+    let throughput_seconds = throughput_start.elapsed().as_secs_f64();
     let (_, profile) = runnable.profile_metal(inputs)?;
+    if let (Some(model), Some(initial)) = (verification_model, verification_inputs) {
+        let reference = tract::runtime_for_name("metal")?.prepare_with_options(
+            model,
+            RunOptions::new()
+                .knob("TRACT_METAL_KEEP_OUTPUTS_ON_DEVICE", "true")
+                .knob("TRACT_GPU_RETAIN_ARENA", "true"),
+        )?;
+        let mut actual_inputs = initial.clone();
+        let mut reference_inputs = initial;
+        for _ in 0..8 {
+            let actual = runnable.run_metal(actual_inputs.clone())?;
+            let expected = reference.run_metal(reference_inputs.clone())?;
+            ensure!(
+                actual.to_host()? == expected.to_host()?,
+                "Tape outputs differ from ordinary execution"
+            );
+            for (input, output) in &recurrent {
+                actual_inputs[*input] = actual.outputs()[*output].clone();
+                reference_inputs[*input] = expected.outputs()[*output].clone();
+            }
+        }
+    }
     let mut nodes: Vec<_> = profile.nodes.iter().map(|n| json!({"id":n.id,"name":n.name,"op":n.op,
         "cpu_ms":n.cpu_duration.as_secs_f64()*1e3,"gpu_ms":n.gpu_duration.as_secs_f64()*1e3,"dispatches":n.dispatches})).collect();
     nodes.sort_by(|a, b| {
@@ -121,12 +159,16 @@ fn main() -> anyhow::Result<()> {
     };
     println!(
         "{}",
-        serde_json::to_string_pretty(&json!({"model":path,"iterations":iterations,
-        "debug_assertions":cfg!(debug_assertions),"knobs":knobs,"inputs":input_specs,"recurrent_inputs":recurrent.len(),
-        "scope":"model only; initial image ingest excluded; completion wait per iteration; profiling uses separate passes and a fresh state",
+        serde_json::to_string_pretty(
+            &json!({"model":path,"iterations":iterations,"verification_frames":if verify {8} else {0},
+        "debug_assertions":cfg!(debug_assertions),
+        "tape_stats": {"recordings":metal::launch_tape_stats()?.recordings,"replays":metal::launch_tape_stats()?.replays,"refusals":metal::launch_tape_stats()?.refusals},"knobs":knobs,"inputs":input_specs,"recurrent_inputs":recurrent.len(),
+        "scope":"model only; initial image ingest excluded; latency waits per iteration; throughput queues a bounded batch; profiling uses separate passes and a fresh state",
         "load_ms":load_ms,"prepare_ms":prepare_ms,"compile_warmup_ms":warmup_ms,
-        "encode":stats(encode),"latency":stats(latency),"profile_encode_ms":profile.encode_duration.as_secs_f64()*1e3,
-        "profile_elapsed_ms":profile.elapsed.as_secs_f64()*1e3,"nodes":nodes}))?
+        "encode":stats(encode),"latency":stats(latency),
+        "throughput": {"frames":iterations,"seconds":throughput_seconds,"masks_per_second":iterations as f64/throughput_seconds},"profile_encode_ms":profile.encode_duration.as_secs_f64()*1e3,
+        "profile_elapsed_ms":profile.elapsed.as_secs_f64()*1e3,"nodes":nodes})
+        )?
     );
     Ok(())
 }
