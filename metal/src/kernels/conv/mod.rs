@@ -851,6 +851,61 @@ mod mlx_conv_tests {
         check_depthwise(DatumType::F32, 2, 12, 12, 16, 5, 5, 1, PaddingSpec::Valid)
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn check_depthwise_dilated(
+        dt: DatumType,
+        n: usize,
+        ih: usize,
+        iw: usize,
+        c: usize,
+        kh: usize,
+        kw: usize,
+        dilation: usize,
+        padding: PaddingSpec,
+    ) -> TractResult<()> {
+        let pool_spec = PoolSpec::new(
+            DataFormat::NHWC,
+            tvec![kh, kw],
+            padding,
+            Some(tvec![dilation, dilation]),
+            Some(tvec![1, 1]),
+            c,
+            c,
+        );
+        let op = Conv::with_default_compute(pool_spec, KernelFormat::OIHW, c, dt);
+        let input = ramp(dt, &[n, ih, iw, c], 1)?;
+        let weights = ramp(dt, &[c, 1, kh, kw], 2)?;
+        let bias = Tensor::zero_dt(reference_dt(dt), &[c])?;
+        let expected = op
+            .eval_out_of_plan(tvec![
+                input.cast_to_dt(reference_dt(dt))?.into_owned().into_tvalue(),
+                weights.cast_to_dt(reference_dt(dt))?.into_owned().into_tvalue(),
+                bias.into_tvalue()
+            ])?
+            .unwrap()
+            .remove(0)
+            .into_tensor();
+        let got = with_borrowed_metal_stream(|stream| {
+            let i = input.clone().into_device()?;
+            let w = weights.clone().into_device()?;
+            assert!(super::mlx_conv::mlx_depthwise_dispatchable(&op, &i, &w));
+            let out = unsafe { DeviceTensor::uninitialized_dt(dt, expected.shape())? };
+            super::metal_conv_dispatch(stream, &op, &i, &w, None, &out)?;
+            stream.wait_until_completed()?;
+            Ok(out.to_host()?.into_tensor())
+        })?;
+        expected.close_enough(&*got.cast_to_dt(reference_dt(dt))?, tolerance(dt)).with_context(
+            || format!("dilated depthwise dt={dt:?} {n}x{ih}x{iw}x{c} k={kh}x{kw} d={dilation}"),
+        )
+    }
+
+    #[test]
+    fn depthwise_5x5_dilation2() -> TractResult<()> {
+        check_depthwise_dilated(DatumType::F32, 1, 12, 16, 16, 5, 5, 2, PaddingSpec::SameUpper)?;
+        check_depthwise_dilated(DatumType::F16, 1, 11, 13, 24, 5, 5, 2, PaddingSpec::Valid)?;
+        check_depthwise_dilated(DatumType::F32, 1, 9, 9, 8, 3, 3, 2, PaddingSpec::Valid)
+    }
+
     #[test]
     fn depthwise_f16() -> TractResult<()> {
         check_depthwise(DatumType::F16, 1, 14, 14, 144, 3, 3, 1, PaddingSpec::SameUpper)
