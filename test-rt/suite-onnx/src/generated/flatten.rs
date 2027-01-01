@@ -22,11 +22,12 @@ impl Test for Flatten {
         let x = Tensor::from_shape(&self.shape, &values)?;
         let expected = Tensor::from_shape(&self.expected, &values)?;
         let mut input = super::info("x", &x);
+        let names = ["N", "H", "W"];
         if self.symbolic
             && let Some(type_proto::Value::TensorType(t)) =
                 &mut input.r#type.as_mut().unwrap().value
         {
-            for (d, name) in t.shape.as_mut().unwrap().dim.iter_mut().zip(["N", "H", "W"]) {
+            for (d, name) in t.shape.as_mut().unwrap().dim.iter_mut().zip(names) {
                 d.value = Some(tensor_shape_proto::dimension::Value::DimParam(name.into()));
             }
         }
@@ -51,7 +52,15 @@ impl Test for Flatten {
         let mut model = tract_onnx::onnx().model_for_proto_model(&proto)?;
         model.analyse(false)?;
         let model = model.incorporate()?.into_typed()?.into_decluttered()?;
-        let actual = runtime.prepare(model)?.run(tvec!(x.into_tvalue()))?;
+        let mut options = RunOptions::default();
+        if self.symbolic {
+            let mut hints = SymbolValues::default();
+            for (name, size) in names.into_iter().zip(self.shape) {
+                hints.set(&model.symbols.sym(name), size as i64);
+            }
+            options.memory_sizing_hints = Some(hints);
+        }
+        let actual = runtime.prepare_with_options(model, &options)?.run(tvec!(x.into_tvalue()))?;
         ensure!(actual[0].shape() == self.expected);
         actual[0].close_enough(&expected, approximation)
     }
