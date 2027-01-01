@@ -95,8 +95,12 @@ On dual-FMA AVX-512-VNNI cores without AMX, `pick_mmm` weights each kernel's
 relative throughput by the fraction of its tiles occupied along M and N.
 An unknown dimension counts as fully occupied. With 768 rows, 12 columns
 select 32×12 and 16 columns select 16×16. With 16 rows, both widths select
-16×16. For a single column the VNNI tier defers to the fallback selection,
-which also considers the kernel boosts below.
+16×16.
+
+For a single column with a known row count, the VNNI tier avoids padding
+short inputs to 32 rows. It selects 8×8 for 1–8 rows. For 9–16 rows it
+selects 8×8 on Intel and 16×16 elsewhere. Larger or unknown row counts
+use the fallback selection below.
 
 **FMA-port gate (VNNI).** The zmm 16×16 kernel does 2× the work per inner
 iteration, but that only becomes 2× *throughput* on cores with **two** 512-bit
@@ -133,7 +137,7 @@ the boosts are
 | 8×8 | 0 | 0 |
 
 For example, on a dual-FMA VNNI core without AMX, a plain i32 query with
-N = 1 falls back to the 32×12. A symbolic N can also favour the 32×12 even
+N = 1 and M = 17 falls back to the 32×12. A symbolic N can also favour the 32×12 even
 when a known N would have selected a smaller tile.
 
 ## Testing and a cautionary tale

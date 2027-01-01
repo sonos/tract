@@ -360,18 +360,28 @@ const AVX512VNNI_CHOICES: &[KernelChoice] = &[
 /// prefill on an i9-11900KB. So this tier names the zmm tiles only on dual-FMA cores; the
 /// einsum scorer is held off them by their boosts going negative elsewhere.
 ///
-/// Where it does name a zmm tile, the dispatch weighs the throughput of each tile by the part of it
-/// that M and N fill, in [`AVX512VNNI_CHOICES`]. An unknown dim counts as filled. (No K gate: one
-/// VPDPBUSD step is only 4 K-bytes, so any K is fine.)
+/// Short single-column products avoid padding the input to 32 rows. For matrix products,
+/// [`AVX512VNNI_CHOICES`] weights each tile's throughput by the fraction filled along M and N.
+/// An unknown dimension counts as filled.
 #[cfg(tract_avx512vnni)]
 fn avx512vnni_preferred(
-    _isa: &IsaSet,
+    isa: &IsaSet,
     dt: DatumType,
     query: &Query,
     _suitable: &[Suitable],
 ) -> Option<&'static str> {
     match (dt, query.n) {
-        (DatumType::I32, Some(1)) => None,
+        (DatumType::I32, Some(1)) => {
+            let m = query.m?;
+            if !(1..=16).contains(&m) || isa.has(Isa::X86_64AmxInt8) || !has_dual_avx512_fma() {
+                return None;
+            }
+            Some(if m <= 8 || super::vendor() == super::Vendor::Intel {
+                avx512vnni_mmm_i32_8x8.name.as_str()
+            } else {
+                avx512vnni_mmm_i32_16x16.name.as_str()
+            })
+        }
         (DatumType::I32, _) if !has_dual_avx512_fma() => Some(avx512vnni_mmm_i32_8x8.name.as_str()),
         (DatumType::I32, _) => Some(pick_mmm(AVX512VNNI_CHOICES, query.m, query.n)),
         _ => None,
@@ -772,6 +782,21 @@ mod tests {
         assert!(mmm.nr() == 1 && mmm.mr() <= 32 && pe.is_none(), "m=32 got {}", mmm.name());
         let (mmm, _, _) = dispatch.pick(&f16_weights(768, 256)).unwrap();
         assert_eq!(mmm.name(), avx512_mmm_f32_128x1.name.as_str());
+    }
+
+    #[cfg(tract_avx512vnni)]
+    #[test]
+    fn avx512vnni_single_column_follows_m() {
+        let isa = crate::isa::native().without(Isa::X86_64AmxInt8);
+        if !isa.has(Isa::X86_64Avx512Vnni) || !has_dual_avx512_fma() {
+            return;
+        }
+        let dispatch = crate::MmmDispatch::for_isa(isa);
+        let short = if crate::x86_64::vendor() == crate::x86_64::Vendor::Intel { 8 } else { 16 };
+        for (m, mr) in [(8, 8), (9, short), (16, short), (17, 32), (768, 32)] {
+            let query = Query::plain(DatumType::I32, Some(m), Some(768), Some(1));
+            assert_eq!(dispatch.pick(&query).unwrap().0.mr(), mr, "m={m}");
+        }
     }
 
     /// bf16 weights against bf16 activations pick the VDPBF16PS GEMV at n=1 and its tile
