@@ -9,6 +9,7 @@ mod conv_transpose;
 mod convolution;
 mod flatten;
 mod global_lp_pool;
+mod missing_outputs;
 mod normalizer;
 mod optional_inputs;
 mod scaler;
@@ -26,6 +27,7 @@ pub fn suite() -> TestSuite {
         .with("flatten", flatten::suite())
         .with("global_lp_pool", global_lp_pool::suite())
         .with("celu", celu::suite())
+        .with("missing_outputs", missing_outputs::suite())
         .with("normalizer", normalizer::suite())
         .with("optional_inputs", optional_inputs::suite())
         .with("scaler", scaler::suite())

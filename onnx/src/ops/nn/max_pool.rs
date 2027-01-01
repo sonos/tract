@@ -1,4 +1,4 @@
-use crate::model::ParsingContext;
+use crate::model::{ParsingContext, optional_outputs};
 use crate::pb::*;
 use tract_hir::internal::*;
 use tract_hir::ops::cnn::{HirMaxPool, PoolSpec};
@@ -13,7 +13,7 @@ pub fn max_pool(
     let strides = super::strides(node)?;
     let dilations = super::dilations(node)?;
     let pool_spec = PoolSpec::new(DataFormat::NCHW, kernel_shape, pad, dilations, strides, 0, 0);
-    if node.output.len() == 2 {
+    if optional_outputs(node).nth(1).flatten().is_some() {
         let column_major = node.get_attr_opt::<i64>("storage_order")?.unwrap_or(0) == 1;
         let pool = HirMaxPool::new(pool_spec, Some(i64::datum_type()));
         Ok((expand(MaxPoolWithIndices { pool, column_major }), vec![]))

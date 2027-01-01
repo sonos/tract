@@ -1,4 +1,4 @@
-use crate::model::{ParsingContext, optional_inputs};
+use crate::model::{ParsingContext, optional_inputs, optional_outputs};
 use crate::pb::*;
 use tract_hir::internal::*;
 
@@ -9,7 +9,8 @@ pub fn dropout(
     let mut inputs = optional_inputs(node).skip(1);
     let ratio_input = inputs.next().unwrap();
     let training_mode_input = inputs.next().unwrap();
-    Ok((Box::new(Dropout::new(node.output.len() == 2, ratio_input, training_mode_input)), vec![]))
+    let output_mask = optional_outputs(node).nth(1).flatten().is_some();
+    Ok((Box::new(Dropout::new(output_mask, ratio_input, training_mode_input)), vec![]))
 }
 
 /// Inference-mode Dropout: the output is the input, and the optional mask is all true.
