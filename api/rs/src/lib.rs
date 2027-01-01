@@ -1,3 +1,6 @@
+#[cfg(all(target_vendor = "apple", feature = "unstable-metal"))]
+pub mod metal;
+
 #[cfg(all(feature = "wgpu", target_arch = "wasm32"))]
 mod wgpu_web;
 #[cfg(all(feature = "wgpu", target_arch = "wasm32"))]
