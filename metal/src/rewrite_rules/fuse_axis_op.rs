@@ -97,6 +97,8 @@ pub fn fuse_axis_op(
         return split_succs(model, axis_node, axis_node_name, axis_op);
     };
 
+    rule_if!(!node.op_is::<tract_gpu::owned_output::DeviceOwnedOutput>());
+
     // Disallow fusing when the successor is already an axis/fused op or a sync,
     // *unless* it's a Move AxisOp (we allow that via the early-quit branch).
     let is_axis_like = node.op_is::<GpuAxisOp>() || node.op_is::<MetalFusedAxisOp>();

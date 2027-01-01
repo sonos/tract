@@ -5591,6 +5591,7 @@ dependencies = [
  "icu_normalizer",
  "icu_properties",
  "js-sys",
+ "metal",
  "reqwest",
  "rustls",
  "serde_json",
