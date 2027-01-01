@@ -21,8 +21,30 @@ use tract_hir::internal::*;
 struct Manifest {
     /// HTTPS prefix the model files are fetched from (public-read bucket).
     base_url: String,
+    /// Failure retries, keyed by device (`--device`), for every threaded run on that device:
+    /// for a board that crashes now and then under multi-core load, whatever the bench. A
+    /// bench's own `failure_retries` applies when larger.
+    #[serde(default)]
+    threaded_failure_retries: BTreeMap<String, usize>,
     #[serde(default, rename = "bench")]
     benches: Vec<Bench>,
+}
+
+impl Manifest {
+    /// Failure retries of one run of `bench` on `device`, `threads` as the run passes it.
+    fn failure_retries(
+        &self,
+        bench: &Bench,
+        device: Option<&str>,
+        threads: Option<usize>,
+    ) -> usize {
+        let threaded = threads
+            .and(device)
+            .and_then(|d| self.threaded_failure_retries.get(d))
+            .copied()
+            .unwrap_or(0);
+        bench.failure_retries.max(threaded)
+    }
 }
 
 #[derive(Deserialize)]
@@ -513,7 +535,7 @@ pub fn handle(matches: &clap::ArgMatches) -> TractResult<()> {
         for (runtime, variant, threads) in runs {
             eprintln!("  {} {}", bench.name, variant);
             let run = || {
-                retry_failed(bench.failure_retries, || {
+                retry_failed(manifest.failure_retries(bench, device, threads), || {
                     run_one(
                         &child,
                         &staged.arg,
@@ -565,6 +587,7 @@ pub fn handle(matches: &clap::ArgMatches) -> TractResult<()> {
         &child,
         &model_source,
         &manifest,
+        device,
         &expectations,
         retry_max,
         second_pass_max,
@@ -989,6 +1012,7 @@ fn second_pass(
     child: &Child,
     source: &ModelSource,
     manifest: &Manifest,
+    device: Option<&str>,
     expectations: &HashMap<String, (f64, f64)>,
     retry_max: usize,
     second_pass_max: usize,
@@ -1036,7 +1060,7 @@ fn second_pass(
             }
         };
         let run = || {
-            retry_failed(bench.failure_retries, || {
+            retry_failed(manifest.failure_retries(bench, device, threads), || {
                 run_one(child, &staged.arg, staged.format, bench, runtime, &variant, threads, false)
             })
         };
@@ -1530,6 +1554,24 @@ mod tests {
         );
         assert_eq!(labels(&large, &all, true, false), [(Some("cpu"), "cpu".to_string())]);
         assert!(sweep(&bench(""), &all, true, false, |_| true).is_err());
+    }
+
+    #[test]
+    fn threaded_failure_retries() {
+        let m: Manifest = toml::from_str(
+            "base_url = \"\"\nthreaded_failure_retries = { \"a53\" = 1 }\n\
+             [[bench]]\nkind = \"net\"\nname = \"plain\"\nmodel = \"m\"\n\
+             [[bench]]\nkind = \"net\"\nname = \"flaky\"\nmodel = \"m\"\nfailure_retries = 2\n",
+        )
+        .unwrap();
+        let (plain, flaky) = (&m.benches[0], &m.benches[1]);
+        assert_eq!(m.failure_retries(plain, Some("a53"), Some(0)), 1);
+        assert_eq!(m.failure_retries(plain, Some("a53"), Some(4)), 1);
+        assert_eq!(m.failure_retries(plain, Some("a53"), None), 0);
+        assert_eq!(m.failure_retries(plain, Some("a55"), Some(0)), 0);
+        assert_eq!(m.failure_retries(plain, None, Some(0)), 0);
+        assert_eq!(m.failure_retries(flaky, Some("a53"), Some(0)), 2);
+        assert_eq!(m.failure_retries(flaky, None, None), 2);
     }
 
     #[test]
