@@ -15,12 +15,18 @@
 # `failure_retries = n` re-runs a run that fails (crash, non-zero exit, timeout) up to n
 # times, in a fresh child each, before reporting it: for a bench known to crash now and
 # then on some board.
+# `threaded_failure_retries = { "<device key>" = n }` gives every threaded run on that
+# device (the `--device` key) at least n such retries: for a board that crashes now and
+# then under multi-core load, whatever the bench.
 # `skip_devices = ["<device key>", ...]` keeps a bench off those boxes (the `--device` key),
 # e.g. a model that does not fit in the box memory.
 # `nightly_only = true` keeps a bench off PR runs unless a `/ci bench PATTERNS` selects it;
 # `nightly_only_runtimes = ["<runtime>", ...]` does the same for its runs on those runtimes.
 
 base_url = "https://tract-test-assets.tract.rs"
+
+# The cortex-a53 board misexecutes now and then under 4-core NEON load.
+threaded_failure_retries = { "cortex-a53" = 1 }
 
 # --- net benches (CPU) ---
 
@@ -116,8 +122,6 @@ model = "inception_v3_2016_08_28_frozen.pb"
 args = "-i 1,299,299,3,f32"
 runtimes = ["cpu", "wgpu"]
 threads = [0]
-# pass_mt crashes now and then on the cortex-a53 board (marginal under 4-core NEON load).
-failure_retries = 1
 
 [[bench]]
 kind = "net"

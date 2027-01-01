@@ -981,6 +981,7 @@ jobs:
           if CARGO_PKG_NAME=tract cargo-dinghy --cleanup -d "$DINGHY_TARGET" runner \
                ./tract-cli/tract -- bench-suite \
                --manifest ci/benches.toml --skip-runtimes --no-cache --output - $SAMPLES \
+               --device "$DEVICE" \
                ${ONLY:+--only "$ONLY"} \
                ${SELECT:+--select "$SELECT"} \
                ${MT_LADDER:+--threads-ladder "$MT_LADDER"} \
