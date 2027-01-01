@@ -41,6 +41,9 @@ pub fn all_functions() -> Vec<String> {
                 .into_iter()
                 .map(|tname| format!("bin_ops::iff_generic_{tname}")),
         )
+        .chain(["mul", "add", "sub", "min", "max"].into_iter().flat_map(|name| {
+            ["f32", "f16"].into_iter().map(move |tname| format!("bin_ops::{name}_flat4_{tname}"))
+        }))
         .collect()
 }
 
@@ -56,6 +59,59 @@ fn kernel_name(op_name: &str, dt: DatumType, use_row_kernel: bool) -> TractResul
     } else {
         Ok(format!("bin_ops::{op_name}_{tname}"))
     }
+}
+
+/// Packed f16/f32 elementwise, or a one-element operand broadcast across a packed
+/// tensor. Returns 0 when both sides match the output, 1 when the right side is
+/// one element, 2 when the left side is. A vector load needs the buffer offset
+/// aligned to `float4` or `half4`; anything else stays on the strided kernel.
+fn flat4_mode(
+    mini_op: &dyn BinMiniOp,
+    lhs: &DeviceTensor,
+    rhs: &DeviceTensor,
+    output: &DeviceTensor,
+) -> Option<u32> {
+    if !matches!(mini_op.name(), "Max" | "Min" | "Add" | "Mul" | "Sub") {
+        return None;
+    }
+    let dt = lhs.datum_type();
+    if !matches!(dt, DatumType::F16 | DatumType::F32)
+        || rhs.datum_type() != dt
+        || output.datum_type() != dt
+    {
+        return None;
+    }
+    let n = output.len();
+    if n == 0 || u32::try_from(n).is_err() || !packed(output) {
+        return None;
+    }
+    let wide = n >= 4;
+    if wide && !vector_aligned(output) {
+        return None;
+    }
+    let full = |t: &DeviceTensor| packed(t) && t.shape() == output.shape();
+    if full(lhs) && full(rhs) && (!wide || (vector_aligned(lhs) && vector_aligned(rhs))) {
+        Some(0)
+    } else if full(lhs) && rhs.len() == 1 && (!wide || vector_aligned(lhs)) {
+        Some(1)
+    } else if lhs.len() == 1 && full(rhs) && (!wide || vector_aligned(rhs)) {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+fn packed(t: &DeviceTensor) -> bool {
+    t.strides() == Tensor::natural_strides(t.shape()).as_slice()
+}
+
+fn vector_aligned(t: &DeviceTensor) -> bool {
+    let width = match t.datum_type() {
+        DatumType::F32 => 16,
+        DatumType::F16 => 8,
+        _ => return false,
+    };
+    t.buffer_offset::<usize>().is_multiple_of(width)
 }
 
 fn can_use_row_kernel(mini_op: &dyn BinMiniOp, lhs: &DeviceTensor, rhs: &DeviceTensor) -> bool {
@@ -153,9 +209,34 @@ pub fn dispatch_eval(
 
     let use_row = can_use_row_kernel(mini_op, lhs, rhs);
     let op_name = mini_op.name().to_lowercase();
-    let kname = kernel_name(&op_name, lhs.datum_type(), use_row)?;
+    let flat = flat4_mode(mini_op, lhs, rhs, output);
+    let kname = if flat.is_some() {
+        let tname = DeviceTensor::tname(lhs.datum_type())?;
+        format!("bin_ops::{op_name}_flat4_{tname}")
+    } else {
+        kernel_name(&op_name, lhs.datum_type(), use_row)?
+    };
 
-    if use_row {
+    if let Some(mode) = flat {
+        let pipeline = stream.load_pipeline(LibraryName::BinOps, &kname)?;
+        let n = output.len();
+        let threads = n / 4 + usize::from(!n.is_multiple_of(4));
+        let cap = pipeline.max_total_threads_per_threadgroup() as usize;
+        let group = if threads <= 32 { threads.max(1) } else { 256.min(cap) };
+        let group = group.min(threads).max(1);
+        let command_buffer = stream.command_buffer();
+        command_buffer.encode(|encoder| {
+            encoder.set_compute_pipeline_state(&pipeline);
+            encoder.set_metal_tensor(0, lhs, metal::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(1, rhs, metal::MTLResourceUsage::Read);
+            encoder.set_metal_tensor(2, output, metal::MTLResourceUsage::Write);
+            encoder.set_slice(3, &[n as u32, mode]);
+            encoder.dispatch_threads(
+                MTLSize { width: threads as NSUInteger, height: 1, depth: 1 },
+                MTLSize { width: group as NSUInteger, height: 1, depth: 1 },
+            );
+        });
+    } else if use_row {
         let pipeline = stream.load_pipeline(LibraryName::BinOps, &kname)?;
 
         let (a, b) = if rhs.len() == rhs.shape()[rank - 1] { (lhs, rhs) } else { (rhs, lhs) };
@@ -345,6 +426,56 @@ mod tests {
         run_test_case_logic(&tract_core::ops::logic::Or, &[2, 4], &[2, 4], |c, a, b| {
             *c = *a || *b
         })?;
+        Ok(())
+    }
+
+    fn check_bin(
+        op: &dyn BinMiniOp,
+        dt: DatumType,
+        a_shape: &[usize],
+        b_shape: &[usize],
+    ) -> TractResult<()> {
+        with_borrowed_metal_stream(|stream| {
+            let a_len = a_shape.iter().product::<usize>();
+            let b_len = b_shape.iter().product::<usize>();
+            let a_vals: Vec<f32> = (0..a_len).map(|i| i as f32 * 0.25 - 2.0).collect();
+            let b_vals: Vec<f32> =
+                (0..b_len).map(|i| if b_len == 1 { 0.0 } else { i as f32 * 0.5 - 1.0 }).collect();
+            let a_host = Tensor::from_shape(a_shape, &a_vals)?.cast_to_dt(dt)?.into_owned();
+            let b_host = Tensor::from_shape(b_shape, &b_vals)?.cast_to_dt(dt)?.into_owned();
+            let out_shape = tract_core::broadcast::multi_broadcast(&[a_shape, b_shape])?;
+            let out_dt = op.result_datum_type(dt, dt)?;
+            let mut expected = unsafe { Tensor::uninitialized_dt(out_dt, &out_shape)? };
+            op.eval_out_of_place(&mut expected, &a_host, &b_host)?;
+            let a = a_host.into_device()?;
+            let b = b_host.into_device()?;
+            let output = unsafe { DeviceTensor::uninitialized_dt(out_dt, &out_shape)? };
+            dispatch_eval(stream, op, &a, &b, &output)?;
+            stream.wait_until_completed()?;
+            assert_eq!(output.to_host()?.into_tensor(), expected);
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn flat4_matches_cpu_including_scalar_relu_and_tail() -> TractResult<()> {
+        let max = tract_core::ops::math::Max;
+        let min = tract_core::ops::math::Min;
+        let add = tract_core::ops::math::Add;
+        let sub = tract_core::ops::math::Sub;
+        let mul = tract_core::ops::math::Mul;
+        for dt in [DatumType::F32, DatumType::F16] {
+            check_bin(&max, dt, &[1, 4, 3, 5], &[1, 1, 1, 1])?;
+            check_bin(&max, dt, &[1, 1, 1, 1], &[1, 16, 2, 2])?;
+            check_bin(&max, dt, &[2, 8], &[2, 8])?;
+            check_bin(&min, dt, &[1, 3, 3], &[1, 1, 1])?;
+            check_bin(&add, dt, &[4, 8], &[4, 8])?;
+            check_bin(&mul, dt, &[3, 5], &[1, 1])?;
+            check_bin(&sub, dt, &[2, 6], &[1, 1])?;
+            check_bin(&sub, dt, &[1, 1], &[2, 6])?;
+            check_bin(&add, dt, &[2, 8], &[1, 8])?;
+            check_bin(&add, dt, &[2, 3], &[2, 1])?;
+        }
         Ok(())
     }
 }
