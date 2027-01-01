@@ -94,6 +94,9 @@ pub(crate) struct HwbenchParams {
     /// autovectorises, which on wasm rivals the hand-written pool.
     #[arg(long)]
     include_generic: bool,
+    /// CPU scaling governor to pin while benching, restored afterwards (sets the TRACT_BENCH_CPU_GOVERNOR knob), e.g. performance. Pass '${VAR}' to have a remote runner expand it from its own config.
+    #[arg(long)]
+    cpu_governor: Option<String>,
 }
 
 pub(crate) fn command() -> clap::Command {
@@ -160,6 +163,10 @@ fn default_battery() -> Vec<BenchRequest> {
 
 pub(crate) fn handle(matches: &clap::ArgMatches) -> TractResult<()> {
     let params = HwbenchParams::from_arg_matches(matches)?;
+    if let Some(g) = params.cpu_governor.as_deref().filter(|g| !g.is_empty()) {
+        TRACT_BENCH_CPU_GOVERNOR.set(Some(g.to_string()));
+    }
+    let _cpu_governor = CpuGovernor::pin();
 
     if !params.json {
         print_host();
@@ -535,4 +542,70 @@ fn planned_pick(
         _ => None,
     });
     Ok(packing.map(|packing| (kernel, packing)))
+}
+
+tract_core::declare_knob!(
+    global TRACT_BENCH_CPU_GOVERNOR,
+    Option<String>,
+    None,
+    "CPU scaling governor to pin on every CPU before benching (e.g. `performance`); unset leaves the host untouched."
+);
+
+/// Opt-in CPU determinism pin, the governor twin of bench-suite's `GpuClock`. When `TRACT_BENCH_CPU_GOVERNOR`
+/// names a governor (e.g. `performance`), set it on every CPU (best effort; needs privilege); for
+/// `userspace`, also pin each CPU to its top available frequency. Each cpufreq policy (CPUs sharing
+/// one are pinned once) gets its previous governor back on drop, so the host idles as it did before. Unset/empty or non-Linux:
+/// no change, so a runner that does not request it (the hosted boxes) is left untouched. A bench
+/// target requests it out of band — via the dinghy device's `remote_shell_vars` — never in repo.
+pub(crate) struct CpuGovernor {
+    saved: Vec<(std::path::PathBuf, String)>,
+}
+
+impl CpuGovernor {
+    pub(crate) fn pin() -> CpuGovernor {
+        let mut saved = vec![];
+        if !cfg!(target_os = "linux") {
+            return CpuGovernor { saved };
+        }
+        let Some(governor) = TRACT_BENCH_CPU_GOVERNOR.get().filter(|g| !g.is_empty()) else {
+            return CpuGovernor { saved };
+        };
+        let Ok(cpus) = std::fs::read_dir("/sys/devices/system/cpu") else {
+            return CpuGovernor { saved };
+        };
+        let mut policies = std::collections::HashSet::new();
+        for cpu in cpus.flatten() {
+            let Ok(base) = cpu.path().join("cpufreq").canonicalize() else { continue };
+            if !policies.insert(base.clone()) {
+                continue;
+            }
+            let Ok(previous) = std::fs::read_to_string(base.join("scaling_governor")) else {
+                continue;
+            };
+            if std::fs::write(base.join("scaling_governor"), &governor).is_err() {
+                continue;
+            }
+            saved.push((base.join("scaling_governor"), previous.trim().to_string()));
+            if governor == "userspace" {
+                if let Ok(freqs) =
+                    std::fs::read_to_string(base.join("scaling_available_frequencies"))
+                {
+                    if let Some(max) =
+                        freqs.split_whitespace().filter_map(|f| f.parse::<u64>().ok()).max()
+                    {
+                        let _ = std::fs::write(base.join("scaling_setspeed"), max.to_string());
+                    }
+                }
+            }
+        }
+        CpuGovernor { saved }
+    }
+}
+
+impl Drop for CpuGovernor {
+    fn drop(&mut self) {
+        for (path, governor) in &self.saved {
+            let _ = std::fs::write(path, governor);
+        }
+    }
 }
