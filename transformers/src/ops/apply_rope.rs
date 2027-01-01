@@ -185,9 +185,22 @@ impl Op for ApplyRope {
     op_as_typed_op!();
 }
 
+/// Whether `tensor`'s strides are the ones its shape implies, so a flat read walks its items in
+/// the order the shape gives them. `IntoShape` can hand down any other.
+fn is_naturally_strided(tensor: &Tensor) -> bool {
+    let mut expected = 1;
+    for (&dim, &stride) in tensor.shape().iter().zip(tensor.strides()).rev() {
+        if stride != expected {
+            return false;
+        }
+        expected *= dim as isize;
+    }
+    true
+}
+
 /// The rotation in one pass over the rows of `input`, in f32. None when the cosines and the sines
 /// are not whole rows, that broadcast over the outer axes, or when a tensor cannot be read as host
-/// memory.
+/// memory in the order of its shape.
 fn rotate_rows(input: &Tensor, cos: &Tensor, sin: &Tensor) -> TractResult<Option<Tensor>> {
     let dt = input.datum_type();
     rule_if!(dt == f32::datum_type() || dt == f16::datum_type());
@@ -197,6 +210,7 @@ fn rotate_rows(input: &Tensor, cos: &Tensor, sin: &Tensor) -> TractResult<Option
     let dim = dim[0];
     rule_if!(dim > 0 && dim.is_multiple_of(2) && cos.shape()[outer.len()] == dim);
     rule_if!(cos.shape().iter().zip(outer).all(|(c, i)| c == i || *c == 1));
+    rule_if!([input, cos, sin].into_iter().all(is_naturally_strided));
 
     let angles_shape = &cos.shape()[..outer.len()];
     // Which row of the angles goes with a row of the input.
@@ -472,6 +486,19 @@ mod tests {
         // One angle for the whole row is left to the operators.
         let x = noise(1, &[2, 8])?;
         assert!(rotate_rows(&x, &noise(2, &[2, 1])?, &noise(3, &[2, 1])?)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn unnatural_strides_are_left_to_the_operators() -> TractResult<()> {
+        let flat = Tensor::from_shape(&[2, 8], &[0f32; 16])?;
+        let mut rotated = flat.clone();
+        // The geometry `IntoShape` can hand down: these bytes, strides the shape does not imply.
+        unsafe { rotated.set_geometry_unchecked(&[2, 8], &[1, 2]) };
+        assert!(rotate_rows(&rotated, &flat, &flat)?.is_none());
+        assert!(rotate_rows(&flat, &rotated, &flat)?.is_none());
+        assert!(rotate_rows(&flat, &flat, &rotated)?.is_none());
+        assert!(rotate_rows(&flat, &flat, &flat)?.is_some());
         Ok(())
     }
 
