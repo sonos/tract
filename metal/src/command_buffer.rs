@@ -13,6 +13,8 @@ use tract_gpu::tensor::DeviceTensor;
 #[derive(Debug, Clone)]
 pub struct TCommandBuffer {
     inner: CommandBuffer,
+    compiling: bool,
+    recorder: Rc<crate::recording::Recorder>,
     encoder: Rc<RefCell<Option<ComputeCommandEncoder>>>,
     profile: Option<Rc<MetalProfileHandle>>,
     dispatches: Rc<Cell<usize>>,
@@ -21,9 +23,16 @@ pub struct TCommandBuffer {
 }
 
 impl TCommandBuffer {
-    pub fn new(command_buffer: CommandBuffer, profile: Option<Rc<MetalProfileHandle>>) -> Self {
+    pub(crate) fn new(
+        command_buffer: CommandBuffer,
+        profile: Option<Rc<MetalProfileHandle>>,
+        compiling: bool,
+        recorder: Rc<crate::recording::Recorder>,
+    ) -> Self {
         TCommandBuffer {
             inner: command_buffer,
+            compiling,
+            recorder,
             encoder: Rc::new(RefCell::new(None)),
             profile,
             dispatches: Rc::new(Cell::new(0)),
@@ -36,6 +45,9 @@ impl TCommandBuffer {
     where
         EncodeCallback: Fn(&TComputeCommandEncoder<'_>),
     {
+        if self.compiling {
+            return;
+        }
         if let Some(handle) = self.profile.as_ref() {
             let slot = handle.profile.borrow_mut().next_slot(handle.node_id.get());
             if let Some((buffer_ix, start, end)) = slot {
@@ -60,6 +72,7 @@ impl TCommandBuffer {
                     &self.dispatches,
                     &self.retained,
                     &self.trace,
+                    self.recorder.active().then_some(self.recorder.as_ref()),
                 ));
                 encoder.end_encoding();
                 return;
@@ -70,11 +83,13 @@ impl TCommandBuffer {
             &self.dispatches,
             &self.retained,
             &self.trace,
+            self.recorder.active().then_some(self.recorder.as_ref()),
         ));
     }
 
     /// Keep a tensor's Rust owner alive for this command buffer and all its clones.
     pub fn retain_tensor(&self, tensor: &DeviceTensor) {
+        self.recorder.retain(tensor);
         self.retained.borrow_mut().push(tensor.clone());
     }
 
@@ -114,12 +129,14 @@ impl Deref for TCommandBuffer {
     type Target = CommandBuffer;
 
     fn deref(&self) -> &Self::Target {
+        self.recorder.native_escape();
         &self.inner
     }
 }
 
 impl DerefMut for TCommandBuffer {
     fn deref_mut(&mut self) -> &mut Self::Target {
+        self.recorder.native_escape();
         &mut self.inner
     }
 }

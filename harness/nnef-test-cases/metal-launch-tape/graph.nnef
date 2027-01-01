@@ -1,0 +1,6 @@
+version 1.0;
+extension tract_symbol N;
+graph doubled(x) -> (y) {
+    x = external<scalar>(shape = [1, 1, 2, N]);
+    y = add(x, x);
+}
