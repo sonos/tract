@@ -3,12 +3,11 @@ use crate::kernels::matmul::{GemmDispatchParams, GemmKernel};
 use crate::{ConstantValues, LibraryName, MetalStream, Value};
 use anyhow::ensure;
 use metal::{Buffer, MTLSize, NSUInteger};
-use std::ffi::c_void;
 use std::fmt;
 use tract_core::internal::*;
 use tract_gpu::tensor::DeviceTensor;
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 #[repr(C)]
 struct MlxGemmParams {
     m: i32,
@@ -230,44 +229,16 @@ pub fn dispatch_metal_mlx_gemv(
         }
         encoder.set_buffer(3, Some(output), output_offset as _);
 
-        encoder.set_bytes(
-            4,
-            std::mem::size_of::<i32>() as u64,
-            &(mv_k as i32) as *const i32 as *const c_void,
-        );
+        encoder.set_slice(4, std::slice::from_ref(&(mv_k as i32)));
 
-        encoder.set_bytes(
-            5,
-            std::mem::size_of::<i32>() as u64,
-            &(mv_m as i32) as *const i32 as *const c_void,
-        );
+        encoder.set_slice(5, std::slice::from_ref(&(mv_m as i32)));
 
-        encoder.set_bytes(
-            6,
-            std::mem::size_of::<i32>() as u64,
-            &(mv_ld as i32) as *const i32 as *const c_void,
-        );
+        encoder.set_slice(6, std::slice::from_ref(&(mv_ld as i32)));
 
-        encoder.set_bytes(
-            9, // batch_ndim
-            std::mem::size_of::<i32>() as u64,
-            &1_i32 as *const i32 as *const c_void,
-        );
-        encoder.set_bytes(
-            10, // batch_shape
-            std::mem::size_of::<i32>() as u64,
-            &(b as i32) as *const i32 as *const c_void,
-        );
-        encoder.set_bytes(
-            11, // batch_strides_vec
-            std::mem::size_of::<usize>() as u64,
-            &vec_batch_stride as *const usize as *const c_void,
-        );
-        encoder.set_bytes(
-            12, // batch_strides_mat
-            std::mem::size_of::<usize>() as u64,
-            &mat_batch_stride as *const usize as *const c_void,
-        );
+        encoder.set_slice(9, std::slice::from_ref(&1_i32));
+        encoder.set_slice(10, std::slice::from_ref(&(b as i32)));
+        encoder.set_slice(11, std::slice::from_ref(&vec_batch_stride));
+        encoder.set_slice(12, std::slice::from_ref(&mat_batch_stride));
 
         encoder.use_resource(a_buffer, metal::MTLResourceUsage::Read);
         encoder.use_resource(b_buffer, metal::MTLResourceUsage::Read);
@@ -395,21 +366,9 @@ pub fn dispatch_metal_mlx_gemm(
         encoder.set_buffer(0, Some(lhs_buffer), lhs_offset as NSUInteger);
         encoder.set_buffer(1, Some(rhs_buffer), rhs_offset as NSUInteger);
         encoder.set_buffer(3, Some(output), output_offset as NSUInteger);
-        encoder.set_bytes(
-            4,
-            std::mem::size_of::<MlxGemmParams>() as u64,
-            &gemm_params as *const MlxGemmParams as *const c_void,
-        );
-        encoder.set_bytes(
-            6, // batch_shape
-            std::mem::size_of::<i32>() as u64,
-            &(b as i32) as *const i32 as *const c_void,
-        );
-        encoder.set_bytes(
-            7,
-            (std::mem::size_of::<isize>() * batch_strides.len()) as u64,
-            batch_strides.as_ptr() as *const c_void,
-        );
+        encoder.set_slice(4, std::slice::from_ref(&gemm_params));
+        encoder.set_slice(6, std::slice::from_ref(&(b as i32)));
+        encoder.set_slice(7, &batch_strides);
 
         let grid_size = MTLSize {
             width: tn as u64,
@@ -660,23 +619,19 @@ pub(crate) fn dispatch_metal_mlx_gemv_wide(
         encoder.set_buffer(0, Some(b_buffer), b_offset as _);
         encoder.set_buffer(1, Some(a_buffer), a_offset as _);
         encoder.set_buffer(3, Some(output), output_offset as _);
-        let i32_at = |encoder: &metal::ComputeCommandEncoderRef, ix: u64, v: i32| {
-            encoder.set_bytes(
-                ix,
-                std::mem::size_of::<i32>() as u64,
-                &v as *const i32 as *const c_void,
-            )
-        };
-        i32_at(encoder, 4, k as i32); // in_vec_size
-        i32_at(encoder, 5, n as i32); // out_vec_size
-        i32_at(encoder, 6, m as i32); // M
-        i32_at(encoder, 7, k as i32); // matrix_ld
-        i32_at(encoder, 8, k as i32); // vector_ld
-        i32_at(encoder, 11, 1); // batch_ndim
-        i32_at(encoder, 12, 1); // batch_shape
-        let zero = 0_i64;
-        encoder.set_bytes(13, 8, &zero as *const i64 as *const c_void);
-        encoder.set_bytes(14, 8, &zero as *const i64 as *const c_void);
+        for (index, value) in [
+            (4, k as i32),
+            (5, n as i32),
+            (6, m as i32),
+            (7, k as i32),
+            (8, k as i32),
+            (11, 1),
+            (12, 1),
+        ] {
+            encoder.set_slice(index, &[value]);
+        }
+        encoder.set_slice(13, &[0i64]);
+        encoder.set_slice(14, &[0i64]);
         let group = MTLSize { width: 32, height: (config.k_lanes / 8) as _, depth: 1 };
         let grid = MTLSize { width: config.grid_x as _, height: n.div_ceil(4) as _, depth: 1 };
         encoder.dispatch_thread_groups(grid, group);
