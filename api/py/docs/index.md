@@ -44,7 +44,7 @@ Windows, x86-64 and arm64 for MacOS.
 First we need to obtain the model. We will download an ONNX-converted MobileNET
 2.7 from the ONNX model zoo.
 
-`wget https://github.com/onnx/models/raw/main/vision/classification/mobilenet/model/mobilenetv2-7.onnx`.
+`wget https://github.com/onnx/models/raw/main/validated/vision/classification/mobilenet/model/mobilenetv2-7.onnx`.
 
 ### Preprocessing an image
 
