@@ -41,3 +41,25 @@ Metal; inspect the recorded adapter. It does not measure browser/Dawn overhead,
 per-frame ingest, mask texture export, compositing, or cold first-effect
 latency. Precompile durations are reported for diagnostics, with the current
 driver cache state, and are not controlled cold-start measurements.
+
+Pass `--profile` instead of an output directory to collect GPU counters after
+the ordinary timing loops:
+
+```sh
+target/release/examples/gpu_compare metal model.nnef.tgz 50 '{}' --profile
+target/release/examples/gpu_compare wgpu model.nnef.tgz 50 '{}' --profile
+```
+
+The `gpu_profile` field includes graph node identities, descriptions, input
+edges, tensor shapes and dtypes, host evaluation times, and per-node GPU time.
+WGPU also reports the ordered kernel labels. Both use fresh direct-plan
+states with the explicit recurrent inputs left by the ordinary timing loops;
+the profile bypasses a launch-tape wrapper. WGPU requires timestamp support
+and fewer than 2048 dispatches per profile.
+
+Each timestamped dispatch has its own compute pass, which changes scheduling.
+Use these counters for attribution and the separate ordinary loops for
+latency and throughput acceptance. Host time around a node includes any
+blocking submission or GPU wait. In particular, native WGPU terminal lazy-host
+wrappers wait for their producers while retaining the tensors on device, so
+the `encode` field is host wall time around `State::run`, not pure CPU encoding.

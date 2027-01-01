@@ -4,6 +4,12 @@ pub mod metal;
 #[cfg(all(feature = "unstable-wgpu-async", not(target_arch = "wasm32")))]
 mod wgpu_native;
 
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(feature = "unstable-wgpu-async", all(target_vendor = "apple", feature = "unstable-metal"))
+))]
+mod gpu_profile;
+
 #[cfg(all(feature = "wgpu", target_arch = "wasm32"))]
 mod wgpu_web;
 #[cfg(all(feature = "wgpu", target_arch = "wasm32"))]

@@ -62,7 +62,9 @@ mod matched {
         ensure!((5..=10000).contains(&iterations), "Use 5 to 10000 iterations");
         let knobs: BTreeMap<String, String> =
             serde_json::from_str(&args.next().unwrap_or_else(|| "{}".into()))?;
-        let output_dir = args.next().map(PathBuf::from);
+        let mode = args.next();
+        let profile = mode.as_deref() == Some("--profile");
+        let output_dir = mode.filter(|_| !profile).map(PathBuf::from);
         ensure!(args.next().is_none(), "Unexpected argument");
         let adapter = if backend == "wgpu" {
             pollster::block_on(tract::wgpu::init())?;
@@ -168,6 +170,13 @@ mod matched {
         synchronize(&backend)?;
         let throughput_seconds = start.elapsed().as_secs_f64();
         drop(tail);
+        let gpu_profile = if profile {
+            Some(serde_json::from_str::<serde_json::Value>(
+                &runnable.profile_gpu_json(&backend, inputs.clone())?,
+            )?)
+        } else {
+            None
+        };
         let mut snapshots = Vec::new();
         if let Some(dir) = output_dir {
             std::fs::create_dir_all(&dir)?;
@@ -199,7 +208,7 @@ mod matched {
                 "load_ms":load_ms,"prepare_ms":prepare_ms,"compile_warmup_ms":compile_warmup_ms,
                 "encode":stats(encode),"latency":stats(latency),
                 "throughput":{"frames":iterations,"seconds":throughput_seconds,"masks_per_second":iterations as f64/throughput_seconds},
-                "snapshots":snapshots
+                "snapshots":snapshots,"gpu_profile":gpu_profile
             }))?
         );
         Ok(())
