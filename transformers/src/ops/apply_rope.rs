@@ -186,7 +186,8 @@ impl Op for ApplyRope {
 }
 
 /// The rotation in one pass over the rows of `input`, in f32. None when the cosines and the sines
-/// are not whole rows, that broadcast over the outer axes.
+/// are not whole rows, that broadcast over the outer axes, or when a tensor cannot be read as host
+/// memory.
 fn rotate_rows(input: &Tensor, cos: &Tensor, sin: &Tensor) -> TractResult<Option<Tensor>> {
     let dt = input.datum_type();
     rule_if!(dt == f32::datum_type() || dt == f16::datum_type());
@@ -211,7 +212,8 @@ fn rotate_rows(input: &Tensor, cos: &Tensor, sin: &Tensor) -> TractResult<Option
         at
     };
     let (cos, sin) = (cos.cast_to::<f32>()?, sin.cast_to::<f32>()?);
-    let (cos, sin) = (cos.try_as_plain_ram()?, sin.try_as_plain_ram()?);
+    rule_if_some!(cos = cos.try_as_plain_ram().ok());
+    rule_if_some!(sin = sin.try_as_plain_ram().ok());
     let (cos, sin) = (cos.as_slice::<f32>()?, sin.as_slice::<f32>()?);
     let row_of = |row: usize| angles(row) * dim..(angles(row) + 1) * dim;
 
@@ -221,7 +223,7 @@ fn rotate_rows(input: &Tensor, cos: &Tensor, sin: &Tensor) -> TractResult<Option
         return Ok(Some(output));
     }
     let elements = output.len();
-    let input = input.try_as_plain_ram()?;
+    rule_if_some!(input = input.try_as_plain_ram().ok());
     let mut plain = output.try_as_plain_ram_mut()?;
     if dt == f32::datum_type() {
         let input = input.as_slice::<f32>()?;
