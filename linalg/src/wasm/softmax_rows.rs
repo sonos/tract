@@ -9,7 +9,6 @@
 pub unsafe fn softmax_rows_f32(buf: &mut [f32], row_len: usize) {
     use std::arch::wasm32::*;
     debug_assert!(row_len > 0);
-    let body = row_len & !3;
 
     #[inline(never)]
     fn exp_ps(x: v128) -> v128 {
