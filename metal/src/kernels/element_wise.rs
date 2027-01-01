@@ -60,6 +60,7 @@ pub fn is_supported(mini_op: &dyn ElementWiseMiniOp, dt: DatumType) -> bool {
         && match name.as_str() {
             "bitnot" => dt.is_integer() || dt.is::<bool>(),
             "not" => dt.is::<bool>(),
+            "neg" | "abs" | "sign" if dt.is_signed() && !dt.is_quantized() => true,
             _ => matches!(dt, DatumType::F32 | DatumType::F16) || is_metal_bf16(dt),
         }
 }
@@ -131,6 +132,36 @@ mod tests {
                 out.as_plain_ram().unwrap().as_slice::<bool>()?,
                 &[false, true, false, false]
             );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn test_element_wise_signed_integers() -> TractResult<()> {
+        let ops: [&dyn ElementWiseMiniOp; 3] = [
+            &tract_core::ops::math::Neg {},
+            &tract_core::ops::math::Abs {},
+            &tract_core::ops::math::Sign {},
+        ];
+        with_borrowed_metal_stream(|stream| {
+            for op in ops {
+                for dt in [DatumType::I8, DatumType::I16, DatumType::I32, DatumType::I64] {
+                    assert!(is_supported(op, dt));
+                    let values: Vec<i64> = (0..37).map(|i| i % 100 - 18).collect();
+                    let input = tensor1(&values).cast_to_dt(dt)?.into_owned();
+                    let device_input = input.clone().into_device()?;
+                    let mut expected = input;
+                    op.eval_in_place(&mut expected, None)?;
+                    let output = unsafe { DeviceTensor::uninitialized_dt(dt, &[values.len()])? };
+                    dispatch_eval(stream, op, &device_input, &output)?;
+                    stream.wait_until_completed()?;
+                    output
+                        .to_host()?
+                        .into_tensor()
+                        .close_enough(&expected, Approximation::Exact)
+                        .with_context(|| format!("{} {dt:?}", op.name()))?;
+                }
+            }
             Ok(())
         })
     }
