@@ -1,0 +1,6 @@
+version 1.0;
+graph reshaped(x) -> (y) {
+    x = external<scalar>(shape = [1, 1, 2, 2]);
+    added = add(x, x);
+    y = reshape(added, shape = [1, 1, 4]);
+}
