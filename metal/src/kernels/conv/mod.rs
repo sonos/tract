@@ -731,6 +731,65 @@ mod mlx_conv_tests {
         check_depthwise(DatumType::F16, 1, 14, 14, 144, 3, 3, 1, PaddingSpec::SameUpper)
     }
 
+    // 24, 72 and 120 are not multiples of 16. The kernel tiles channels by 8.
+    #[test]
+    fn depthwise_channels_multiple_of_8() -> TractResult<()> {
+        check_depthwise(DatumType::F16, 1, 14, 14, 24, 3, 3, 1, PaddingSpec::SameUpper)?;
+        check_depthwise(DatumType::F16, 1, 12, 16, 72, 3, 3, 1, PaddingSpec::SameUpper)?;
+        check_depthwise(DatumType::F16, 1, 10, 12, 120, 5, 5, 1, PaddingSpec::SameUpper)?;
+        check_depthwise(DatumType::F32, 1, 9, 11, 72, 3, 3, 2, PaddingSpec::SameUpper)?;
+        check_depthwise(DatumType::F16, 1, 8, 8, 8, 3, 3, 1, PaddingSpec::Valid)
+    }
+
+    fn depthwise_op(c: usize, dt: DatumType, k: usize, stride: usize) -> Conv {
+        let pool_spec = PoolSpec::new(
+            DataFormat::NHWC,
+            tvec![k, k],
+            PaddingSpec::SameUpper,
+            Some(tvec![1, 1]),
+            Some(tvec![stride, stride]),
+            c,
+            c,
+        );
+        Conv::with_default_compute(pool_spec, KernelFormat::OIHW, c, dt)
+    }
+
+    /// The router, not the kernel entry point: multiples of 8 take the depthwise kernel.
+    #[test]
+    fn depthwise_router_accepts_multiple_of_8() -> TractResult<()> {
+        let dt = DatumType::F16;
+        let run = |c: usize| -> TractResult<()> {
+            let op = depthwise_op(c, dt, 3, 1);
+            let (ih, iw) = (11usize, 9usize);
+            let input = ramp(dt, &[1, ih, iw, c], 1)?;
+            let weights = ramp(dt, &[c, 1, 3, 3], 2)?;
+            let bias = Tensor::zero_dt(dt, &[c])?;
+            let expected = op
+                .eval_out_of_plan(tvec![
+                    input.clone().into_tvalue(),
+                    weights.clone().into_tvalue(),
+                    bias.into_tvalue()
+                ])?
+                .unwrap()
+                .remove(0)
+                .into_tensor();
+            let got = with_borrowed_metal_stream(|stream| {
+                let i = input.clone().into_device()?;
+                let w = weights.clone().into_device()?;
+                let accept = super::mlx_conv::mlx_depthwise_dispatchable(&op, &i, &w);
+                assert_eq!(accept, c.is_multiple_of(8));
+                let out = unsafe { DeviceTensor::uninitialized_dt(dt, expected.shape())? };
+                super::metal_conv_dispatch(stream, &op, &i, &w, None, &out)?;
+                stream.wait_until_completed()?;
+                Ok(out.to_host()?.into_tensor())
+            })?;
+            expected.close_enough(&got, Approximation::Approximate)?;
+            Ok(())
+        };
+        run(24)?;
+        run(12)
+    }
+
     #[test]
     fn depthwise_bf16() -> TractResult<()> {
         if !crate::metal_supports_bf16() {
@@ -796,6 +855,12 @@ mod mlx_conv_tests {
             (28, 28, 384, 3, 1),
             (14, 14, 576, 3, 1),
             (7, 7, 960, 3, 1),
+            // RVM MobileNetV3 depthwise widths that are multiples of 8 but not 16.
+            (144, 256, 72, 3, 1),
+            (72, 128, 72, 5, 2),
+            (36, 64, 120, 5, 1),
+            (18, 32, 184, 3, 1),
+            (18, 32, 200, 3, 1),
         ] {
             for dt in [DatumType::F32, DatumType::F16] {
                 let pool_spec = PoolSpec::new(
