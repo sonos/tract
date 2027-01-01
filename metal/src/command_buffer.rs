@@ -13,6 +13,7 @@ use tract_gpu::tensor::DeviceTensor;
 #[derive(Debug, Clone)]
 pub struct TCommandBuffer {
     inner: CommandBuffer,
+    compiling: bool,
     encoder: Rc<RefCell<Option<ComputeCommandEncoder>>>,
     profile: Option<Rc<MetalProfileHandle>>,
     dispatches: Rc<Cell<usize>>,
@@ -21,9 +22,14 @@ pub struct TCommandBuffer {
 }
 
 impl TCommandBuffer {
-    pub fn new(command_buffer: CommandBuffer, profile: Option<Rc<MetalProfileHandle>>) -> Self {
+    pub fn new(
+        command_buffer: CommandBuffer,
+        profile: Option<Rc<MetalProfileHandle>>,
+        compiling: bool,
+    ) -> Self {
         TCommandBuffer {
             inner: command_buffer,
+            compiling,
             encoder: Rc::new(RefCell::new(None)),
             profile,
             dispatches: Rc::new(Cell::new(0)),
@@ -36,6 +42,9 @@ impl TCommandBuffer {
     where
         EncodeCallback: Fn(&TComputeCommandEncoder<'_>),
     {
+        if self.compiling {
+            return;
+        }
         if let Some(handle) = self.profile.as_ref() {
             let slot = handle.profile.borrow_mut().next_slot(handle.node_id.get());
             if let Some((buffer_ix, start, end)) = slot {
