@@ -1,7 +1,9 @@
+pub mod coverage;
 pub mod device;
 pub mod fact;
 pub mod memory;
 pub mod ops;
+pub mod owned_output;
 pub mod rewrite_rules;
 pub mod sync;
 pub mod tensor;

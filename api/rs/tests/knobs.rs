@@ -49,3 +49,27 @@ fn a_deployment_config_wins_over_global_knobs() -> anyhow::Result<()> {
     assert!(line.starts_with("TRACT_AVGPOOL_SEPARABLE = false") && line.contains("from config"));
     Ok(())
 }
+
+#[cfg(all(target_vendor = "apple", feature = "metal"))]
+#[test]
+fn metal_coverage_is_checked_in_the_prepare_scope() -> anyhow::Result<()> {
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../harness/nnef-test-cases/metal-coverage");
+    let runtime = tract::runtime_for_name("metal")?;
+    let strict = RunOptions::new().knob("TRACT_METAL_DISALLOW_MID_GRAPH_READBACKS", "true");
+    for name in ["covered", "host-prologue"] {
+        let model = tract::nnef()?.load(fixtures.join(name))?;
+        runtime.prepare_with_options(model, strict.clone())?;
+    }
+    let fallback = tract::nnef()?.load(fixtures.join("fallback"))?;
+    let error = runtime.prepare_with_options(fallback.clone(), strict).unwrap_err();
+    let message = format!("{error:#}");
+    assert!(message.contains("mid-graph device-to-host synchronization"), "{message}");
+    assert!(message.contains("IsNan"), "{message}");
+    runtime.prepare(fallback.clone())?;
+    runtime.prepare_with_options(
+        fallback,
+        RunOptions::new().knob("TRACT_METAL_DISALLOW_MID_GRAPH_READBACKS", "false"),
+    )?;
+    Ok(())
+}
