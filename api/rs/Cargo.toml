@@ -42,6 +42,7 @@ tract-cuda = { workspace = true, default-features = false, optional = true }
 
 
 [dev-dependencies]
+pollster.workspace = true
 tract-data.workspace = true
 icu_normalizer.workspace = true
 icu_properties.workspace = true
@@ -171,3 +172,7 @@ required-features = ["unstable-metal"]
 [[example]]
 name = "metal_profile"
 required-features = ["unstable-metal"]
+
+[[example]]
+name = "gpu_compare"
+required-features = ["unstable-metal", "unstable-wgpu-async"]

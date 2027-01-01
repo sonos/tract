@@ -55,6 +55,18 @@ pub fn synchronize() -> Result<()> {
     tract_metal::with_metal_stream(|stream| stream.wait_until_completed())
 }
 
+/// Upload a host tensor to the Metal device without changing its dtype or layout.
+/// Synchronize before timing a consumer if the upload must be excluded from that timing.
+pub fn upload_tensor(tensor: &crate::Tensor) -> Result<crate::Tensor> {
+    use tract_core::prelude::IntoTValue;
+    use tract_gpu::device::DeviceContext;
+    use tract_gpu::tensor::DeviceTensor;
+
+    let context = tract_metal::try_metal_context()?;
+    let tensor = DeviceTensor::Owned(context.tensor_to_device(tensor.0.clone().into_tvalue())?);
+    Ok(crate::Tensor(std::sync::Arc::new(tensor.into_tensor())))
+}
+
 /// Queue non-sRGB RGBA8/BGRA8 texture ingest into an owned RGB tensor on this thread.
 /// External producers must finish first; retain external backing owners until completion.
 /// Consume on this stream or submit and enqueue a completion wait on the consumer stream.
