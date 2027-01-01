@@ -551,14 +551,22 @@ tract_core::declare_knob!(
     "CPU scaling governor to pin on every CPU before benching (e.g. `performance`); unset leaves the host untouched."
 );
 
-/// Opt-in CPU determinism pin, the governor twin of bench-suite's `GpuClock`. When `TRACT_BENCH_CPU_GOVERNOR`
-/// names a governor (e.g. `performance`), set it on every CPU (best effort; needs privilege); for
-/// `userspace`, also pin each CPU to its top available frequency. Each cpufreq policy (CPUs sharing
-/// one are pinned once) gets its previous governor back on drop, so the host idles as it did before. Unset/empty or non-Linux:
-/// no change, so a runner that does not request it (the hosted boxes) is left untouched. A bench
-/// target requests it out of band — via the dinghy device's `remote_shell_vars` — never in repo.
+/// Opt-in CPU determinism pin, the governor twin of bench-suite's `GpuClock`. When
+/// `TRACT_BENCH_CPU_GOVERNOR` names a governor (e.g. `performance`), set it on every cpufreq policy
+/// (best effort; needs privilege); for `userspace`, also pin each policy to its top available
+/// frequency. On drop each policy gets its previous governor back, and its previous
+/// `scaling_setspeed` too when that governor was `userspace`, so the host idles as it did before.
+/// Unset/empty or non-Linux: no change, so a runner that does not request it (the hosted boxes) is
+/// left untouched. A bench target requests it out of band — via the dinghy device's
+/// `remote_shell_vars` — never in repo.
 pub(crate) struct CpuGovernor {
-    saved: Vec<(std::path::PathBuf, String)>,
+    saved: Vec<SavedPolicy>,
+}
+
+struct SavedPolicy {
+    dir: std::path::PathBuf,
+    governor: String,
+    setspeed: Option<String>,
 }
 
 impl CpuGovernor {
@@ -582,10 +590,15 @@ impl CpuGovernor {
             let Ok(previous) = std::fs::read_to_string(base.join("scaling_governor")) else {
                 continue;
             };
+            let previous = previous.trim().to_string();
+            let setspeed = (previous == "userspace")
+                .then(|| std::fs::read_to_string(base.join("scaling_setspeed")).ok())
+                .flatten()
+                .map(|f| f.trim().to_string());
             if std::fs::write(base.join("scaling_governor"), &governor).is_err() {
                 continue;
             }
-            saved.push((base.join("scaling_governor"), previous.trim().to_string()));
+            saved.push(SavedPolicy { dir: base.clone(), governor: previous, setspeed });
             if governor == "userspace" {
                 if let Ok(freqs) =
                     std::fs::read_to_string(base.join("scaling_available_frequencies"))
@@ -604,8 +617,12 @@ impl CpuGovernor {
 
 impl Drop for CpuGovernor {
     fn drop(&mut self) {
-        for (path, governor) in &self.saved {
-            let _ = std::fs::write(path, governor);
+        for policy in &self.saved {
+            let _ = std::fs::write(policy.dir.join("scaling_governor"), &policy.governor);
+            // scaling_setspeed only accepts writes once userspace is back in effect.
+            if let Some(speed) = &policy.setspeed {
+                let _ = std::fs::write(policy.dir.join("scaling_setspeed"), speed);
+            }
         }
     }
 }
