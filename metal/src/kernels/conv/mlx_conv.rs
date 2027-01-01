@@ -32,6 +32,9 @@ struct MlxConvParams2D {
     out_strides: [i64; 4],
     groups: i32,
     flip: bool,
+    /// Channels stored in the activation. `c` is the count the GEMM walks, and
+    /// it is larger when the kernel was zero-padded instead of the activation.
+    c_real: i32,
 }
 
 /// Mirror of MLX `ImplicitGemmConv2DParams`.
@@ -114,9 +117,28 @@ fn conv_params(
     let dilations = op.pool_spec.dilations();
     let padding = op.pool_spec.computed_padding(in_shape.hw_dims());
     let to4 = |s: &[isize]| -> [i64; 4] { [s[0] as i64, s[1] as i64, s[2] as i64, s[3] as i64] };
+    let input_c = *in_shape.c();
+    // OHWI: the last axis is the input channels. A zero-padded kernel is wider
+    // than the activation by exactly the implicit-GEMM alignment.
+    let weight_c = weights.shape()[3];
+    let aligned = if input_c <= 4 || input_c.is_multiple_of(16) {
+        input_c
+    } else {
+        input_c.div_ceil(16) * 16
+    };
+    let (c, c_real) = if weight_c == aligned && aligned != input_c {
+        (weight_c as i32, input_c as i32)
+    } else {
+        ensure!(
+            weight_c == input_c,
+            "MLX conv kernel has {weight_c} channels and the input has {input_c}"
+        );
+        let c = input_c as i32;
+        (c, c)
+    };
     Ok(MlxConvParams2D {
         n: *in_shape.n().unwrap_or(&1) as i32,
-        c: *in_shape.c() as i32,
+        c,
         o: *out_shape.c() as i32,
         i_s: [in_shape.hw_dims()[0] as i32, in_shape.hw_dims()[1] as i32],
         w_s: [weights.shape()[1] as i32, weights.shape()[2] as i32],
@@ -130,6 +152,7 @@ fn conv_params(
         out_strides: to4(output.strides()),
         groups: 1,
         flip: false,
+        c_real,
     })
 }
 
@@ -215,8 +238,17 @@ fn dispatch_implicit_conv_2d(
     } else {
         n_channel_specialization.to_string()
     };
+    let tail = if p.c_real < p.c {
+        ensure!(
+            n_channel_specialization == 0,
+            "folded channel pad needs the general implicit GEMM"
+        );
+        "_tail"
+    } else {
+        ""
+    };
     let name = format!(
-        "implicit_gemm_conv_2d_{}_bm{bm}_bn{bn}_bk{bk}_wm{wm}_wn{wn}_channel_{channel}_filter_{}",
+        "implicit_gemm_conv_2d_{}_bm{bm}_bn{bn}_bk{bk}_wm{wm}_wn{wn}_channel_{channel}_filter_{}{tail}",
         mlx_tname(input.datum_type())?,
         if small_filter { "s" } else { "l" }
     );
@@ -501,6 +533,7 @@ pub fn dispatch_mlx_depthwise_conv_2d(
         out_strides: to4(output.strides()),
         groups: c,
         flip: false,
+        c_real: c,
     };
 
     let (tc, tw, th) = (8i32, 8i32, 4i32);

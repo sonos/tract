@@ -50,11 +50,13 @@ fn bias_align(shape: &[TDim], outputs: usize) -> Option<BiasAlign> {
 /// Pad an NHWC grouped-1 conv onto the MLX implicit-GEMM channel alignment.
 ///
 /// The general kernel is the one that runs when an input count above 4, or an
-/// output count above 16, is not a multiple of 16. Padding the activation on
-/// the channel axis and the `OHWI` kernel with exact zeros makes that kernel
-/// legal; extra outputs are sliced back off. A constant kernel (and a constant
-/// per-channel bias) is padded here. A wired axis op on a constant would stay
-/// in the graph: the metal transform does not declutter afterwards.
+/// output count above 16, is not a multiple of 16. The `OHWI` kernel is
+/// zero-extended so the implicit GEMM walks a multiple of 16. The activation
+/// is not copied: a lane at or past the real channel count is a zero in the
+/// loader, and rounding the count up does not add a K step. Extra outputs are
+/// sliced back off. A constant kernel (and a constant per-channel bias) is
+/// padded here. A wired axis op on a constant would stay in the graph: the
+/// metal transform does not declutter afterwards.
 ///
 /// A conv of at least 4096 pixels whose padded channels sum to 256 or more is
 /// left as it is. That is the Winograd cutoff: a 3×3 there would leave implicit
@@ -112,13 +114,9 @@ pub fn align_implicit_gemm_channels(
 
     let mut patch = TypedModelPatch::default();
     // Replaced constants are not tapped: an unused inlet would keep the old tensor live.
+    // The inlet stays at `c` channels. `input_channels` stays `c` so the typed
+    // fact matches; the kernel's last axis is `c_pad`.
     let mut wire = tvec!(patch.tap_model(model, node.inputs[0])?);
-    if c_pad > c {
-        let mut pads = vec![(0, 0); in_shape.len()];
-        pads[data_shape.c_axis()] = (0, c_pad - c);
-        let mode = PadMode::Constant(Tensor::zero_scalar_dt(dt)?.into_arc_tensor());
-        wire[0] = patch.wire_node(format!("{name}.pad_c"), Pad { pads, mode }, &wire)?[0];
-    }
     wire.push(patch.add_const(format!("{name}.kernel_aligned"), kernel)?);
     if let Some(fact) = bias_fact {
         let bias_wire = match bias_kind {
@@ -142,7 +140,6 @@ pub fn align_implicit_gemm_channels(
     }
 
     let mut op = conv.clone();
-    op.pool_spec.input_channels = c_pad;
     op.pool_spec.output_channels = o_pad;
     wire = patch.wire_node(name, op, &wire)?;
     if o_pad > o {

@@ -511,11 +511,13 @@ mod mlx_conv_tests {
         Ok(())
     }
 
-    /// Unaligned channels must reach one Metal conv whose counts are the implicit-GEMM
-    /// alignment. An already aligned conv is left alone: a numeric match would pass on
-    /// the general kernel too. The reference accumulates in f32 and rounds back to f16,
-    /// which is what the implicit GEMM does. An f16 CPU accumulation is a different sum
-    /// once the channel product is long.
+    /// Unaligned channels must reach one Metal conv. The kernel constant is
+    /// zero-extended to the implicit-GEMM alignment, and the activation is not
+    /// copied: a runtime pad would be a GpuPad, and there is none. An already
+    /// aligned conv is left alone: a numeric match would pass on the general
+    /// kernel too. The reference accumulates in f32 and rounds back to f16,
+    /// which is what the implicit GEMM does. An f16 CPU accumulation is a
+    /// different sum once the channel product is long.
     #[test]
     fn implicit_gemm_channel_padding() -> TractResult<()> {
         use crate::MetalTransform;
@@ -523,10 +525,16 @@ mod mlx_conv_tests {
         use tract_gpu::ops::pad::GpuPad;
         use tract_gpu::ops::slice::GpuSlice;
 
-        let run = |c: usize, o: usize, c_pad: usize, o_pad: usize| -> TractResult<()> {
+        let run = |c: usize,
+                   o: usize,
+                   c_pad: usize,
+                   o_pad: usize,
+                   k: usize,
+                   ih: usize,
+                   iw: usize|
+         -> TractResult<()> {
             let dt = DatumType::F16;
-            // 6×7 stays under the Winograd pixel cutoff.
-            let (n, ih, iw, k) = (1usize, 6usize, 7usize, 3usize);
+            let n = 1usize;
             let pool_spec = PoolSpec::new(
                 DataFormat::NHWC,
                 tvec![k, k],
@@ -568,16 +576,18 @@ mod mlx_conv_tests {
                 .filter_map(|n| n.op_as::<crate::ops::conv::MetalConv>())
                 .collect();
             assert_eq!(convs.len(), 1, "c={c} o={o}");
-            assert_eq!(convs[0].op.pool_spec.input_channels, c_pad);
+            assert_eq!(convs[0].op.pool_spec.input_channels, c);
             assert_eq!(convs[0].op.pool_spec.output_channels, o_pad);
             assert_eq!(convs[0].op.kernel_fmt, KernelFormat::OHWI);
+            let conv_node = metal
+                .nodes()
+                .iter()
+                .find(|n| n.op_is::<crate::ops::conv::MetalConv>())
+                .context("MetalConv")?;
+            let kernel_shape = metal.outlet_fact(conv_node.inputs[1])?.shape.as_concrete();
+            assert_eq!(kernel_shape, Some([o_pad, k, k, c_pad].as_slice()), "c={c} o={o}");
             let pads: Vec<_> = metal.nodes().iter().filter_map(|n| n.op_as::<GpuPad>()).collect();
-            if c_pad > c {
-                assert_eq!(pads.len(), 1);
-                assert_eq!(pads[0].pads, vec![(0, 0), (0, 0), (0, 0), (0, c_pad - c)]);
-            } else {
-                assert!(pads.is_empty());
-            }
+            assert!(pads.is_empty(), "c={c} o={o}");
             let slices: Vec<_> =
                 metal.nodes().iter().filter_map(|n| n.op_as::<GpuSlice>()).collect();
             if o_pad > o {
@@ -595,19 +605,23 @@ mod mlx_conv_tests {
             Ok(())
         };
         // 35 is the general-kernel case: above 4 and not a multiple of 16. 16 outputs stay.
-        run(35, 16, 48, 16)?;
-        run(40, 40, 48, 48)?;
-        run(16, 16, 16, 16)
+        // 6×7 stays under the Winograd pixel cutoff. 17×17 takes the large-filter loader.
+        run(35, 16, 48, 16, 3, 6, 7)?;
+        run(40, 40, 48, 48, 3, 6, 7)?;
+        run(16, 16, 16, 16, 3, 6, 7)?;
+        run(35, 16, 48, 16, 17, 20, 18)
     }
 
     /// 4096 pixels with a padded channel sum of 256 or more stays unpadded. The same
-    /// pixel count with a small channel sum is still padded: that is the RVM tail.
+    /// pixel count with a small channel sum still zero-extends the kernel. The
+    /// activation channel count stays the real one: that is the RVM tail.
     #[test]
     fn implicit_gemm_padding_respects_winograd_cutoff() -> TractResult<()> {
         use crate::MetalTransform;
+        use tract_core::ops::array::Pad;
 
         let channels_after =
-            |ih: usize, c: usize, o: usize, k: usize| -> TractResult<(usize, usize)> {
+            |ih: usize, c: usize, o: usize, k: usize| -> TractResult<(usize, usize, usize)> {
                 let dt = DatumType::F16;
                 let pool_spec = PoolSpec::new(
                     DataFormat::NHWC,
@@ -626,13 +640,15 @@ mod mlx_conv_tests {
                 let out = model.wire_node("conv", op, &[i, w, b])?;
                 model.select_output_outlets(&out)?;
                 MetalTransform::default().transform_up_to_phase(&mut model, 1)?;
-                let convs: Vec<_> =
-                    model.nodes().iter().filter_map(|n| n.op_as::<Conv>()).collect();
-                assert_eq!(convs.len(), 1, "c={c} o={o}");
-                Ok((convs[0].pool_spec.input_channels, convs[0].pool_spec.output_channels))
+                let node = model.nodes().iter().find(|n| n.op_is::<Conv>()).context("conv")?;
+                let conv = node.op_as::<Conv>().context("conv")?;
+                let kernel_shape =
+                    model.outlet_fact(node.inputs[1])?.shape.as_concrete().context("kernel")?;
+                assert_eq!(model.nodes().iter().filter(|n| n.op_is::<Pad>()).count(), 0);
+                Ok((conv.pool_spec.input_channels, conv.pool_spec.output_channels, kernel_shape[3]))
             };
-        assert_eq!(channels_after(64, 200, 50, 3)?, (200, 50));
-        assert_eq!(channels_after(64, 35, 16, 3)?, (48, 16));
+        assert_eq!(channels_after(64, 200, 50, 3)?, (200, 50, 200));
+        assert_eq!(channels_after(64, 35, 16, 3)?, (35, 16, 48));
         Ok(())
     }
 
