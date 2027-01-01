@@ -100,7 +100,8 @@ jobs:
     steps:
       # The bench legs of the self-hosted boxes, minus the boxes listed (space-separated) in
       # the BENCH_DISABLED_BOXES repo variable: a box that is down would otherwise leave its
-      # legs queued, holding the PR report back until GitHub times them out.
+      # legs queued, holding the PR report back until GitHub times them out. The variable also
+      # takes dinghy device names (e.g. beaglev-ahead), filtered in the scoped step.
       # Each leg is a bench-data device (target). The 4060 runs three legs, its CPU, CUDA and
       # wgpu, so a change benches only the runtimes it can affect; wgpu has its own binary
       # (artifact). runtimes: the box's runtimes benched in one leg, each named as its
@@ -358,6 +359,7 @@ jobs:
           CASES: ${{ steps.gate.outputs.tests == 'true' && steps.cases.outputs.cases || '[]' }}
           REBENCH: ${{ steps.gate.outputs.rebench }}
           ONLY: ${{ steps.rebench.outputs.only || '{}' }}
+          DISABLED: ${{ vars.BENCH_DISABLED_BOXES }}
         run: |
           CASES=$(jq -c --argjson skip "$SKIP" 'map(select((.script + " / " + .runner) | IN($skip[]) | not))' <<<"$CASES")
           jq -r '.[] | select(startswith("harness/")) | "::notice::not run, this change cannot affect it: \(.)"' <<<"$SKIP"
@@ -378,8 +380,10 @@ jobs:
           )
           build_macos=$(jq -r --argjson apple "$APPLE" --arg scoped "$SCOPED" --arg rebench "$REBENCH" \
             '($scoped != "true" and $rebench != "true") or ($apple | length > 0) or any(.[]; .triple == "aarch64-apple-darwin")' <<<"$CASES")
-          devices=$(jq -c --argjson skip "$SKIP" --argjson only "$ONLY" --arg rebench "$REBENCH" \
-            'map(select(("bench " + .device) | IN($skip[]) | not) | select($rebench != "true" or (.device | in($only))))' <<'EOF'
+          devices=$(jq -c --argjson skip "$SKIP" --argjson only "$ONLY" --arg rebench "$REBENCH" --arg disabled "$DISABLED" \
+            '($disabled | split(" ") | map(select(. != ""))) as $off
+             | map(select(("bench " + .device) | IN($skip[]) | not) | select($rebench != "true" or (.device | in($only)))
+                   | select(.device | IN($off[]) | not))' <<'EOF'
           [
             { "device": "cortex-a55", "triple": "aarch64-unknown-linux-gnu-stretch",
               "runner": "dinghy-sidekick-a55", "dinghy_target": "dinghy-a55" },
@@ -1613,14 +1617,17 @@ jobs:
             dinghy_target: dinghy-a9
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !contains(format(' {0} ', vars.BENCH_DISABLED_BOXES), format(' {0} ', matrix.device)) }}
         with:
           ref: ${{ needs.prepare.outputs.ref }}
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: ${{ !contains(format(' {0} ', vars.BENCH_DISABLED_BOXES), format(' {0} ', matrix.device)) }}
         with:
           name: tract-cli-${{ matrix.triple }}-dinghy
           path: tract-cli
       - name: Assert kernel picks on the dinghy target
+        if: ${{ !contains(format(' {0} ', vars.BENCH_DISABLED_BOXES), format(' {0} ', matrix.device)) }}
         env:
           DINGHY_TARGET: ${{ matrix.dinghy_target }}
         run: |
