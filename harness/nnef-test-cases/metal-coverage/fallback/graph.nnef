@@ -1,0 +1,10 @@
+version 1.0;
+
+extension tract_registry tract_core;
+
+graph coverage(x) -> (y)
+{
+    x = external<scalar>(shape = [4]);
+    device = sin(x);
+    y = tract_core_is_nan(device);
+}

@@ -5,7 +5,6 @@ use crate::kernels::is_metal_bf16;
 use crate::{LibraryName, MetalStream};
 use anyhow::ensure;
 use metal::{MTLSize, NSUInteger};
-use std::ffi::c_void;
 use tract_core::internal::*;
 use tract_core::ops::binary::BinMiniOp;
 use tract_gpu::tensor::DeviceTensor;
@@ -166,11 +165,7 @@ pub fn dispatch_eval(
             encoder.set_metal_tensor(0, a, metal::MTLResourceUsage::Read);
             encoder.set_metal_tensor(1, b, metal::MTLResourceUsage::Read);
             encoder.set_metal_tensor(2, output, metal::MTLResourceUsage::Write);
-            encoder.set_bytes(
-                3,
-                std::mem::size_of::<usize>() as u64,
-                &b.len() as *const usize as *const c_void,
-            );
+            encoder.set_slice(3, &[b.len()]);
 
             let grid_size =
                 MTLSize { width: (output.len() / 4) as NSUInteger, height: 1, depth: 1 };
