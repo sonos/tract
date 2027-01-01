@@ -32,6 +32,9 @@ struct MlxConvParams2D {
     out_strides: [i64; 4],
     groups: i32,
     flip: bool,
+    /// Channels stored in the activation. `c` is the count the GEMM walks, and
+    /// it is larger when the kernel was zero-padded instead of the activation.
+    c_real: i32,
 }
 
 /// Mirror of MLX `ImplicitGemmConv2DParams`.
@@ -114,9 +117,28 @@ fn conv_params(
     let dilations = op.pool_spec.dilations();
     let padding = op.pool_spec.computed_padding(in_shape.hw_dims());
     let to4 = |s: &[isize]| -> [i64; 4] { [s[0] as i64, s[1] as i64, s[2] as i64, s[3] as i64] };
+    let input_c = *in_shape.c();
+    // OHWI: the last axis is the input channels. A zero-padded kernel is wider
+    // than the activation by exactly the implicit-GEMM alignment.
+    let weight_c = weights.shape()[3];
+    let aligned = if input_c <= 4 || input_c.is_multiple_of(16) {
+        input_c
+    } else {
+        input_c.div_ceil(16) * 16
+    };
+    let (c, c_real) = if weight_c == aligned && aligned != input_c {
+        (weight_c as i32, input_c as i32)
+    } else {
+        ensure!(
+            weight_c == input_c,
+            "MLX conv kernel has {weight_c} channels and the input has {input_c}"
+        );
+        let c = input_c as i32;
+        (c, c)
+    };
     Ok(MlxConvParams2D {
         n: *in_shape.n().unwrap_or(&1) as i32,
-        c: *in_shape.c() as i32,
+        c,
         o: *out_shape.c() as i32,
         i_s: [in_shape.hw_dims()[0] as i32, in_shape.hw_dims()[1] as i32],
         w_s: [weights.shape()[1] as i32, weights.shape()[2] as i32],
@@ -130,6 +152,7 @@ fn conv_params(
         out_strides: to4(output.strides()),
         groups: 1,
         flip: false,
+        c_real,
     })
 }
 
@@ -215,8 +238,17 @@ fn dispatch_implicit_conv_2d(
     } else {
         n_channel_specialization.to_string()
     };
+    let tail = if p.c_real < p.c {
+        ensure!(
+            n_channel_specialization == 0,
+            "folded channel pad needs the general implicit GEMM"
+        );
+        "_tail"
+    } else {
+        ""
+    };
     let name = format!(
-        "implicit_gemm_conv_2d_{}_bm{bm}_bn{bn}_bk{bk}_wm{wm}_wn{wn}_channel_{channel}_filter_{}",
+        "implicit_gemm_conv_2d_{}_bm{bm}_bn{bn}_bk{bk}_wm{wm}_wn{wn}_channel_{channel}_filter_{}{tail}",
         mlx_tname(input.datum_type())?,
         if small_filter { "s" } else { "l" }
     );
@@ -371,14 +403,14 @@ pub fn mlx_conv_dispatchable(op: &Conv, input: &DeviceTensor, weights: &DeviceTe
 }
 
 /// Whether the ported depthwise kernel can take this convolution: one channel
-/// per group in and out, kernel up to 7×7, stride up to 2, channels a multiple
-/// of 16 — mlx's own gate, plus NHWC and a contiguous `OHWI` kernel.
+/// per group in and out, kernel up to 7×7, stride up to 2, and a channel count
+/// the kernel's 8-wide threadgroup covers exactly. Activations are NHWC.
 pub fn mlx_depthwise_eligible(op: &Conv, in_facts: &[&TypedFact]) -> bool {
     if op.quantized || op.group < 2 {
         return false;
     }
     let (c, o) = (op.pool_spec.input_channels, op.pool_spec.output_channels);
-    if c != o || op.group != c || !c.is_multiple_of(16) {
+    if c != o || op.group != c || !c.is_multiple_of(8) {
         return false;
     }
     if !is_metal_float(in_facts[0].datum_type) || in_facts[0].datum_type != in_facts[1].datum_type {
@@ -391,13 +423,30 @@ pub fn mlx_depthwise_eligible(op: &Conv, in_facts: &[&TypedFact]) -> bool {
     if k.len() != 2 || k.iter().any(|&x| x > 7) {
         return false;
     }
-    if op.pool_spec.dilations().iter().any(|&d| d != 1) {
-        return false;
-    }
     if op.pool_spec.strides().iter().any(|&s| s > 2) {
         return false;
     }
+    let dilations = op.pool_spec.dilations();
+    if dilations.contains(&0) {
+        return false;
+    }
+    if dilations.iter().any(|&d| d != 1)
+        && !dilated_depthwise_tile_fits(k, &op.pool_spec.strides(), &dilations)
+    {
+        return false;
+    }
     in_facts.iter().all(|f| f.shape.as_concrete().is_some())
+}
+
+/// The dilated kernel reuses the depthwise threadgroup array. Its window is
+/// `(tile - 1) * stride + (kernel - 1) * dilation + 1`, and the array is 14 by 22.
+fn dilated_depthwise_tile_fits(kernel: &[usize], strides: &[usize], dilations: &[usize]) -> bool {
+    let span = |tile: usize, stride: usize, k: usize, dil: usize| {
+        (tile - 1).saturating_mul(stride) + (k - 1).saturating_mul(dil) + 1
+    };
+    let span_h = span(4, strides[0], kernel[0], dilations[0]);
+    let span_w = span(8, strides[1], kernel[1], dilations[1]);
+    span_h <= 14 && span_w <= 22
 }
 
 /// Runtime counterpart of `mlx_depthwise_eligible`.
@@ -406,7 +455,7 @@ pub fn mlx_depthwise_dispatchable(op: &Conv, input: &DeviceTensor, weights: &Dev
     !op.quantized
         && op.group == c
         && op.pool_spec.output_channels == c
-        && c.is_multiple_of(16)
+        && c.is_multiple_of(8)
         && op.kernel_fmt == KernelFormat::OIHW
         && is_metal_float(input.datum_type())
         && input.datum_type() == weights.datum_type()
@@ -414,8 +463,14 @@ pub fn mlx_depthwise_dispatchable(op: &Conv, input: &DeviceTensor, weights: &Dev
         && input.rank() == 4
         && weights.rank() == 4
         && op.pool_spec.kernel_shape.iter().all(|&k| k <= 7)
-        && op.pool_spec.dilations().iter().all(|&d| d == 1)
+        && op.pool_spec.dilations().iter().all(|&d| d >= 1)
         && op.pool_spec.strides().iter().all(|&s| s <= 2)
+        && (op.pool_spec.dilations().iter().all(|&d| d == 1)
+            || dilated_depthwise_tile_fits(
+                op.pool_spec.kernel_shape.as_slice(),
+                &op.pool_spec.strides(),
+                &op.pool_spec.dilations(),
+            ))
 }
 
 /// Depthwise `out[N, oH, oW, C] = conv(in[N, iH, iW, C], wt[C, kH, kW, 1])`,
@@ -445,6 +500,18 @@ pub fn dispatch_mlx_depthwise_conv_2d(
     let w_s = [weights.shape()[2] as i32, weights.shape()[3] as i32];
     let strides = op.pool_spec.strides();
     let str = [strides[0] as i32, strides[1] as i32];
+    let dilations = op.pool_spec.dilations();
+    let kdil = [dilations[0] as i32, dilations[1] as i32];
+    let dilated = kdil != [1, 1];
+    if dilated
+        && !dilated_depthwise_tile_fits(
+            &[w_s[0] as usize, w_s[1] as usize],
+            &[strides[0], strides[1]],
+            &[dilations[0], dilations[1]],
+        )
+    {
+        bail!("MLX dilated depthwise window does not fit the threadgroup tile");
+    }
     let padding = op.pool_spec.computed_padding(in_shape.hw_dims());
     let pad = [padding[0].pad_before as i32, padding[1].pad_before as i32];
 
@@ -459,17 +526,18 @@ pub fn dispatch_mlx_depthwise_conv_2d(
         o_s,
         str,
         pad,
-        kdil: [1, 1],
+        kdil,
         idil: [1, 1],
         in_strides: to4(input.strides()),
         wt_strides,
         out_strides: to4(output.strides()),
         groups: c,
         flip: false,
+        c_real: c,
     };
 
     let (tc, tw, th) = (8i32, 8i32, 4i32);
-    let constants = Some(ConstantValues::new(vec![
+    let mut constant_values = vec![
         (0, Value::I32(w_s[0])),   // ker_h
         (1, Value::I32(w_s[1])),   // ker_w
         (10, Value::I32(str[0])),  // str_h
@@ -477,8 +545,17 @@ pub fn dispatch_mlx_depthwise_conv_2d(
         (100, Value::I32(th)),     // tgp_h
         (101, Value::I32(tw)),     // tgp_w
         (200, Value::Bool(false)), // do_flip
-    ]));
-    let name = format!("depthwise_conv_2d_{tname}");
+    ];
+    if dilated {
+        constant_values.push((20, Value::I32(kdil[0])));
+        constant_values.push((21, Value::I32(kdil[1])));
+    }
+    let constants = Some(ConstantValues::new(constant_values));
+    let name = if dilated {
+        format!("depthwise_conv_2d_dilated_{tname}")
+    } else {
+        format!("depthwise_conv_2d_{tname}")
+    };
     let pipeline = stream.load_pipeline_with_constants(LibraryName::MlxConvDw, &name, constants)?;
 
     stream.retain_tensor(input);

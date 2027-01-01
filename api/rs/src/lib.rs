@@ -1,3 +1,15 @@
+#[cfg(all(target_vendor = "apple", feature = "unstable-metal"))]
+pub mod metal;
+
+#[cfg(all(feature = "unstable-wgpu-async", not(target_arch = "wasm32")))]
+mod wgpu_native;
+
+#[cfg(all(
+    not(target_arch = "wasm32"),
+    any(feature = "unstable-wgpu-async", all(target_vendor = "apple", feature = "unstable-metal"))
+))]
+mod gpu_profile;
+
 #[cfg(all(feature = "wgpu", target_arch = "wasm32"))]
 mod wgpu_web;
 #[cfg(all(feature = "wgpu", target_arch = "wasm32"))]
@@ -703,6 +715,17 @@ impl StateInterface for State {
 #[derive(Clone, Debug)]
 pub struct Tensor(Arc<InternalTensor>);
 
+#[cfg(any(feature = "wgpu", feature = "unstable-metal"))]
+impl Tensor {
+    /// Whether tensor storage still has a device allocation, without materializing host bytes.
+    pub fn is_device_resident(&self) -> bool {
+        use tract_gpu::tensor::DeviceTensorExt;
+        use tract_gpu::tensor::LazyHostStorage;
+        self.0.as_device_tensor().is_some()
+            || self.0.storage_as::<LazyHostStorage>().is_some_and(|lazy| lazy.device().is_some())
+    }
+}
+
 #[cfg(feature = "wgpu")]
 impl Tensor {
     #[cfg(target_arch = "wasm32")]
@@ -824,6 +847,11 @@ impl Tensor {
 #[cfg(feature = "unstable-wgpu-async")]
 pub mod wgpu {
     use anyhow::Result;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub use crate::wgpu_native::{
+        AdapterInfo, adapter_info, ensure_coverage, synchronize, upload_tensor,
+    };
 
     /// Brings up the WebGPU device the `wgpu` runtime runs on. In a browser,
     /// where requesting a device is asynchronous, await it once before

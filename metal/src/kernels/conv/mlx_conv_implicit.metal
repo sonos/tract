@@ -8,6 +8,10 @@
 // instantiation, since tract has no bf16 datum type. Resync against upstream
 // by re-flattening; do not hand-edit the sections.
 //
+// Tract change, keep on resync: MLXConvParams::c_real, and the two 2D input
+// block loaders, zero an activation lane at or past c_real. The kernel is
+// zero-padded to C. The activation is not copied out to C.
+//
 // clang-format off
 
 // ===== mlx/backend/metal/kernels/steel/conv/kernels/steel_conv.metal =====
@@ -2573,6 +2577,8 @@ struct MLXConvParams {
   int64_t out_strides[NDIM + 2]; // Out strides
   int groups; // Input channel groups
   bool flip;
+  // Channels stored in the activation. C is what the GEMM walks.
+  int c_real;
 
   static MLXConvParams<NDIM>
   with_padded_channels(MLXConvParams<NDIM> other, int pad_out, int pad_in) {
@@ -2669,7 +2675,8 @@ template <
     short BN,
     short BK,
     short tgp_size,
-    short tgp_padding = 0>
+    short tgp_padding = 0,
+    bool mask_tail = false>
 struct Conv2DInputBlockLoaderLargeFilter {
   // Destination dimensions
   STEEL_CONST short BROWS = BM;
@@ -2699,6 +2706,8 @@ struct Conv2DInputBlockLoaderLargeFilter {
 
   short weight_h;
   short weight_w;
+  // Channel of lane 0. The spatial steps leave it alone; the K step adds BK.
+  int ic;
 
   const device T* src[n_rows];
 
@@ -2722,7 +2731,8 @@ struct Conv2DInputBlockLoaderLargeFilter {
         params(params_),
         gemm_params(gemm_params_),
         weight_h(0),
-        weight_w(0) {
+        weight_w(0),
+        ic(bj) {
     int out_n_pixels = params->oS[0] * params->oS[1];
 
     STEEL_PRAGMA_UNROLL
@@ -2764,9 +2774,32 @@ struct Conv2DInputBlockLoaderLargeFilter {
       // Read from input if in bounds
       if ((n < params->N) && (ih >= 0 && ih < params->iS[0]) &&
           (iw >= 0 && iw < params->iS[1])) {
-        STEEL_PRAGMA_UNROLL
-        for (short j = 0; j < vec_size; ++j) {
-          dst[is * dst_ld + j] = src[i][j];
+        if constexpr (mask_tail) {
+          // Past c_real the next address is the next pixel. Do not load it.
+          if (ic + vec_size <= params->c_real) {
+            STEEL_PRAGMA_UNROLL
+            for (short j = 0; j < vec_size; ++j) {
+              dst[is * dst_ld + j] = src[i][j];
+            }
+          } else if (ic >= params->c_real) {
+            STEEL_PRAGMA_UNROLL
+            for (short j = 0; j < vec_size; ++j) {
+              dst[is * dst_ld + j] = T(0);
+            }
+          } else {
+            for (short j = 0; j < vec_size; ++j) {
+              if (ic + j < params->c_real) {
+                dst[is * dst_ld + j] = src[i][j];
+              } else {
+                dst[is * dst_ld + j] = T(0);
+              }
+            }
+          }
+        } else {
+          STEEL_PRAGMA_UNROLL
+          for (short j = 0; j < vec_size; ++j) {
+            dst[is * dst_ld + j] = src[i][j];
+          }
         }
       }
 
@@ -2804,6 +2837,9 @@ struct Conv2DInputBlockLoaderLargeFilter {
 
     weight_h = 0;
 
+    if constexpr (mask_tail) {
+      ic += BCOLS;
+    }
     STEEL_PRAGMA_UNROLL
     for (short i = 0; i < n_rows; i++) {
       src[i] += gemm_params->inp_jump_c;
@@ -2817,7 +2853,8 @@ template <
     short BN,
     short BK,
     short tgp_size,
-    short tgp_padding = 0>
+    short tgp_padding = 0,
+    bool mask_tail = false>
 struct Conv2DInputBlockLoaderSmallFilter {
   // Destination dimensions
   STEEL_CONST short BROWS = BM;
@@ -2849,6 +2886,8 @@ struct Conv2DInputBlockLoaderSmallFilter {
 
   short weight_h;
   short weight_w;
+  // Channel of lane 0. The spatial steps leave it alone; the K step adds BK.
+  int ic;
 
   const device T* src[n_rows];
 
@@ -2871,7 +2910,8 @@ struct Conv2DInputBlockLoaderSmallFilter {
         params(params_),
         gemm_params(gemm_params_),
         weight_h(0),
-        weight_w(0) {
+        weight_w(0),
+        ic(bj) {
     int out_n_pixels = params->oS[0] * params->oS[1];
 
     int read_n[n_rows];
@@ -2945,9 +2985,32 @@ struct Conv2DInputBlockLoaderSmallFilter {
     for (short i = 0, is = 0; i < n_rows; ++i, is += TROWS) {
       // Read from input if in bounds
       if ((mask_h[i] & h_mask) && (mask_w[i] & w_mask)) {
-        STEEL_PRAGMA_UNROLL
-        for (short j = 0; j < vec_size; ++j) {
-          dst[is * dst_ld + j] = src[i][j];
+        if constexpr (mask_tail) {
+          // Past c_real the next address is the next pixel. Do not load it.
+          if (ic + vec_size <= params->c_real) {
+            STEEL_PRAGMA_UNROLL
+            for (short j = 0; j < vec_size; ++j) {
+              dst[is * dst_ld + j] = src[i][j];
+            }
+          } else if (ic >= params->c_real) {
+            STEEL_PRAGMA_UNROLL
+            for (short j = 0; j < vec_size; ++j) {
+              dst[is * dst_ld + j] = T(0);
+            }
+          } else {
+            for (short j = 0; j < vec_size; ++j) {
+              if (ic + j < params->c_real) {
+                dst[is * dst_ld + j] = src[i][j];
+              } else {
+                dst[is * dst_ld + j] = T(0);
+              }
+            }
+          }
+        } else {
+          STEEL_PRAGMA_UNROLL
+          for (short j = 0; j < vec_size; ++j) {
+            dst[is * dst_ld + j] = src[i][j];
+          }
         }
       }
 
@@ -2985,6 +3048,9 @@ struct Conv2DInputBlockLoaderSmallFilter {
 
     weight_h = 0;
 
+    if constexpr (mask_tail) {
+      ic += BCOLS;
+    }
     STEEL_PRAGMA_UNROLL
     for (short i = 0; i < n_rows; i++) {
       src[i] += gemm_params->inp_jump_c;
@@ -3945,7 +4011,8 @@ template <
     int WM,
     int WN,
     int N_CHANNELS = 0,
-    bool SMALL_FILTER = false>
+    bool SMALL_FILTER = false,
+    bool MASK_TAIL = false>
 [[kernel, max_total_threads_per_threadgroup(WM * WN * 32)]] void
 implicit_gemm_conv_2d(
     const device T* A [[buffer(0)]],
@@ -4003,7 +4070,8 @@ implicit_gemm_conv_2d(
               BN,
               BK,
               tgp_size,
-              tgp_padding_a>,
+              tgp_padding_a,
+              MASK_TAIL>,
 
           // Else go to large filter generalization
           Conv2DInputBlockLoaderLargeFilter<
@@ -4012,7 +4080,8 @@ implicit_gemm_conv_2d(
               BN,
               BK,
               tgp_size,
-              tgp_padding_a>>>;
+              tgp_padding_a,
+              MASK_TAIL>>>;
 
   // Weight loader
   using loader_b_t = typename metal::conditional_t<
@@ -4134,9 +4203,35 @@ implicit_gemm_conv_2d(
       uint simd_gid [[simdgroup_index_in_threadgroup]],                        \
       uint simd_lid [[thread_index_in_simdgroup]]);
 
+#define instantiate_implicit_conv_2d_tail(                                    \
+    name,                                                                      \
+    itype,                                                                     \
+    bm,                                                                        \
+    bn,                                                                        \
+    bk,                                                                        \
+    wm,                                                                        \
+    wn,                                                                        \
+    filter_name,                                                               \
+    small_filter)                                                              \
+  template [[host_name("implicit_gemm_conv_2d_" #name "_bm" #bm "_bn" #bn      \
+                       "_bk" #bk "_wm" #wm "_wn" #wn "_channel_l_filter_"      \
+                       #filter_name "_tail")]] [[kernel]] void                 \
+  implicit_gemm_conv_2d<itype, bm, bn, bk, wm, wn, 0, small_filter, true>(     \
+      const device itype* A [[buffer(0)]],                                     \
+      const device itype* B [[buffer(1)]],                                     \
+      device itype* C [[buffer(2)]],                                           \
+      const constant MLXConvParams<2>* params [[buffer(3)]],                   \
+      const constant ImplicitGemmConv2DParams* gemm_params [[buffer(4)]],      \
+      uint3 tid [[threadgroup_position_in_grid]],                              \
+      uint3 lid [[thread_position_in_threadgroup]],                            \
+      uint simd_gid [[simdgroup_index_in_threadgroup]],                        \
+      uint simd_lid [[thread_index_in_simdgroup]]);
+
 #define instantiate_implicit_2d_filter(name, itype, bm, bn, bk, wm, wn)           \
     instantiate_implicit_conv_2d(name, itype, bm, bn, bk, wm, wn, l, 0, s, true)  \
+    instantiate_implicit_conv_2d_tail(name, itype, bm, bn, bk, wm, wn, s, true)   \
     instantiate_implicit_conv_2d(name, itype, bm, bn, bk, wm, wn, l, 0, l, false) \
+    instantiate_implicit_conv_2d_tail(name, itype, bm, bn, bk, wm, wn, l, false)  \
     instantiate_implicit_conv_2d(name, itype, bm, bn, bk, wm, wn, 1, 1, l, false) \
     instantiate_implicit_conv_2d(name, itype, bm, bn, bk, wm, wn, 2, 2, l, false) \
     instantiate_implicit_conv_2d(name, itype, bm, bn, bk, wm, wn, 3, 3, l, false) \
