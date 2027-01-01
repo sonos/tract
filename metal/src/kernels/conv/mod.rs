@@ -511,6 +511,131 @@ mod mlx_conv_tests {
         Ok(())
     }
 
+    /// Unaligned channels must reach one Metal conv whose counts are the implicit-GEMM
+    /// alignment. An already aligned conv is left alone: a numeric match would pass on
+    /// the general kernel too. The reference accumulates in f32 and rounds back to f16,
+    /// which is what the implicit GEMM does. An f16 CPU accumulation is a different sum
+    /// once the channel product is long.
+    #[test]
+    fn implicit_gemm_channel_padding() -> TractResult<()> {
+        use crate::MetalTransform;
+        use tract_core::transform::ModelTransform;
+        use tract_gpu::ops::pad::GpuPad;
+        use tract_gpu::ops::slice::GpuSlice;
+
+        let run = |c: usize, o: usize, c_pad: usize, o_pad: usize| -> TractResult<()> {
+            let dt = DatumType::F16;
+            // 6×7 stays under the Winograd pixel cutoff.
+            let (n, ih, iw, k) = (1usize, 6usize, 7usize, 3usize);
+            let pool_spec = PoolSpec::new(
+                DataFormat::NHWC,
+                tvec![k, k],
+                PaddingSpec::SameUpper,
+                Some(tvec![1, 1]),
+                Some(tvec![1, 1]),
+                c,
+                o,
+            );
+            let op = Conv::with_default_compute(pool_spec.clone(), KernelFormat::OIHW, 1, dt);
+            let input = ramp(dt, &[n, ih, iw, c], 1)?;
+            let w_ohwi = ramp(dt, &[o, k, k, c], 2)?;
+            let w_oihw = ohwi_to_oihw(&w_ohwi)?;
+            let bias = ramp(dt, &[o], 3)?;
+            let reference_op =
+                Conv::with_default_compute(pool_spec, KernelFormat::OIHW, 1, DatumType::F32);
+            let reference = reference_op
+                .eval_out_of_plan(tvec![
+                    input.cast_to_dt(DatumType::F32)?.into_owned().into_tvalue(),
+                    w_oihw.cast_to_dt(DatumType::F32)?.into_owned().into_tvalue(),
+                    bias.cast_to_dt(DatumType::F32)?.into_owned().into_tvalue(),
+                ])?
+                .unwrap()
+                .remove(0)
+                .into_tensor()
+                .cast_to_dt(dt)?
+                .into_owned();
+            let mut model = TypedModel::default();
+            let i = model.add_source("i", dt.fact([n, ih, iw, c]))?;
+            let w = model.add_const("w", w_oihw)?;
+            let b = model.add_const("b", bias)?;
+            let out = model.wire_node("conv", op, &[i, w, b])?;
+            model.select_output_outlets(&out)?;
+
+            let metal = MetalTransform::default().transform_into(model)?;
+            let convs: Vec<_> = metal
+                .nodes()
+                .iter()
+                .filter_map(|n| n.op_as::<crate::ops::conv::MetalConv>())
+                .collect();
+            assert_eq!(convs.len(), 1, "c={c} o={o}");
+            assert_eq!(convs[0].op.pool_spec.input_channels, c_pad);
+            assert_eq!(convs[0].op.pool_spec.output_channels, o_pad);
+            assert_eq!(convs[0].op.kernel_fmt, KernelFormat::OHWI);
+            let pads: Vec<_> = metal.nodes().iter().filter_map(|n| n.op_as::<GpuPad>()).collect();
+            if c_pad > c {
+                assert_eq!(pads.len(), 1);
+                assert_eq!(pads[0].pads, vec![(0, 0), (0, 0), (0, 0), (0, c_pad - c)]);
+            } else {
+                assert!(pads.is_empty());
+            }
+            let slices: Vec<_> =
+                metal.nodes().iter().filter_map(|n| n.op_as::<GpuSlice>()).collect();
+            if o_pad > o {
+                assert_eq!(slices.len(), 1);
+                assert_eq!(slices[0].inner.axis, 3);
+                assert_eq!(slices[0].inner.end, o.to_dim());
+            } else {
+                assert!(slices.is_empty());
+            }
+            let got = metal.into_runnable()?.run(tvec![input.into_tvalue()])?;
+            assert_eq!(got[0].shape(), &[n, ih, iw, o]);
+            reference
+                .close_enough(&got[0].clone().into_tensor(), Approximation::Approximate)
+                .with_context(|| format!("c={c} o={o}"))?;
+            Ok(())
+        };
+        // 35 is the general-kernel case: above 4 and not a multiple of 16. 16 outputs stay.
+        run(35, 16, 48, 16)?;
+        run(40, 40, 48, 48)?;
+        run(16, 16, 16, 16)
+    }
+
+    /// 4096 pixels with a padded channel sum of 256 or more stays unpadded. The same
+    /// pixel count with a small channel sum is still padded: that is the RVM tail.
+    #[test]
+    fn implicit_gemm_padding_respects_winograd_cutoff() -> TractResult<()> {
+        use crate::MetalTransform;
+
+        let channels_after =
+            |ih: usize, c: usize, o: usize, k: usize| -> TractResult<(usize, usize)> {
+                let dt = DatumType::F16;
+                let pool_spec = PoolSpec::new(
+                    DataFormat::NHWC,
+                    tvec![k, k],
+                    PaddingSpec::SameUpper,
+                    Some(tvec![1, 1]),
+                    Some(tvec![1, 1]),
+                    c,
+                    o,
+                );
+                let op = Conv::with_default_compute(pool_spec, KernelFormat::OIHW, 1, dt);
+                let mut model = TypedModel::default();
+                let i = model.add_source("i", dt.fact([1, ih, ih, c]))?;
+                let w = model.add_const("w", ramp(dt, &[o, c, k, k], 2)?)?;
+                let b = model.add_const("b", ramp(dt, &[o], 3)?)?;
+                let out = model.wire_node("conv", op, &[i, w, b])?;
+                model.select_output_outlets(&out)?;
+                MetalTransform::default().transform_up_to_phase(&mut model, 1)?;
+                let convs: Vec<_> =
+                    model.nodes().iter().filter_map(|n| n.op_as::<Conv>()).collect();
+                assert_eq!(convs.len(), 1, "c={c} o={o}");
+                Ok((convs[0].pool_spec.input_channels, convs[0].pool_spec.output_channels))
+            };
+        assert_eq!(channels_after(64, 200, 50, 3)?, (200, 50));
+        assert_eq!(channels_after(64, 35, 16, 3)?, (48, 16));
+        Ok(())
+    }
+
     // How long each conv pipeline specialization takes to build.
     //   cargo test -p tract-metal bench_conv_pipeline_build -- --ignored --nocapture
     #[test]
