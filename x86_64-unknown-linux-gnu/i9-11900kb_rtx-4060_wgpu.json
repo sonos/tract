@@ -71,7 +71,8 @@ null,
 "dc4ec38f13852785844bad61697016be6ab7d127",
 "095245993d43a1d6c514a744cd544fb76eafd0da",
 "be539fb42bfede41c2c3805668e21a20854a4791",
-"b052920b3a9b860425804376be2d83c95899907a"
+"b052920b3a9b860425804376be2d83c95899907a",
+"742a30f76f98708695798f0c716a270d296a2047"
 ],
 "metrics": {
 "bundle.bench_runtime": [
@@ -145,7 +146,8 @@ null,
 1855,
 1875,
 1909,
-2050
+2050,
+1823
 ],
 "net.arm_ml_kws_cnn_m.active_at_before_optimize.pass_wgpu": [
 827000,
@@ -218,6 +220,7 @@ null,
 828300,
 828300,
 828300,
+828400,
 828400
 ],
 "net.arm_ml_kws_cnn_m.active_at_model_ready.pass_wgpu": [
@@ -291,7 +294,8 @@ null,
 361400,
 361400,
 361400,
-361400
+361400,
+364800
 ],
 "net.arm_ml_kws_cnn_m.evaltime.pass_wgpu": [
 0.0007431,
@@ -364,7 +368,8 @@ null,
 0.0001487,
 0.0001492,
 0.000149,
-0.0001504
+0.0001504,
+0.0001487
 ],
 "net.arm_ml_kws_cnn_m.rsz_at_before_optimize.pass_wgpu": [
 29160000,
@@ -437,7 +442,8 @@ null,
 31080000,
 31120000,
 30460000,
-30700000
+30700000,
+30590000
 ],
 "net.arm_ml_kws_cnn_m.rsz_at_model_ready.pass_wgpu": [
 183200000,
@@ -510,7 +516,8 @@ null,
 216200000,
 216600000,
 225700000,
-225600000
+225600000,
+226600000
 ],
 "net.arm_ml_kws_cnn_m.time_to_before_optimize.pass_wgpu": [
 0.004,
@@ -526,6 +533,7 @@ null,
 0.004,
 0.005,
 0.006,
+0.004,
 0.004,
 0.004,
 0.004,
@@ -656,7 +664,8 @@ null,
 0.136,
 0.135,
 0.135,
-0.138
+0.138,
+0.139
 ],
 "net.birefnet_general_lite_1024px.active_at_before_optimize.wgpu": [
 null,
@@ -668,6 +677,7 @@ null,
 null,
 238800000,
 238800000,
+235900000,
 235900000,
 235900000,
 235900000,
@@ -802,7 +812,8 @@ null,
 18000000,
 18000000,
 18000000,
-18000000
+18000000,
+17830000
 ],
 "net.birefnet_general_lite_1024px.evaltime.wgpu": [
 null,
@@ -875,7 +886,8 @@ null,
 0.4904,
 0.4908,
 0.4912,
-0.4914
+0.4914,
+0.4907
 ],
 "net.birefnet_general_lite_1024px.rsz_at_before_optimize.wgpu": [
 null,
@@ -948,7 +960,8 @@ null,
 290700000,
 289500000,
 290700000,
-288600000
+288600000,
+288300000
 ],
 "net.birefnet_general_lite_1024px.rsz_at_model_ready.wgpu": [
 null,
@@ -1021,7 +1034,8 @@ null,
 258100000,
 256700000,
 268700000,
-266000000
+266000000,
+267600000
 ],
 "net.birefnet_general_lite_1024px.time_to_before_optimize.wgpu": [
 null,
@@ -1094,7 +1108,8 @@ null,
 5.547,
 5.535,
 5.512,
-5.222
+5.222,
+5.176
 ],
 "net.birefnet_general_lite_1024px.time_to_model_ready.wgpu": [
 null,
@@ -1167,7 +1182,8 @@ null,
 7.621,
 7.598,
 7.574,
-7.286
+7.286,
+7.272
 ],
 "net.dfn3_df_dec.active_at_before_optimize.s100_wgpu": [
 3501000,
@@ -1181,6 +1197,7 @@ null,
 3501000,
 3501000,
 3501000,
+3502000,
 3502000,
 3502000,
 3502000,
@@ -1313,7 +1330,8 @@ null,
 3665000,
 3665000,
 3665000,
-3665000
+3665000,
+3676000
 ],
 "net.dfn3_df_dec.evaltime.s100_wgpu": [
 0.003587,
@@ -1386,7 +1404,8 @@ null,
 0.002341,
 0.002371,
 0.00243,
-0.002458
+0.002458,
+0.003076
 ],
 "net.dfn3_df_dec.rsz_at_before_optimize.s100_wgpu": [
 32890000,
@@ -1459,7 +1478,8 @@ null,
 34780000,
 34750000,
 34670000,
-34660000
+34660000,
+34840000
 ],
 "net.dfn3_df_dec.rsz_at_model_ready.s100_wgpu": [
 256300000,
@@ -1532,7 +1552,8 @@ null,
 218300000,
 218400000,
 228500000,
-227700000
+227700000,
+227600000
 ],
 "net.dfn3_df_dec.time_to_before_optimize.s100_wgpu": [
 0.009,
@@ -1605,6 +1626,7 @@ null,
 0.009,
 0.009,
 0.009,
+0.008,
 0.008
 ],
 "net.dfn3_df_dec.time_to_model_ready.s100_wgpu": [
@@ -1678,7 +1700,8 @@ null,
 0.153,
 0.156,
 0.152,
-0.156
+0.156,
+0.155
 ],
 "net.dfn3_enc.active_at_before_optimize.s100_wgpu": [
 2181000,
@@ -1725,6 +1748,7 @@ null,
 2181000,
 2181000,
 2181000,
+2182000,
 2182000,
 2182000,
 2182000,
@@ -1824,7 +1848,8 @@ null,
 2245000,
 2245000,
 2245000,
-2245000
+2245000,
+2257000
 ],
 "net.dfn3_enc.evaltime.s100_wgpu": [
 0.00218,
@@ -1897,7 +1922,8 @@ null,
 0.001308,
 0.00143,
 0.001371,
-0.001388
+0.001388,
+0.001731
 ],
 "net.dfn3_enc.rsz_at_before_optimize.s100_wgpu": [
 31910000,
@@ -1970,7 +1996,8 @@ null,
 33700000,
 33760000,
 33480000,
-33420000
+33420000,
+33010000
 ],
 "net.dfn3_enc.rsz_at_model_ready.s100_wgpu": [
 255400000,
@@ -2043,7 +2070,8 @@ null,
 220500000,
 220700000,
 230900000,
-230400000
+230400000,
+230300000
 ],
 "net.dfn3_enc.time_to_before_optimize.s100_wgpu": [
 0.011,
@@ -2116,7 +2144,8 @@ null,
 0.01,
 0.01,
 0.01,
-0.01
+0.01,
+0.009
 ],
 "net.dfn3_enc.time_to_model_ready.s100_wgpu": [
 0.175,
@@ -2189,7 +2218,8 @@ null,
 0.152,
 0.153,
 0.148,
-0.148
+0.148,
+0.152
 ],
 "net.dfn3_erb_dec.active_at_before_optimize.s100_wgpu": [
 3518000,
@@ -2262,6 +2292,7 @@ null,
 3519000,
 3519000,
 3519000,
+3520000,
 3520000
 ],
 "net.dfn3_erb_dec.active_at_model_ready.s100_wgpu": [
@@ -2335,7 +2366,8 @@ null,
 3857000,
 3857000,
 3857000,
-3857000
+3857000,
+3846000
 ],
 "net.dfn3_erb_dec.evaltime.s100_wgpu": [
 0.003291,
@@ -2408,7 +2440,8 @@ null,
 0.002203,
 0.002262,
 0.002268,
-0.002295
+0.002295,
+0.00318
 ],
 "net.dfn3_erb_dec.rsz_at_before_optimize.s100_wgpu": [
 32320000,
@@ -2481,7 +2514,8 @@ null,
 34570000,
 34620000,
 34190000,
-34050000
+34050000,
+33820000
 ],
 "net.dfn3_erb_dec.rsz_at_model_ready.s100_wgpu": [
 256000000,
@@ -2554,7 +2588,8 @@ null,
 226800000,
 224800000,
 235000000,
-234300000
+234300000,
+236700000
 ],
 "net.dfn3_erb_dec.time_to_before_optimize.s100_wgpu": [
 0.01,
@@ -2627,7 +2662,8 @@ null,
 0.01,
 0.01,
 0.01,
-0.01
+0.01,
+0.009
 ],
 "net.dfn3_erb_dec.time_to_model_ready.s100_wgpu": [
 0.176,
@@ -2700,7 +2736,8 @@ null,
 0.156,
 0.156,
 0.166,
-0.158
+0.158,
+0.164
 ],
 "net.dtln_1.active_at_before_optimize.frame_wgpu": [
 1594000,
@@ -2708,6 +2745,7 @@ null,
 1594000,
 null,
 null,
+1595000,
 1595000,
 1595000,
 1595000,
@@ -2846,7 +2884,8 @@ null,
 372900,
 372900,
 372900,
-372900
+372900,
+379600
 ],
 "net.dtln_1.evaltime.frame_wgpu": [
 0.0006606,
@@ -2919,7 +2958,8 @@ null,
 0.0005739,
 0.0005797,
 0.0005773,
-0.0005797
+0.0005797,
+0.0005774
 ],
 "net.dtln_1.rsz_at_before_optimize.frame_wgpu": [
 29430000,
@@ -2992,7 +3032,8 @@ null,
 31170000,
 31060000,
 30880000,
-30810000
+30810000,
+30660000
 ],
 "net.dtln_1.rsz_at_model_ready.frame_wgpu": [
 183000000,
@@ -3065,7 +3106,8 @@ null,
 212000000,
 212700000,
 222400000,
-222100000
+222100000,
+221800000
 ],
 "net.dtln_1.time_to_before_optimize.frame_wgpu": [
 0.007,
@@ -3129,6 +3171,7 @@ null,
 0.007,
 0.008,
 0.008,
+0.007,
 0.007,
 0.007,
 0.007,
@@ -3211,7 +3254,8 @@ null,
 0.149,
 0.144,
 0.143,
-0.144
+0.144,
+0.146
 ],
 "net.dtln_2.active_at_before_optimize.frame_wgpu": [
 2804000,
@@ -3284,6 +3328,7 @@ null,
 2803000,
 2803000,
 2803000,
+2804000,
 2804000
 ],
 "net.dtln_2.active_at_model_ready.frame_wgpu": [
@@ -3357,7 +3402,8 @@ null,
 616200,
 616200,
 616200,
-616300
+616300,
+627300
 ],
 "net.dtln_2.evaltime.frame_wgpu": [
 0.0007298,
@@ -3430,7 +3476,8 @@ null,
 0.0003321,
 0.0003319,
 0.000331,
-0.0003334
+0.0003334,
+0.0003319
 ],
 "net.dtln_2.rsz_at_before_optimize.frame_wgpu": [
 31060000,
@@ -3503,7 +3550,8 @@ null,
 33420000,
 33480000,
 33020000,
-33090000
+33090000,
+33180000
 ],
 "net.dtln_2.rsz_at_model_ready.frame_wgpu": [
 183800000,
@@ -3576,7 +3624,8 @@ null,
 213700000,
 216500000,
 223900000,
-224800000
+224800000,
+223100000
 ],
 "net.dtln_2.time_to_before_optimize.frame_wgpu": [
 0.013,
@@ -3646,6 +3695,7 @@ null,
 0.013,
 0.012,
 0.013,
+0.012,
 0.012,
 0.012,
 0.012,
@@ -3722,7 +3772,8 @@ null,
 0.149,
 0.152,
 0.146,
-0.147
+0.147,
+0.146
 ],
 "net.dummy_conmer_12M.active_at_before_optimize.pulse_120ms_wgpu": [
 51440000,
@@ -3795,6 +3846,7 @@ null,
 51230000,
 51230000,
 51230000,
+51300000,
 51300000
 ],
 "net.dummy_conmer_12M.active_at_model_ready.pulse_120ms_wgpu": [
@@ -3868,7 +3920,8 @@ null,
 2700000,
 2700000,
 2700000,
-2763000
+2763000,
+2846000
 ],
 "net.dummy_conmer_12M.evaltime.pulse_120ms_wgpu": [
 0.02531,
@@ -3941,7 +3994,8 @@ null,
 0.001768,
 0.001752,
 0.001765,
-0.001697
+0.001697,
+0.001698
 ],
 "net.dummy_conmer_12M.rsz_at_before_optimize.pulse_120ms_wgpu": [
 83440000,
@@ -4014,7 +4068,8 @@ null,
 85300000,
 85250000,
 85610000,
-86040000
+86040000,
+86120000
 ],
 "net.dummy_conmer_12M.rsz_at_model_ready.pulse_120ms_wgpu": [
 255000000,
@@ -4087,6 +4142,7 @@ null,
 222900000,
 223300000,
 233700000,
+233400000,
 233400000
 ],
 "net.dummy_conmer_12M.time_to_before_optimize.pulse_120ms_wgpu": [
@@ -4160,7 +4216,8 @@ null,
 0.286,
 0.286,
 0.284,
-0.147
+0.147,
+0.145
 ],
 "net.dummy_conmer_12M.time_to_model_ready.pulse_120ms_wgpu": [
 0.475,
@@ -4233,7 +4290,8 @@ null,
 0.459,
 0.461,
 0.456,
-0.322
+0.322,
+0.321
 ],
 "net.en_tdnn_15M.active_at_before_optimize.2600ms_wgpu": [
 71110000,
@@ -4241,6 +4299,7 @@ null,
 71110000,
 null,
 null,
+71110000,
 71110000,
 71110000,
 71110000,
@@ -4379,6 +4438,7 @@ null,
 71120000,
 71120000,
 71120000,
+71170000,
 71170000
 ],
 "net.en_tdnn_15M.active_at_before_optimize.pulse_240ms_wgpu": [
@@ -4452,6 +4512,7 @@ null,
 71120000,
 71120000,
 71120000,
+71170000,
 71170000
 ],
 "net.en_tdnn_15M.active_at_model_ready.2600ms_wgpu": [
@@ -4525,7 +4586,8 @@ null,
 12820000,
 12820000,
 12820000,
-12820000
+12820000,
+12840000
 ],
 "net.en_tdnn_15M.active_at_model_ready.pulse_120ms_wgpu": [
 43680000,
@@ -4598,7 +4660,8 @@ null,
 12840000,
 12840000,
 12840000,
-12900000
+12900000,
+12910000
 ],
 "net.en_tdnn_15M.active_at_model_ready.pulse_240ms_wgpu": [
 43870000,
@@ -4671,7 +4734,8 @@ null,
 12840000,
 12840000,
 12840000,
-12890000
+12890000,
+12910000
 ],
 "net.en_tdnn_15M.evaltime.2600ms_wgpu": [
 0.0523,
@@ -4744,7 +4808,8 @@ null,
 0.02563,
 0.02581,
 0.02525,
-0.02546
+0.02546,
+0.02592
 ],
 "net.en_tdnn_15M.evaltime.pulse_120ms_wgpu": [
 0.00656,
@@ -4817,7 +4882,8 @@ null,
 0.005889,
 0.00588,
 0.005869,
-0.005917
+0.005917,
+0.005878
 ],
 "net.en_tdnn_15M.evaltime.pulse_240ms_wgpu": [
 0.008494,
@@ -4890,7 +4956,8 @@ null,
 0.006996,
 0.007031,
 0.007049,
-0.007
+0.007,
+0.007031
 ],
 "net.en_tdnn_15M.rsz_at_before_optimize.2600ms_wgpu": [
 103800000,
@@ -4963,7 +5030,8 @@ null,
 105200000,
 107800000,
 105600000,
-106700000
+106700000,
+105100000
 ],
 "net.en_tdnn_15M.rsz_at_before_optimize.pulse_120ms_wgpu": [
 104900000,
@@ -5036,7 +5104,8 @@ null,
 106800000,
 107000000,
 110200000,
-108500000
+108500000,
+109000000
 ],
 "net.en_tdnn_15M.rsz_at_before_optimize.pulse_240ms_wgpu": [
 104900000,
@@ -5109,7 +5178,8 @@ null,
 106500000,
 107100000,
 106500000,
-108800000
+108800000,
+107000000
 ],
 "net.en_tdnn_15M.rsz_at_model_ready.2600ms_wgpu": [
 299100000,
@@ -5182,6 +5252,7 @@ null,
 235600000,
 236700000,
 246400000,
+246000000,
 246000000
 ],
 "net.en_tdnn_15M.rsz_at_model_ready.pulse_120ms_wgpu": [
@@ -5255,7 +5326,8 @@ null,
 237100000,
 237900000,
 249700000,
-247600000
+247600000,
+248300000
 ],
 "net.en_tdnn_15M.rsz_at_model_ready.pulse_240ms_wgpu": [
 299500000,
@@ -5328,6 +5400,7 @@ null,
 237100000,
 237600000,
 247600000,
+247700000,
 247700000
 ],
 "net.en_tdnn_15M.time_to_before_optimize.2600ms_wgpu": [
@@ -5401,6 +5474,7 @@ null,
 0.108,
 0.11,
 0.107,
+0.11,
 0.11
 ],
 "net.en_tdnn_15M.time_to_before_optimize.pulse_120ms_wgpu": [
@@ -5474,6 +5548,7 @@ null,
 0.123,
 0.124,
 0.124,
+0.121,
 0.121
 ],
 "net.en_tdnn_15M.time_to_before_optimize.pulse_240ms_wgpu": [
@@ -5547,6 +5622,7 @@ null,
 0.123,
 0.124,
 0.123,
+0.121,
 0.121
 ],
 "net.en_tdnn_15M.time_to_model_ready.2600ms_wgpu": [
@@ -5620,6 +5696,7 @@ null,
 0.275,
 0.282,
 0.274,
+0.277,
 0.277
 ],
 "net.en_tdnn_15M.time_to_model_ready.pulse_120ms_wgpu": [
@@ -5693,7 +5770,8 @@ null,
 0.278,
 0.28,
 0.278,
-0.278
+0.278,
+0.277
 ],
 "net.en_tdnn_15M.time_to_model_ready.pulse_240ms_wgpu": [
 0.36,
@@ -5766,7 +5844,8 @@ null,
 0.283,
 0.284,
 0.284,
-0.277
+0.277,
+0.279
 ],
 "net.en_tdnn_15M_nnef.active_at_before_optimize.pulse_240ms_wgpu": [
 71090000,
@@ -5774,6 +5853,7 @@ null,
 71090000,
 null,
 null,
+71090000,
 71090000,
 71090000,
 71090000,
@@ -5912,7 +5992,8 @@ null,
 12750000,
 12750000,
 12750000,
-12750000
+12750000,
+12770000
 ],
 "net.en_tdnn_15M_nnef.evaltime.pulse_240ms_wgpu": [
 0.008291,
@@ -5985,7 +6066,8 @@ null,
 0.006647,
 0.006682,
 0.00659,
-0.006681
+0.006681,
+0.006685
 ],
 "net.en_tdnn_15M_nnef.rsz_at_before_optimize.pulse_240ms_wgpu": [
 98240000,
@@ -6058,7 +6140,8 @@ null,
 99570000,
 100300000,
 99840000,
-99950000
+99950000,
+100000000
 ],
 "net.en_tdnn_15M_nnef.rsz_at_model_ready.pulse_240ms_wgpu": [
 295100000,
@@ -6131,7 +6214,8 @@ null,
 231400000,
 232300000,
 242100000,
-242300000
+242300000,
+241400000
 ],
 "net.en_tdnn_15M_nnef.time_to_before_optimize.pulse_240ms_wgpu": [
 0.041,
@@ -6204,6 +6288,7 @@ null,
 0.04,
 0.043,
 0.04,
+0.041,
 0.041
 ],
 "net.en_tdnn_15M_nnef.time_to_model_ready.pulse_240ms_wgpu": [
@@ -6277,7 +6362,8 @@ null,
 0.193,
 0.195,
 0.191,
-0.194
+0.194,
+0.193
 ],
 "net.en_tdnn_8M.active_at_before_optimize.2600ms_wgpu": [
 32850000,
@@ -6285,6 +6371,7 @@ null,
 32850000,
 null,
 null,
+32850000,
 32850000,
 32850000,
 32850000,
@@ -6423,6 +6510,7 @@ null,
 32860000,
 32860000,
 32860000,
+32910000,
 32910000
 ],
 "net.en_tdnn_8M.active_at_before_optimize.pulse_180ms_wgpu": [
@@ -6496,6 +6584,7 @@ null,
 32860000,
 32860000,
 32860000,
+32910000,
 32910000
 ],
 "net.en_tdnn_8M.active_at_before_optimize.pulse_240ms_wgpu": [
@@ -6569,6 +6658,7 @@ null,
 32860000,
 32860000,
 32860000,
+32910000,
 32910000
 ],
 "net.en_tdnn_8M.active_at_model_ready.2600ms_wgpu": [
@@ -6642,7 +6732,8 @@ null,
 6211000,
 6211000,
 6212000,
-6212000
+6212000,
+6228000
 ],
 "net.en_tdnn_8M.active_at_model_ready.pulse_120ms_wgpu": [
 21570000,
@@ -6715,7 +6806,8 @@ null,
 6233000,
 6233000,
 6234000,
-6286000
+6286000,
+6302000
 ],
 "net.en_tdnn_8M.active_at_model_ready.pulse_180ms_wgpu": [
 21260000,
@@ -6788,7 +6880,8 @@ null,
 6233000,
 6233000,
 6234000,
-6286000
+6286000,
+6302000
 ],
 "net.en_tdnn_8M.active_at_model_ready.pulse_240ms_wgpu": [
 21400000,
@@ -6861,7 +6954,8 @@ null,
 6233000,
 6233000,
 6234000,
-6286000
+6286000,
+6302000
 ],
 "net.en_tdnn_8M.evaltime.2600ms_wgpu": [
 0.02554,
@@ -6934,7 +7028,8 @@ null,
 0.0129,
 0.01319,
 0.01306,
-0.01263
+0.01263,
+0.0129
 ],
 "net.en_tdnn_8M.evaltime.pulse_120ms_wgpu": [
 0.003563,
@@ -7007,7 +7102,8 @@ null,
 0.003826,
 0.003814,
 0.003837,
-0.003829
+0.003829,
+0.003832
 ],
 "net.en_tdnn_8M.evaltime.pulse_180ms_wgpu": [
 0.004001,
@@ -7080,7 +7176,8 @@ null,
 0.004174,
 0.004166,
 0.004181,
-0.004173
+0.004173,
+0.004172
 ],
 "net.en_tdnn_8M.evaltime.pulse_240ms_wgpu": [
 0.004463,
@@ -7153,6 +7250,7 @@ null,
 0.004452,
 0.00446,
 0.004467,
+0.004451,
 0.004451
 ],
 "net.en_tdnn_8M.rsz_at_before_optimize.2600ms_wgpu": [
@@ -7226,7 +7324,8 @@ null,
 65870000,
 65850000,
 65090000,
-65550000
+65550000,
+65510000
 ],
 "net.en_tdnn_8M.rsz_at_before_optimize.pulse_120ms_wgpu": [
 64510000,
@@ -7299,7 +7398,8 @@ null,
 67270000,
 67610000,
 66950000,
-67360000
+67360000,
+67130000
 ],
 "net.en_tdnn_8M.rsz_at_before_optimize.pulse_180ms_wgpu": [
 64910000,
@@ -7372,7 +7472,8 @@ null,
 67620000,
 67420000,
 68540000,
-67360000
+67360000,
+67320000
 ],
 "net.en_tdnn_8M.rsz_at_before_optimize.pulse_240ms_wgpu": [
 65230000,
@@ -7445,7 +7546,8 @@ null,
 67330000,
 67490000,
 66880000,
-67500000
+67500000,
+67400000
 ],
 "net.en_tdnn_8M.rsz_at_model_ready.2600ms_wgpu": [
 277600000,
@@ -7518,7 +7620,8 @@ null,
 229600000,
 230200000,
 237800000,
-239600000
+239600000,
+239700000
 ],
 "net.en_tdnn_8M.rsz_at_model_ready.pulse_120ms_wgpu": [
 276400000,
@@ -7591,7 +7694,8 @@ null,
 231000000,
 231700000,
 241400000,
-241100000
+241100000,
+241000000
 ],
 "net.en_tdnn_8M.rsz_at_model_ready.pulse_180ms_wgpu": [
 276600000,
@@ -7664,7 +7768,8 @@ null,
 231300000,
 231100000,
 241200000,
-239300000
+239300000,
+239700000
 ],
 "net.en_tdnn_8M.rsz_at_model_ready.pulse_240ms_wgpu": [
 278200000,
@@ -7737,7 +7842,8 @@ null,
 231100000,
 231000000,
 241500000,
-239300000
+239300000,
+241200000
 ],
 "net.en_tdnn_8M.time_to_before_optimize.2600ms_wgpu": [
 0.079,
@@ -7809,6 +7915,7 @@ null,
 0.075,
 0.068,
 0.067,
+0.068,
 0.068,
 0.068
 ],
@@ -7883,6 +7990,7 @@ null,
 0.083,
 0.082,
 0.082,
+0.079,
 0.079
 ],
 "net.en_tdnn_8M.time_to_before_optimize.pulse_180ms_wgpu": [
@@ -7956,7 +8064,8 @@ null,
 0.082,
 0.083,
 0.082,
-0.08
+0.08,
+0.079
 ],
 "net.en_tdnn_8M.time_to_before_optimize.pulse_240ms_wgpu": [
 0.093,
@@ -8029,6 +8138,7 @@ null,
 0.082,
 0.082,
 0.082,
+0.079,
 0.079
 ],
 "net.en_tdnn_8M.time_to_model_ready.2600ms_wgpu": [
@@ -8102,7 +8212,8 @@ null,
 0.226,
 0.227,
 0.229,
-0.229
+0.229,
+0.231
 ],
 "net.en_tdnn_8M.time_to_model_ready.pulse_120ms_wgpu": [
 0.284,
@@ -8175,7 +8286,8 @@ null,
 0.228,
 0.227,
 0.23,
-0.226
+0.226,
+0.224
 ],
 "net.en_tdnn_8M.time_to_model_ready.pulse_180ms_wgpu": [
 0.285,
@@ -8248,6 +8360,7 @@ null,
 0.227,
 0.229,
 0.227,
+0.225,
 0.225
 ],
 "net.en_tdnn_8M.time_to_model_ready.pulse_240ms_wgpu": [
@@ -8321,7 +8434,8 @@ null,
 0.227,
 0.227,
 0.231,
-0.226
+0.226,
+0.225
 ],
 "net.en_tdnn_8M_nnef.active_at_before_optimize.pulse_240ms_wgpu": [
 32830000,
@@ -8379,6 +8493,7 @@ null,
 32830000,
 32830000,
 32830000,
+32840000,
 32840000,
 32840000,
 32840000,
@@ -8467,7 +8582,8 @@ null,
 6142000,
 6142000,
 6143000,
-6143000
+6143000,
+6159000
 ],
 "net.en_tdnn_8M_nnef.evaltime.pulse_240ms_wgpu": [
 0.004339,
@@ -8540,7 +8656,8 @@ null,
 0.00427,
 0.00427,
 0.004269,
-0.004285
+0.004285,
+0.004264
 ],
 "net.en_tdnn_8M_nnef.rsz_at_before_optimize.pulse_240ms_wgpu": [
 59480000,
@@ -8613,7 +8730,8 @@ null,
 61050000,
 61540000,
 61050000,
-61210000
+61210000,
+61000000
 ],
 "net.en_tdnn_8M_nnef.rsz_at_model_ready.pulse_240ms_wgpu": [
 274600000,
@@ -8686,7 +8804,8 @@ null,
 225600000,
 224500000,
 235800000,
-235900000
+235900000,
+235600000
 ],
 "net.en_tdnn_8M_nnef.time_to_before_optimize.pulse_240ms_wgpu": [
 0.035,
@@ -8759,6 +8878,7 @@ null,
 0.031,
 0.032,
 0.031,
+0.032,
 0.032
 ],
 "net.en_tdnn_8M_nnef.time_to_model_ready.pulse_240ms_wgpu": [
@@ -8832,7 +8952,8 @@ null,
 0.173,
 0.175,
 0.176,
-0.179
+0.179,
+0.175
 ],
 "net.en_tdnn_lstm_bn_q7.active_at_before_optimize.2600ms_wgpu": [
 2988000,
@@ -8892,6 +9013,7 @@ null,
 2989000,
 2991000,
 2991000,
+3006000,
 3006000,
 3006000,
 3006000,
@@ -8978,6 +9100,7 @@ null,
 3016000,
 3016000,
 3016000,
+3050000,
 3050000
 ],
 "net.en_tdnn_lstm_bn_q7.active_at_model_ready.2600ms_wgpu": [
@@ -9051,7 +9174,8 @@ null,
 3185000,
 3185000,
 3188000,
-3188000
+3188000,
+3198000
 ],
 "net.en_tdnn_lstm_bn_q7.active_at_model_ready.pulse_240ms_wgpu": [
 5507000,
@@ -9124,7 +9248,8 @@ null,
 3197000,
 3197000,
 3200000,
-3235000
+3235000,
+3245000
 ],
 "net.en_tdnn_lstm_bn_q7.evaltime.2600ms_wgpu": [
 0.01342,
@@ -9197,7 +9322,8 @@ null,
 0.009871,
 0.009685,
 0.009555,
-0.009583
+0.009583,
+0.009576
 ],
 "net.en_tdnn_lstm_bn_q7.evaltime.pulse_240ms_wgpu": [
 0.00199,
@@ -9270,7 +9396,8 @@ null,
 0.001605,
 0.001601,
 0.001593,
-0.001592
+0.001592,
+0.001593
 ],
 "net.en_tdnn_lstm_bn_q7.rsz_at_before_optimize.2600ms_wgpu": [
 32100000,
@@ -9343,7 +9470,8 @@ null,
 34870000,
 34940000,
 33940000,
-34230000
+34230000,
+34110000
 ],
 "net.en_tdnn_lstm_bn_q7.rsz_at_before_optimize.pulse_240ms_wgpu": [
 33480000,
@@ -9416,7 +9544,8 @@ null,
 36370000,
 36660000,
 35590000,
-35920000
+35920000,
+35570000
 ],
 "net.en_tdnn_lstm_bn_q7.rsz_at_model_ready.2600ms_wgpu": [
 258600000,
@@ -9489,7 +9618,8 @@ null,
 225500000,
 223400000,
 233100000,
-234600000
+234600000,
+233000000
 ],
 "net.en_tdnn_lstm_bn_q7.rsz_at_model_ready.pulse_240ms_wgpu": [
 257600000,
@@ -9562,7 +9692,8 @@ null,
 224400000,
 224800000,
 236000000,
-234500000
+234500000,
+236100000
 ],
 "net.en_tdnn_lstm_bn_q7.time_to_before_optimize.2600ms_wgpu": [
 0.049,
@@ -9635,6 +9766,7 @@ null,
 0.041,
 0.04,
 0.041,
+0.04,
 0.04
 ],
 "net.en_tdnn_lstm_bn_q7.time_to_before_optimize.pulse_240ms_wgpu": [
@@ -9708,6 +9840,7 @@ null,
 0.051,
 0.051,
 0.051,
+0.047,
 0.047
 ],
 "net.en_tdnn_lstm_bn_q7.time_to_model_ready.2600ms_wgpu": [
@@ -9781,7 +9914,8 @@ null,
 0.204,
 0.217,
 0.21,
-0.205
+0.205,
+0.214
 ],
 "net.en_tdnn_lstm_bn_q7.time_to_model_ready.pulse_240ms_wgpu": [
 0.264,
@@ -9854,7 +9988,8 @@ null,
 0.216,
 0.213,
 0.216,
-0.216
+0.216,
+0.213
 ],
 "net.en_tdnn_pyt_15M.active_at_before_optimize.pulse_120ms_wgpu": [
 45090000,
@@ -9927,6 +10062,7 @@ null,
 45090000,
 45090000,
 45090000,
+45190000,
 45190000
 ],
 "net.en_tdnn_pyt_15M.active_at_model_ready.pulse_120ms_wgpu": [
@@ -10000,7 +10136,8 @@ null,
 12760000,
 12760000,
 12760000,
-12860000
+12860000,
+12870000
 ],
 "net.en_tdnn_pyt_15M.evaltime.pulse_120ms_wgpu": [
 0.003801,
@@ -10073,7 +10210,8 @@ null,
 0.003013,
 0.003052,
 0.003012,
-0.00305
+0.00305,
+0.003065
 ],
 "net.en_tdnn_pyt_15M.rsz_at_before_optimize.pulse_120ms_wgpu": [
 75220000,
@@ -10146,7 +10284,8 @@ null,
 78100000,
 79370000,
 78610000,
-79490000
+79490000,
+78770000
 ],
 "net.en_tdnn_pyt_15M.rsz_at_model_ready.pulse_120ms_wgpu": [
 277000000,
@@ -10219,7 +10358,8 @@ null,
 233000000,
 233500000,
 243600000,
-244100000
+244100000,
+243800000
 ],
 "net.en_tdnn_pyt_15M.time_to_before_optimize.pulse_120ms_wgpu": [
 0.104,
@@ -10292,6 +10432,7 @@ null,
 0.097,
 0.1,
 0.098,
+0.089,
 0.089
 ],
 "net.en_tdnn_pyt_15M.time_to_model_ready.pulse_120ms_wgpu": [
@@ -10365,6 +10506,7 @@ null,
 0.247,
 0.25,
 0.246,
+0.24,
 0.24
 ],
 "net.fastenhancer_b.active_at_before_optimize.frame_wgpu": [
@@ -10438,6 +10580,7 @@ null,
 835400,
 835400,
 835400,
+835500,
 835500
 ],
 "net.fastenhancer_b.active_at_model_ready.frame_wgpu": [
@@ -10511,7 +10654,8 @@ null,
 1064000,
 1064000,
 1064000,
-1064000
+1064000,
+1085000
 ],
 "net.fastenhancer_b.evaltime.frame_wgpu": [
 0.002529,
@@ -10584,7 +10728,8 @@ null,
 0.001937,
 0.001934,
 0.001944,
-0.001947
+0.001947,
+0.001933
 ],
 "net.fastenhancer_b.rsz_at_before_optimize.frame_wgpu": [
 29940000,
@@ -10657,7 +10802,8 @@ null,
 32710000,
 32860000,
 32280000,
-32480000
+32480000,
+31920000
 ],
 "net.fastenhancer_b.rsz_at_model_ready.frame_wgpu": [
 256200000,
@@ -10730,7 +10876,8 @@ null,
 220100000,
 220600000,
 232100000,
-231600000
+231600000,
+229800000
 ],
 "net.fastenhancer_b.time_to_before_optimize.frame_wgpu": [
 0.019,
@@ -10800,6 +10947,7 @@ null,
 0.02,
 0.02,
 0.02,
+0.018,
 0.018,
 0.018,
 0.018,
@@ -10876,7 +11024,8 @@ null,
 0.162,
 0.165,
 0.162,
-0.163
+0.163,
+0.168
 ],
 "net.fastenhancer_l.active_at_before_optimize.frame_wgpu": [
 5099000,
@@ -10934,6 +11083,7 @@ null,
 5097000,
 5097000,
 5097000,
+5098000,
 5098000,
 5098000,
 5098000,
@@ -11022,7 +11172,8 @@ null,
 1478000,
 1478000,
 1479000,
-1479000
+1479000,
+1509000
 ],
 "net.fastenhancer_l.evaltime.frame_wgpu": [
 0.005269,
@@ -11095,7 +11246,8 @@ null,
 0.003437,
 0.003449,
 0.003434,
-0.003446
+0.003446,
+0.003444
 ],
 "net.fastenhancer_l.rsz_at_before_optimize.frame_wgpu": [
 37090000,
@@ -11168,7 +11320,8 @@ null,
 39440000,
 39280000,
 39090000,
-39100000
+39100000,
+38810000
 ],
 "net.fastenhancer_l.rsz_at_model_ready.frame_wgpu": [
 260100000,
@@ -11241,7 +11394,8 @@ null,
 222800000,
 224900000,
 233100000,
-232300000
+232300000,
+234500000
 ],
 "net.fastenhancer_l.time_to_before_optimize.frame_wgpu": [
 0.034,
@@ -11311,6 +11465,7 @@ null,
 0.035,
 0.035,
 0.036,
+0.03,
 0.03,
 0.03,
 0.03,
@@ -11387,6 +11542,7 @@ null,
 0.185,
 0.182,
 0.181,
+0.179,
 0.179
 ],
 "net.fastenhancer_m.active_at_before_optimize.frame_wgpu": [
@@ -11460,6 +11616,7 @@ null,
 2553000,
 2553000,
 2553000,
+2554000,
 2554000
 ],
 "net.fastenhancer_m.active_at_model_ready.frame_wgpu": [
@@ -11533,7 +11690,8 @@ null,
 1262000,
 1262000,
 1262000,
-1262000
+1262000,
+1289000
 ],
 "net.fastenhancer_m.evaltime.frame_wgpu": [
 0.003695,
@@ -11606,7 +11764,8 @@ null,
 0.00269,
 0.00268,
 0.002689,
-0.002703
+0.002703,
+0.002705
 ],
 "net.fastenhancer_m.rsz_at_before_optimize.frame_wgpu": [
 32260000,
@@ -11679,7 +11838,8 @@ null,
 34470000,
 34520000,
 34380000,
-34250000
+34250000,
+34000000
 ],
 "net.fastenhancer_m.rsz_at_model_ready.frame_wgpu": [
 255300000,
@@ -11752,7 +11912,8 @@ null,
 220100000,
 220300000,
 230700000,
-230200000
+230200000,
+230300000
 ],
 "net.fastenhancer_m.time_to_before_optimize.frame_wgpu": [
 0.026,
@@ -11822,6 +11983,7 @@ null,
 0.026,
 0.026,
 0.027,
+0.023,
 0.023,
 0.023,
 0.023,
@@ -11898,7 +12060,8 @@ null,
 0.171,
 0.173,
 0.175,
-0.171
+0.171,
+0.17
 ],
 "net.fastenhancer_s.active_at_before_optimize.frame_wgpu": [
 1288000,
@@ -11956,6 +12119,7 @@ null,
 1285000,
 1285000,
 1285000,
+1286000,
 1286000,
 1286000,
 1286000,
@@ -12044,7 +12208,8 @@ null,
 1132000,
 1132000,
 1132000,
-1132000
+1132000,
+1157000
 ],
 "net.fastenhancer_s.evaltime.frame_wgpu": [
 0.002934,
@@ -12117,7 +12282,8 @@ null,
 0.002051,
 0.002058,
 0.002049,
-0.002053
+0.002053,
+0.002061
 ],
 "net.fastenhancer_s.rsz_at_before_optimize.frame_wgpu": [
 30760000,
@@ -12190,7 +12356,8 @@ null,
 33110000,
 33090000,
 32760000,
-32920000
+32920000,
+32800000
 ],
 "net.fastenhancer_s.rsz_at_model_ready.frame_wgpu": [
 256200000,
@@ -12263,7 +12430,8 @@ null,
 220200000,
 220400000,
 230300000,
-230000000
+230000000,
+230500000
 ],
 "net.fastenhancer_s.time_to_before_optimize.frame_wgpu": [
 0.021,
@@ -12336,7 +12504,8 @@ null,
 0.019,
 0.02,
 0.019,
-0.019
+0.019,
+0.02
 ],
 "net.fastenhancer_s.time_to_model_ready.frame_wgpu": [
 0.193,
@@ -12409,6 +12578,7 @@ null,
 0.164,
 0.166,
 0.167,
+0.165,
 0.165
 ],
 "net.fastenhancer_t.active_at_before_optimize.frame_wgpu": [
@@ -12478,6 +12648,7 @@ null,
 482700,
 482700,
 482700,
+481400,
 481400,
 481400,
 481400,
@@ -12555,7 +12726,8 @@ null,
 933000,
 933000,
 933100,
-933200
+933200,
+945700
 ],
 "net.fastenhancer_t.evaltime.frame_wgpu": [
 0.002074,
@@ -12628,7 +12800,8 @@ null,
 0.00142,
 0.001422,
 0.001415,
-0.001428
+0.001428,
+0.001417
 ],
 "net.fastenhancer_t.rsz_at_before_optimize.frame_wgpu": [
 29860000,
@@ -12701,7 +12874,8 @@ null,
 32130000,
 32330000,
 31870000,
-31890000
+31890000,
+31560000
 ],
 "net.fastenhancer_t.rsz_at_model_ready.frame_wgpu": [
 253800000,
@@ -12774,7 +12948,8 @@ null,
 219800000,
 221800000,
 230200000,
-229500000
+229500000,
+230200000
 ],
 "net.fastenhancer_t.time_to_before_optimize.frame_wgpu": [
 0.015,
@@ -12844,6 +13019,7 @@ null,
 0.016,
 0.016,
 0.016,
+0.014,
 0.014,
 0.014,
 0.014,
@@ -12920,7 +13096,8 @@ null,
 0.161,
 0.161,
 0.161,
-0.165
+0.165,
+0.166
 ],
 "net.gtcrn.active_at_before_optimize.frame_wgpu": [
 1683000,
@@ -12980,6 +13157,7 @@ null,
 1747000,
 1749000,
 1749000,
+1762000,
 1762000,
 1762000,
 1762000,
@@ -13066,7 +13244,8 @@ null,
 2933000,
 2933000,
 2933000,
-2933000
+2933000,
+2991000
 ],
 "net.gtcrn.evaltime.frame_wgpu": [
 0.01028,
@@ -13139,7 +13318,8 @@ null,
 0.007787,
 0.007872,
 0.007791,
-0.007796
+0.007796,
+0.007831
 ],
 "net.gtcrn.rsz_at_before_optimize.frame_wgpu": [
 33520000,
@@ -13212,7 +13392,8 @@ null,
 35660000,
 35530000,
 35540000,
-35170000
+35170000,
+35610000
 ],
 "net.gtcrn.rsz_at_model_ready.frame_wgpu": [
 259600000,
@@ -13285,7 +13466,8 @@ null,
 229900000,
 227800000,
 239700000,
-238700000
+238700000,
+238900000
 ],
 "net.gtcrn.time_to_before_optimize.frame_wgpu": [
 0.128,
@@ -13358,7 +13540,8 @@ null,
 0.117,
 0.115,
 0.116,
-0.105
+0.105,
+0.104
 ],
 "net.gtcrn.time_to_model_ready.frame_wgpu": [
 0.328,
@@ -13431,7 +13614,8 @@ null,
 0.292,
 0.287,
 0.284,
-0.274
+0.274,
+0.275
 ],
 "net.hey_snips_v1.active_at_before_optimize.400ms_wgpu": [
 1072000,
@@ -13478,6 +13662,7 @@ null,
 1072000,
 1072000,
 1072000,
+1073000,
 1073000,
 1073000,
 1073000,
@@ -13577,7 +13762,8 @@ null,
 317000,
 317000,
 319000,
-317700
+317700,
+319700
 ],
 "net.hey_snips_v1.evaltime.400ms_wgpu": [
 0.0004014,
@@ -13650,7 +13836,8 @@ null,
 0.0001333,
 0.0001327,
 0.0001336,
-0.0001337
+0.0001337,
+0.0001334
 ],
 "net.hey_snips_v1.rsz_at_before_optimize.400ms_wgpu": [
 28020000,
@@ -13723,7 +13910,8 @@ null,
 29540000,
 29330000,
 28690000,
-29320000
+29320000,
+29260000
 ],
 "net.hey_snips_v1.rsz_at_model_ready.400ms_wgpu": [
 253800000,
@@ -13796,7 +13984,8 @@ null,
 214500000,
 215200000,
 224100000,
-224800000
+224800000,
+225200000
 ],
 "net.hey_snips_v1.time_to_before_optimize.400ms_wgpu": [
 0.004,
@@ -13869,6 +14058,7 @@ null,
 0.004,
 0.004,
 0.003,
+0.004,
 0.004
 ],
 "net.hey_snips_v1.time_to_model_ready.400ms_wgpu": [
@@ -13942,7 +14132,8 @@ null,
 0.134,
 0.135,
 0.138,
-0.14
+0.14,
+0.139
 ],
 "net.hey_snips_v31.active_at_before_optimize.400ms_wgpu": [
 890600,
@@ -14015,6 +14206,7 @@ null,
 892000,
 892000,
 892000,
+892100,
 892100
 ],
 "net.hey_snips_v31.active_at_model_ready.400ms_wgpu": [
@@ -14088,7 +14280,8 @@ null,
 390500,
 390500,
 390500,
-390600
+390600,
+394800
 ],
 "net.hey_snips_v31.evaltime.400ms_wgpu": [
 0.0007749,
@@ -14161,7 +14354,8 @@ null,
 0.0001862,
 0.0001865,
 0.0001857,
-0.0001855
+0.0001855,
+0.0001859
 ],
 "net.hey_snips_v31.rsz_at_before_optimize.400ms_wgpu": [
 29410000,
@@ -14234,7 +14428,8 @@ null,
 31260000,
 31140000,
 30490000,
-30730000
+30730000,
+30830000
 ],
 "net.hey_snips_v31.rsz_at_model_ready.400ms_wgpu": [
 253300000,
@@ -14307,7 +14502,8 @@ null,
 218700000,
 216500000,
 226100000,
-226600000
+226600000,
+226800000
 ],
 "net.hey_snips_v31.time_to_before_optimize.400ms_wgpu": [
 0.012,
@@ -14380,6 +14576,7 @@ null,
 0.012,
 0.012,
 0.012,
+0.009,
 0.009
 ],
 "net.hey_snips_v31.time_to_model_ready.400ms_wgpu": [
@@ -14453,7 +14650,8 @@ null,
 0.144,
 0.145,
 0.143,
-0.143
+0.143,
+0.147
 ],
 "net.hey_snips_v4_model17.active_at_before_optimize.2sec_wgpu": [
 1672000,
@@ -14511,6 +14709,7 @@ null,
 1674000,
 1674000,
 1674000,
+1675000,
 1675000,
 1675000,
 1675000,
@@ -14599,6 +14798,7 @@ null,
 1643000,
 1643000,
 1643000,
+2115000,
 2115000
 ],
 "net.hey_snips_v4_model17.active_at_model_ready.2sec_wgpu": [
@@ -14672,7 +14872,8 @@ null,
 1422000,
 1422000,
 1422000,
-1422000
+1422000,
+1451000
 ],
 "net.hey_snips_v4_model17.active_at_model_ready.pulse8_wgpu": [
 4610000,
@@ -14745,7 +14946,8 @@ null,
 1423000,
 1423000,
 1423000,
-1895000
+1895000,
+1923000
 ],
 "net.hey_snips_v4_model17.evaltime.2sec_wgpu": [
 0.004711,
@@ -14818,7 +15020,8 @@ null,
 0.001284,
 0.001263,
 0.001294,
-0.001296
+0.001296,
+0.001293
 ],
 "net.hey_snips_v4_model17.evaltime.pulse8_wgpu": [
 0.003685,
@@ -14891,7 +15094,8 @@ null,
 0.001235,
 0.001231,
 0.00123,
-0.001237
+0.001237,
+0.001227
 ],
 "net.hey_snips_v4_model17.rsz_at_before_optimize.2sec_wgpu": [
 31410000,
@@ -14964,7 +15168,8 @@ null,
 33570000,
 33500000,
 33220000,
-33290000
+33290000,
+33320000
 ],
 "net.hey_snips_v4_model17.rsz_at_before_optimize.pulse8_wgpu": [
 32180000,
@@ -15037,7 +15242,8 @@ null,
 34610000,
 34680000,
 34280000,
-35060000
+35060000,
+35050000
 ],
 "net.hey_snips_v4_model17.rsz_at_model_ready.2sec_wgpu": [
 258600000,
@@ -15110,7 +15316,8 @@ null,
 217800000,
 216300000,
 227300000,
-227000000
+227000000,
+226800000
 ],
 "net.hey_snips_v4_model17.rsz_at_model_ready.pulse8_wgpu": [
 258500000,
@@ -15183,7 +15390,8 @@ null,
 218700000,
 219100000,
 227100000,
-226800000
+226800000,
+228100000
 ],
 "net.hey_snips_v4_model17.time_to_before_optimize.2sec_wgpu": [
 0.139,
@@ -15256,7 +15464,8 @@ null,
 0.115,
 0.113,
 0.114,
-0.095
+0.095,
+0.094
 ],
 "net.hey_snips_v4_model17.time_to_before_optimize.pulse8_wgpu": [
 0.227,
@@ -15329,7 +15538,8 @@ null,
 0.213,
 0.21,
 0.211,
-0.141
+0.141,
+0.139
 ],
 "net.hey_snips_v4_model17.time_to_model_ready.2sec_wgpu": [
 0.339,
@@ -15402,7 +15612,8 @@ null,
 0.259,
 0.257,
 0.259,
-0.241
+0.241,
+0.24
 ],
 "net.hey_snips_v4_model17.time_to_model_ready.pulse8_wgpu": [
 0.423,
@@ -15475,7 +15686,8 @@ null,
 0.355,
 0.353,
 0.354,
-0.284
+0.284,
+0.283
 ],
 "net.hey_snips_v4_model17_nnef.active_at_before_optimize.pulse8_wgpu": [
 1631000,
@@ -15533,6 +15745,7 @@ null,
 1633000,
 1633000,
 1633000,
+1634000,
 1634000,
 1634000,
 1634000,
@@ -15621,7 +15834,8 @@ null,
 1407000,
 1407000,
 1407000,
-1407000
+1407000,
+1435000
 ],
 "net.hey_snips_v4_model17_nnef.evaltime.pulse8_wgpu": [
 0.003834,
@@ -15694,7 +15908,8 @@ null,
 0.001232,
 0.001246,
 0.001247,
-0.001248
+0.001248,
+0.001234
 ],
 "net.hey_snips_v4_model17_nnef.rsz_at_before_optimize.pulse8_wgpu": [
 27220000,
@@ -15767,7 +15982,8 @@ null,
 28540000,
 28950000,
 28330000,
-28910000
+28910000,
+28730000
 ],
 "net.hey_snips_v4_model17_nnef.rsz_at_model_ready.pulse8_wgpu": [
 255000000,
@@ -15840,7 +16056,8 @@ null,
 211500000,
 212100000,
 222100000,
-223900000
+223900000,
+221300000
 ],
 "net.hey_snips_v4_model17_nnef.time_to_before_optimize.pulse8_wgpu": [
 0.029,
@@ -15913,7 +16130,8 @@ null,
 0.026,
 0.026,
 0.026,
-0.027
+0.027,
+0.026
 ],
 "net.hey_snips_v4_model17_nnef.time_to_model_ready.pulse8_wgpu": [
 0.216,
@@ -15986,7 +16204,8 @@ null,
 0.166,
 0.165,
 0.166,
-0.167
+0.167,
+0.165
 ],
 "net.inceptionv1q.active_at_before_optimize.pass_wgpu": [
 7686000,
@@ -16044,6 +16263,7 @@ null,
 7568000,
 7568000,
 7568000,
+7572000,
 7572000,
 7572000,
 7572000,
@@ -16132,7 +16352,8 @@ null,
 9306000,
 9167000,
 9178000,
-9178000
+9178000,
+9209000
 ],
 "net.inceptionv1q.evaltime.pass_wgpu": [
 0.04474,
@@ -16205,7 +16426,8 @@ null,
 0.03257,
 0.02588,
 0.0236,
-0.02363
+0.02363,
+0.0232
 ],
 "net.inceptionv1q.rsz_at_before_optimize.pass_wgpu": [
 33370000,
@@ -16278,7 +16500,8 @@ null,
 34930000,
 35010000,
 34740000,
-34870000
+34870000,
+34910000
 ],
 "net.inceptionv1q.rsz_at_model_ready.pass_wgpu": [
 266300000,
@@ -16351,7 +16574,8 @@ null,
 228400000,
 228400000,
 238500000,
-238200000
+238200000,
+238000000
 ],
 "net.inceptionv1q.time_to_before_optimize.pass_wgpu": [
 0.067,
@@ -16424,7 +16648,8 @@ null,
 0.062,
 0.061,
 0.061,
-0.062
+0.062,
+0.061
 ],
 "net.inceptionv1q.time_to_model_ready.pass_wgpu": [
 0.407,
@@ -16497,7 +16722,8 @@ null,
 0.269,
 0.269,
 0.267,
-0.275
+0.275,
+0.267
 ],
 "net.inceptionv3.active_at_before_optimize.pass_wgpu": [
 97310000,
@@ -16536,6 +16762,7 @@ null,
 97260000,
 97260000,
 97260000,
+96940000,
 96940000,
 96940000,
 96940000,
@@ -16643,7 +16870,8 @@ null,
 3640000,
 3640000,
 3640000,
-3640000
+3640000,
+3732000
 ],
 "net.inceptionv3.evaltime.pass_wgpu": [
 0.127,
@@ -16716,7 +16944,8 @@ null,
 0.009029,
 0.009033,
 0.009031,
-0.00903
+0.00903,
+0.009036
 ],
 "net.inceptionv3.rsz_at_before_optimize.pass_wgpu": [
 134500000,
@@ -16789,7 +17018,8 @@ null,
 136500000,
 136200000,
 135600000,
-138200000
+138200000,
+138500000
 ],
 "net.inceptionv3.rsz_at_model_ready.pass_wgpu": [
 192200000,
@@ -16862,7 +17092,8 @@ null,
 226500000,
 226800000,
 236300000,
-236300000
+236300000,
+238100000
 ],
 "net.inceptionv3.time_to_before_optimize.pass_wgpu": [
 0.323,
@@ -16935,7 +17166,8 @@ null,
 0.267,
 0.27,
 0.263,
-0.265
+0.265,
+0.264
 ],
 "net.inceptionv3.time_to_model_ready.pass_wgpu": [
 0.598,
@@ -17008,7 +17240,8 @@ null,
 0.505,
 0.51,
 0.501,
-0.507
+0.507,
+0.506
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.active_at_before_optimize.2600ms_wgpu": [
 9610000,
@@ -17066,6 +17299,7 @@ null,
 9611000,
 9611000,
 9611000,
+9612000,
 9612000,
 9612000,
 9612000,
@@ -17154,6 +17388,7 @@ null,
 9622000,
 9622000,
 9622000,
+9675000,
 9675000
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.active_at_model_ready.2600ms_wgpu": [
@@ -17227,7 +17462,8 @@ null,
 2226000,
 2226000,
 2227000,
-2227000
+2227000,
+2243000
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.active_at_model_ready.pulse_240ms_wgpu": [
 7842000,
@@ -17300,7 +17536,8 @@ null,
 2248000,
 2248000,
 2249000,
-2302000
+2302000,
+2317000
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.evaltime.2600ms_wgpu": [
 0.007941,
@@ -17373,7 +17610,8 @@ null,
 0.003742,
 0.003798,
 0.003811,
-0.003742
+0.003742,
+0.003726
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.evaltime.pulse_240ms_wgpu": [
 0.002525,
@@ -17446,7 +17684,8 @@ null,
 0.002037,
 0.002026,
 0.002046,
-0.002039
+0.002039,
+0.002031
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.rsz_at_before_optimize.2600ms_wgpu": [
 40640000,
@@ -17519,7 +17758,8 @@ null,
 42470000,
 42580000,
 42050000,
-42380000
+42380000,
+42000000
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.rsz_at_before_optimize.pulse_240ms_wgpu": [
 41580000,
@@ -17592,7 +17832,8 @@ null,
 44180000,
 44380000,
 43900000,
-44030000
+44030000,
+43750000
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.rsz_at_model_ready.2600ms_wgpu": [
 260500000,
@@ -17665,7 +17906,8 @@ null,
 222600000,
 222700000,
 233000000,
-233000000
+233000000,
+232400000
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.rsz_at_model_ready.pulse_240ms_wgpu": [
 263300000,
@@ -17738,7 +17980,8 @@ null,
 223900000,
 224200000,
 236200000,
-234400000
+234400000,
+234100000
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.time_to_before_optimize.2600ms_wgpu": [
 0.058,
@@ -17808,6 +18051,7 @@ null,
 0.057,
 0.056,
 0.057,
+0.052,
 0.052,
 0.052,
 0.052,
@@ -17884,6 +18128,7 @@ null,
 0.067,
 0.066,
 0.067,
+0.063,
 0.063
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.time_to_model_ready.2600ms_wgpu": [
@@ -17957,7 +18202,8 @@ null,
 0.197,
 0.202,
 0.196,
-0.199
+0.199,
+0.198
 ],
 "net.mdl_en_2019_Q3_librispeech_onnx.time_to_model_ready.pulse_240ms_wgpu": [
 0.252,
@@ -18030,7 +18276,8 @@ null,
 0.205,
 0.205,
 0.206,
-0.205
+0.205,
+0.206
 ],
 "net.mobilenet_v1_1.active_at_before_optimize.pass_wgpu": [
 17460000,
@@ -18038,6 +18285,7 @@ null,
 17460000,
 null,
 null,
+17460000,
 17460000,
 17460000,
 17460000,
@@ -18176,7 +18424,8 @@ null,
 1179000,
 1179000,
 1179000,
-1179000
+1179000,
+1220000
 ],
 "net.mobilenet_v1_1.evaltime.pass_wgpu": [
 0.01438,
@@ -18249,7 +18498,8 @@ null,
 0.001439,
 0.001443,
 0.001439,
-0.001431
+0.001431,
+0.001424
 ],
 "net.mobilenet_v1_1.rsz_at_before_optimize.pass_wgpu": [
 47850000,
@@ -18322,7 +18572,8 @@ null,
 49600000,
 49840000,
 49080000,
-49680000
+49680000,
+50030000
 ],
 "net.mobilenet_v1_1.rsz_at_model_ready.pass_wgpu": [
 188800000,
@@ -18395,7 +18646,8 @@ null,
 221900000,
 222300000,
 231900000,
-231900000
+231900000,
+231800000
 ],
 "net.mobilenet_v1_1.time_to_before_optimize.pass_wgpu": [
 0.052,
@@ -18468,7 +18720,8 @@ null,
 0.047,
 0.048,
 0.047,
-0.049
+0.049,
+0.048
 ],
 "net.mobilenet_v1_1.time_to_model_ready.pass_wgpu": [
 0.239,
@@ -18541,7 +18794,8 @@ null,
 0.217,
 0.213,
 0.24,
-0.218
+0.218,
+0.201
 ],
 "net.mobilenet_v2_1.active_at_before_optimize.pass_wgpu": [
 25140000,
@@ -18588,6 +18842,7 @@ null,
 25140000,
 25140000,
 25140000,
+25150000,
 25150000,
 25150000,
 25150000,
@@ -18687,7 +18942,8 @@ null,
 1714000,
 1714000,
 1714000,
-1714000
+1714000,
+1765000
 ],
 "net.mobilenet_v2_1.evaltime.pass_wgpu": [
 0.01198,
@@ -18760,7 +19016,8 @@ null,
 0.002675,
 0.00267,
 0.002671,
-0.002675
+0.002675,
+0.002677
 ],
 "net.mobilenet_v2_1.rsz_at_before_optimize.pass_wgpu": [
 56950000,
@@ -18833,7 +19090,8 @@ null,
 58610000,
 58500000,
 57960000,
-58700000
+58700000,
+57830000
 ],
 "net.mobilenet_v2_1.rsz_at_model_ready.pass_wgpu": [
 189100000,
@@ -18906,7 +19164,8 @@ null,
 222400000,
 222600000,
 231900000,
-232600000
+232600000,
+229700000
 ],
 "net.mobilenet_v2_1.time_to_before_optimize.pass_wgpu": [
 0.079,
@@ -18979,6 +19238,7 @@ null,
 0.073,
 0.073,
 0.071,
+0.074,
 0.074
 ],
 "net.mobilenet_v2_1.time_to_model_ready.pass_wgpu": [
@@ -19052,7 +19312,8 @@ null,
 0.257,
 0.254,
 0.255,
-0.257
+0.257,
+0.23
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.active_at_before_optimize.wgpu": [
 59980000,
@@ -19125,6 +19386,7 @@ null,
 59980000,
 59980000,
 59980000,
+59990000,
 59990000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.active_at_model_ready.wgpu": [
@@ -19198,7 +19460,8 @@ null,
 458700,
 458700,
 458700,
-467800
+467800,
+478000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.evaltime.wgpu": [
 0.0009578,
@@ -19271,7 +19534,8 @@ null,
 0.0002611,
 0.0002603,
 0.0002603,
-0.0002607
+0.0002607,
+0.0002602
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.rsz_at_before_optimize.wgpu": [
 89180000,
@@ -19344,7 +19608,8 @@ null,
 91260000,
 91930000,
 91640000,
-91070000
+91070000,
+91210000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.rsz_at_model_ready.wgpu": [
 287600000,
@@ -19417,7 +19682,8 @@ null,
 213300000,
 216500000,
 226100000,
-224800000
+224800000,
+225800000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.time_to_before_optimize.wgpu": [
 0.041,
@@ -19490,7 +19756,8 @@ null,
 0.044,
 0.045,
 0.044,
-0.041
+0.041,
+0.042
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_decoder_pass.time_to_model_ready.wgpu": [
 0.253,
@@ -19563,7 +19830,8 @@ null,
 0.189,
 0.189,
 0.19,
-0.186
+0.186,
+0.191
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.active_at_before_optimize.wgpu": [
 2365000000,
@@ -19636,6 +19904,7 @@ null,
 2364000000,
 2364000000,
 2364000000,
+2365000000,
 2365000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.active_at_model_ready.wgpu": [
@@ -19709,7 +19978,8 @@ null,
 6616000,
 6616000,
 6616000,
-7048000
+7048000,
+7076000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.evaltime.wgpu": [
 0.2351,
@@ -19782,7 +20052,8 @@ null,
 0.01857,
 0.01866,
 0.01867,
-0.01866
+0.01866,
+0.01864
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.rsz_at_before_optimize.wgpu": [
 2411000000,
@@ -19855,7 +20126,8 @@ null,
 2413000000,
 2412000000,
 2406000000,
-2414000000
+2414000000,
+2410000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.rsz_at_model_ready.wgpu": [
 277800000,
@@ -19928,7 +20200,8 @@ null,
 239500000,
 240500000,
 245700000,
-252500000
+252500000,
+248100000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.time_to_before_optimize.wgpu": [
 5.198,
@@ -20001,7 +20274,8 @@ null,
 4.484,
 4.462,
 5.554,
-2.387
+2.387,
+2.685
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_1s.time_to_model_ready.wgpu": [
 6.446,
@@ -20074,7 +20348,8 @@ null,
 5.532,
 5.504,
 6.923,
-3.417
+3.417,
+3.773
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.active_at_before_optimize.wgpu": [
 2365000000,
@@ -20089,6 +20364,7 @@ null,
 null,
 2365000000,
 2365000000,
+2366000000,
 2366000000,
 2366000000,
 2366000000,
@@ -20220,7 +20496,8 @@ null,
 7270000,
 7270000,
 7270000,
-7436000
+7436000,
+7463000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.evaltime.wgpu": [
 0.09439,
@@ -20293,7 +20570,8 @@ null,
 0.01444,
 0.01444,
 0.01443,
-0.01443
+0.01443,
+0.01439
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.rsz_at_before_optimize.wgpu": [
 2412000000,
@@ -20366,7 +20644,8 @@ null,
 2414000000,
 2415000000,
 2410000000,
-2416000000
+2416000000,
+2413000000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.rsz_at_model_ready.wgpu": [
 279800000,
@@ -20439,7 +20718,8 @@ null,
 242000000,
 242900000,
 249700000,
-254500000
+254500000,
+251600000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.time_to_before_optimize.wgpu": [
 11.44,
@@ -20512,7 +20792,8 @@ null,
 6.474,
 6.426,
 7.165,
-2.835
+2.835,
+3.053
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_encoder_pulse320ms.time_to_model_ready.wgpu": [
 12.66,
@@ -20585,7 +20866,8 @@ null,
 7.569,
 7.531,
 8.452,
-3.921
+3.921,
+4.192
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_joint_pass.active_at_before_optimize.wgpu": [
 37920000,
@@ -20658,6 +20940,7 @@ null,
 37920000,
 37920000,
 37920000,
+37950000,
 37950000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_joint_pass.active_at_model_ready.wgpu": [
@@ -20731,7 +21014,8 @@ null,
 304400,
 304400,
 304400,
-330100
+330100,
+336000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_joint_pass.evaltime.wgpu": [
 0.0006988,
@@ -20804,7 +21088,8 @@ null,
 0.0002344,
 0.0002351,
 0.0002344,
-0.0002342
+0.0002342,
+0.0002347
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_joint_pass.rsz_at_before_optimize.wgpu": [
 65360000,
@@ -20877,7 +21162,8 @@ null,
 67000000,
 67690000,
 67300000,
-67170000
+67170000,
+67200000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_joint_pass.rsz_at_model_ready.wgpu": [
 184400000,
@@ -20950,6 +21236,7 @@ null,
 214000000,
 215000000,
 225300000,
+223800000,
 223800000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_joint_pass.time_to_before_optimize.wgpu": [
@@ -21023,7 +21310,8 @@ null,
 0.041,
 0.041,
 0.041,
-0.039
+0.039,
+0.04
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_joint_pass.time_to_model_ready.wgpu": [
 0.223,
@@ -21096,7 +21384,8 @@ null,
 0.192,
 0.224,
 0.196,
-0.189
+0.189,
+0.209
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.active_at_before_optimize.wgpu": [
 519800,
@@ -21169,6 +21458,7 @@ null,
 519100,
 519100,
 519100,
+556000,
 556000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.active_at_model_ready.wgpu": [
@@ -21242,7 +21532,8 @@ null,
 492200,
 492200,
 492200,
-529100
+529100,
+535000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.evaltime.wgpu": [
 0.0007256,
@@ -21315,7 +21606,8 @@ null,
 0.0004788,
 0.0004857,
 0.0004799,
-0.0004821
+0.0004821,
+0.0004964
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.rsz_at_before_optimize.wgpu": [
 28940000,
@@ -21388,7 +21680,8 @@ null,
 30760000,
 31170000,
 31040000,
-30800000
+30800000,
+30870000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.rsz_at_model_ready.wgpu": [
 251600000,
@@ -21461,7 +21754,8 @@ null,
 213300000,
 213500000,
 224000000,
-223400000
+223400000,
+222900000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.time_to_before_optimize.wgpu": [
 0.013,
@@ -21534,6 +21828,7 @@ null,
 0.014,
 0.014,
 0.014,
+0.012,
 0.012
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_1s.time_to_model_ready.wgpu": [
@@ -21607,7 +21902,8 @@ null,
 0.155,
 0.158,
 0.155,
-0.153
+0.153,
+0.16
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.active_at_before_optimize.wgpu": [
 248500,
@@ -21680,6 +21976,7 @@ null,
 249800,
 249800,
 249800,
+319700,
 319700
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.active_at_model_ready.wgpu": [
@@ -21753,7 +22050,8 @@ null,
 324500,
 324500,
 324500,
-394400
+394400,
+400200
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.evaltime.wgpu": [
 0.0004122,
@@ -21826,7 +22124,8 @@ null,
 0.000428,
 0.0004272,
 0.0004265,
-0.0004248
+0.0004248,
+0.0004229
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.rsz_at_before_optimize.wgpu": [
 30310000,
@@ -21899,7 +22198,8 @@ null,
 33180000,
 33170000,
 33440000,
-33170000
+33170000,
+33690000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.rsz_at_model_ready.wgpu": [
 251600000,
@@ -21972,6 +22272,7 @@ null,
 214600000,
 215500000,
 227600000,
+225100000,
 225100000
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.time_to_before_optimize.wgpu": [
@@ -22045,6 +22346,7 @@ null,
 0.031,
 0.031,
 0.03,
+0.021,
 0.021
 ],
 "net.nemotron_3_5_asr_streaming_0_6b_f32f32_preprocessor_pulse100ms.time_to_model_ready.wgpu": [
@@ -22118,7 +22420,8 @@ null,
 0.167,
 0.166,
 0.172,
-0.157
+0.157,
+0.16
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.active_at_before_optimize.wgpu": [
 47440000,
@@ -22191,6 +22494,7 @@ null,
 47440000,
 47440000,
 47440000,
+47450000,
 47450000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.active_at_model_ready.wgpu": [
@@ -22264,7 +22568,8 @@ null,
 452200,
 452200,
 452200,
-461000
+461000,
+471200
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.evaltime.wgpu": [
 0.000956,
@@ -22337,7 +22642,8 @@ null,
 0.0002378,
 0.0002374,
 0.0002374,
-0.0002363
+0.0002363,
+0.0002377
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.rsz_at_before_optimize.wgpu": [
 78550000,
@@ -22410,7 +22716,8 @@ null,
 81660000,
 82260000,
 82110000,
-83310000
+83310000,
+80420000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.rsz_at_model_ready.wgpu": [
 276900000,
@@ -22483,7 +22790,8 @@ null,
 213400000,
 216700000,
 225000000,
-225500000
+225500000,
+225700000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.time_to_before_optimize.wgpu": [
 0.039,
@@ -22556,6 +22864,7 @@ null,
 0.041,
 0.041,
 0.041,
+0.038,
 0.038
 ],
 "net.parakeet_tdt_600m_v3_f32f32_decoder_pass.time_to_model_ready.wgpu": [
@@ -22629,7 +22938,8 @@ null,
 0.182,
 0.188,
 0.183,
-0.185
+0.185,
+0.18
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.active_at_before_optimize.wgpu": [
 2342000000,
@@ -22637,6 +22947,7 @@ null,
 2342000000,
 null,
 null,
+2342000000,
 2342000000,
 2342000000,
 2342000000,
@@ -22775,7 +23086,8 @@ null,
 7049000,
 7049000,
 7049000,
-7236000
+7236000,
+7265000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.evaltime.wgpu": [
 0.2173,
@@ -22848,7 +23160,8 @@ null,
 0.01983,
 0.01982,
 0.01983,
-0.01981
+0.01981,
+0.01982
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.rsz_at_before_optimize.wgpu": [
 2388000000,
@@ -22921,6 +23234,7 @@ null,
 2384000000,
 2387000000,
 2383000000,
+2388000000,
 2388000000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.rsz_at_model_ready.wgpu": [
@@ -22994,7 +23308,8 @@ null,
 235900000,
 240100000,
 243400000,
-250200000
+250200000,
+249900000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.time_to_before_optimize.wgpu": [
 9.114,
@@ -23067,7 +23382,8 @@ null,
 9.32,
 8.446,
 9.331,
-7.772
+7.772,
+8.103
 ],
 "net.parakeet_tdt_600m_v3_f32f32_encoder_1s.time_to_model_ready.wgpu": [
 10.61,
@@ -23140,7 +23456,8 @@ null,
 10.61,
 9.496,
 10.65,
-8.818
+8.818,
+9.207
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.active_at_before_optimize.wgpu": [
 25380000,
@@ -23213,6 +23530,7 @@ null,
 25380000,
 25380000,
 25380000,
+25400000,
 25400000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.active_at_model_ready.wgpu": [
@@ -23286,7 +23604,8 @@ null,
 302700,
 302700,
 302700,
-324500
+324500,
+330500
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.evaltime.wgpu": [
 0.0004053,
@@ -23359,7 +23678,8 @@ null,
 0.0001356,
 0.0001355,
 0.0001351,
-0.0001355
+0.0001355,
+0.0001351
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.rsz_at_before_optimize.wgpu": [
 54970000,
@@ -23432,7 +23752,8 @@ null,
 56050000,
 57020000,
 56670000,
-56440000
+56440000,
+56410000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.rsz_at_model_ready.wgpu": [
 184300000,
@@ -23505,7 +23826,8 @@ null,
 213600000,
 215000000,
 224300000,
-223700000
+223700000,
+223300000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.time_to_before_optimize.wgpu": [
 0.03,
@@ -23578,6 +23900,7 @@ null,
 0.032,
 0.031,
 0.031,
+0.03,
 0.03
 ],
 "net.parakeet_tdt_600m_v3_f32f32_joint_pass.time_to_model_ready.wgpu": [
@@ -23651,7 +23974,8 @@ null,
 0.175,
 0.175,
 0.193,
-0.177
+0.177,
+0.176
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.active_at_before_optimize.wgpu": [
 579100,
@@ -23724,6 +24048,7 @@ null,
 578500,
 578500,
 578500,
+617700,
 617700
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.active_at_model_ready.wgpu": [
@@ -23797,7 +24122,8 @@ null,
 594500,
 594500,
 594500,
-633800
+633800,
+641300
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.evaltime.wgpu": [
 0.001148,
@@ -23870,7 +24196,8 @@ null,
 0.0006747,
 0.0006761,
 0.0006746,
-0.0006697
+0.0006697,
+0.000684
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.rsz_at_before_optimize.wgpu": [
 29080000,
@@ -23943,7 +24270,8 @@ null,
 31010000,
 31320000,
 31290000,
-30880000
+30880000,
+31130000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.rsz_at_model_ready.wgpu": [
 253600000,
@@ -24016,7 +24344,8 @@ null,
 213300000,
 213900000,
 224500000,
-223100000
+223100000,
+225100000
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.time_to_before_optimize.wgpu": [
 0.015,
@@ -24089,6 +24418,7 @@ null,
 0.017,
 0.017,
 0.017,
+0.014,
 0.014
 ],
 "net.parakeet_tdt_600m_v3_f32f32_preprocessor_1s.time_to_model_ready.wgpu": [
@@ -24162,7 +24492,8 @@ null,
 0.158,
 0.16,
 0.164,
-0.161
+0.161,
+0.163
 ],
 "net.ppocrv6_tiny_det.active_at_before_optimize.640px_wgpu": [
 null,
@@ -24220,6 +24551,7 @@ null,
 2730000,
 2730000,
 2730000,
+2732000,
 2732000,
 2732000,
 2732000,
@@ -24308,7 +24640,8 @@ null,
 2051000,
 2051000,
 2051000,
-2051000
+2051000,
+2103000
 ],
 "net.ppocrv6_tiny_det.evaltime.640px_wgpu": [
 null,
@@ -24381,7 +24714,8 @@ null,
 0.004139,
 0.004134,
 0.004126,
-0.004139
+0.004139,
+0.004134
 ],
 "net.ppocrv6_tiny_det.rsz_at_before_optimize.640px_wgpu": [
 null,
@@ -24454,7 +24788,8 @@ null,
 33580000,
 33850000,
 33210000,
-33500000
+33500000,
+33170000
 ],
 "net.ppocrv6_tiny_det.rsz_at_model_ready.640px_wgpu": [
 null,
@@ -24527,7 +24862,8 @@ null,
 221800000,
 222300000,
 231300000,
-229500000
+229500000,
+231600000
 ],
 "net.ppocrv6_tiny_det.time_to_before_optimize.640px_wgpu": [
 null,
@@ -24600,7 +24936,8 @@ null,
 0.045,
 0.046,
 0.045,
-0.046
+0.046,
+0.045
 ],
 "net.ppocrv6_tiny_det.time_to_model_ready.640px_wgpu": [
 null,
@@ -24673,7 +25010,8 @@ null,
 0.214,
 0.226,
 0.235,
-0.241
+0.241,
+0.211
 ],
 "net.ppocrv6_tiny_rec.active_at_before_optimize.320px_wgpu": [
 null,
@@ -24731,6 +25069,7 @@ null,
 4906000,
 4906000,
 4906000,
+4907000,
 4907000,
 4907000,
 4907000,
@@ -24819,7 +25158,8 @@ null,
 981100,
 981100,
 981100,
-981200
+981200,
+1006000
 ],
 "net.ppocrv6_tiny_rec.evaltime.320px_wgpu": [
 null,
@@ -24892,7 +25232,8 @@ null,
 0.0007229,
 0.0007237,
 0.0007261,
-0.0007197
+0.0007197,
+0.0007316
 ],
 "net.ppocrv6_tiny_rec.rsz_at_before_optimize.320px_wgpu": [
 null,
@@ -24965,7 +25306,8 @@ null,
 38670000,
 38490000,
 38170000,
-38300000
+38300000,
+38790000
 ],
 "net.ppocrv6_tiny_rec.rsz_at_model_ready.320px_wgpu": [
 null,
@@ -25038,7 +25380,8 @@ null,
 222400000,
 222200000,
 230900000,
-231900000
+231900000,
+229900000
 ],
 "net.ppocrv6_tiny_rec.time_to_before_optimize.320px_wgpu": [
 null,
@@ -25108,6 +25451,7 @@ null,
 0.027,
 0.025,
 0.026,
+0.022,
 0.022,
 0.022,
 0.022,
@@ -25184,7 +25528,8 @@ null,
 0.161,
 0.161,
 0.164,
-0.173
+0.173,
+0.203
 ],
 "net.sd15_dummy_f16_unet_step_b2.active_at_before_optimize.wgpu": [
 null,
@@ -25230,6 +25575,7 @@ null,
 1722000000,
 1722000000,
 1722000000,
+1723000000,
 1723000000,
 1723000000,
 1723000000,
@@ -25330,7 +25676,8 @@ null,
 8647000,
 8647000,
 8647000,
-8647000
+8647000,
+8667000
 ],
 "net.sd15_dummy_f16_unet_step_b2.evaltime.wgpu": [
 null,
@@ -25403,7 +25750,8 @@ null,
 0.354,
 0.3541,
 0.3542,
-0.3542
+0.3542,
+0.3539
 ],
 "net.sd15_dummy_f16_unet_step_b2.rsz_at_before_optimize.wgpu": [
 null,
@@ -25476,7 +25824,8 @@ null,
 1864000000,
 1862000000,
 1864000000,
-1863000000
+1863000000,
+1859000000
 ],
 "net.sd15_dummy_f16_unet_step_b2.rsz_at_model_ready.wgpu": [
 null,
@@ -25549,7 +25898,8 @@ null,
 240000000,
 241100000,
 248800000,
-251600000
+251600000,
+251700000
 ],
 "net.sd15_dummy_f16_unet_step_b2.time_to_before_optimize.wgpu": [
 null,
@@ -25622,7 +25972,8 @@ null,
 9.812,
 9.851,
 10.46,
-10.31
+10.31,
+10.46
 ],
 "net.sd15_dummy_f16_unet_step_b2.time_to_model_ready.wgpu": [
 null,
@@ -25695,7 +26046,8 @@ null,
 11.84,
 11.88,
 13.13,
-12.36
+12.36,
+12.53
 ],
 "net.sd15_dummy_f16_vae_decoder_512px.active_at_before_optimize.wgpu": [
 null,
@@ -25703,6 +26055,7 @@ null,
 null,
 null,
 null,
+99390000,
 99390000,
 99390000,
 99390000,
@@ -25841,7 +26194,8 @@ null,
 2256000,
 2256000,
 2256000,
-2256000
+2256000,
+2286000
 ],
 "net.sd15_dummy_f16_vae_decoder_512px.evaltime.wgpu": [
 null,
@@ -25914,7 +26268,8 @@ null,
 0.3009,
 0.3003,
 0.3003,
-0.3006
+0.3006,
+0.3003
 ],
 "net.sd15_dummy_f16_vae_decoder_512px.rsz_at_before_optimize.wgpu": [
 null,
@@ -25987,7 +26342,8 @@ null,
 133500000,
 135900000,
 134000000,
-133600000
+133600000,
+133800000
 ],
 "net.sd15_dummy_f16_vae_decoder_512px.rsz_at_model_ready.wgpu": [
 null,
@@ -26060,7 +26416,8 @@ null,
 227000000,
 229200000,
 239600000,
-238800000
+238800000,
+238600000
 ],
 "net.sd15_dummy_f16_vae_decoder_512px.time_to_before_optimize.wgpu": [
 null,
@@ -26133,7 +26490,8 @@ null,
 0.573,
 0.575,
 0.606,
-0.605
+0.605,
+0.609
 ],
 "net.sd15_dummy_f16_vae_decoder_512px.time_to_model_ready.wgpu": [
 null,
@@ -26206,7 +26564,8 @@ null,
 0.998,
 0.999,
 1.031,
-1.032
+1.032,
+1.033
 ],
 "net.sd15_dummy_f32_unet_step_b2.active_at_before_optimize.wgpu": [
 null,
@@ -26221,6 +26580,7 @@ null,
 3441000000,
 null,
 null,
+3441000000,
 3441000000,
 3441000000,
 3441000000,
@@ -26352,7 +26712,8 @@ null,
 8831000,
 8831000,
 8831000,
-8831000
+8831000,
+8853000
 ],
 "net.sd15_dummy_f32_unet_step_b2.evaltime.wgpu": [
 null,
@@ -26425,7 +26786,8 @@ null,
 0.3786,
 0.3788,
 0.3791,
-0.3793
+0.3793,
+0.3784
 ],
 "net.sd15_dummy_f32_unet_step_b2.rsz_at_before_optimize.wgpu": [
 null,
@@ -26498,7 +26860,8 @@ null,
 3533000000,
 3540000000,
 3519000000,
-3544000000
+3544000000,
+3528000000
 ],
 "net.sd15_dummy_f32_unet_step_b2.rsz_at_model_ready.wgpu": [
 null,
@@ -26571,7 +26934,8 @@ null,
 239900000,
 241200000,
 249100000,
-250400000
+250400000,
+250300000
 ],
 "net.sd15_dummy_f32_unet_step_b2.time_to_before_optimize.wgpu": [
 null,
@@ -26644,7 +27008,8 @@ null,
 9.468,
 9.397,
 9.553,
-9.352
+9.352,
+9.538
 ],
 "net.sd15_dummy_f32_unet_step_b2.time_to_model_ready.wgpu": [
 null,
@@ -26717,7 +27082,8 @@ null,
 13.53,
 13.35,
 13.57,
-13.36
+13.36,
+13.54
 ],
 "net.sd15_dummy_f32_vae_decoder_512px.active_at_before_optimize.wgpu": [
 null,
@@ -26725,6 +27091,7 @@ null,
 null,
 null,
 null,
+198300000,
 198300000,
 198300000,
 198300000,
@@ -26863,7 +27230,8 @@ null,
 2241000,
 2241000,
 2241000,
-2241000
+2241000,
+2250000
 ],
 "net.sd15_dummy_f32_vae_decoder_512px.evaltime.wgpu": [
 null,
@@ -26936,7 +27304,8 @@ null,
 0.3435,
 0.3435,
 0.3436,
-0.3437
+0.3437,
+0.3436
 ],
 "net.sd15_dummy_f32_vae_decoder_512px.rsz_at_before_optimize.wgpu": [
 null,
@@ -27009,7 +27378,8 @@ null,
 232200000,
 233100000,
 233300000,
-233500000
+233500000,
+233400000
 ],
 "net.sd15_dummy_f32_vae_decoder_512px.rsz_at_model_ready.wgpu": [
 null,
@@ -27082,7 +27452,8 @@ null,
 228800000,
 231500000,
 239800000,
-239000000
+239000000,
+240300000
 ],
 "net.sd15_dummy_f32_vae_decoder_512px.time_to_before_optimize.wgpu": [
 null,
@@ -27155,7 +27526,8 @@ null,
 0.541,
 0.544,
 0.548,
-0.546
+0.546,
+0.549
 ],
 "net.sd15_dummy_f32_vae_decoder_512px.time_to_model_ready.wgpu": [
 null,
@@ -27228,7 +27600,8 @@ null,
 1.088,
 1.085,
 1.096,
-1.092
+1.092,
+1.095
 ],
 "net.speaker_id.active_at_before_optimize.pulse8_wgpu": [
 968900,
@@ -27301,6 +27674,7 @@ null,
 970700,
 970700,
 970700,
+993700,
 993700
 ],
 "net.speaker_id.active_at_model_ready.pulse8_wgpu": [
@@ -27374,7 +27748,8 @@ null,
 616000,
 616000,
 616000,
-639000
+639000,
+647700
 ],
 "net.speaker_id.evaltime.pulse8_wgpu": [
 0.001073,
@@ -27447,7 +27822,8 @@ null,
 0.0006075,
 0.0006095,
 0.0006032,
-0.0006098
+0.0006098,
+0.0006076
 ],
 "net.speaker_id.rsz_at_before_optimize.pulse8_wgpu": [
 30190000,
@@ -27520,7 +27896,8 @@ null,
 32580000,
 32830000,
 32070000,
-32490000
+32490000,
+32250000
 ],
 "net.speaker_id.rsz_at_model_ready.pulse8_wgpu": [
 253800000,
@@ -27593,7 +27970,8 @@ null,
 218400000,
 218500000,
 228200000,
-227700000
+227700000,
+228300000
 ],
 "net.speaker_id.time_to_before_optimize.pulse8_wgpu": [
 0.011,
@@ -27666,6 +28044,7 @@ null,
 0.012,
 0.012,
 0.012,
+0.009,
 0.009
 ],
 "net.speaker_id.time_to_model_ready.pulse8_wgpu": [
@@ -27739,7 +28118,8 @@ null,
 0.149,
 0.15,
 0.15,
-0.146
+0.146,
+0.148
 ],
 "net.trunet.active_at_before_optimize.pulse1_f32_wgpu": [
 3860000,
@@ -27812,6 +28192,7 @@ null,
 3829000,
 3829000,
 3829000,
+3866000,
 3866000
 ],
 "net.trunet.active_at_model_ready.pulse1_f32_wgpu": [
@@ -27885,7 +28266,8 @@ null,
 2068000,
 2068000,
 2069000,
-2105000
+2105000,
+2131000
 ],
 "net.trunet.evaltime.pulse1_f32_wgpu": [
 0.004858,
@@ -27958,6 +28340,7 @@ null,
 0.001471,
 0.001473,
 0.001475,
+0.001474,
 0.001474
 ],
 "net.trunet.rsz_at_before_optimize.pulse1_f32_wgpu": [
@@ -28031,7 +28414,8 @@ null,
 34820000,
 35310000,
 35120000,
-35040000
+35040000,
+35220000
 ],
 "net.trunet.rsz_at_model_ready.pulse1_f32_wgpu": [
 255900000,
@@ -28104,7 +28488,8 @@ null,
 220400000,
 220600000,
 231100000,
-231100000
+231100000,
+230900000
 ],
 "net.trunet.time_to_before_optimize.pulse1_f32_wgpu": [
 0.096,
@@ -28177,7 +28562,8 @@ null,
 0.089,
 0.089,
 0.089,
-0.082
+0.082,
+0.081
 ],
 "net.trunet.time_to_model_ready.pulse1_f32_wgpu": [
 0.269,
@@ -28250,7 +28636,8 @@ null,
 0.234,
 0.234,
 0.235,
-0.228
+0.228,
+0.227
 ],
 "net.voicecom_fake_quant.active_at_before_optimize.2sec_wgpu": [
 2816000,
@@ -28297,6 +28684,7 @@ null,
 2805000,
 2805000,
 2805000,
+2806000,
 2806000,
 2806000,
 2806000,
@@ -28396,7 +28784,8 @@ null,
 430800,
 430800,
 430800,
-430900
+430900,
+435100
 ],
 "net.voicecom_fake_quant.evaltime.2sec_wgpu": [
 0.004381,
@@ -28469,7 +28858,8 @@ null,
 0.0004938,
 0.0004928,
 0.0004955,
-0.0004998
+0.0004998,
+0.0004979
 ],
 "net.voicecom_fake_quant.rsz_at_before_optimize.2sec_wgpu": [
 32910000,
@@ -28542,7 +28932,8 @@ null,
 35350000,
 35250000,
 34550000,
-34750000
+34750000,
+34590000
 ],
 "net.voicecom_fake_quant.rsz_at_model_ready.2sec_wgpu": [
 186300000,
@@ -28615,7 +29006,8 @@ null,
 219800000,
 220100000,
 229600000,
-229300000
+229300000,
+228300000
 ],
 "net.voicecom_fake_quant.time_to_before_optimize.2sec_wgpu": [
 0.012,
@@ -28688,6 +29080,7 @@ null,
 0.012,
 0.012,
 0.011,
+0.01,
 0.01
 ],
 "net.voicecom_fake_quant.time_to_model_ready.2sec_wgpu": [
@@ -28761,7 +29154,8 @@ null,
 0.146,
 0.148,
 0.151,
-0.149
+0.149,
+0.151
 ],
 "net.voicecom_float.active_at_before_optimize.2sec_wgpu": [
 2641000,
@@ -28808,6 +29202,7 @@ null,
 2642000,
 2642000,
 2642000,
+2643000,
 2643000,
 2643000,
 2643000,
@@ -28907,7 +29302,8 @@ null,
 343000,
 343000,
 343000,
-343000
+343000,
+346700
 ],
 "net.voicecom_float.evaltime.2sec_wgpu": [
 0.004276,
@@ -28980,7 +29376,8 @@ null,
 0.000385,
 0.0003844,
 0.0003849,
-0.0003856
+0.0003856,
+0.0003852
 ],
 "net.voicecom_float.rsz_at_before_optimize.2sec_wgpu": [
 31420000,
@@ -29053,7 +29450,8 @@ null,
 33610000,
 33570000,
 32840000,
-33280000
+33280000,
+32980000
 ],
 "net.voicecom_float.rsz_at_model_ready.2sec_wgpu": [
 185300000,
@@ -29126,7 +29524,8 @@ null,
 218500000,
 218500000,
 228000000,
-225900000
+225900000,
+228700000
 ],
 "net.voicecom_float.time_to_before_optimize.2sec_wgpu": [
 0.008,
@@ -29199,6 +29598,7 @@ null,
 0.007,
 0.007,
 0.008,
+0.007,
 0.007
 ],
 "net.voicecom_float.time_to_model_ready.2sec_wgpu": [
@@ -29272,7 +29672,8 @@ null,
 0.174,
 0.147,
 0.141,
-0.14
+0.14,
+0.15
 ]
 }
 }
