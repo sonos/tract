@@ -1324,6 +1324,45 @@ impl WgpuQueue {
         Ok((out?, self.read_profile()?))
     }
 
+    /// Ordered dispatch labels and GPU nanoseconds from a scoped native run.
+    /// Requires timestamps and fewer than 2048 dispatches. Each dispatch uses a separate pass;
+    /// these timings describe attribution, not uninstrumented latency. Restores profiling on unwind.
+    pub fn profile_dispatches<R>(
+        &self,
+        f: impl FnOnce() -> TractResult<R>,
+    ) -> TractResult<(R, Vec<(&'static str, f64)>)> {
+        ensure!(self.context.timestamps(), "The adapter has no GPU timestamps");
+        ensure!(!self.profile.get(), "WGPU profiling is already active");
+        ensure!(!self.compiling.get(), "Cannot profile pipeline compilation");
+        self.flush()?;
+        self.ensure_queries()?;
+        self.profiled.borrow_mut().clear();
+        self.profile.set(true);
+        struct Reset<'a>(&'a Cell<bool>);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+        let _reset = Reset(&self.profile);
+        let result = f();
+        let flushed = self.flush();
+        let value = result?;
+        flushed?;
+        ensure!(
+            self.profiled.borrow().len() < MAX_QUERIES as usize / 2,
+            "WGPU profiling exhausted its timestamp budget"
+        );
+        Ok((value, self.read_dispatch_profile()?))
+    }
+
+    /// Number of already encoded and still pending dispatches within an active profile.
+    /// Differences around one node's evaluation identify its range in `profile_dispatches`.
+    pub fn profile_dispatch_count(&self) -> TractResult<usize> {
+        ensure!(self.profile.get(), "WGPU profiling is not active");
+        Ok(self.profiled.borrow().len() + self.pending.borrow().len())
+    }
+
     fn ensure_queries(&self) -> TractResult<()> {
         let mut slot = self.queries.borrow_mut();
         if slot.is_some() {
@@ -1352,7 +1391,7 @@ impl WgpuQueue {
         Ok(())
     }
 
-    fn read_profile(&self) -> TractResult<Vec<(&'static str, KernelTime)>> {
+    fn read_dispatch_profile(&self) -> TractResult<Vec<(&'static str, f64)>> {
         let profiled = std::mem::take(&mut *self.profiled.borrow_mut());
         if profiled.is_empty() {
             return Ok(vec![]);
@@ -1383,12 +1422,21 @@ impl WgpuQueue {
         };
         queries.read.unmap();
 
+        Ok(profiled
+            .into_iter()
+            .map(|(label, base)| {
+                let (start, end) = (ticks[base as usize], ticks[base as usize + 1]);
+                (label, end.saturating_sub(start) as f64 * period)
+            })
+            .collect())
+    }
+
+    fn read_profile(&self) -> TractResult<Vec<(&'static str, KernelTime)>> {
         let mut by_label: HashMap<&'static str, KernelTime> = HashMap::new();
-        for (label, base) in profiled {
-            let (start, end) = (ticks[base as usize], ticks[base as usize + 1]);
+        for (label, nanos) in self.read_dispatch_profile()? {
             let e = by_label.entry(label).or_default();
             e.calls += 1;
-            e.nanos += end.saturating_sub(start) as f64 * period;
+            e.nanos += nanos;
         }
         let mut out: Vec<_> = by_label.into_iter().collect();
         out.sort_by(|a, b| b.1.nanos.total_cmp(&a.1.nanos));

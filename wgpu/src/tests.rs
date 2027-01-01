@@ -11,6 +11,44 @@ use crate::test_utils::{close, f16_vs_f32, fill, gpu_vs_cpu, transformed};
 use crate::{WgpuTransform, with_wgpu_queue};
 
 #[test]
+fn ordered_profile_recovers_after_error_and_unwind() -> TractResult<()> {
+    use tract_core::ops::nn::sigmoid;
+    with_wgpu_queue(|q| {
+        ensure!(q.context().timestamps(), "GPU timestamps are required");
+        assert!(q.profile_dispatches::<()>(|| bail!("injected profile error")).is_err());
+        assert!(q.profile_dispatch_count().is_err());
+        let unwind = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            q.profile_dispatches::<()>(|| panic!("injected profile unwind"))
+        }));
+        assert!(unwind.is_err());
+        assert!(q.profile_dispatch_count().is_err());
+        let input = tensor1(&[0.0f32, 1.0, 2.0, 3.0]).into_device()?;
+        let copied = DeviceTensor::uninitialized_dt(DatumType::F32, &[4])?;
+        let output = DeviceTensor::uninitialized_dt(DatumType::F32, &[4])?;
+        let (_, timings) = q.profile_dispatches(|| {
+            assert_eq!(q.profile_dispatch_count()?, 0);
+            assert!(q.profile_dispatches(|| Ok(())).is_err());
+            wgpu_copy_nd_dispatch(&input, 0, &[1], &copied, 0, &[4], &[1])?;
+            assert_eq!(q.profile_dispatch_count()?, 1);
+            wgpu_element_wise_dispatch(&*sigmoid().0, &copied, &output)?;
+            assert_eq!(q.profile_dispatch_count()?, 2);
+            Ok(())
+        })?;
+        assert_eq!(timings.len(), 2);
+        assert!(timings.iter().all(|(_, nanos)| *nanos > 0.0));
+        assert_ne!(timings[0].0, timings[1].0);
+        let actual = output.to_host()?.into_tensor();
+        let expected = tensor1(&[0.5f32, 0.7310586, 0.880797, 0.95257413]);
+        close(&actual, &expected)?;
+        assert!(q.profile_dispatch_count().is_err());
+        wgpu_copy_nd_dispatch(&input, 0, &[1], &copied, 0, &[4], &[1])?;
+        q.flush()?;
+        assert_eq!(copied.to_host()?.into_tensor(), tensor1(&[0.0f32, 1.0, 2.0, 3.0]));
+        Ok(())
+    })
+}
+
+#[test]
 fn upload_download_roundtrip() -> TractResult<()> {
     with_wgpu_queue(|_| {
         let t = Tensor::from_shape(&[2, 3], &(0..6).map(|i| i as f32).collect::<Vec<_>>())?;

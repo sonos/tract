@@ -134,14 +134,15 @@ struct Or {
 struct Min {
     template <typename T>
     T operator()(T x, T y) {
-        return x < y ? x : y;
+        // `?:` rejects a vector condition: bool4 is not the same width as float4.
+        return metal::select(y, x, x < y);
     }
 };
 
 struct Max {
     template <typename T>
     T operator()(T x, T y) {
-        return x > y ? x : y;
+        return metal::select(y, x, x > y);
     }
 };
 
@@ -328,6 +329,61 @@ template<typename T4, typename Op>
 
 typedef decltype(bin_op_1row<float4, Mul>) bin_op_1row_t;
 
+// Packed elementwise or a one-element broadcast. `mode` 0 reads both operands
+// as vectors, 1 splats the right element, 2 splats the left. Thread `n/4`
+// writes the 1–3 element tail; every other thread past the vector count returns.
+template<typename T4, typename T, typename Op>
+[[kernel]] void bin_op_flat4(device const void *lhs_b [[buffer(0)]],
+                             device const void *rhs_b [[buffer(1)]],
+                             device void *output_b [[buffer(2)]],
+                             constant uint *params [[buffer(3)]],
+                             uint tpig [[thread_position_in_grid]]) {
+    device const T4 *lhs4 = (device const T4 *)lhs_b;
+    device const T4 *rhs4 = (device const T4 *)rhs_b;
+    device const T *lhs1 = (device const T *)lhs_b;
+    device const T *rhs1 = (device const T *)rhs_b;
+    device T4 *out4 = (device T4 *)output_b;
+    device T *out1 = (device T *)output_b;
+    uint n = params[0];
+    uint mode = params[1];
+    uint n4 = n >> 2;
+    uint tail = n & 3u;
+    if (tpig < n4) {
+        T4 x;
+        T4 y;
+        if (mode == 2u) {
+            x = T4(lhs1[0]);
+            y = rhs4[tpig];
+        } else if (mode == 1u) {
+            x = lhs4[tpig];
+            y = T4(rhs1[0]);
+        } else {
+            x = lhs4[tpig];
+            y = rhs4[tpig];
+        }
+        out4[tpig] = Op()(x, y);
+        return;
+    }
+    if (tail == 0u || tpig != n4) {
+        return;
+    }
+    uint base = n4 << 2;
+    for (uint r = 0u; r < tail; r++) {
+        T x = mode == 2u ? lhs1[0] : lhs1[base + r];
+        T y = mode == 1u ? rhs1[0] : rhs1[base + r];
+        out1[base + r] = Op()(x, y);
+    }
+}
+
+#define INSTANTIATE_FLAT4(name, op, tname, T4, T)                              \
+template [[host_name("bin_ops::" #name "_flat4_" #tname)]] [[kernel]]          \
+void bin_op_flat4<T4, T, op>(device const void *, device const void *,         \
+    device void *, constant uint *, uint);
+
+#define INSTANTIATE_FLAT4_FLOAT(name, op)                                      \
+INSTANTIATE_FLAT4(name, op, f32, float4, float)                                \
+INSTANTIATE_FLAT4(name, op, f16, half4, half)
+
 INSTANTIATE_ALL_TYPES(mul, Mul)
 INSTANTIATE_ALL_TYPES(div, Div)
 INSTANTIATE_ALL_TYPES(add, Add)
@@ -351,6 +407,11 @@ INSTANTIATE_BIN_OP(bitor, BitOr, bool, bool, bool)
 INSTANTIATE_BIN_OP(bitxor, BitXor, bool, bool, bool)
 
 INSTANTIATE_1ROW_BIN_OP()
+INSTANTIATE_FLAT4_FLOAT(mul, Mul)
+INSTANTIATE_FLAT4_FLOAT(add, Add)
+INSTANTIATE_FLAT4_FLOAT(sub, Sub)
+INSTANTIATE_FLAT4_FLOAT(min, Min)
+INSTANTIATE_FLAT4_FLOAT(max, Max)
 
 template <typename Op>
 struct ViaF32x4 {
