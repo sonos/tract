@@ -10,7 +10,7 @@ categories = ["science"]
 autobenches = false
 edition = "2024"
 rust-version.workspace = true
-include = [ "/Cargo.toml", "/LICENSE*", "/src/**/*.rs", "/tests/**/*.rs" ]
+include = [ "/Cargo.toml", "/LICENSE*", "/src/**/*.rs", "/tests/**/*.rs", "/examples/**/*.rs" ]
 
 [dependencies]
 anyhow.workspace = true
@@ -34,6 +34,7 @@ tract-gpu = { workspace = true, optional = true }
 serde_json.workspace = true
 
 [target.'cfg(any(target_vendor = "apple"))'.dependencies]
+metal = { workspace = true, optional = true }
 tract-metal = { workspace = true, optional = true }
 
 [target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
@@ -106,6 +107,9 @@ wgpu = ["dep:tract-wgpu", "dep:tract-gpu", "dep:wgpu", "dep:wasm-bindgen", "dep:
 # natively too. Unstable: the shape of this API may change.
 unstable-wgpu-async = ["wgpu"]
 
+# Native Metal device, GPU completion and texture interop. Unstable API.
+unstable-metal = ["metal", "dep:metal", "dep:tract-gpu"]
+
 # Marker feature implicitly enabled by every cuda-XXXXX selector below.
 # Gates the `extern crate tract_cuda` that registers the CUDA runtime.
 # Not meant to be enabled directly — always pick a concrete cuda-XXXXX so
@@ -159,3 +163,11 @@ js-sys = { version = "0.3", optional = true }
 wgpu = { workspace = true, features = ["default"], optional = true }
 wasm-bindgen = { version = "0.2", optional = true }
 web-sys = { version = "0.3", features = ["OffscreenCanvas", "VideoFrame"], optional = true }
+
+[[example]]
+name = "metal_texture_mask"
+required-features = ["unstable-metal"]
+
+[[example]]
+name = "metal_profile"
+required-features = ["unstable-metal"]

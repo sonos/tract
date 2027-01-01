@@ -1,0 +1,10 @@
+version 1.0;
+
+graph recurrent(x, state) -> (mask, next_state)
+{
+    x = external<scalar>(shape = [1, 1, 2, 2]);
+    state = external<scalar>(shape = [1, 1, 2, 2]);
+    summed = add(x, state);
+    mask = sigmoid(summed);
+    next_state = add(summed, x);
+}

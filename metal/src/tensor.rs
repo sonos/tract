@@ -118,7 +118,11 @@ pub struct MetalTensor {
 
 impl std::fmt::Debug for MetalTensor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "MetalTensor: {:?}", self.inner)
+        f.debug_struct("MetalTensor")
+            .field("datum_type", &self.datum_type())
+            .field("shape", &self.shape())
+            .field("strides", &self.strides())
+            .finish()
     }
 }
 
@@ -200,15 +204,6 @@ impl OwnedDeviceTensor for MetalTensor {
 
 impl Display for MetalTensor {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.inner {
-            MValue::Natural(t) => {
-                let content = t.dump(false).unwrap_or_else(|e| format!("Error : {e:?}"));
-                write!(f, "GPU {{ {content} }}")
-            }
-            MValue::Reshaped { t, shape, strides: _ } => {
-                let content = t.dump(false).unwrap_or_else(|e| format!("Error : {e:?}"));
-                write!(f, "GPU reshaped: {:?} - {{ {content} }}", shape)
-            }
-        }
+        write!(f, "MetalTensor {:?} {:?}", self.datum_type(), self.shape())
     }
 }

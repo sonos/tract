@@ -4,6 +4,7 @@ use tract_core::internal::num_integer::Integer;
 use tract_core::internal::*;
 
 use crate::fact::DeviceTypedFactExt;
+use crate::owned_output::DeviceOwnedOutput;
 use crate::sync::{DeviceSync, DeviceSyncKind};
 
 /// Requirement for node outputs from a memory perspective.
@@ -89,9 +90,10 @@ pub fn eval_device_mem_req_for_nodes(
 
         let returned = outputs.iter().any(|o| o.node == node.id)
             || next_nodes(model, node).is_some_and(|nodes| {
-                nodes
-                    .iter()
-                    .any(|it| it.op_is::<DeviceSync>() && outputs.iter().any(|o| o.node == it.id))
+                nodes.iter().any(|it| {
+                    (it.op_is::<DeviceSync>() || it.op_is::<DeviceOwnedOutput>())
+                        && outputs.iter().any(|o| o.node == it.id)
+                })
             });
 
         !(cpu_sync_in_next_nodes || options.exclude_outputs && returned)
