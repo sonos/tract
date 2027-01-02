@@ -317,6 +317,9 @@ impl FlashSdpaOp {
                 // l_new = exp(m[i] - m_new[i]) * l[i] + exp(tile_m[i] - m_new[i]) * tile_l[i]
                 let l_new = (0..q_range.len())
                     .map(|i| {
+                        if tile_l[(i, 0)] == 0. {
+                            return l[i];
+                        }
                         (m[i] - m_new[i]).exp() * l[i]
                             + (tile_m[i] - m_new[i]).exp() * tile_l[(i, 0)]
                     })
@@ -326,6 +329,10 @@ impl FlashSdpaOp {
                 // factors. `pv_strided` keeps the old per-column path for A/B benching only.
                 let sv_tile = if pv_strided { None } else { Some(s.dot(&vblock)) };
                 for i in 0..q_range.len() {
+                    // The mask leaves this query no key in the tile.
+                    if tile_l[(i, 0)] == 0. {
+                        continue;
+                    }
                     let r_l_new = l_new[i].recip();
                     let mul_o = ((m[i] - m_new[i]).exp()) * l[i] * r_l_new;
                     let mul_sv = ((tile_m[i] - m_new[i]).exp()) * r_l_new;
@@ -440,6 +447,34 @@ mod tests {
                 let found = attend(mask)?.remove(0);
                 found.close_enough(&expected, Approximation::Exact)?;
             }
+        }
+        Ok(())
+    }
+
+    /// The keys a query sees may leave whole tiles out, which other queries of the tile see.
+    #[test]
+    fn each_query_sees_its_own_keys_alone() -> TractResult<()> {
+        let (sk, d) = (300, 8);
+        let seen = [0..300, 140..300, 0..5, 135..160, 299..300];
+        let array =
+            |rows: usize, seed| Array4::from_shape_vec((1, 1, rows, d), rng(rows * d, seed));
+        let (q, k, v) = (array(seen.len(), 1)?, array(sk, 2)?, array(sk, 3)?);
+        let mask = Array4::from_shape_fn((1, 1, seen.len(), sk), |(_, _, query, key)| {
+            if seen[query].contains(&key) { 0. } else { f32::NEG_INFINITY }
+        });
+        let op = FlashSdpaOp { causal: false, scale: None };
+        let found = op.flash_attention_gqa(q.view(), k.view(), v.view(), Some(mask.view()));
+        for (query, keys) in seen.into_iter().enumerate() {
+            let expected = op.flash_attention_gqa(
+                q.slice(s!(.., .., query..=query, ..)),
+                k.slice(s!(.., .., keys.clone(), ..)),
+                v.slice(s!(.., .., keys, ..)),
+                None,
+            );
+            let found = found.slice(s!(.., .., query..=query, ..)).to_owned().into_tensor();
+            found
+                .close_enough(&expected.into_tensor(), Approximation::Close)
+                .with_context(|| format!("Query {query}"))?;
         }
         Ok(())
     }
