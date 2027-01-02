@@ -110,41 +110,144 @@ avx2_mmm_i32_8x8_{{suffix}} proc
     jmp             {{L}}non_linear_loop
 
 {{L}}main_loop_packed_packed_i8i8:
-    // PackedI8K4 layout: per K=4 block, 32 bytes of A (lane m = A[m, 4kb..4kb+3])
-    // and 32 bytes of B (lane n = B[n, 4kb..4kb+3]). Each i32 lane is split into
-    // its even and odd k bytes, sign-extended to i16, so that VPMADDWD sums two
-    // products per lane. It is exact: 2 * 128 * 128 is far from the i32 limit.
-    // B is split four columns at a time, then each column is splat by a shuffle.
+    // A is PackedI8K4Maddubs: the biases of its rows, the numbers of groups and the offsets of the
+    // matching blocks of B, then blocks of 32 bytes, lane m = A[m, 4kb..4kb+3], by groups.
+    // B is PackedI8K4: by block, 32 bytes, lane n = B[n, 4kb..4kb+3].
+    //
+    // VPMADDUBSW sums pairs of products of an unsigned and a signed byte in an i16. These sums can
+    // be added up in a group, which then takes a single VPMADDWD. B is offset by 128 on the stack,
+    // but for the turned blocks: their products are |A[m]| * (B[n] ^ mask), with all the bits of
+    // the mask set where A[m] < 0, and the biases make up for the |A[m]| that these lack.
+
+    mov             r14,    rsp
+    sub             rsp,    96
+    and             rsp,    -32
 
     add             rcx,    3
     shr             rcx,    2                      // rcx <- ceil(k/4) K=4 blocks
+    mov             r8,     rax                    // r8 <- biases, then numbers of groups
+    lea             r13,    [rax + 48]             // r13 <- offsets in B
+    lea             rcx,    [rcx * 4 + 79]
+    and             rcx,    -32
+    add             rax,    rcx                    // rax <- blocks
 
-{{L}}loop_4k_i8i8:
-    vmovdqu         ymm9,   ymmword ptr [rax]
-    vpsllw          ymm8,   ymm9,   8
-    vpsraw          ymm8,   ymm8,   8              // A[m], k = 0, 2
-    vpsraw          ymm9,   ymm9,   8              // A[m], k = 1, 3
+    vpcmpeqd        ymm15,  ymm15,  ymm15
+    vpsrlw          ymm10,  ymm15,  15             // 1 in every i16
+    vpabsb          ymm11,  ymm15
+    vpsllw          ymm11,  ymm11,  7              // 128 in every u8
 
-    {% for half in range(0, 2) %}
-    vbroadcasti128  ymm11,  xmmword ptr [rbx + {{half}} * 16]
-    vpsllw          ymm10,  ymm11,  8
-    vpsraw          ymm10,  ymm10,  8              // B[n], k = 0, 2
-    vpsraw          ymm11,  ymm11,  8              // B[n], k = 1, 3
-    {% for n in range(0, 4) %}
-    vpshufd         ymm12,  ymm10,  {{n * 85}}
-    vpshufd         ymm13,  ymm11,  {{n * 85}}
-    vpmaddwd        ymm12,  ymm12,  ymm8
-    vpmaddwd        ymm13,  ymm13,  ymm9
-    vpaddd          ymm{{half * 4 + n}}, ymm{{half * 4 + n}}, ymm12
-    vpaddd          ymm{{half * 4 + n}}, ymm{{half * 4 + n}}, ymm13
+{{L}}threes_i8i8:
+    mov             ecx,    dword ptr [r8 + 32]
+    test            ecx,    ecx
+    jz              {{L}}pairs_i8i8
+
+{{L}}loop_threes_i8i8:
+    mov             r9d,    dword ptr [r13]
+    mov             r10d,   dword ptr [r13 + 4]
+    mov             r11d,   dword ptr [r13 + 8]
+    vpxor           ymm12,  ymm11,  ymmword ptr [rbx + r9]
+    vmovdqa         ymmword ptr [rsp], ymm12
+    vpxor           ymm12,  ymm11,  ymmword ptr [rbx + r10]
+    vmovdqa         ymmword ptr [rsp + 32], ymm12
+    vpxor           ymm12,  ymm11,  ymmword ptr [rbx + r11]
+    vmovdqa         ymmword ptr [rsp + 64], ymm12
+    vmovdqu         ymm8,   ymmword ptr [rax]
+    vmovdqu         ymm9,   ymmword ptr [rax + 32]
+    vmovdqu         ymm14,  ymmword ptr [rax + 64]
+    {% for n in range(0, 8) %}
+    vpbroadcastd    ymm12,  dword ptr [rsp + {{n * 4}}]
+    vpbroadcastd    ymm13,  dword ptr [rsp + {{n * 4 + 32}}]
+    vpbroadcastd    ymm15,  dword ptr [rsp + {{n * 4 + 64}}]
+    vpmaddubsw      ymm12,  ymm12,  ymm8
+    vpmaddubsw      ymm13,  ymm13,  ymm9
+    vpmaddubsw      ymm15,  ymm15,  ymm14
+    vpaddw          ymm12,  ymm12,  ymm13
+    vpaddw          ymm12,  ymm12,  ymm15
+    vpmaddwd        ymm12,  ymm12,  ymm10
+    vpaddd          ymm{{n}}, ymm{{n}}, ymm12
     {% endfor %}
-    {% endfor %}
+    add             rax,    96
+    add             r13,    12
+    dec             ecx
+    jnz             {{L}}loop_threes_i8i8
 
+{{L}}pairs_i8i8:
+    mov             ecx,    dword ptr [r8 + 36]
+    test            ecx,    ecx
+    jz              {{L}}singles_i8i8
+
+{{L}}loop_pairs_i8i8:
+    mov             r9d,    dword ptr [r13]
+    mov             r10d,   dword ptr [r13 + 4]
+    vpxor           ymm12,  ymm11,  ymmword ptr [rbx + r9]
+    vmovdqa         ymmword ptr [rsp], ymm12
+    vpxor           ymm12,  ymm11,  ymmword ptr [rbx + r10]
+    vmovdqa         ymmword ptr [rsp + 32], ymm12
+    vmovdqu         ymm8,   ymmword ptr [rax]
+    vmovdqu         ymm9,   ymmword ptr [rax + 32]
+    {% for n in range(0, 8) %}
+    vpbroadcastd    ymm12,  dword ptr [rsp + {{n * 4}}]
+    vpbroadcastd    ymm13,  dword ptr [rsp + {{n * 4 + 32}}]
+    vpmaddubsw      ymm12,  ymm12,  ymm8
+    vpmaddubsw      ymm13,  ymm13,  ymm9
+    vpaddw          ymm12,  ymm12,  ymm13
+    vpmaddwd        ymm12,  ymm12,  ymm10
+    vpaddd          ymm{{n}}, ymm{{n}}, ymm12
+    {% endfor %}
+    add             rax,    64
+    add             r13,    8
+    dec             ecx
+    jnz             {{L}}loop_pairs_i8i8
+
+{{L}}singles_i8i8:
+    mov             ecx,    dword ptr [r8 + 40]
+    test            ecx,    ecx
+    jz              {{L}}turned_i8i8
+
+{{L}}loop_singles_i8i8:
+    mov             r9d,    dword ptr [r13]
+    vpxor           ymm12,  ymm11,  ymmword ptr [rbx + r9]
+    vmovdqa         ymmword ptr [rsp], ymm12
+    vmovdqu         ymm8,   ymmword ptr [rax]
+    {% for n in range(0, 8) %}
+    vpbroadcastd    ymm12,  dword ptr [rsp + {{n * 4}}]
+    vpmaddubsw      ymm12,  ymm12,  ymm8
+    vpmaddwd        ymm12,  ymm12,  ymm10
+    vpaddd          ymm{{n}}, ymm{{n}}, ymm12
+    {% endfor %}
     add             rax,    32
-    add             rbx,    32
-    dec             rcx
-    jnz             {{L}}loop_4k_i8i8
+    add             r13,    4
+    dec             ecx
+    jnz             {{L}}loop_singles_i8i8
 
+{{L}}turned_i8i8:
+    mov             ecx,    dword ptr [r8 + 44]
+    test            ecx,    ecx
+    jz              {{L}}unbias_i8i8
+
+{{L}}loop_turned_i8i8:
+    mov             r9d,    dword ptr [r13]
+    vpxor           ymm14,  ymm14,  ymm14
+    vpcmpgtb        ymm14,  ymm14,  ymmword ptr [rax]
+    vpabsb          ymm8,   ymmword ptr [rax]
+    {% for n in range(0, 8) %}
+    vpbroadcastd    ymm12,  dword ptr [rbx + r9 + {{n * 4}}]
+    vpxor           ymm12,  ymm12,  ymm14
+    vpmaddubsw      ymm12,  ymm8,   ymm12
+    vpmaddwd        ymm12,  ymm12,  ymm10
+    vpaddd          ymm{{n}}, ymm{{n}}, ymm12
+    {% endfor %}
+    add             rax,    32
+    add             r13,    4
+    dec             ecx
+    jnz             {{L}}loop_turned_i8i8
+
+{{L}}unbias_i8i8:
+    vmovdqu         ymm9,   ymmword ptr [r8]
+    {% for n in range(0, 8) %}
+    vpsubd          ymm{{n}}, ymm{{n}}, ymm9
+    {% endfor %}
+    mov             rsp,    r14
     jmp             {{L}}non_linear_loop
 
 {% set from = 0 %}{% set to = 7 %}{% include "fma_mmm_i32_scalars.j2" %}
