@@ -429,6 +429,13 @@ fn cuda_flash_attn_supported(facts: &[&TypedFact], op: &Sdpa) -> bool {
     if [qf, kf, vf].iter().any(|f| !matches!(f.rank(), 3 | 4)) {
         return false;
     }
+    // The kernel does not broadcast a mask along the keys.
+    if let Some(mask) = facts.get(3)
+        && mask.shape.last().is_some_and(|d| d.is_one())
+        && !kf.shape[kf.rank() - 2].is_one()
+    {
+        return false;
+    }
     let masked_or_causal = facts.len() == 4 || op.is_causal;
     kf.shape[kf.rank() - 1].to_usize().is_ok_and(|head_dim| {
         kernels::flash_attn::CudaFlashAttn::padded_head_dim(head_dim, masked_or_causal).is_some()
@@ -987,6 +994,20 @@ mod tests {
             "a head dim of 64 should reach CudaFlashAttention"
         );
         Ok(())
+    }
+
+    #[test]
+    fn sdpa_with_a_mask_broadcast_along_the_keys_matches_cpu() -> TractResult<()> {
+        let (mut model, mut inputs) = sdpa_model(64)?;
+        let mask =
+            Tensor::from_shape(&[1, 1, 32, 1], &(0..32).map(|i| i as f32).collect::<Vec<_>>())?;
+        let mask_outlet = model.add_source("mask", TypedFact::shape_and_dt_of(&mask))?;
+        let sdpa = model.node_by_name("sdpa")?.id;
+        model.add_edge(mask_outlet, InletId::new(sdpa, 3))?;
+        inputs.push(mask.into_tvalue());
+        let expected = model.clone().into_runnable()?.run(inputs.clone())?;
+        let found = CudaTransform.transform_into(model)?.into_runnable()?.run(inputs)?;
+        found[0].close_enough(&expected[0], Approximation::Approximate)
     }
 
     #[test]

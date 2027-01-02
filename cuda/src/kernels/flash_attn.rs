@@ -126,6 +126,7 @@ impl CudaFlashAttn {
 
         ensure!(n_qh % k.shape()[1] == 0);
         ensure!(k.shape()[0] == b);
+        ensure!(mask.is_none_or(|m| m.shape()[3] == len_kv));
 
         let head_ratio = n_qh / k.shape()[1];
         let block_q = 64;
