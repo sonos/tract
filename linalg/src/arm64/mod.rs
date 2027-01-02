@@ -276,6 +276,23 @@ pub fn has_bf16() -> bool {
     false
 }
 
+/// FEAT_I8MM (SMMLA), ARMv8.6 and optional from ARMv8.2. Off with FEAT_DotProd, so that
+/// TRACT_DOTPROD_DISABLE still leads to the SMLAL kernel.
+#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+pub fn has_i8mm() -> bool {
+    const HWCAP2_I8MM: u64 = 1 << 13;
+    const AT_HWCAP2: u64 = 26;
+    unsafe extern "C" {
+        fn getauxval(t: u64) -> u64;
+    }
+    has_dotprod() && unsafe { (getauxval(AT_HWCAP2) & HWCAP2_I8MM) != 0 }
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "aarch64")))]
+pub fn has_i8mm() -> bool {
+    false
+}
+
 // FEAT_DotProd (SDOT/UDOT), ARMv8.2. TRACT_DOTPROD_DISABLE=1 forces it off so
 // callers can A/B the SDOT kernel against the SMLAL 8x8 fallback on one binary.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -419,11 +436,15 @@ impl Kind {
     }
 }
 
-/// SDOT (~4x the SMLAL 8x8) when FEAT_DotProd is present, else the SMLAL 8x8 fallback. The SDOT
-/// kernel only exists when the assembler could encode `sdot` (`tract_arm64_dotprod`, set by
-/// build.rs); otherwise always use the SMLAL 8x8.
+/// SMMLA where FEAT_I8MM is present, else SDOT (~4x the SMLAL 8x8) where FEAT_DotProd is, else the
+/// SMLAL 8x8. The first two only exist when the assembler could encode them (`tract_arm64_i8mm`
+/// and `tract_arm64_dotprod`, set by build.rs).
 fn neon_qmmm_i32(isa: &IsaSet, _suitable: &[Suitable]) -> Option<&'static str> {
     let _ = isa;
+    #[cfg(tract_arm64_i8mm)]
+    if isa.has(Isa::Aarch64I8mm) {
+        return Some(arm64simd_mmm_i32_8x8_mmla.name.as_str());
+    }
     #[cfg(tract_arm64_dotprod)]
     if isa.has(Isa::Aarch64DotProd) {
         return Some(arm64simd_mmm_i32_8x8_dot.name.as_str());
@@ -641,6 +662,10 @@ pub fn isa_set() -> crate::isa::IsaSet {
     if has_dotprod() {
         set = set.with(Isa::Aarch64DotProd);
     }
+    #[cfg(tract_arm64_i8mm)]
+    if has_i8mm() {
+        set = set.with(Isa::Aarch64I8mm);
+    }
     #[cfg(tract_arm64_bf16)]
     if has_bf16() {
         set = set.with(Isa::Aarch64Bf16);
@@ -670,4 +695,36 @@ pub fn isa_set() -> crate::isa::IsaSet {
         set = set.with(Isa::Aarch64AppleAmx);
     }
     set
+}
+
+#[cfg(all(test, tract_arm64_dotprod, tract_arm64_i8mm))]
+mod i8mm_tests {
+    use super::*;
+    use crate::mmm::retain_best;
+    use tract_data::internal::*;
+
+    /// int8 products of several columns, or of a number not known yet, run on the SMMLA kernel on
+    /// hosts with FEAT_I8MM and no SVE2.
+    #[test]
+    fn i8mm_dispatch() -> TractResult<()> {
+        if !crate::isa::native().has(Isa::Aarch64I8mm) {
+            return Ok(());
+        }
+        let isa = IsaSet::of_arch(crate::isa::Arch::Aarch64)
+            .with(Isa::Aarch64DotProd)
+            .with(Isa::Aarch64I8mm);
+        let dispatch = crate::MmmDispatch::for_isa(isa);
+        let query = |n| Query::plain(DatumType::I32, Some(384), Some(384), n);
+
+        let query_8 = query(Some(8));
+        let suitable = dispatch.suitable(&query_8);
+        let (mmm, _, _) = dispatch.preferred(&query_8, &suitable).context("no kernel")?;
+        assert_eq!(mmm.name(), "arm64simd_mmm_i32_8x8_mmla");
+
+        let mut suitable = dispatch.suitable(&query(None));
+        retain_best(&mut suitable);
+        assert!(!suitable.is_empty());
+        assert!(suitable.iter().all(|(mmm, _, _)| mmm.name() == "arm64simd_mmm_i32_8x8_mmla"));
+        Ok(())
+    }
 }

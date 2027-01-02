@@ -205,6 +205,16 @@ MMMExternKernel!(aarch64; arm64simd_mmm_i32_8x8_dot<i32>(8, 8)@(16, 16)
    store(i8)
 );
 
+// SMMLA (FEAT_I8MM) variant of the SDOT kernel, twice the products per instruction. Only the A side,
+// the weights of a convolution or of a dense layer, has a packing of its own.
+#[cfg(tract_arm64_i8mm)]
+MMMExternKernel!(aarch64; arm64simd_mmm_i32_8x8_mmla<i32>(8, 8)@(16, 16)
+   isa(Aarch64I8mm)
+   packing[1] = i8i8 => |k| k.with_packing(crate::pack::PackedI8K8::new(8), crate::pack::PackedI8K4::new(8));
+   boost(|| 1)
+   store(i8)
+);
+
 MMMExternKernel!(aarch64; arm64simd_mmm_i32_64x1<i32>(64, 1)@(16, 1)
    packing[1] = i8i8 => |k| k.with_packing(PackedFormat::new(DatumType::I8, 64,16), PackedFormat::new(DatumType::I8, 1, 1));
 

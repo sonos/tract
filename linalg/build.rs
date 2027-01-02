@@ -91,6 +91,18 @@ fn assembler_supports_dotprod() -> bool {
         .is_ok()
 }
 
+// Probe whether the target assembler can encode FEAT_I8MM `smmla`. When it cannot, the SMMLA kernel
+// and the `tract_arm64_i8mm` cfg are skipped, and int8 matmuls run on the SDOT one.
+fn assembler_supports_i8mm() -> bool {
+    arm64_cc()
+        .file("arm64/arm64simd/dummy_i8mm.S")
+        .cargo_metadata(false)
+        .cargo_warnings(false)
+        .warnings(false)
+        .try_compile("tract_i8mm_probe")
+        .is_ok()
+}
+
 // Probe whether the target assembler can encode FEAT_BF16 `bfdot`. When it cannot, the BFDOT
 // kernels and the `tract_arm64_bf16` cfg are skipped, and bf16 matmuls run through f32.
 fn assembler_supports_arm64_bf16() -> bool {
@@ -361,6 +373,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(tract_sve_bf16)");
     // Set below only when the aarch64 assembler probe for `sdot` passes.
     println!("cargo:rustc-check-cfg=cfg(tract_arm64_dotprod)");
+    println!("cargo:rustc-check-cfg=cfg(tract_arm64_i8mm)");
     // Set below only when the aarch64 assembler probe for `bfdot` passes.
     println!("cargo:rustc-check-cfg=cfg(tract_arm64_bf16)");
     // Set below only when the x86_64 assembler probe for vpdpbusd ymm passes.
@@ -601,6 +614,13 @@ fn main() {
                 }
                 build.compile("arm64simd_dot");
                 println!("cargo:rustc-cfg=tract_arm64_dotprod");
+                if assembler_supports_i8mm() {
+                    let out = out_dir.join(format!("arm64simd_mmm_i32_8x8_mmla_{suffix}.S"));
+                    let tmpl = "arm64/arm64simd/arm64simd_mmm_i32_8x8_dot.S.j2";
+                    preprocess_file(tmpl, &out, &[("i8mm", "true")], &suffix, false);
+                    arm64_cc().file(&out).compile("arm64simd_mmla");
+                    println!("cargo:rustc-cfg=tract_arm64_i8mm");
+                }
             }
             let arm64_bf16 = assembler_supports_arm64_bf16();
             if arm64_bf16 {
