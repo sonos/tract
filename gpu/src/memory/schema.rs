@@ -182,24 +182,32 @@ const ARENA_ALIGNMENT: i64 = 256;
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Partition {
     pub nodes: Vec<NodeMemReq>,
+    /// The distinct sizes of `nodes`.
+    sizes: Vec<TDim>,
 }
 
 impl Partition {
+    pub fn new(node: NodeMemReq) -> Partition {
+        Partition { sizes: vec![node.mem_size.clone()], nodes: vec![node] }
+    }
+
+    pub fn push(&mut self, node: NodeMemReq) {
+        if !self.sizes.contains(&node.mem_size) {
+            self.sizes.push(node.mem_size.clone());
+        }
+        self.nodes.push(node);
+    }
+
     pub fn eval_size_to_i64(&self, symbols: &SymbolValues) -> TractResult<i64> {
-        let mut max_size = self
-            .nodes
+        let max_size = self
+            .sizes
             .iter()
-            .map(|it| it.mem_size.eval_to_i64(symbols))
-            .collect::<TractResult<Vec<_>>>()?
-            .into_iter()
-            .max()
-            .unwrap_or(0);
-        max_size = Integer::next_multiple_of(&max_size, &ARENA_ALIGNMENT);
-        Ok(max_size)
+            .try_fold(0, |max, size| TractResult::Ok(size.eval_to_i64(symbols)?.max(max)))?;
+        Ok(Integer::next_multiple_of(&max_size, &ARENA_ALIGNMENT))
     }
 
     pub fn size(&self) -> TDim {
-        TDim::Max(self.nodes.iter().map(|s| s.mem_size.clone()).collect()).simplify()
+        TDim::Max(self.sizes.clone()).simplify()
     }
 
     pub fn has_no_conflict_with_lifetime(&self, lifetime: &Lifetime) -> bool {
@@ -212,11 +220,17 @@ impl Partition {
 }
 
 type NodeExoticFacts = TVec<Option<Box<dyn ExoticFact>>>;
+
+/// For each node, for each output slot, the partition of each of its buffers.
+type PartitionsByNode = Vec<Option<TVec<TVec<usize>>>>;
+
 /// This struct represents a resolved memory schema for a model that contains
 /// GPU operators. This schema is concrete.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceResolvedMemSchema {
-    pub offsets_by_node: Vec<Option<TVec<TVec<usize>>>>,
+    pub partitions_by_node: Arc<PartitionsByNode>,
+    /// Bytes between the start of the arena and each partition.
+    pub offsets: Vec<usize>,
     pub memory_size: usize,
 }
 
@@ -224,8 +238,7 @@ pub struct DeviceResolvedMemSchema {
 /// region of one arena, because it cannot bind two regions of one buffer as a read and a write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceResolvedPartitions {
-    /// For each node, for each output slot, the partition of each of its buffers.
-    pub partitions_by_node: Vec<Option<TVec<TVec<usize>>>>,
+    pub partitions_by_node: Arc<PartitionsByNode>,
     /// Bytes of each partition.
     pub sizes: Vec<usize>,
 }
@@ -237,9 +250,25 @@ pub struct DeviceMemSchema {
     /// Total numbef in the model.
     pub model_num_nodes: usize,
     pub by_partition: Vec<Partition>,
+    partitions_by_node: Arc<PartitionsByNode>,
     /// Steps of the plan order the lifetimes are counted in.
     pub num_steps: usize,
     pub exotic_facts: Vec<NodeExoticFacts>,
+}
+
+fn partitions_by_node(model_num_nodes: usize, partitions: &[Partition]) -> PartitionsByNode {
+    let mut by_node: PartitionsByNode = vec![None; model_num_nodes];
+    for (ix, partition) in partitions.iter().enumerate() {
+        for node_mem in &partition.nodes {
+            let OutletId { node, slot } = node_mem.outlet_id;
+            let slots = by_node[node].get_or_insert_with(|| tvec![tvec!()]);
+            if slots.len() <= slot {
+                slots.resize_with(slot + 1, TVec::<usize>::new);
+            }
+            slots[slot].push(ix);
+        }
+    }
+    by_node
 }
 
 impl DeviceMemSchema {
@@ -268,56 +297,12 @@ impl DeviceMemSchema {
         &self,
         symbols: &SymbolValues,
     ) -> TractResult<DeviceResolvedPartitions> {
-        let mut partitions_by_node: Vec<Option<TVec<TVec<usize>>>> =
-            vec![None; self.model_num_nodes];
-        for (ix, partition) in self.by_partition.iter().enumerate() {
-            for node_mem in &partition.nodes {
-                let OutletId { node, slot } = node_mem.outlet_id;
-                let slots = partitions_by_node[node].get_or_insert_with(|| tvec![tvec!()]);
-                if slots.len() <= slot {
-                    slots.resize_with(slot + 1, TVec::<usize>::new);
-                }
-                slots[slot].push(ix);
-            }
-        }
         let sizes = self
             .eval_size_by_partition(symbols)?
             .into_iter()
             .map(|size| Ok(size.try_into()?))
             .collect::<TractResult<Vec<usize>>>()?;
-        Ok(DeviceResolvedPartitions { partitions_by_node, sizes })
-    }
-
-    /// Compute offsets for each node for given symbols. Node ids
-    /// are indexes in the returned vector.
-    pub fn compute_offset_by_node(
-        &self,
-        symbols: &SymbolValues,
-    ) -> TractResult<Vec<Option<TVec<TVec<usize>>>>> {
-        let mut cursor = 0;
-        let mut offset_by_outlet: Vec<Option<TVec<TVec<usize>>>> = vec![None; self.model_num_nodes];
-
-        for partition in &self.by_partition {
-            for node_mem in &partition.nodes {
-                let node = node_mem.outlet_id.node;
-                let slot = node_mem.outlet_id.slot;
-
-                let slots: &mut TVec<TVec<usize>> =
-                    offset_by_outlet[node].get_or_insert_with(|| tvec![tvec!()]);
-
-                if slot < 1 {
-                    slots[slot].push(cursor);
-                } else {
-                    if slots.len() <= slot {
-                        slots.resize_with(slot + 1, TVec::<usize>::new);
-                    }
-                    slots[slot].push(cursor);
-                }
-            }
-            cursor += partition.eval_size_to_i64(symbols)? as usize;
-        }
-
-        Ok(offset_by_outlet)
+        Ok(DeviceResolvedPartitions { partitions_by_node: self.partitions_by_node.clone(), sizes })
     }
 
     /// Evaluate peak memory size for given symbols. The return value is lower or equal to the memory
@@ -385,10 +370,15 @@ impl fmt::Display for DeviceMemSchema {
 impl DeviceMemSchema {
     /// Resolve Memory schema with given symbols.
     pub fn resolve(&self, symbols: &SymbolValues) -> TractResult<DeviceResolvedMemSchema> {
-        Ok(DeviceResolvedMemSchema {
-            offsets_by_node: self.compute_offset_by_node(symbols)?,
-            memory_size: self.eval_memory_size(symbols)?.try_into()?,
-        })
+        let DeviceResolvedPartitions { partitions_by_node, sizes } =
+            self.resolve_partitions(symbols)?;
+        let mut memory_size = 0;
+        let mut offsets = Vec::with_capacity(sizes.len());
+        for size in sizes {
+            offsets.push(memory_size);
+            memory_size += size;
+        }
+        Ok(DeviceResolvedMemSchema { partitions_by_node, offsets, memory_size })
     }
 
     /// Build a memory schema for given model and execution order. The hint is used to optimize
@@ -442,14 +432,15 @@ impl DeviceMemSchema {
 
             match available.first_mut() {
                 Some(available) => {
-                    available.nodes.push(node_mem);
+                    available.push(node_mem);
                 }
-                None => partitions.push(Partition { nodes: vec![node_mem] }),
+                None => partitions.push(Partition::new(node_mem)),
             }
         }
 
         Ok(DeviceMemSchema {
             model_num_nodes: model.nodes().len(),
+            partitions_by_node: Arc::new(partitions_by_node(model.nodes().len(), &partitions)),
             by_partition: partitions,
             num_steps: order.len(),
             exotic_facts,
@@ -509,13 +500,11 @@ mod tests {
     #[test]
     fn test_partition_size_is_aligned() -> TractResult<()> {
         for (mem_size, aligned) in [(0, 0), (1, 256), (256, 256), (1000, 1024)] {
-            let partition = Partition {
-                nodes: vec![NodeMemReq {
-                    outlet_id: OutletId { node: 1, slot: 0 },
-                    lifetime: Lifetime { start: 0, end: 5 },
-                    mem_size: mem_size.into(),
-                }],
-            };
+            let partition = Partition::new(NodeMemReq {
+                outlet_id: OutletId { node: 1, slot: 0 },
+                lifetime: Lifetime { start: 0, end: 5 },
+                mem_size: mem_size.into(),
+            });
             assert_eq!(partition.eval_size_to_i64(&SymbolValues::default())?, aligned);
         }
         Ok(())
@@ -530,7 +519,7 @@ mod tests {
             mem_size: 1000.into(),
         };
 
-        let partition = Partition { nodes: vec![node1] };
+        let partition = Partition::new(node1);
 
         assert!(partition.has_no_conflict_with_lifetime(&Lifetime { start: 5, end: 10 }));
         assert!(!partition.has_no_conflict_with_lifetime(&Lifetime { start: 3, end: 7 }));
@@ -552,7 +541,8 @@ mod tests {
             mem_size: 2000.into(),
         };
 
-        let partition = Partition { nodes: vec![node1.clone(), node2.clone()] };
+        let mut partition = Partition::new(node1.clone());
+        partition.push(node2.clone());
 
         assert_eq!(partition.find_node_alive_at_step(3), Some(&node1));
         assert_eq!(partition.find_node_alive_at_step(7), Some(&node2));

@@ -89,13 +89,18 @@ impl DeviceMemoryPool {
         Ok(Self { layout: Layout::Partitions { buffers, resolved } })
     }
 
-    /// For each output slot of `node_id`, how many buffers the schema planned for it.
-    fn planned(&self, node_id: usize) -> Option<TVec<usize>> {
+    /// For each output slot of `node_id`, the partition of each of its buffers.
+    fn partitions(&self, node_id: usize) -> Option<&TVec<TVec<usize>>> {
         let by_node = match &self.layout {
-            Layout::Arena { resolved_schema, .. } => &resolved_schema.offsets_by_node,
+            Layout::Arena { resolved_schema, .. } => &resolved_schema.partitions_by_node,
             Layout::Partitions { resolved, .. } => &resolved.partitions_by_node,
         };
-        by_node[node_id].as_ref().map(|slots| slots.iter().map(|it| it.len()).collect())
+        by_node[node_id].as_ref()
+    }
+
+    /// For each output slot of `node_id`, how many buffers the schema planned for it.
+    fn planned(&self, node_id: usize) -> Option<TVec<usize>> {
+        self.partitions(node_id).map(|slots| slots.iter().map(|it| it.len()).collect())
     }
 
     /// The storage and byte offset of buffer `ix` of output `slot` of `node_id`.
@@ -105,16 +110,13 @@ impl DeviceMemoryPool {
         slot: usize,
         ix: usize,
     ) -> Option<(&Arc<Box<dyn OwnedDeviceTensor>>, usize)> {
-        match &self.layout {
+        let partition = *self.partitions(node_id)?.get(slot)?.get(ix)?;
+        Some(match &self.layout {
             Layout::Arena { storage, resolved_schema } => {
-                let offsets = resolved_schema.offsets_by_node[node_id].as_ref()?.get(slot)?;
-                Some((storage, *offsets.get(ix)?))
+                (storage, resolved_schema.offsets[partition])
             }
-            Layout::Partitions { buffers, resolved } => {
-                let partitions = resolved.partitions_by_node[node_id].as_ref()?.get(slot)?;
-                Some((&buffers[*partitions.get(ix)?], 0))
-            }
-        }
+            Layout::Partitions { buffers, .. } => (&buffers[partition], 0),
+        })
     }
 
     pub fn tensor_for_node(

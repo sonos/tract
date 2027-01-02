@@ -449,7 +449,8 @@ mod tests {
         crate::with_cuda_stream(|_| {
             let input = iota(&[4, 6])?;
             let pool = DeviceMemoryPool::from_schema(DeviceResolvedMemSchema {
-                offsets_by_node: vec![Some(tvec!(tvec!(256)))],
+                partitions_by_node: Arc::new(vec![Some(tvec!(tvec!(0)))]),
+                offsets: vec![256],
                 memory_size: 4096,
             })?;
             let view = pool.tensor_for_node(0, f32::datum_type(), &[4, 6])?;
