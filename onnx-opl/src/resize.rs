@@ -427,6 +427,51 @@ impl EvalOp for Resize {
 impl TypedOp for Resize {
     as_op!();
 
+    /// Specialize concrete runtime output symbols when scales or sizes are constant.
+    /// Reject bindings that disagree with the resampling geometry.
+    fn set_symbols(
+        &self,
+        _source: &TypedModel,
+        node: &TypedNode,
+        target: &mut TypedModel,
+        mapping: &HashMap<OutletId, OutletId>,
+        subs: &HashMap<Symbol, TDim>,
+    ) -> TractResult<TVec<OutletId>> {
+        let inputs: TVec<_> = node.inputs.iter().map(|input| mapping[input]).collect();
+        let facts = inputs
+            .iter()
+            .map(|input| target.outlet_fact(*input))
+            .collect::<TractResult<TVec<_>>>()?;
+        let mut op = self.clone();
+        let constant_aux = [op.optional_scales_input, op.optional_sizes_input]
+            .into_iter()
+            .flatten()
+            .any(|ix| facts[ix].konst.as_ref().is_some_and(|value| value.len() > 0));
+        if constant_aux
+            && !op.runtime_dims.is_empty()
+            && op
+                .runtime_dims
+                .iter()
+                .all(|(_, symbol)| subs.get(symbol).is_some_and(|dim| dim.to_i64().is_ok()))
+        {
+            op.runtime_dims.clear();
+            let outputs = op.output_facts(&facts)?;
+            for (axis, symbol) in &self.runtime_dims {
+                let actual = outputs[0].shape.get(*axis).with_context(|| {
+                    format!("Resize runtime axis {axis} is outside rank {}", outputs[0].rank())
+                })?;
+                ensure!(
+                    *actual == subs[symbol],
+                    "Resize output axis {axis} resolves to {}, but symbol {symbol} is bound to {}",
+                    actual,
+                    subs[symbol]
+                );
+            }
+        }
+        drop(facts);
+        target.wire_node(&node.name, op, &inputs)
+    }
+
     fn output_facts(&self, inputs: &[&TypedFact]) -> TractResult<TVec<TypedFact>> {
         if !self.runtime_dims.is_empty() {
             let mut shape: TVec<TDim> = inputs[0].shape.iter().cloned().collect();

@@ -1,0 +1,17 @@
+version 1.0;
+
+extension tract_registry tract_core;
+extension tract_registry tract_onnx;
+extension tract_symbol N;
+extension tract_symbol R;
+
+graph resize_symbols(x, scale, state) -> (y)
+{
+    x = external<scalar>(shape = [1, 1, N]);
+    scale = external<scalar>(shape = [3]);
+    state = external<scalar>(shape = [1, 1, R]);
+    resized = tract_onnx_resize(x, scale,
+        coord_transformer = 'half_pixel', interpolator = 'linear',
+        nearest_mode = 'floor', output_symbols = '2:R');
+    y = concat([resized, state], axis = 1);
+}
