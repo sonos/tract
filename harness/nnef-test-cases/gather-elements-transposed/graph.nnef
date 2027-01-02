@@ -1,0 +1,19 @@
+version 1.0;
+
+extension tract_registry tract_core;
+extension tract_symbol S;
+
+# The scores of the relative positions of an attention, read key by query, then added to others or
+# given to a softmax: a GPU can write what it gathers transposed.
+graph gather_elements_transposed(data, positions, scores) -> (output, weights)
+{
+    data = external<scalar>(shape = [2, 2, S, 5]);
+    positions = external<integer>(shape = [2, 2, S, 4]);
+    scores = external<scalar>(shape = [2, 2, 4, S]);
+
+    gathered = tract_core_gather_elements(data, positions, axis = 3);
+    output = scores + transpose(gathered, axes = [0, 1, 3, 2]);
+
+    doubled = tract_core_gather_elements(data * 2.0, positions, axis = 3);
+    weights = softmax(transpose(doubled, axes = [0, 1, 3, 2]), axes = [3]);
+}

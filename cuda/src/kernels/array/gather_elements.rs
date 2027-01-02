@@ -44,15 +44,20 @@ fn dispatch_eval(
     );
     let data_strides = data.strides();
     let index_strides: TVec<isize> = compute_broadcast_strides(indices.shape(), indices.strides())?;
+    // The elements are numbered as the output lays them out, whatever the order of its axes.
+    let mut axes: TVec<usize> = (0..rank).filter(|&ax| output.shape()[ax] != 1).collect();
+    axes.sort_by_key(|&ax| std::cmp::Reverse(output.strides()[ax]));
+    let mut contiguous = 1;
+    for &ax in axes.iter().rev() {
+        ensure!(output.strides()[ax] == contiguous, "Output of GatherElements with gaps");
+        contiguous *= output.shape()[ax] as isize;
+    }
     // The coordinates of the outer axes cost a division each: merge those that both inputs have
     // contiguous.
     let mut dims: TVec<usize> = tvec!();
     let mut strides: [TVec<isize>; 2] = [tvec!(), tvec!()];
-    for ax in 0..rank {
+    for ax in axes {
         let dim = output.shape()[ax];
-        if dim == 1 {
-            continue;
-        }
         let steps = [if ax == axis { 0 } else { data_strides[ax] }, index_strides[ax]];
         let mergeable = izip!(&strides, steps)
             .all(|(strides, step)| strides.last().is_some_and(|s| *s == step * dim as isize));
@@ -156,6 +161,34 @@ mod tests {
     #[test]
     fn test_gather_elements_relative_positions() -> TractResult<()> {
         run_against_cpu(f32::datum_type(), &[2, 12, 40, 63], &[2, 12, 40, 40], 3)
+    }
+
+    /// Written with its axes in another order.
+    #[test]
+    fn test_gather_elements_transposed_output() -> TractResult<()> {
+        let shape = [2usize, 3, 4, 7];
+        let data = tensor1(&(0..2 * 3 * 4 * 5).collect::<Vec<i64>>()).into_shape(&[2, 3, 4, 5])?;
+        let indices: Vec<i64> = (0..2 * 3 * 4 * 7).map(|i| (i * 3 + i / 4) % 5).collect();
+        let indices = tensor1(&indices).into_shape(&shape)?;
+        let expected = gather(data.clone(), indices.clone(), 3)?;
+        for order in [[0usize, 1, 3, 2], [3, 2, 1, 0], [2, 0, 3, 1]] {
+            let laid_out: TVec<usize> = order.iter().map(|&ax| shape[ax]).collect();
+            let found = crate::with_cuda_stream(|stream| {
+                let (data, indices) = (data.clone().into_device()?, indices.clone().into_device()?);
+                let output =
+                    unsafe { DeviceTensor::uninitialized_dt(data.datum_type(), &laid_out)? };
+                let strides = (0..4)
+                    .map(|ax| output.strides()[order.iter().position(|&o| o == ax).unwrap()])
+                    .collect();
+                let view = output.reshaped(shape.into())?.restrided(strides)?;
+                dispatch_eval(stream, 3, &data, &indices, &view)?;
+                stream.synchronize()?;
+                Ok(output.to_host()?.into_tensor())
+            })?;
+            let expected = expected.clone().permute_axes(&order)?;
+            expected.close_enough(&found, Approximation::Exact)?;
+        }
+        Ok(())
     }
 
     #[test]
