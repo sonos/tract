@@ -447,6 +447,27 @@ pub fn suite() -> TractResult<TestSuite> {
         },
     );
 
+    for (name, expr, m, n) in [
+        ("three_k_axes_in_two_orders", "mijk,ikjn->mn", tvec!(2), tvec!(5)),
+        ("three_k_axes_in_two_orders_alone", "ijk,ikj->", tvec!(), tvec!()),
+    ] {
+        let ramp = |shape: &[usize]| -> TractResult<Tensor> {
+            let values = (0..shape.iter().product::<usize>()).map(|x| (x % 7) as f32 - 3.);
+            Tensor::from_shape(shape, &values.collect::<Vec<f32>>())
+        };
+        suite.add(
+            name,
+            BinEinsumProblem {
+                expr: expr.parse()?,
+                a: ramp(&[&m[..], &[2, 3, 4]].concat())?,
+                b: ramp(&[&[2, 4, 3], &n[..]].concat())?,
+                a_constant: false,
+                b_constant: false,
+                unicast_add_constant: None,
+            },
+        );
+    }
+
     // TODO: fix ensure_mkn() to handle multiple n axes
     //suite.add(
     //    "multiple_n_axes",

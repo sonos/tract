@@ -303,10 +303,16 @@ fn merge_same_role_axes_rule(
                 continue;
             }
 
-            // Move the k-axis to the inner (last) position in inputs and
-            // make left,right adjacent in the output too.
+            // Move the k-axis to the inner position in inputs, ahead of the k-axes already
+            // there so that their runs stay contiguous, and make left,right adjacent in the
+            // output too.
             let mid_pos = order.iter().position(|&c| c == mid).unwrap();
-            let end_pos = order.len() - 1;
+            let trailing_k = order[mid_pos + 2..]
+                .iter()
+                .rev()
+                .take_while(|c| role_of(**c) == Some(k_role))
+                .count();
+            let end_pos = order.len() - 1 - trailing_k;
             if mid_pos == end_pos {
                 continue;
             }
