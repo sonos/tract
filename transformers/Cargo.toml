@@ -16,7 +16,6 @@ rust-version.workspace = true
 maintenance = { status = "actively-developed" }
 
 [dependencies]
-float-ord.workspace = true
 tract-nnef.workspace = true
 
 # Used to spread FlashSDPA's independent attention heads across cores (rayon's
