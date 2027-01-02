@@ -14,6 +14,9 @@ use std::sync::{OnceLock, RwLock};
 
 use tract_core::internal::*;
 
+use cudarc::driver::result::device::get_mem_pool;
+use cudarc::driver::result::mem_pool;
+use cudarc::driver::sys::CUmemPool_attribute;
 use cudarc::driver::{CudaContext, CudaEvent, CudaFunction, CudaModule, CudaSlice, CudaStream};
 
 use crate::kernels::{COMMON_H, LibraryName, cubin_dir};
@@ -28,6 +31,15 @@ use std::hash::BuildHasher;
 use std::hash::Hasher;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+
+tract_core::declare_knob!(
+    global TRACT_CUDA_POOL_RELEASE_THRESHOLD,
+    usize,
+    0,
+    "Bytes of device memory, weights included, up to which CUDA keeps what runs free for the next \
+     ones. 0 leaves CUDA's own setting, which gives it all back to the driver whenever a stream is \
+     waited for, as at the end of each run. Read when the CUDA context is created."
+);
 
 pub fn cuda_context() -> &'static TractCudaContext {
     static INSTANCE: OnceLock<TractCudaContext> = OnceLock::new();
@@ -65,6 +77,18 @@ pub struct TractCudaContext {
     cached_pipelines: Arc<RwLock<HashMap<(LibraryName, String), Arc<CudaFunction>>>>,
 }
 
+/// Sets how much memory the pool the streams of `context` allocate from holds on to when they are
+/// synchronized.
+fn set_pool_release_threshold(context: &CudaContext, mut bytes: u64) -> TractResult<()> {
+    let attribute = CUmemPool_attribute::CU_MEMPOOL_ATTR_RELEASE_THRESHOLD;
+    // SAFETY: the device is the context's, and CUDA reads a u64 for this attribute.
+    unsafe {
+        let pool = get_mem_pool(context.cu_device())?;
+        mem_pool::set_attribute(pool, attribute, (&raw mut bytes).cast())?;
+    }
+    Ok(())
+}
+
 impl Deref for TractCudaContext {
     type Target = Arc<CudaContext>;
 
@@ -82,6 +106,11 @@ impl TractCudaContext {
         // read-only. cudarc's automatic cross-stream SyncOnDrop event tracking (a CudaEvent per
         // buffer use) is therefore pure overhead — the caller owns synchronization.
         unsafe { context.disable_event_tracking() };
+
+        let threshold = TRACT_CUDA_POOL_RELEASE_THRESHOLD.get();
+        if threshold > 0 && context.has_async_alloc() {
+            set_pool_release_threshold(&context, threshold as u64)?;
+        }
 
         let prop = get_device_prop(0)?;
 
@@ -705,6 +734,33 @@ fn log_library_versions_once() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pool_keeps_freed_memory_up_to_its_threshold() -> TractResult<()> {
+        const FREED: u64 = 256 << 20;
+        if !cuda_context().has_async_alloc() {
+            return Ok(());
+        }
+        let reserved = || -> TractResult<u64> {
+            let mut bytes = 0u64;
+            let attribute = CUmemPool_attribute::CU_MEMPOOL_ATTR_RESERVED_MEM_CURRENT;
+            unsafe {
+                let pool = get_mem_pool(cuda_context().cu_device())?;
+                mem_pool::get_attribute(pool, attribute, (&raw mut bytes).cast())?;
+            }
+            Ok(bytes)
+        };
+        with_cuda_stream(|stream| {
+            set_pool_release_threshold(cuda_context(), 1 << 40)?;
+            drop(unsafe { stream.alloc::<u8>(FREED as usize)? });
+            stream.synchronize()?;
+            let kept = reserved()?;
+            let configured = TRACT_CUDA_POOL_RELEASE_THRESHOLD.get() as u64;
+            set_pool_release_threshold(cuda_context(), configured)?;
+            ensure!(kept >= FREED, "{kept} bytes kept");
+            Ok(())
+        })
+    }
 
     /// Creating a context compiles this library, so it must compile for these cards too.
     #[test]
