@@ -73,16 +73,14 @@ pub fn all_functions() -> Vec<String> {
             .flat_map(|dt| Softmax::split_kernel_names(dt).into_iter().flatten()),
     );
 
-    functions.extend(
-        crate::kernels::CUDA_DT
-            .into_iter()
-            .flat_map(|dt| sms_block_sizes().into_iter().map(move |bs| (dt, bs as usize)))
-            .flat_map(|(dt, bs)| {
-                [false, true]
-                    .into_iter()
-                    .flat_map(move |mb| ScaledMaskedSoftmax.kernel_name(dt, mb, bs).into_iter())
-            }),
-    );
+    functions.extend(crate::kernels::CUDA_DT.into_iter().flat_map(|dt| {
+        let block_sizes = sms_block_sizes().into_iter().map(|size| size.to_string());
+        block_sizes.chain(["by_rows".to_string()]).flat_map(move |variant| {
+            [false, true]
+                .into_iter()
+                .flat_map(move |mb| ScaledMaskedSoftmax.kernel_name(dt, mb, &variant))
+        })
+    }));
 
     functions.extend(
         crate::kernels::CUDA_DT
