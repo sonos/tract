@@ -169,6 +169,15 @@ fn fill_lane(
     )
 }
 
+/// Per-lane frame positions as an exported state carries them.
+fn positions_to_tensor(positions: &[usize]) -> Tensor {
+    tensor1(&positions.iter().map(|&p| p as i64).collect::<Vec<_>>())
+}
+
+fn positions_from(tensor: &Tensor) -> TractResult<TVec<usize>> {
+    Ok(tensor.try_as_plain_ram()?.as_slice::<i64>()?.iter().map(|&p| p as usize).collect())
+}
+
 /// The streaming context preceding the current pulse, held as a ring: `heads`
 /// is each lane's ring index of the oldest buffered frame, so a turn overwrites
 /// the frames it retires instead of shifting the whole buffer down. `lanes` is
@@ -230,6 +239,30 @@ impl GpuDelayState {
 }
 
 impl OpState for GpuDelayState {
+    fn save_to(&self, states: &mut Vec<TValue>) -> TractResult<()> {
+        if let Some(buffer) = &self.buffer {
+            states.push(buffer.to_host()?.into_tvalue());
+            states.push(positions_to_tensor(&self.heads).into());
+        }
+        Ok(())
+    }
+
+    fn load_from(
+        &mut self,
+        _: &mut TurnState,
+        states: &mut dyn Iterator<Item = TValue>,
+    ) -> TractResult<()> {
+        self.buffer = states.next().map(|t| t.into_tensor().into_device()).transpose()?;
+        self.heads = if self.buffer.is_some() {
+            let heads = states.next().context("GpuDelay state: missing heads")?;
+            positions_from(&heads)?
+        } else {
+            tvec!()
+        };
+        self.lanes = self.heads.len();
+        Ok(())
+    }
+
     fn eval(
         &mut self,
         ctx: &EvalContext,
@@ -556,6 +589,28 @@ impl GpuPulsePadState {
 }
 
 impl OpState for GpuPulsePadState {
+    fn save_to(&self, states: &mut Vec<TValue>) -> TractResult<()> {
+        if self.lanes > 0 {
+            states.push(positions_to_tensor(&self.current_pos).into());
+            if let Some(frames) = &self.last_valid_frame {
+                states.push(frames.to_host()?.into_tvalue());
+            }
+        }
+        Ok(())
+    }
+
+    fn load_from(
+        &mut self,
+        _: &mut TurnState,
+        states: &mut dyn Iterator<Item = TValue>,
+    ) -> TractResult<()> {
+        self.current_pos =
+            states.next().map(|t| positions_from(&t)).transpose()?.unwrap_or_default();
+        self.lanes = self.current_pos.len();
+        self.last_valid_frame = states.next().map(|t| t.into_tensor().into_device()).transpose()?;
+        Ok(())
+    }
+
     fn eval(
         &mut self,
         ctx: &EvalContext,
@@ -726,6 +781,25 @@ impl Clone for GpuDeconvDelayState {
 }
 
 impl OpState for GpuDeconvDelayState {
+    fn save_to(&self, states: &mut Vec<TValue>) -> TractResult<()> {
+        states.push(tensor0(self.valid_inputed as i64).into());
+        if let Some(buffer) = &self.buffer {
+            states.push(buffer.to_host()?.into_tvalue());
+        }
+        Ok(())
+    }
+
+    fn load_from(
+        &mut self,
+        _: &mut TurnState,
+        states: &mut dyn Iterator<Item = TValue>,
+    ) -> TractResult<()> {
+        let valid = states.next().context("GpuDeconvDelay state: missing valid_inputed")?;
+        self.valid_inputed = valid.cast_to_scalar::<i64>()? as isize;
+        self.buffer = states.next().map(|t| t.into_tensor().into_device()).transpose()?;
+        Ok(())
+    }
+
     fn eval(
         &mut self,
         ctx: &EvalContext,
@@ -837,6 +911,21 @@ struct GpuPulseMaskState {
 }
 
 impl OpState for GpuPulseMaskState {
+    fn save_to(&self, states: &mut Vec<TValue>) -> TractResult<()> {
+        states.push(tensor0(self.current_pos as i64).into());
+        Ok(())
+    }
+
+    fn load_from(
+        &mut self,
+        _: &mut TurnState,
+        states: &mut dyn Iterator<Item = TValue>,
+    ) -> TractResult<()> {
+        let pos = states.next().context("GpuPulseMask state: missing current_pos")?;
+        self.current_pos = pos.cast_to_scalar::<i64>()? as usize;
+        Ok(())
+    }
+
     fn eval(
         &mut self,
         ctx: &EvalContext,

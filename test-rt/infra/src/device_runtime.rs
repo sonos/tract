@@ -152,7 +152,11 @@ struct DeviceTestRunnable {
 }
 
 impl Runnable for DeviceTestRunnable {
+    /// A [`TypedSimpleState`] unless the interface is transposed, for the suites that export it.
     fn spawn(&self) -> TractResult<Box<dyn State>> {
+        if !self.transpose_inputs {
+            return Ok(Box::new(self.runnable.spawn()?));
+        }
         Ok(Box::new(DeviceTestState {
             state: self.runnable.spawn()?,
             transpose_inputs: self.transpose_inputs,
