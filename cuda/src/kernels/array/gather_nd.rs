@@ -11,9 +11,17 @@ pub fn is_supported_dt(dt: DatumType) -> bool {
     matches!(dt, DatumType::F32 | DatumType::F16 | DatumType::BF16 | DatumType::I64)
 }
 
-pub fn kernel_name(dt: DatumType) -> TractResult<String> {
+const INDEX_TYPES: [DatumType; 2] = [DatumType::F32, DatumType::I64];
+
+pub fn kernel_name(dt: DatumType, indices: DatumType) -> TractResult<String> {
     ensure!(is_supported_dt(dt), "Unsupported dt {dt:?} for cuda gather_nd");
-    Ok(format!("gather_nd_{}", DeviceTensor::tname(dt)?))
+    ensure!(INDEX_TYPES.contains(&indices), "Unsupported indices {indices:?} for cuda gather_nd");
+    Ok(format!("gather_nd_{}_by_{}", DeviceTensor::tname(dt)?, DeviceTensor::tname(indices)?))
+}
+
+/// The names of the kernels that gather this type.
+pub fn all_functions(dt: DatumType) -> impl Iterator<Item = String> {
+    INDEX_TYPES.into_iter().filter_map(move |indices| kernel_name(dt, indices).ok())
 }
 
 fn dispatch_eval(
@@ -23,7 +31,6 @@ fn dispatch_eval(
     indices: &DeviceTensor,
     output: &DeviceTensor,
 ) -> TractResult<()> {
-    ensure!(indices.datum_type() == f32::datum_type());
     ensure!(output.datum_type() == data.datum_type());
     let n = *indices.shape().last().context("GatherNd indices of rank 0")?;
     ensure!(0 < n && n <= MAX_COORDS && batch_dims + n <= data.rank());
@@ -40,7 +47,8 @@ fn dispatch_eval(
     let rows = indices.len() / n / batch.max(1);
     let len = output.len();
 
-    let func = cuda_context().load_pipeline(LibraryName::Array, kernel_name(data.datum_type())?)?;
+    let name = kernel_name(data.datum_type(), indices.datum_type())?;
+    let func = cuda_context().load_pipeline(LibraryName::Array, name)?;
     let d_view = get_cuda_view(data);
     let i_view = get_cuda_view(indices);
     let o_view = get_cuda_view(output);
@@ -77,7 +85,7 @@ pub fn cuda_gather_nd_dispatch(
 crate::register_cuda_op!(GatherNd, |source, node, op| {
     let facts = source.node_input_facts(node.id)?;
     rule_if!(facts[0].is_plain() && is_supported_dt(facts[0].datum_type));
-    rule_if!(GpuGatherNd::is_supported(&facts));
+    rule_if!(GpuGatherNd::is_supported(&facts, &INDEX_TYPES));
     Ok(Some(Box::new(GpuGatherNd::new(op.batch_dims, "Cuda", cuda_gather_nd_dispatch))))
 });
 
@@ -104,11 +112,15 @@ mod tests {
                 )?
                 .remove(0);
             let cuda_data = data.into_device()?;
-            let cuda_indices = indices.into_device()?;
-            let output = unsafe { DeviceTensor::uninitialized_dt(f32::datum_type(), cpu.shape())? };
-            dispatch_eval(stream, batch_dims, &cuda_data, &cuda_indices, &output)?;
-            stream.synchronize()?;
-            cpu.close_enough(&output.to_host()?.into_tensor(), Approximation::Exact)
+            for dt in INDEX_TYPES {
+                let cuda_indices = indices.cast_to_dt(dt)?.into_owned().into_device()?;
+                let output =
+                    unsafe { DeviceTensor::uninitialized_dt(f32::datum_type(), cpu.shape())? };
+                dispatch_eval(stream, batch_dims, &cuda_data, &cuda_indices, &output)?;
+                stream.synchronize()?;
+                cpu.close_enough(&output.to_host()?.into_tensor(), Approximation::Exact)?;
+            }
+            Ok(())
         })
     }
 
@@ -145,6 +157,22 @@ mod tests {
             dispatch_eval(stream, 0, &data.into_device()?, &indices.into_device()?, &output)?;
             stream.synchronize()?;
             tensor1(&[0f32, 0., 0., 20., 0., 0., 0.])
+                .close_enough(&output.to_host()?.into_tensor(), Approximation::Exact)
+        })
+    }
+
+    #[test]
+    fn test_gather_nd_integers_out_of_range_yield_zeros() -> TractResult<()> {
+        crate::with_cuda_stream(|stream| {
+            let data =
+                Tensor::from_shape(&[4, 5], &(1..=20).map(|i| i as f32).collect::<Vec<_>>())?;
+            let far = 1i64 << 33;
+            let indices =
+                tensor2(&[[0, 5], [4, 0], [-1, -1], [far, 0], [-far, 0], [3, 4 - far], [-4, 1]]);
+            let output = unsafe { DeviceTensor::uninitialized_dt(f32::datum_type(), &[7])? };
+            dispatch_eval(stream, 0, &data.into_device()?, &indices.into_device()?, &output)?;
+            stream.synchronize()?;
+            tensor1(&[0f32, 0., 20., 0., 0., 0., 2.])
                 .close_enough(&output.to_host()?.into_tensor(), Approximation::Exact)
         })
     }

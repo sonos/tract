@@ -68,7 +68,8 @@ pub fn wgpu_gather_nd_dispatch(
 }
 
 register_wgpu_op!(GatherNd, |source, node, op| {
-    rule_if!(GpuGatherNd::is_supported(&source.node_input_facts(node.id)?));
+    let facts = source.node_input_facts(node.id)?;
+    rule_if!(GpuGatherNd::is_supported(&facts, &[f32::datum_type()]));
     Ok(Some(Box::new(GpuGatherNd::new(op.batch_dims, "Wgpu", wgpu_gather_nd_dispatch))))
 });
 

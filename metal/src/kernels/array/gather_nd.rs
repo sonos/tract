@@ -73,7 +73,7 @@ pub fn metal_gather_nd_dispatch(
 crate::register_metal_op!(GatherNd, |source, node, op| {
     let facts = source.node_input_facts(node.id)?;
     rule_if!(facts[0].is_plain() && is_supported_dt(facts[0].datum_type));
-    rule_if!(GpuGatherNd::is_supported(&facts));
+    rule_if!(GpuGatherNd::is_supported(&facts, &[f32::datum_type()]));
     Ok(Some(Box::new(GpuGatherNd::new(op.batch_dims, "Metal", metal_gather_nd_dispatch))))
 });
 

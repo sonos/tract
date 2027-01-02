@@ -61,8 +61,7 @@ pub fn all_functions() -> Vec<String> {
         crate::kernels::CUDA_DT.into_iter().flat_map(|dt| gather_elements::kernel_name(dt).ok()),
     );
 
-    functions
-        .extend(crate::kernels::CUDA_DT.into_iter().flat_map(|dt| gather_nd::kernel_name(dt).ok()));
+    functions.extend(crate::kernels::CUDA_DT.into_iter().flat_map(gather_nd::all_functions));
 
     functions
         .extend(crate::kernels::CUDA_DT.into_iter().flat_map(|dt| resize::kernel_name(dt).ok()));

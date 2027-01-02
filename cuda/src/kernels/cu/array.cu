@@ -482,13 +482,16 @@ INSTANTIATE_GATHER_ELEMENTS(f16, __half)
 INSTANTIATE_GATHER_ELEMENTS(bf16, __nv_bfloat16)
 INSTANTIATE_GATHER_ELEMENTS(i64, int64_t)
 
-// GatherNd with f32 coordinate rows: output element i copies the element of
+// GatherNd with coordinate rows in f32 or i64: output element i copies the element of
 // slice `row = i / inner` at `i % inner`, the slice being picked in batch
 // `row / rows` by the n coordinates of that row. Negative coordinates wrap; a
 // coordinate still outside its axis, NaN included, yields 0.
-#define INSTANTIATE_GATHER_ND(name, T)                                         \
+static __device__ __forceinline__ float whole(float c) { return truncf(c); }
+static __device__ __forceinline__ int64_t whole(int64_t c) { return c; }
+
+#define INSTANTIATE_GATHER_ND(name, T, C)                                      \
     extern "C" __global__ void gather_nd_##name(                               \
-        const T *data, const float *indices, T *output, const int64_t len,     \
+        const T *data, const C *indices, T *output, const int64_t len,         \
         const int64_t inner, const int64_t rows, const int32_t n,              \
         const int64_t batch_stride, const int32_t dim0, const int32_t dim1,    \
         const int32_t dim2, const int32_t dim3, const int64_t stride0,         \
@@ -502,10 +505,10 @@ INSTANTIATE_GATHER_ELEMENTS(i64, int64_t)
         const int64_t row = i / inner;                                         \
         int64_t src = (row / rows) * batch_stride + i % inner;                 \
         for (int32_t k = 0; k < n; k++) {                                      \
-            float c = truncf(indices[row * n + k]);                            \
-            if (c < 0.0f)                                                      \
-                c += (float)dims[k];                                           \
-            if (!(c >= 0.0f && c < (float)dims[k])) {                          \
+            C c = whole(indices[row * n + k]);                                 \
+            if (c < 0)                                                         \
+                c += (C)dims[k];                                               \
+            if (!(c >= 0 && c < (C)dims[k])) {                                 \
                 output[i] = (T)0;                                              \
                 return;                                                        \
             }                                                                  \
@@ -514,10 +517,14 @@ INSTANTIATE_GATHER_ELEMENTS(i64, int64_t)
         output[i] = data[src];                                                 \
     }
 
-INSTANTIATE_GATHER_ND(f32, float)
-INSTANTIATE_GATHER_ND(f16, __half)
-INSTANTIATE_GATHER_ND(bf16, __nv_bfloat16)
-INSTANTIATE_GATHER_ND(i64, int64_t)
+INSTANTIATE_GATHER_ND(f32_by_f32, float, float)
+INSTANTIATE_GATHER_ND(f16_by_f32, __half, float)
+INSTANTIATE_GATHER_ND(bf16_by_f32, __nv_bfloat16, float)
+INSTANTIATE_GATHER_ND(i64_by_f32, int64_t, float)
+INSTANTIATE_GATHER_ND(f32_by_i64, float, int64_t)
+INSTANTIATE_GATHER_ND(f16_by_i64, __half, int64_t)
+INSTANTIATE_GATHER_ND(bf16_by_i64, __nv_bfloat16, int64_t)
+INSTANTIATE_GATHER_ND(i64_by_i64, int64_t, int64_t)
 
 // Resamples one axis of a [outer, len_in, inner] view into [outer, len_out, inner]:
 // each output element is the weighted sum, accumulated in float, of the `window`
