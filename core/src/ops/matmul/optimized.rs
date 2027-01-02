@@ -1,8 +1,11 @@
 use crate::internal::*;
+use crate::ops::binary::TypedBinOp;
 use crate::ops::cast::{Cast, cast};
+use crate::ops::math::Mul;
 use crate::ops::nn::LeakyRelu;
 use crate::optim::change_axes::{hoist_axis_op, node_axis_op, sink_axis_op};
 use ndarray::*;
+use std::collections::HashSet;
 use tract_itertools::Itertools;
 
 use tract_linalg::mmm::{
@@ -718,6 +721,11 @@ impl TypedOp for OptMatMul {
                 binop = binop.flip();
             }
             let other_outlet = succ.inputs[flipped as usize];
+            if binop == BinOp::Add
+                && let Some(patch) = self.fuse_row_col_product(model, node, other_outlet)?
+            {
+                return Ok(Some(patch));
+            }
             return self.fuse_binary(model, node, patch, other_outlet, binop);
         }
         if let Some(op) = succ.op_as::<ops::binary::OptBinByScalar>() {
@@ -832,6 +840,9 @@ impl TypedOp for OptMatMul {
             {
                 let other_slot = 1 - node.outputs[0].successors[0].slot;
                 let other_input = succ.inputs[other_slot];
+                if let Some(patch) = self.fuse_row_col_product(model, node, other_input)? {
+                    return Ok(Some(patch));
+                }
                 let other_input = patch.tap_model(model, other_input)?;
                 let other_fact = patch.outlet_fact(other_input)?;
 
@@ -1085,7 +1096,8 @@ impl OptMatMul {
 
     /// How each matmul of the batch finds its row or column of an operand of that shape, or `None`
     /// if the operand is not one vector along `axis` for each of them, or one for them all. The
-    /// kernels need the items of a vector side by side.
+    /// kernels need the items of a vector side by side: if other axes of the operand come after
+    /// `axis`, the mapping is for the operand with `axis` moved to the end.
     fn map_vector_operand(
         &self,
         operand: &ShapeFact,
@@ -1096,11 +1108,18 @@ impl OptMatMul {
         let is_vector = operand.rank() == c.rank()
             && operand[axis] == c[axis]
             && other_axis.is_none_or(|ax| operand[ax].is_one())
-            && operand.iter().skip(axis + 1).all(|d| d.is_one())
             && operand.iter().zip(c.iter()).all(|(o, c)| o.is_one() || o == c);
         is_vector.then(|| {
             let mapped = |ax: &usize| *ax == axis || !operand[*ax].is_one();
-            MapOutputAxisToInput((0..c.rank()).filter(mapped).map(|ax| (ax, ax)).collect())
+            let moved = operand.iter().skip(axis + 1).any(|d| !d.is_one());
+            let position = |ax: usize| match ax {
+                ax if !moved || ax < axis => ax,
+                ax if ax == axis => c.rank() - 1,
+                ax => ax - 1,
+            };
+            MapOutputAxisToInput(
+                (0..c.rank()).filter(mapped).map(|ax| (ax, position(ax))).collect(),
+            )
         })
     }
 
@@ -1137,15 +1156,73 @@ impl OptMatMul {
             (self.c_m_axis, self.c_n_axis, ProtoFusedSpec::BinPerRow as fn(_, _, _) -> _),
             (self.c_n_axis, self.c_m_axis, ProtoFusedSpec::BinPerCol),
         ] {
-            if let Some(map) =
-                axis.and_then(|ax| self.map_vector_operand(&fact.shape, ax, other_axis))
-            {
+            let Some(axis) = axis else { continue };
+            if let Some(map) = self.map_vector_operand(&fact.shape, axis, other_axis) {
+                let last = fact.rank() - 1;
+                let mut v = additional_input[0];
+                if fact.shape.iter().skip(axis + 1).any(|d| !d.is_one()) {
+                    let name = format!("{}.vector-input-{value}", node.name);
+                    v = patch.wire_node(name, AxisOp::Move(axis, last), &[v])?[0];
+                }
                 let fused = vec![fused(value, binop, map)];
-                return self.fuse_op(model, node, patch, fused, &additional_input);
+                return self.fuse_op(model, node, patch, fused, &[v]);
             }
         }
         Ok(None)
     }
+
+    /// Fuses the addition of the product of a row and a column, as the zero points of weights
+    /// quantized by channel make. Other nodes may read that product too: adding it from its row and
+    /// its column costs no more than reading it.
+    fn fuse_row_col_product(
+        &self,
+        model: &TypedModel,
+        node: &TypedNode,
+        value: OutletId,
+    ) -> TractResult<Option<TypedModelPatch>> {
+        let product = model.node(value.node);
+        rule_if!(product.op_as::<TypedBinOp>().is_some_and(|op| op.0.is::<Mul>()));
+        rule_if_some!(m_axis = self.c_m_axis);
+        rule_if_some!(n_axis = self.c_n_axis);
+        let is_vector = |outlet: OutletId, axis: usize| -> TractResult<bool> {
+            let fact = model.outlet_fact(outlet)?;
+            Ok(fact.datum_type == self.mmm[0].internal_type()
+                && fact.rank() == self.c_fact.rank()
+                && fact.shape.iter().enumerate().all(|(ax, d)| {
+                    if ax == axis { d == &self.c_fact.shape[ax] } else { d.is_one() }
+                }))
+        };
+        for (row, col) in [(0, 1), (1, 0)] {
+            let (row, col) = (product.inputs[row], product.inputs[col]);
+            if is_vector(row, m_axis)? && is_vector(col, n_axis)? {
+                // If a vector turns out to be zero, the product goes away, and the other one with it.
+                rule_if!(!awaits_folding(model, row)? && !awaits_folding(model, col)?);
+                let mut patch = TypedModelPatch::new(format!("fusing {product}"));
+                let vectors = patch.taps(model, &[row, col])?;
+                let first = node.inputs.len();
+                let fused = vec![ProtoFusedSpec::AddRowColProducts(first, first + 1)];
+                return self.fuse_op(model, node, patch, fused, &vectors);
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Whether `value` is made from constants only, but not folded into one yet.
+fn awaits_folding(model: &TypedModel, value: OutletId) -> TractResult<bool> {
+    let mut seen = HashSet::new();
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        if model.outlet_fact(value)?.konst.is_some() || !seen.insert(value) {
+            continue;
+        }
+        let inputs = &model.node(value.node).inputs;
+        if inputs.is_empty() {
+            return Ok(false);
+        }
+        pending.extend(inputs);
+    }
+    Ok(!seen.is_empty())
 }
 
 #[cfg(test)]
@@ -1240,9 +1317,7 @@ mod tests {
                 (0..shape.iter().product()).map(|i: usize| (i * 37 % 255) as u8 as i8).collect();
             Ok(Tensor::from_shape(shape, &items)?.into_tvalue())
         };
-        for (expr, by_batch, fused) in
-            [("bmk,bkn->bmn", false, true), ("bmk,bkn->mbn", true, false)]
-        {
+        for (expr, by_batch) in [("bmk,bkn->bmn", false), ("bmk,bkn->mbn", true)] {
             let (m, k, n) = (11, 5, 9);
             let mut model = TypedModel::default();
             let b = model.symbols.sym("B");
@@ -1255,7 +1330,7 @@ mod tests {
             let c = model.wire_node("minus_column", sub(), &[c[0], column])?;
             model.select_output_outlets(&c)?;
             let optimized = model.clone().into_optimized()?;
-            assert_eq!(optimized.node(optimized.outputs[0].node).op_is::<OptMatMul>(), fused);
+            assert!(optimized.node(optimized.outputs[0].node).op_is::<OptMatMul>());
             let (model, optimized) = (model.into_runnable()?, optimized.into_runnable()?);
             for b in [1, 3] {
                 let column = if by_batch { [m, b, 1] } else { [1, m, 1] };
@@ -1265,6 +1340,84 @@ mod tests {
                 let expected = model.run(inputs.clone())?;
                 expected[0].close_enough(&optimized.run(inputs)?[0], Approximation::Exact)?;
             }
+        }
+        Ok(())
+    }
+
+    /// Quantized products with a zero point for both operands, the one of B by tensor or by channel,
+    /// against the product of the values less their zero points.
+    fn check_zero_points(expr: &str, b0: &Tensor) -> TractResult<TypedModel> {
+        let (batch, k, n) = (if expr.starts_with("bh") { 3 } else { 1 }, 1044, 33);
+        let mut model = TypedModel::default();
+        let s = model.symbols.sym("S");
+        let (a_shape, b_shape): (TVec<TDim>, TVec<usize>) = if expr.starts_with("bh") {
+            (tvec![1.to_dim(), batch.to_dim(), s.to_dim(), k.to_dim()], tvec![1, batch, k, n])
+        } else {
+            (tvec![1.to_dim(), s.to_dim(), k.to_dim()], tvec![k, n])
+        };
+        let items = |len: usize, seed: usize| -> Vec<i8> {
+            (0..len).map(|i| ((i * 7919 + seed * 104729 + i / 13) % 256) as u8 as i8).collect()
+        };
+        let a = model.add_source("a", i8::fact(&*a_shape))?;
+        let b = Tensor::from_shape(&b_shape, &items(b_shape.iter().product(), 3))?;
+        let b = model.add_const("b", b)?;
+        let bias = model.add_const("bias", tensor0(0i32))?;
+        let a0 = model.add_source("a0", i32::scalar_fact())?;
+        let q = if b0.rank() == 1 { "n" } else { "" };
+        let b0 = model.add_const("b0", b0.clone())?;
+        let one = model.add_const("one", tensor0(1f32))?;
+        let zero = model.add_const("zero", tensor0(0i32))?;
+        let op = EinSum {
+            axes: expr.replace("->", &format!(",,,,{q},,,->")).parse()?,
+            compute_dt: Some(i32::datum_type()),
+            out_dt: i32::datum_type(),
+            quantized: true,
+        };
+        let inputs = [a, b, bias, a0, one, b0, one, zero, one];
+        let c = model.wire_node("product", op, &inputs)?;
+        model.select_output_outlets(&c)?;
+
+        let optimized = model.clone().into_optimized()?;
+        for s_value in [1usize, 8, 19] {
+            let symbols = SymbolValues::default().with(&s, s_value as i64);
+            let a_shape: TVec<usize> =
+                a_shape.iter().map(|d| d.eval_to_i64(&symbols).unwrap() as usize).collect();
+            let a = Tensor::from_shape(&a_shape, &items(a_shape.iter().product(), 1))?;
+            let inputs = tvec!(a.into_tvalue(), tensor0(41i32).into_tvalue());
+            let expected = model.clone().into_runnable()?.run(inputs.clone())?;
+            let found = optimized.clone().into_runnable()?.run(inputs)?;
+            expected[0].close_enough(&found[0], Approximation::Exact)?;
+        }
+        Ok(optimized)
+    }
+
+    #[test]
+    fn zero_points_are_fused() -> TractResult<()> {
+        let by_channel: Vec<i32> = (0..33).map(|i| (i * 37) % 255 - 127).collect();
+        for (expr, b0) in [
+            ("amk,kn->amn", tensor0(-77i32)),
+            ("amk,kn->amn", tensor1(&by_channel)),
+            ("bhmk,bhkn->bhmn", tensor0(-77i32)),
+            ("bhmk,bhkn->bmhn", tensor0(-77i32)),
+        ] {
+            let model = check_zero_points(expr, &b0)?;
+            let output = model.output_fact(0)?.shape.volume();
+            let is_large = |n: &&TypedNode| n.outputs[0].fact.shape.volume() == output;
+            let mut large = model.nodes.iter().filter(|n| n.op.name() != "Const").filter(is_large);
+            assert!(large.all(|n| n.op_is::<OptMatMul>()), "{expr} {b0:?} {model}");
+        }
+        Ok(())
+    }
+
+    /// Without a zero point for B, nothing needs the sums of A.
+    #[test]
+    fn zero_points_of_zero_cost_nothing() -> TractResult<()> {
+        for b0 in [tensor0(0i32), tensor1(&[0i32; 33])] {
+            let model = check_zero_points("amk,kn->amn", &b0)?;
+            assert!(
+                !model.nodes.iter().any(|n| n.op_is::<crate::ops::nn::Reduce>()),
+                "{b0:?} {model}"
+            );
         }
         Ok(())
     }
