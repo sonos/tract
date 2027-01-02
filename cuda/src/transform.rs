@@ -51,6 +51,7 @@ use tract_gpu::rewrite_rules::rms_norm::{
     fuse_scaled_rms_norm_in_cast, fuse_scaled_rms_norm_out_cast, remove_rms_norm_cast,
 };
 use tract_gpu::rewrite_rules::scaled_masked_softmax::drop_unit_axes_of_scaled_masked_softmax;
+use tract_gpu::rewrite_rules::undo_widening::undo_widening;
 use tract_gpu::sync::{
     DeviceSync, DeviceSyncKind, sync_inputs_if_required, sync_model_outputs_if_required,
 };
@@ -193,6 +194,7 @@ impl CudaTransform {
             .with_rule_for("fuse_silu_mul", rewrite_rules::fuse_silu_mul)
             .with_rule_for("fold_apply_rope_casts", rewrite_rules::fold_apply_rope_casts)
             .with_rule_for("read_indices_before_broadcast", read_indices_before_broadcast)
+            .with_rule_for("undo_widening", undo_widening)
             .rewrite(&(), model)?;
         // After elementwise fusion: only residual adds that stayed standalone
         // dispatches are worth absorbing into their norm consumer.
