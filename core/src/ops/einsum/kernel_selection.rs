@@ -243,8 +243,11 @@ mod sme_strided_store {
     use crate::ops::matmul::optimized::OptMatMul;
 
     fn optimize_mn(m: usize, k: usize, n: usize) -> TypedModel {
-        let mut model = TypedModel::default();
-        let a = model.add_source("a", f32::fact([m, k])).unwrap();
+        optimize_in(TypedModel::default(), m.to_dim(), k.to_dim(), n.to_dim())
+    }
+
+    fn optimize_in(mut model: TypedModel, m: TDim, k: TDim, n: TDim) -> TypedModel {
+        let a = model.add_source("a", f32::fact([m, k.clone()])).unwrap();
         let b = model.add_source("b", f32::fact([k, n])).unwrap();
         let out = model
             .wire_node(
@@ -393,6 +396,21 @@ mod sme_strided_store {
                 assert_eq!(mm.c_m_axis, Some(m_axis), "k = {k}");
             }
         }
+    }
+
+    /// The scores of an attention over a symbolic length are stored along m too.
+    #[test]
+    fn a_square_product_over_a_symbol_is_swapped_for_its_store() {
+        use tract_linalg::mmm::{StoreAxis, StorePreference};
+        let prefer = tract_linalg::MmmDispatch::native().store_preference(f32::datum_type());
+        let Some(StorePreference { axis: StoreAxis::M, .. }) = prefer else {
+            return;
+        };
+        let model = TypedModel::default();
+        let s = model.symbols.sym("S").to_dim();
+        let model = optimize_in(model, s.clone(), 64.to_dim(), s);
+        let mm = model.nodes.iter().find_map(|n| n.op_as::<OptMatMul>()).unwrap();
+        assert_eq!(mm.c_m_axis, Some(1));
     }
 }
 
