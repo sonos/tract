@@ -829,6 +829,79 @@ mod tests {
     use super::*;
     use tract_transformers::ops::dyn_kv_cache::DynKeyValueCache;
 
+    /// The relative positions of an attention, bucketed on the device, stay there until their
+    /// gather, although the ONNX loader casts them to TDim and a branch of an `If` passes them.
+    #[test]
+    fn relative_positions_stay_on_the_device() -> TractResult<()> {
+        use tract_core::ops::array::{GatherElements, MultiBroadcastTo};
+        use tract_core::ops::cast::cast;
+        use tract_core::ops::identity::Identity;
+        use tract_core::ops::logic::IfThenElse;
+        use tract_core::ops::math::{add, max, min, neg};
+        for dt in [f32::datum_type(), f16::datum_type()] {
+            let mut model = TypedModel::default();
+            let s = model.symbols.sym("S");
+            let scores = model.add_source("scores", dt.fact(dims!(1, 4, s, 8)))?;
+            let distances = model.add_source("distances", dt.fact(dims!(1, 1, s, s)))?;
+            let buckets = model.wire_node("buckets", add(), &[distances, distances])?;
+            let ids = model.wire_node("cast", cast(TDim::datum_type()), &buckets)?[0];
+            let mut branch = TypedModel { symbols: model.symbols.clone(), ..TypedModel::default() };
+            let same = branch.add_source("ids", model.outlet_fact(ids)?.clone())?;
+            let same = branch.wire_node("identity.0", Identity, &[same])?;
+            let same = branch.wire_node("identity.1", Identity, &same)?;
+            branch.select_output_outlets(&same)?;
+            let either = IfThenElse {
+                then_body: branch.clone(),
+                then_input_mapping: vec![1],
+                else_body: branch,
+                else_input_mapping: vec![1],
+            };
+            let known = model.add_const("known", tensor0(true))?;
+            let ids = model.wire_node("if", either, &[known, ids])?;
+            let mut ids = model.wire_node("neg", neg(), &ids)?[0];
+            for (name, op, value) in [("add", add(), 4), ("max", max(), 0), ("min", min(), 7)] {
+                let value = tensor0(value.to_dim()).broadcast_into_rank(4)?;
+                let value = model.add_const(format!("{name}.value"), value)?;
+                ids = model.wire_node(name, op, &[ids, value])?[0];
+            }
+            let shape = dims!(1, 4, s, s);
+            let ids = model.wire_node("expand", MultiBroadcastTo { shape }, &[ids])?[0];
+            let output = model.wire_node("gather", GatherElements::new(3), &[scores, ids])?;
+            model.select_output_outlets(&output)?;
+            let input = |shape: &[usize], value: fn(usize) -> f32| -> TractResult<TValue> {
+                let values: Vec<f32> = (0..shape.iter().product()).map(value).collect();
+                Ok(Tensor::from_shape(shape, &values)?.cast_to_dt(dt)?.into_owned().into_tvalue())
+            };
+            let inputs = tvec!(
+                input(&[1, 4, 5, 8], |i| i as f32)?,
+                input(&[1, 1, 5, 5], |i| i as f32 % 7. - 3.)?
+            );
+            let expected = model.clone().into_runnable()?.run(inputs.clone())?;
+            let mut model = model.into_decluttered()?;
+            CudaTransform.transform(&mut model)?;
+            let gather = model
+                .nodes
+                .iter()
+                .find_map(|n| n.op_as::<tract_gpu::ops::gather_elements::GpuGatherElements>());
+            ensure!(gather.is_some_and(|op| op.indices_shape.is_some()), "{model}");
+            for node in &model.nodes {
+                if let Some(sync) = node.op_as::<DeviceSync>() {
+                    match sync.kind {
+                        DeviceSyncKind::ToDevice => {
+                            ensure!(model.input_outlets()?.contains(&node.inputs[0]), "{model}");
+                        }
+                        DeviceSyncKind::ToHost => {
+                            ensure!(model.output_outlets()?.contains(&node.id.into()), "{model}");
+                        }
+                    }
+                }
+            }
+            let found = model.into_runnable()?.run(inputs)?;
+            found[0].close_enough(&expected[0], Approximation::Exact)?;
+        }
+        Ok(())
+    }
+
     /// The lowest f32 number in a mask is out of reach of the f16 the attention runs in. The rows it
     /// fills must not give NaN, and the others must ignore the keys it masks.
     #[test]
