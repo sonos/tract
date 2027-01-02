@@ -768,7 +768,7 @@ pub fn detect_sdpa_chain_rule(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rewriter::DetectSdpaTransform;
+    use crate::rewriter::{DetectSdpaTransform, TransformersTransform};
     use tract_nnef::tract_core::ops::math::{add, mul};
     use tract_nnef::tract_core::transform::ModelTransform;
 
@@ -864,6 +864,35 @@ mod tests {
     #[test]
     fn gqa_llm_chain_last_row() -> TractResult<()> {
         gqa_llm_chain(true)
+    }
+
+    /// A scale directly under the mask is also what the scaled masked softmax takes: the whole
+    /// attention goes first.
+    #[test]
+    fn all_detections_prefer_sdpa_to_its_softmax() -> TractResult<()> {
+        let (h, s, d) = (2, 5, 8);
+        let dt = f32::datum_type();
+        let mut model = TypedModel::default();
+        let q = model.add_source("q", dt.fact([1, h, s, d]))?;
+        let k = model.add_source("k", dt.fact([1, h, s, d]))?;
+        let v = model.add_source("v", dt.fact([1, h, s, d]))?;
+        let scores = model.wire_node("qk", einsum("abmk,abnk->abmn", dt), &[q, k])?[0];
+        let scale = model.add_const("scale", tensor4(&[[[[0.35f32]]]]))?;
+        let scores = model.wire_node("scores.scaled", mul(), &[scores, scale])?[0];
+        let mask: Vec<f32> =
+            (0..s * s).map(|i| if i % s > i / s { f32::MIN } else { 0.0 }).collect();
+        let mask = model.add_const("mask", Tensor::from_shape(&[1, 1, s, s], &mask)?)?;
+        let scores = model.wire_node("scores.masked", add(), &[scores, mask])?[0];
+        let probs = model.wire_node(
+            "softmax",
+            Softmax::new(tvec![3], None, SoftmaxKind::Softmax),
+            &[scores],
+        )?[0];
+        let out = model.wire_node("pv", einsum("abmk,abkn->abmn", dt), &[probs, v])?;
+        model.select_output_outlets(&out)?;
+        TransformersTransform.transform(&mut model)?;
+        ensure!(model.nodes().iter().any(|n| n.op_is::<Sdpa>()), "no Sdpa: {model}");
+        Ok(())
     }
 
     /// Torch-onnx SDPA decomposition, as in the Qwen3 text encoder: K repeated to the query
