@@ -594,6 +594,13 @@ declare_routine! {
 }
 
 declare_routine! {
+    /// `x / 2 * (1 + erf(x / sqrt(2)))`, in place: the GELU that [`GELU_F32`] approximates.
+    pub GELU_EXACT_F32: F32, "gelu_exact", family "element-wise", ElementWiseFactory<f32>,
+        generic("generic_gelu_exact_f32_32n",
+            factory_of::<crate::generic::gelu_exact::generic_gelu_exact_f32_32n, f32, ()>)
+}
+
+declare_routine! {
     /// The natural logarithm, in place.
     pub LN_F32: F32, "ln", family "element-wise", ElementWiseFactory<f32>,
         generic("generic_ln_f32_4n", factory_of::<crate::generic::ln::generic_ln_f32_4n, f32, ()>)

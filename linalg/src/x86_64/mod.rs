@@ -120,6 +120,7 @@ pub mod erf;
 pub mod exp;
 #[cfg(tract_avx512vnni)]
 pub mod fma_width;
+pub mod gelu_exact;
 pub mod ln;
 pub mod max;
 pub mod max_pool;

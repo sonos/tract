@@ -205,6 +205,36 @@ impl ElementWiseKer<f32> for WasmSilu4 {
     }
 }
 
+/// Abramowitz & Stegun 7.1.26, with the operations of the generic kernel in the same order.
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[inline(always)]
+fn erf(x: std::arch::wasm32::v128) -> std::arch::wasm32::v128 {
+    use std::arch::wasm32::*;
+
+    const A1: f32 = 0.0705230784;
+    const A2: f32 = 0.0422820123;
+    const A3: f32 = 0.0092705272;
+    const A4: f32 = 0.0001520143;
+    const A5: f32 = 0.0002765672;
+    const A6: f32 = 0.0000430638;
+
+    let one = f32x4_splat(1.0);
+    let abs = f32x4_abs(x);
+    let mut y = f32x4_mul(f32x4_splat(A6), abs);
+    y = f32x4_mul(f32x4_add(y, f32x4_splat(A5)), abs);
+    y = f32x4_mul(f32x4_add(y, f32x4_splat(A4)), abs);
+    y = f32x4_mul(f32x4_add(y, f32x4_splat(A3)), abs);
+    y = f32x4_mul(f32x4_add(y, f32x4_splat(A2)), abs);
+    y = f32x4_mul(f32x4_add(y, f32x4_splat(A1)), abs);
+    y = f32x4_add(y, one);
+    y = f32x4_mul(y, y);
+    y = f32x4_mul(y, y);
+    y = f32x4_mul(y, y);
+    y = f32x4_mul(y, y);
+    let erf = f32x4_sub(one, f32x4_div(one, y));
+    v128_or(erf, v128_and(x, f32x4_splat(-0.0)))
+}
+
 #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
 #[derive(Clone, Debug)]
 pub struct WasmErf4;
@@ -233,49 +263,56 @@ impl ElementWiseKer<f32> for WasmErf4 {
         debug_assert!(buf.len() % Self::nr() == 0);
         debug_assert!(buf.as_ptr() as usize % Self::alignment_bytes() == 0);
 
-        const A1: f32 = 0.0705230784;
-        const A2: f32 = 0.0422820123;
-        const A3: f32 = 0.0092705272;
-        const A4: f32 = 0.0001520143;
-        const A5: f32 = 0.0002765672;
-        const A6: f32 = 0.0000430638;
-
         unsafe {
-            let a1 = f32x4_splat(A1);
-            let a2 = f32x4_splat(A2);
-            let a3 = f32x4_splat(A3);
-            let a4 = f32x4_splat(A4);
-            let a5 = f32x4_splat(A5);
-            let a6 = f32x4_splat(A6);
-            let one = f32x4_splat(1.0);
-
             let mut p = buf.as_mut_ptr();
             let end = p.add(buf.len());
             while p < end {
-                let v = v128_load(p as *const v128);
-                let sign = v;
+                v128_store(p as *mut v128, erf(v128_load(p as *const v128)));
+                p = p.add(4);
+            }
+        }
+    }
+}
 
-                let abs = f32x4_abs(v);
-                let mut y = f32x4_mul(a6, abs);
-                y = f32x4_mul(f32x4_add(y, a5), abs);
-                y = f32x4_mul(f32x4_add(y, a4), abs);
-                y = f32x4_mul(f32x4_add(y, a3), abs);
-                y = f32x4_mul(f32x4_add(y, a2), abs);
-                y = f32x4_mul(f32x4_add(y, a1), abs);
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+#[derive(Clone, Debug)]
+pub struct WasmGeluExact4;
 
-                let y_plus_1 = f32x4_add(y, one);
-                let mut recip = y_plus_1;
-                recip = f32x4_mul(recip, recip);
-                recip = f32x4_mul(recip, recip);
-                recip = f32x4_mul(recip, recip);
-                recip = f32x4_mul(recip, recip);
-                recip = f32x4_div(one, recip);
+#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+impl ElementWiseKer<f32> for WasmGeluExact4 {
+    fn name() -> &'static str {
+        "wasm_simd128"
+    }
 
-                let result = f32x4_sub(one, recip);
-                let sign_bits = v128_and(sign, f32x4_splat(-0.0));
-                let result = v128_or(result, sign_bits);
+    fn alignment_bytes() -> usize {
+        16
+    }
 
-                v128_store(p as *mut v128, result);
+    fn alignment_items() -> usize {
+        4
+    }
+
+    fn nr() -> usize {
+        4
+    }
+
+    unsafe fn run(buf: &mut [f32], _: ()) {
+        use std::arch::wasm32::*;
+
+        debug_assert!(buf.len() % Self::nr() == 0);
+        debug_assert!(buf.as_ptr() as usize % Self::alignment_bytes() == 0);
+
+        let scale = f32x4_splat(std::f32::consts::FRAC_1_SQRT_2);
+        let half = f32x4_splat(0.5);
+        let one = f32x4_splat(1.0);
+
+        unsafe {
+            let mut p = buf.as_mut_ptr();
+            let end = p.add(buf.len());
+            while p < end {
+                let x = v128_load(p as *const v128);
+                let factor = f32x4_add(erf(f32x4_mul(x, scale)), one);
+                v128_store(p as *mut v128, f32x4_mul(f32x4_mul(x, half), factor));
                 p = p.add(4);
             }
         }
@@ -285,6 +322,7 @@ impl ElementWiseKer<f32> for WasmErf4 {
 submit_routine!(wasm32; GELU_F32, "wasm_simd128", crate::routines::factory_of::<WasmGelu4, f32, ()>);
 submit_routine!(wasm32; SILU_F32, "wasm_simd128", crate::routines::factory_of::<WasmSilu4, f32, ()>);
 submit_routine!(wasm32; ERF_F32, "wasm_simd128", crate::routines::factory_of::<WasmErf4, f32, ()>);
+submit_routine!(wasm32; GELU_EXACT_F32, "wasm_simd128", crate::routines::factory_of::<WasmGeluExact4, f32, ()>);
 
 #[cfg(all(test, target_feature = "simd128"))]
 #[macro_use]
@@ -302,6 +340,19 @@ mod test_wasm_silu {
 #[macro_use]
 mod test_wasm_erf {
     crate::erf_frame_tests!(true, f32, crate::wasm::WasmErf4);
+}
+
+#[cfg(all(test, target_feature = "simd128"))]
+#[macro_use]
+mod test_wasm_gelu_exact {
+    use crate::wasm::{WasmErf4, WasmGeluExact4};
+
+    crate::gelu_exact_frame_tests!(true, f32, WasmGeluExact4);
+
+    #[test]
+    fn has_the_bits_of_erf() {
+        crate::frame::gelu_exact::test::test_bits_of_erf::<WasmGeluExact4, WasmErf4>();
+    }
 }
 
 #[cfg(all(test, target_feature = "simd128"))]
