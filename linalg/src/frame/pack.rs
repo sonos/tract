@@ -1435,12 +1435,23 @@ impl PackedI8K4 {
         let pl = self.panel(k);
         let mut blob = unsafe { Blob::new_for_size_and_align(self.len(k, mn), self.align) };
         let (ks, ms) = (t.strides()[k_axis], t.strides()[mn_axis]);
-        for (ix, panel) in blob.as_bytes_mut().chunks_exact_mut(pl.max(1)).enumerate() {
-            let mn0 = ix * self.r;
-            unsafe {
-                let src = t.as_ptr_unchecked::<u8>().offset(mn0 as isize * ms);
-                pack_i8k4_panel(src, k, ks, self.r.min(mn - mn0), ms, self.r, panel);
+        let src = unsafe { t.as_ptr_unchecked::<u8>() } as usize;
+        let pack = |first: usize, panels: &mut [u8]| {
+            for (ix, panel) in panels.chunks_exact_mut(pl.max(1)).enumerate() {
+                let mn0 = (first + ix) * self.r;
+                unsafe {
+                    let src = (src as *const u8).offset(mn0 as isize * ms);
+                    pack_i8k4_panel(src, k, ks, self.r.min(mn - mn0), ms, self.r, panel);
+                }
             }
+            Ok(())
+        };
+        let packed = blob.as_bytes_mut();
+        let elements = packed.len();
+        if should_parallel_pack(mn.divceil(self.r), k * mn, elements) {
+            crate::multithread::par_chunks_mut(packed, pl, elements, pack)?;
+        } else {
+            pack(0, packed)?;
         }
         Ok(Box::new(EagerPackedInput {
             fact: PackedExoticFact { format: Box::new(self.clone()), mn: mn.to_dim(), k },
@@ -2477,6 +2488,21 @@ mod test {
         k4(4, 4, 4, false).check();
         k4(8, 32, 32, false).check();
         k4(8, 32, 32, true).check();
+    }
+
+    #[cfg(feature = "multithread-mm")]
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn i8k4_across_threads() {
+        use crate::multithread::{Executor, multithread_tract_scope};
+        let boundary = 16 * super::PACKING_MIN_CHUNK_BYTES;
+        multithread_tract_scope(Executor::multithread(4), || {
+            for (k, r) in [(1021, 8), (1024, 32)] {
+                for is_a in [false, true] {
+                    k4(k, boundary / k + 5, r, is_a).check();
+                }
+            }
+        });
     }
 
     #[test]
