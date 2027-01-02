@@ -1,0 +1,893 @@
+{
+"start_day": "2027-01-02",
+"commits": [
+"520ce662a9cca5d39e1ae3c11c3501b3aecd6142"
+],
+"metrics": {
+"bundle.bench_runtime": [
+1355
+],
+"net.arm_ml_kws_cnn_m.active_at_before_optimize.pass": [
+830300
+],
+"net.arm_ml_kws_cnn_m.active_at_model_ready.pass": [
+937400
+],
+"net.arm_ml_kws_cnn_m.evaltime.pass": [
+0.003445
+],
+"net.arm_ml_kws_cnn_m.rsz_at_before_optimize.pass": [
+22290000
+],
+"net.arm_ml_kws_cnn_m.rsz_at_model_ready.pass": [
+24360000
+],
+"net.arm_ml_kws_cnn_m.time_to_before_optimize.pass": [
+0.041
+],
+"net.arm_ml_kws_cnn_m.time_to_model_ready.pass": [
+0.066
+],
+"net.dfn3_df_dec.active_at_before_optimize.s100": [
+3510000
+],
+"net.dfn3_df_dec.active_at_model_ready.s100": [
+5283000
+],
+"net.dfn3_df_dec.evaltime.s100": [
+0.09733
+],
+"net.dfn3_df_dec.rsz_at_before_optimize.s100": [
+25530000
+],
+"net.dfn3_df_dec.rsz_at_model_ready.s100": [
+29490000
+],
+"net.dfn3_df_dec.time_to_before_optimize.s100": [
+0.088
+],
+"net.dfn3_df_dec.time_to_model_ready.s100": [
+0.121
+],
+"net.dfn3_enc.active_at_before_optimize.s100": [
+2196000
+],
+"net.dfn3_enc.active_at_model_ready.s100": [
+3264000
+],
+"net.dfn3_enc.evaltime.s100": [
+0.1009
+],
+"net.dfn3_enc.rsz_at_before_optimize.s100": [
+24240000
+],
+"net.dfn3_enc.rsz_at_model_ready.s100": [
+27740000
+],
+"net.dfn3_enc.time_to_before_optimize.s100": [
+0.107
+],
+"net.dfn3_enc.time_to_model_ready.s100": [
+0.156
+],
+"net.dfn3_erb_dec.active_at_before_optimize.s100": [
+3530000
+],
+"net.dfn3_erb_dec.active_at_model_ready.s100": [
+6516000
+],
+"net.dfn3_erb_dec.evaltime.s100": [
+0.1037
+],
+"net.dfn3_erb_dec.rsz_at_before_optimize.s100": [
+25110000
+],
+"net.dfn3_erb_dec.rsz_at_model_ready.s100": [
+30630000
+],
+"net.dfn3_erb_dec.time_to_before_optimize.s100": [
+0.105
+],
+"net.dfn3_erb_dec.time_to_model_ready.s100": [
+0.161
+],
+"net.dtln_1.active_at_before_optimize.frame": [
+1600000
+],
+"net.dtln_1.active_at_model_ready.frame": [
+1688000
+],
+"net.dtln_1.evaltime.frame": [
+0.0008243
+],
+"net.dtln_1.rsz_at_before_optimize.frame": [
+22080000
+],
+"net.dtln_1.rsz_at_model_ready.frame": [
+24280000
+],
+"net.dtln_1.time_to_before_optimize.frame": [
+0.084
+],
+"net.dtln_1.time_to_model_ready.frame": [
+0.101
+],
+"net.dtln_2.active_at_before_optimize.frame": [
+2827000
+],
+"net.dtln_2.active_at_model_ready.frame": [
+2780000
+],
+"net.dtln_2.evaltime.frame": [
+0.001455
+],
+"net.dtln_2.rsz_at_before_optimize.frame": [
+24500000
+],
+"net.dtln_2.rsz_at_model_ready.frame": [
+26380000
+],
+"net.dtln_2.time_to_before_optimize.frame": [
+0.152
+],
+"net.dtln_2.time_to_model_ready.frame": [
+0.19
+],
+"net.dummy_conmer_12M.active_at_before_optimize.pulse_120ms": [
+51390000
+],
+"net.dummy_conmer_12M.active_at_model_ready.pulse_120ms": [
+51470000
+],
+"net.dummy_conmer_12M.evaltime.pulse_120ms": [
+0.03802
+],
+"net.dummy_conmer_12M.rsz_at_before_optimize.pulse_120ms": [
+76100000
+],
+"net.dummy_conmer_12M.rsz_at_model_ready.pulse_120ms": [
+78750000
+],
+"net.dummy_conmer_12M.time_to_before_optimize.pulse_120ms": [
+2.352
+],
+"net.dummy_conmer_12M.time_to_model_ready.pulse_120ms": [
+2.769
+],
+"net.en_tdnn_15M.active_at_before_optimize.2600ms": [
+71130000
+],
+"net.en_tdnn_15M.active_at_before_optimize.pulse_120ms": [
+71190000
+],
+"net.en_tdnn_15M.active_at_before_optimize.pulse_240ms": [
+71190000
+],
+"net.en_tdnn_15M.active_at_model_ready.2600ms": [
+71280000
+],
+"net.en_tdnn_15M.active_at_model_ready.pulse_120ms": [
+71390000
+],
+"net.en_tdnn_15M.active_at_model_ready.pulse_240ms": [
+71340000
+],
+"net.en_tdnn_15M.evaltime.2600ms": [
+0.9585
+],
+"net.en_tdnn_15M.evaltime.pulse_120ms": [
+0.05452
+],
+"net.en_tdnn_15M.evaltime.pulse_240ms": [
+0.09037
+],
+"net.en_tdnn_15M.rsz_at_before_optimize.2600ms": [
+94000000
+],
+"net.en_tdnn_15M.rsz_at_before_optimize.pulse_120ms": [
+95460000
+],
+"net.en_tdnn_15M.rsz_at_before_optimize.pulse_240ms": [
+95320000
+],
+"net.en_tdnn_15M.rsz_at_model_ready.2600ms": [
+96850000
+],
+"net.en_tdnn_15M.rsz_at_model_ready.pulse_120ms": [
+98500000
+],
+"net.en_tdnn_15M.rsz_at_model_ready.pulse_240ms": [
+98510000
+],
+"net.en_tdnn_15M.time_to_before_optimize.2600ms": [
+1.594
+],
+"net.en_tdnn_15M.time_to_before_optimize.pulse_120ms": [
+1.782
+],
+"net.en_tdnn_15M.time_to_before_optimize.pulse_240ms": [
+1.777
+],
+"net.en_tdnn_15M.time_to_model_ready.2600ms": [
+1.908
+],
+"net.en_tdnn_15M.time_to_model_ready.pulse_120ms": [
+2.105
+],
+"net.en_tdnn_15M.time_to_model_ready.pulse_240ms": [
+2.093
+],
+"net.en_tdnn_15M_nnef.active_at_before_optimize.pulse_240ms": [
+71110000
+],
+"net.en_tdnn_15M_nnef.active_at_model_ready.pulse_240ms": [
+71240000
+],
+"net.en_tdnn_15M_nnef.evaltime.pulse_240ms": [
+0.09082
+],
+"net.en_tdnn_15M_nnef.rsz_at_before_optimize.pulse_240ms": [
+91300000
+],
+"net.en_tdnn_15M_nnef.rsz_at_model_ready.pulse_240ms": [
+95050000
+],
+"net.en_tdnn_15M_nnef.time_to_before_optimize.pulse_240ms": [
+0.441
+],
+"net.en_tdnn_15M_nnef.time_to_model_ready.pulse_240ms": [
+0.723
+],
+"net.en_tdnn_8M.active_at_before_optimize.2600ms": [
+32870000
+],
+"net.en_tdnn_8M.active_at_before_optimize.pulse_120ms": [
+32930000
+],
+"net.en_tdnn_8M.active_at_before_optimize.pulse_180ms": [
+32930000
+],
+"net.en_tdnn_8M.active_at_before_optimize.pulse_240ms": [
+32930000
+],
+"net.en_tdnn_8M.active_at_model_ready.2600ms": [
+33170000
+],
+"net.en_tdnn_8M.active_at_model_ready.pulse_120ms": [
+33820000
+],
+"net.en_tdnn_8M.active_at_model_ready.pulse_180ms": [
+33230000
+],
+"net.en_tdnn_8M.active_at_model_ready.pulse_240ms": [
+33230000
+],
+"net.en_tdnn_8M.evaltime.2600ms": [
+0.4639
+],
+"net.en_tdnn_8M.evaltime.pulse_120ms": [
+0.02732
+],
+"net.en_tdnn_8M.evaltime.pulse_180ms": [
+0.03931
+],
+"net.en_tdnn_8M.evaltime.pulse_240ms": [
+0.04462
+],
+"net.en_tdnn_8M.rsz_at_before_optimize.2600ms": [
+55030000
+],
+"net.en_tdnn_8M.rsz_at_before_optimize.pulse_120ms": [
+56590000
+],
+"net.en_tdnn_8M.rsz_at_before_optimize.pulse_180ms": [
+56590000
+],
+"net.en_tdnn_8M.rsz_at_before_optimize.pulse_240ms": [
+56520000
+],
+"net.en_tdnn_8M.rsz_at_model_ready.2600ms": [
+59790000
+],
+"net.en_tdnn_8M.rsz_at_model_ready.pulse_120ms": [
+61410000
+],
+"net.en_tdnn_8M.rsz_at_model_ready.pulse_180ms": [
+61000000
+],
+"net.en_tdnn_8M.rsz_at_model_ready.pulse_240ms": [
+61000000
+],
+"net.en_tdnn_8M.time_to_before_optimize.2600ms": [
+0.984
+],
+"net.en_tdnn_8M.time_to_before_optimize.pulse_120ms": [
+1.167
+],
+"net.en_tdnn_8M.time_to_before_optimize.pulse_180ms": [
+1.172
+],
+"net.en_tdnn_8M.time_to_before_optimize.pulse_240ms": [
+1.165
+],
+"net.en_tdnn_8M.time_to_model_ready.2600ms": [
+1.187
+],
+"net.en_tdnn_8M.time_to_model_ready.pulse_120ms": [
+1.375
+],
+"net.en_tdnn_8M.time_to_model_ready.pulse_180ms": [
+1.375
+],
+"net.en_tdnn_8M.time_to_model_ready.pulse_240ms": [
+1.366
+],
+"net.en_tdnn_8M_nnef.active_at_before_optimize.pulse_240ms": [
+32850000
+],
+"net.en_tdnn_8M_nnef.active_at_model_ready.pulse_240ms": [
+33130000
+],
+"net.en_tdnn_8M_nnef.evaltime.pulse_240ms": [
+0.04431
+],
+"net.en_tdnn_8M_nnef.rsz_at_before_optimize.pulse_240ms": [
+53030000
+],
+"net.en_tdnn_8M_nnef.rsz_at_model_ready.pulse_240ms": [
+58600000
+],
+"net.en_tdnn_8M_nnef.time_to_before_optimize.pulse_240ms": [
+0.346
+],
+"net.en_tdnn_8M_nnef.time_to_model_ready.pulse_240ms": [
+0.516
+],
+"net.en_tdnn_pyt_15M.active_at_before_optimize.pulse_120ms": [
+45210000
+],
+"net.en_tdnn_pyt_15M.active_at_model_ready.pulse_120ms": [
+45470000
+],
+"net.en_tdnn_pyt_15M.evaltime.pulse_120ms": [
+0.0409
+],
+"net.en_tdnn_pyt_15M.rsz_at_before_optimize.pulse_120ms": [
+69260000
+],
+"net.en_tdnn_pyt_15M.rsz_at_model_ready.pulse_120ms": [
+72390000
+],
+"net.en_tdnn_pyt_15M.time_to_before_optimize.pulse_120ms": [
+1.088
+],
+"net.en_tdnn_pyt_15M.time_to_model_ready.pulse_120ms": [
+1.368
+],
+"net.fastenhancer_b.active_at_before_optimize.frame": [
+860400
+],
+"net.fastenhancer_b.active_at_model_ready.frame": [
+971400
+],
+"net.fastenhancer_b.evaltime.frame": [
+0.003611
+],
+"net.fastenhancer_b.rsz_at_before_optimize.frame": [
+23950000
+],
+"net.fastenhancer_b.rsz_at_model_ready.frame": [
+25680000
+],
+"net.fastenhancer_b.time_to_before_optimize.frame": [
+0.237
+],
+"net.fastenhancer_b.time_to_model_ready.frame": [
+0.308
+],
+"net.fastenhancer_l.active_at_before_optimize.frame": [
+5137000
+],
+"net.fastenhancer_l.active_at_model_ready.frame": [
+5381000
+],
+"net.fastenhancer_l.evaltime.frame": [
+0.03405
+],
+"net.fastenhancer_l.rsz_at_before_optimize.frame": [
+28760000
+],
+"net.fastenhancer_l.rsz_at_model_ready.frame": [
+30710000
+],
+"net.fastenhancer_l.time_to_before_optimize.frame": [
+0.431
+],
+"net.fastenhancer_l.time_to_model_ready.frame": [
+0.563
+],
+"net.fastenhancer_m.active_at_before_optimize.frame": [
+2585000
+],
+"net.fastenhancer_m.active_at_model_ready.frame": [
+2725000
+],
+"net.fastenhancer_m.evaltime.frame": [
+0.01473
+],
+"net.fastenhancer_m.rsz_at_before_optimize.frame": [
+25880000
+],
+"net.fastenhancer_m.rsz_at_model_ready.frame": [
+27510000
+],
+"net.fastenhancer_m.time_to_before_optimize.frame": [
+0.324
+],
+"net.fastenhancer_m.time_to_model_ready.frame": [
+0.424
+],
+"net.fastenhancer_s.active_at_before_optimize.frame": [
+1313000
+],
+"net.fastenhancer_s.active_at_model_ready.frame": [
+1436000
+],
+"net.fastenhancer_s.evaltime.frame": [
+0.007113
+],
+"net.fastenhancer_s.rsz_at_before_optimize.frame": [
+24460000
+],
+"net.fastenhancer_s.rsz_at_model_ready.frame": [
+26240000
+],
+"net.fastenhancer_s.time_to_before_optimize.frame": [
+0.265
+],
+"net.fastenhancer_s.time_to_model_ready.frame": [
+0.347
+],
+"net.fastenhancer_t.active_at_before_optimize.frame": [
+501300
+],
+"net.fastenhancer_t.active_at_model_ready.frame": [
+598300
+],
+"net.fastenhancer_t.evaltime.frame": [
+0.001583
+],
+"net.fastenhancer_t.rsz_at_before_optimize.frame": [
+23490000
+],
+"net.fastenhancer_t.rsz_at_model_ready.frame": [
+25120000
+],
+"net.fastenhancer_t.time_to_before_optimize.frame": [
+0.189
+],
+"net.fastenhancer_t.time_to_model_ready.frame": [
+0.25
+],
+"net.gtcrn.active_at_before_optimize.frame": [
+1858000
+],
+"net.gtcrn.active_at_model_ready.frame": [
+2079000
+],
+"net.gtcrn.evaltime.frame": [
+0.006327
+],
+"net.gtcrn.rsz_at_before_optimize.frame": [
+26600000
+],
+"net.gtcrn.rsz_at_model_ready.frame": [
+29210000
+],
+"net.gtcrn.time_to_before_optimize.frame": [
+1.592
+],
+"net.gtcrn.time_to_model_ready.frame": [
+1.843
+],
+"net.hey_snips_v1.active_at_before_optimize.400ms": [
+1074000
+],
+"net.hey_snips_v1.active_at_model_ready.400ms": [
+1172000
+],
+"net.hey_snips_v1.evaltime.400ms": [
+0.003358
+],
+"net.hey_snips_v1.rsz_at_before_optimize.400ms": [
+20810000
+],
+"net.hey_snips_v1.rsz_at_model_ready.400ms": [
+23260000
+],
+"net.hey_snips_v1.time_to_before_optimize.400ms": [
+0.036
+],
+"net.hey_snips_v1.time_to_model_ready.400ms": [
+0.061
+],
+"net.hey_snips_v31.active_at_before_optimize.400ms": [
+894700
+],
+"net.hey_snips_v31.active_at_model_ready.400ms": [
+980400
+],
+"net.hey_snips_v31.evaltime.400ms": [
+0.001979
+],
+"net.hey_snips_v31.rsz_at_before_optimize.400ms": [
+22340000
+],
+"net.hey_snips_v31.rsz_at_model_ready.400ms": [
+24820000
+],
+"net.hey_snips_v31.time_to_before_optimize.400ms": [
+0.113
+],
+"net.hey_snips_v31.time_to_model_ready.400ms": [
+0.142
+],
+"net.hey_snips_v4_model17.active_at_before_optimize.2sec": [
+1719000
+],
+"net.hey_snips_v4_model17.active_at_before_optimize.pulse8": [
+2172000
+],
+"net.hey_snips_v4_model17.active_at_model_ready.2sec": [
+1814000
+],
+"net.hey_snips_v4_model17.active_at_model_ready.pulse8": [
+2221000
+],
+"net.hey_snips_v4_model17.evaltime.2sec": [
+0.01392
+],
+"net.hey_snips_v4_model17.evaltime.pulse8": [
+0.002325
+],
+"net.hey_snips_v4_model17.rsz_at_before_optimize.2sec": [
+25070000
+],
+"net.hey_snips_v4_model17.rsz_at_before_optimize.pulse8": [
+26630000
+],
+"net.hey_snips_v4_model17.rsz_at_model_ready.2sec": [
+27210000
+],
+"net.hey_snips_v4_model17.rsz_at_model_ready.pulse8": [
+28940000
+],
+"net.hey_snips_v4_model17.time_to_before_optimize.2sec": [
+1.47
+],
+"net.hey_snips_v4_model17.time_to_before_optimize.pulse8": [
+1.976
+],
+"net.hey_snips_v4_model17.time_to_model_ready.2sec": [
+1.73
+],
+"net.hey_snips_v4_model17.time_to_model_ready.pulse8": [
+2.229
+],
+"net.hey_snips_v4_model17_nnef.active_at_before_optimize.pulse8": [
+1676000
+],
+"net.hey_snips_v4_model17_nnef.active_at_model_ready.pulse8": [
+1728000
+],
+"net.hey_snips_v4_model17_nnef.evaltime.pulse8": [
+0.002327
+],
+"net.hey_snips_v4_model17_nnef.rsz_at_before_optimize.pulse8": [
+20940000
+],
+"net.hey_snips_v4_model17_nnef.rsz_at_model_ready.pulse8": [
+23880000
+],
+"net.hey_snips_v4_model17_nnef.time_to_before_optimize.pulse8": [
+0.325
+],
+"net.hey_snips_v4_model17_nnef.time_to_model_ready.pulse8": [
+0.546
+],
+"net.inceptionv1q.active_at_before_optimize.pass": [
+7639000
+],
+"net.inceptionv1q.active_at_model_ready.pass": [
+8916000
+],
+"net.inceptionv1q.evaltime.pass": [
+0.6568
+],
+"net.inceptionv1q.rsz_at_before_optimize.pass": [
+26460000
+],
+"net.inceptionv1q.rsz_at_model_ready.pass": [
+33670000
+],
+"net.inceptionv1q.time_to_before_optimize.pass": [
+0.633
+],
+"net.inceptionv1q.time_to_model_ready.pass": [
+1.758
+],
+"net.inceptionv3.active_at_before_optimize.pass": [
+97040000
+],
+"net.inceptionv3.active_at_before_optimize.pass_mt": [
+97040000
+],
+"net.inceptionv3.active_at_model_ready.pass": [
+100200000
+],
+"net.inceptionv3.active_at_model_ready.pass_mt": [
+100200000
+],
+"net.inceptionv3.evaltime.pass": [
+2.07
+],
+"net.inceptionv3.evaltime.pass_mt": [
+2.002
+],
+"net.inceptionv3.rsz_at_before_optimize.pass": [
+126300000
+],
+"net.inceptionv3.rsz_at_before_optimize.pass_mt": [
+126100000
+],
+"net.inceptionv3.rsz_at_model_ready.pass": [
+132200000
+],
+"net.inceptionv3.rsz_at_model_ready.pass_mt": [
+132200000
+],
+"net.inceptionv3.time_to_before_optimize.pass": [
+3.931
+],
+"net.inceptionv3.time_to_before_optimize.pass_mt": [
+4.26
+],
+"net.inceptionv3.time_to_model_ready.pass": [
+5.69
+],
+"net.inceptionv3.time_to_model_ready.pass_mt": [
+6.053
+],
+"net.mobilenet_v1_1.active_at_before_optimize.pass": [
+17490000
+],
+"net.mobilenet_v1_1.active_at_model_ready.pass": [
+17970000
+],
+"net.mobilenet_v1_1.evaltime.pass": [
+0.2596
+],
+"net.mobilenet_v1_1.rsz_at_before_optimize.pass": [
+39150000
+],
+"net.mobilenet_v1_1.rsz_at_model_ready.pass": [
+43990000
+],
+"net.mobilenet_v1_1.time_to_before_optimize.pass": [
+0.725
+],
+"net.mobilenet_v1_1.time_to_model_ready.pass": [
+0.915
+],
+"net.mobilenet_v2_1.active_at_before_optimize.pass": [
+25190000
+],
+"net.mobilenet_v2_1.active_at_before_optimize.pass_mt": [
+25190000
+],
+"net.mobilenet_v2_1.active_at_model_ready.pass": [
+25840000
+],
+"net.mobilenet_v2_1.active_at_model_ready.pass_mt": [
+25840000
+],
+"net.mobilenet_v2_1.evaltime.pass": [
+0.3528
+],
+"net.mobilenet_v2_1.evaltime.pass_mt": [
+0.3029
+],
+"net.mobilenet_v2_1.rsz_at_before_optimize.pass": [
+47520000
+],
+"net.mobilenet_v2_1.rsz_at_before_optimize.pass_mt": [
+47570000
+],
+"net.mobilenet_v2_1.rsz_at_model_ready.pass": [
+50910000
+],
+"net.mobilenet_v2_1.rsz_at_model_ready.pass_mt": [
+51060000
+],
+"net.mobilenet_v2_1.time_to_before_optimize.pass": [
+1.015
+],
+"net.mobilenet_v2_1.time_to_before_optimize.pass_mt": [
+1.725
+],
+"net.mobilenet_v2_1.time_to_model_ready.pass": [
+1.299
+],
+"net.mobilenet_v2_1.time_to_model_ready.pass_mt": [
+2.001
+],
+"net.ppocrv6_tiny_det.active_at_before_optimize.640px": [
+2799000
+],
+"net.ppocrv6_tiny_det.active_at_before_optimize.640px_mt": [
+2799000
+],
+"net.ppocrv6_tiny_det.active_at_model_ready.640px": [
+3497000
+],
+"net.ppocrv6_tiny_det.active_at_model_ready.640px_mt": [
+3497000
+],
+"net.ppocrv6_tiny_det.evaltime.640px": [
+1.31
+],
+"net.ppocrv6_tiny_det.evaltime.640px_mt": [
+1.027
+],
+"net.ppocrv6_tiny_det.rsz_at_before_optimize.640px": [
+24960000
+],
+"net.ppocrv6_tiny_det.rsz_at_before_optimize.640px_mt": [
+24970000
+],
+"net.ppocrv6_tiny_det.rsz_at_model_ready.640px": [
+28350000
+],
+"net.ppocrv6_tiny_det.rsz_at_model_ready.640px_mt": [
+28370000
+],
+"net.ppocrv6_tiny_det.time_to_before_optimize.640px": [
+0.725
+],
+"net.ppocrv6_tiny_det.time_to_before_optimize.640px_mt": [
+1.523
+],
+"net.ppocrv6_tiny_det.time_to_model_ready.640px": [
+1.01
+],
+"net.ppocrv6_tiny_det.time_to_model_ready.640px_mt": [
+1.959
+],
+"net.ppocrv6_tiny_rec.active_at_before_optimize.320px": [
+4936000
+],
+"net.ppocrv6_tiny_rec.active_at_model_ready.320px": [
+5172000
+],
+"net.ppocrv6_tiny_rec.evaltime.320px": [
+0.09889
+],
+"net.ppocrv6_tiny_rec.rsz_at_before_optimize.320px": [
+27850000
+],
+"net.ppocrv6_tiny_rec.rsz_at_model_ready.320px": [
+30270000
+],
+"net.ppocrv6_tiny_rec.time_to_before_optimize.320px": [
+0.299
+],
+"net.ppocrv6_tiny_rec.time_to_model_ready.320px": [
+0.421
+],
+"net.speaker_id.active_at_before_optimize.pulse8": [
+1002000
+],
+"net.speaker_id.active_at_model_ready.pulse8": [
+1074000
+],
+"net.speaker_id.evaltime.pulse8": [
+0.0008719
+],
+"net.speaker_id.rsz_at_before_optimize.pulse8": [
+23670000
+],
+"net.speaker_id.rsz_at_model_ready.pulse8": [
+25920000
+],
+"net.speaker_id.time_to_before_optimize.pulse8": [
+0.103
+],
+"net.speaker_id.time_to_model_ready.pulse8": [
+0.144
+],
+"net.trunet.active_at_before_optimize.pulse1_f16": [
+2711000
+],
+"net.trunet.active_at_before_optimize.pulse1_f32": [
+3900000
+],
+"net.trunet.active_at_model_ready.pulse1_f16": [
+2427000
+],
+"net.trunet.active_at_model_ready.pulse1_f32": [
+4009000
+],
+"net.trunet.evaltime.pulse1_f16": [
+0.008382
+],
+"net.trunet.evaltime.pulse1_f32": [
+0.003567
+],
+"net.trunet.rsz_at_before_optimize.pulse1_f16": [
+25470000
+],
+"net.trunet.rsz_at_before_optimize.pulse1_f32": [
+26510000
+],
+"net.trunet.rsz_at_model_ready.pulse1_f16": [
+27330000
+],
+"net.trunet.rsz_at_model_ready.pulse1_f32": [
+29290000
+],
+"net.trunet.time_to_before_optimize.pulse1_f16": [
+1.304
+],
+"net.trunet.time_to_before_optimize.pulse1_f32": [
+1.213
+],
+"net.trunet.time_to_model_ready.pulse1_f16": [
+1.448
+],
+"net.trunet.time_to_model_ready.pulse1_f32": [
+1.359
+],
+"net.voicecom_fake_quant.active_at_before_optimize.2sec": [
+2812000
+],
+"net.voicecom_fake_quant.active_at_model_ready.2sec": [
+3133000
+],
+"net.voicecom_fake_quant.evaltime.2sec": [
+0.06927
+],
+"net.voicecom_fake_quant.rsz_at_before_optimize.2sec": [
+26450000
+],
+"net.voicecom_fake_quant.rsz_at_model_ready.2sec": [
+27730000
+],
+"net.voicecom_fake_quant.time_to_before_optimize.2sec": [
+0.113
+],
+"net.voicecom_fake_quant.time_to_model_ready.2sec": [
+0.183
+],
+"net.voicecom_float.active_at_before_optimize.2sec": [
+2644000
+],
+"net.voicecom_float.active_at_model_ready.2sec": [
+3004000
+],
+"net.voicecom_float.evaltime.2sec": [
+0.06517
+],
+"net.voicecom_float.rsz_at_before_optimize.2sec": [
+24380000
+],
+"net.voicecom_float.rsz_at_model_ready.2sec": [
+26870000
+],
+"net.voicecom_float.time_to_before_optimize.2sec": [
+0.068
+],
+"net.voicecom_float.time_to_model_ready.2sec": [
+0.127
+]
+}
+}
