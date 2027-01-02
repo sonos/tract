@@ -10,6 +10,7 @@ mod cortex_a53_linear;
 mod cortex_a53_mmv_linear;
 mod cortex_a55_linear;
 mod cortex_a55_mmv_linear;
+mod cortex_x925;
 // `tract_sme` is set by build.rs only when the assembler can assemble SME
 // (gates out e.g. the old Debian stretch aarch64 toolchain).
 #[cfg(all(any(target_os = "macos", target_os = "linux"), tract_sme))]
@@ -358,6 +359,7 @@ pub enum Kind {
     CortexA72,
     CortexA73,
     CortexA75,
+    CortexX925,
 }
 
 /// The aarch64 CPU family detected for this process.
@@ -382,6 +384,8 @@ impl Kind {
                 Kind::CortexA73
             } else if kind.contains("a75") {
                 Kind::CortexA75
+            } else if kind.contains("x925") {
+                Kind::CortexX925
             } else if kind.contains("neoverse") {
                 Kind::Neoverse
             } else if kind.contains("applem") {
@@ -395,10 +399,12 @@ impl Kind {
             let part = if let Some(part) = crate::knobs::TRACT_CPU_AARCH64_OVERRIDE_CPU_PART.get() {
                 log::info!("CPU part forced with TRACT_CPU_AARCH64_OVERRIDE_CPU_PART: {}", part);
                 part
+            } else if cfg!(target_os = "linux") && cortex_x925::is_host() {
+                cortex_x925::PART.to_string()
             } else if cfg!(target_os = "linux") {
                 let part = max_cpuid().unwrap_or_else(|_| "0x00".to_string());
                 log::info!("CPU part auto detected: {}", part);
-                part
+                if part == cortex_x925::PART { "0x00".to_string() } else { part }
             } else {
                 log::info!("Unknown CPU part");
                 "0x00".to_string()
@@ -409,6 +415,7 @@ impl Kind {
                 PART_A72 => Kind::CortexA72,
                 PART_A73 => Kind::CortexA73,
                 PART_A75 => Kind::CortexA75,
+                cortex_x925::PART => Kind::CortexX925,
                 PART_NEOVERSE_N1 | PART_NEOVERSE_N2 | PART_NEOVERSE_N3 | PART_NEOVERSE_V1
                 | PART_NEOVERSE_V2 | PART_NEOVERSE_V3 => Kind::Neoverse,
                 _ => Kind::Generic,
@@ -464,12 +471,26 @@ fn neon_mmv_f32(suitable: &[Suitable], query: &Query) -> Option<&'static str> {
 }
 
 fn neon_mmm_f32(suitable: &[Suitable], query: &Query) -> Option<&'static str> {
-    match *KIND {
+    neon_mmm_f32_for_kind(*KIND, suitable, query)
+}
+
+fn neon_mmm_f32_for_kind(kind: Kind, suitable: &[Suitable], query: &Query) -> Option<&'static str> {
+    match kind {
         Kind::CortexA53 => {
             cortex_a53_linear::linear_model().preferred(suitable, query.m, query.k, query.n)
         }
         Kind::CortexA55 => {
             cortex_a55_linear::linear_model().preferred(suitable, query.m, query.k, query.n)
+        }
+        Kind::CortexX925
+            if cortex_x925::prefers_12x8(query)
+                && crate::mmm::suitable_named(
+                    suitable,
+                    arm64simd_mmm_f32_12x8_gen.name.as_str(),
+                )
+                .is_some() =>
+        {
+            Some(arm64simd_mmm_f32_12x8_gen.name.as_str())
         }
         _ => Some(if query.n.unwrap_or(8) < 8 {
             arm64simd_mmm_f32_16x4_gen.name.as_str()

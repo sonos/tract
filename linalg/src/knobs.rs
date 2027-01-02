@@ -36,7 +36,7 @@ tract_data::declare_knob!(
     global TRACT_CPU_AARCH64_KIND,
     Option<String>,
     None,
-    "aarch64: force the detected CPU family (a53/a55/a72/a73/a75/neoverse/applem) instead of probing."
+    "aarch64: force the detected CPU family (a53/a55/a72/a73/a75/x925/neoverse/applem) instead of probing."
 );
 
 tract_data::declare_knob!(
