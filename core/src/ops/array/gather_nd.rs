@@ -1,4 +1,7 @@
 use crate::internal::*;
+use crate::ops::array::{MultiBroadcastTo, Range, TypedConcat};
+use crate::ops::change_axes::AxisOp;
+use crate::ops::logic::sym_to_coord_axis;
 use tract_ndarray::prelude::*;
 
 #[derive(Debug, Clone, new, Hash, PartialEq, Eq)]
@@ -166,6 +169,36 @@ impl TypedOp for GatherNd {
             patch.shunt_outside(model, node.id.into(), wire)?;
             return Ok(Some(patch));
         }
-        Ok(None)
+        let data = model.outlet_fact(node.inputs[0])?;
+        let indices = model.outlet_fact(node.inputs[1])?;
+        rule_if_some!((width, prefix) = indices.shape.split_last());
+        let width = width.to_usize()?;
+        rule_if!(width + self.batch_dims == prefix.len());
+        rule_if!(data.shape.starts_with(prefix));
+
+        let source = model.node(node.inputs[1].node);
+        let coords = match source.op_as::<TypedConcat>() {
+            Some(concat) if concat.axis == prefix.len() => &source.inputs[..],
+            _ => &node.inputs[1..],
+        };
+        rule_if!(coords.len() == width);
+        for (ix, &coord) in coords.iter().enumerate() {
+            let fact = model.outlet_fact(coord)?;
+            rule_if!(fact.shape[prefix.len()].is_one());
+            rule_if_let!(Some(TDim::Sym(sym)) = &fact.uniform_tdim);
+            rule_if!(sym_to_coord_axis(sym) == Some(self.batch_dims + ix));
+
+            // A narrowing cast may preserve the coordinate expression but wrap its values.
+            let mut producer = model.node(coord.node);
+            while producer.op_is::<AxisOp>() || producer.op_is::<MultiBroadcastTo>() {
+                producer = model.node(producer.inputs[0].node);
+            }
+            rule_if!(producer.op_is::<Range>());
+            rule_if!(producer.outputs[0].fact.datum_type == DatumType::I64);
+        }
+        let mut patch = TypedModelPatch::default();
+        let data = patch.tap_model(model, node.inputs[0])?;
+        patch.shunt_outside(model, node.id.into(), data)?;
+        Ok(Some(patch))
     }
 }

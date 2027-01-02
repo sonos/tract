@@ -1,0 +1,16 @@
+version 1.0;
+extension tract_registry tract_core;
+extension tract_symbol S;
+
+graph coordinates(data) -> (same, swapped, batched)
+{
+    data = external<scalar>(shape = [S, S]);
+    positions = tract_core_range(0, S, step = 1);
+    rows = tract_core_broadcast(unsqueeze(positions, axes = [1, 2]), shape = [S, S, 1]);
+    cols = tract_core_broadcast(unsqueeze(positions, axes = [0, 2]), shape = [S, S, 1]);
+    rc = concat([rows, cols], axis = 2);
+    cr = concat([cols, rows], axis = 2);
+    same = tract_core_gather_nd(data, rc, batch_dims = 0);
+    swapped = tract_core_gather_nd(data, cr, batch_dims = 0);
+    batched = tract_core_gather_nd(data, cols, batch_dims = 1);
+}
