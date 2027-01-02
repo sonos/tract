@@ -24,6 +24,7 @@ impl CudaFlashAttn {
     /// there is no kernel for `d`. Head dims 40 and 160 only have an unmasked, non-causal kernel.
     pub fn padded_head_dim(d: usize, masked_or_causal: bool) -> Option<usize> {
         match (d, masked_or_causal) {
+            (32, _) => Some(32),
             (64, _) => Some(64),
             (80 | 128, _) => Some(128),
             (256, _) => Some(256),
@@ -437,10 +438,12 @@ mod tests {
 
     #[test]
     fn padded_head_dims() -> TractResult<()> {
-        for d in [40, 80, 160, 256] {
+        for d in [32, 40, 80, 160, 256] {
             run_test_case(2, 4, 4, 0, 100, d, 0.125, false, false)?;
             run_test_case(1, 2, 1, 37, 64, d, 0.125, false, false)?;
         }
+        run_test_case(1, 2, 2, 0, 100, 32, 0.125, true, false)?;
+        run_test_case(1, 2, 2, 5, 70, 32, 0.125, false, true)?;
         run_test_case(1, 2, 2, 0, 100, 80, 0.125, true, false)?;
         run_test_case(1, 2, 2, 5, 70, 80, 0.125, false, true)?;
         run_test_case(1, 2, 2, 0, 100, 256, 0.0625, true, false)?;

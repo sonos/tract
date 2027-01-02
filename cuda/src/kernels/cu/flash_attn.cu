@@ -693,6 +693,7 @@ static __device__ void attention_kernel(const T *__restrict__ Q, // [bs, qh, len
 
 // Head dim 80 pads to 128.
 #define INSTANTIATE_FLASH_ATTN_FOR_T(T, tname)                                                     \
+    INSTANTIATE_FLASH_ATTN_FOR_D(T, tname, 64, 32, 32, 32)                                         \
     INSTANTIATE_FLASH_ATTN_FOR_D(T, tname, 64, 32, 64, 64)                                         \
     INSTANTIATE_FLASH_ATTN_FOR_D(T, tname, 64, 32, 128, 128)                                       \
     INSTANTIATE_FLASH_ATTN_FOR_D(T, tname, 64, 32, 80, 128)                                        \
